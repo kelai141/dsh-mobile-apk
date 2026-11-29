@@ -128,6 +128,39 @@ class SafeModeTest {
   }
 
   @Test
+  fun `启动只读检查识别新旧损坏和非普通marker且不迁移`() {
+    val dsh = File(tmp.root, ".dsh")
+    val patch = File(dsh, "profiles/web/cordis.patch.yml").apply { parentFile!!.mkdirs() }
+    val home = File(dsh, "cordis.patch.yml")
+    val flat = File(dsh, "undo-snapshots/auto")
+    val scoped = File(dsh, "undo-snapshots/web/auto")
+    val legacy = File(flat, "safe-mode-state.json").apply {
+      parentFile!!.mkdirs()
+      writeText("not-json")
+    }
+
+    assertTrue("legacy 状态必须让启动守卫 fail closed", SafeMode.isActiveAt(patch, home, flat))
+    assertFalse("只读检查不得执行迁移写盘", File(flat, SafeMode.STATE_FILE).exists())
+
+    legacy.delete()
+    val current = File(flat, SafeMode.STATE_FILE).apply { writeText("{") }
+    assertTrue("损坏的当前状态仍是启用证据", SafeMode.isActiveAt(patch, home, flat))
+
+    current.delete()
+    current.mkdirs()
+    assertTrue("非普通文件状态必须按启用处理", SafeMode.isActiveAt(patch, home, flat))
+
+    current.delete()
+    assertFalse("两个位置都没有 marker 时才可判未启用", SafeMode.isActiveAt(patch, home, flat))
+
+    File(scoped, "safe-mode-state.json").apply {
+      parentFile!!.mkdirs()
+      writeText("legacy-scoped")
+    }
+    assertTrue("web scoped legacy marker 同样必须生效", SafeMode.isActiveAt(patch, home, flat))
+  }
+
+  @Test
   fun `安全模式只保留权威factory bundle并精确恢复package`() {
     val dsh = File(tmp.root, ".dsh")
     val patch = File(dsh, "profiles/web/cordis.patch.yml").apply { parentFile!!.mkdirs(); writeText("- insert:\n  - id: user\n    name: user\n") }

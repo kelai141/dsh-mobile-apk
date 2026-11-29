@@ -451,6 +451,22 @@ internal object SafeMode {
     }
   }
 
+  /** Read-only check used to fail closed when Safe Mode is active or ambiguous. */
+  internal fun isActive(engine: EngineManager): Boolean =
+    isActiveAt(patchFile(engine), homePatchFile(engine), autoDir(engine))
+
+  /**
+   * Filesystem-only variant of [isActive]. It deliberately does not migrate the legacy marker:
+   * a startup guard must not write state merely to answer whether Safe Mode is active.
+   */
+  internal fun isActiveAt(patch: File, homePatch: File, autoDir: File): Boolean = try {
+    val store = resolveSafeModeAutoDir(patch, homePatch, autoDir)
+    if (store.second != null) true
+    else hasStateMarker(store.first)
+  } catch (_: Throwable) {
+    true
+  }
+
   /** 当前状态。未开启与「状态文件损坏」是两件事，回执必须分开（否则用户以为没开）。 */
   internal fun status(autoDir: File, patch: File? = null, homePatch: File? = null): Result {
     val selectedAutoDir = if (patch != null && homePatch != null) {
@@ -581,15 +597,21 @@ internal object SafeMode {
     if (!productionTuple) return autoDir to null
     val flat = productionAuto
     val scoped = File(dsh, "undo-snapshots/web/auto")
-    fun hasMarker(dir: File): Boolean = listOf("safe-mode.json", "safe-mode-state.json").any { name ->
-      try { Files.exists(File(dir, name).toPath(), LinkOption.NOFOLLOW_LINKS) } catch (_: Throwable) { false }
-    }
-    val flatHas = hasMarker(flat)
-    val scopedHas = hasMarker(scoped)
+    val flatHas = hasStateMarker(flat)
+    val scopedHas = hasStateMarker(scoped)
     if (flatHas && scopedHas) {
       return autoDir to "安全模式状态冲突：平铺与 web 作用域目录都存在状态标记（包括损坏标记）；拒绝选择恢复来源，未修改文件。"
     }
     return (if (scopedHas) scoped else flat) to null
+  }
+
+  /**
+   * Any entry at either marker name is active evidence, including malformed files, directories,
+   * and symlinks. Let I/O failures propagate so callers can fail closed instead of treating an
+   * unreadable location as absent.
+   */
+  private fun hasStateMarker(dir: File): Boolean = listOf(STATE_FILE, "safe-mode-state.json").any { name ->
+    Files.exists(File(dir, name).toPath(), LinkOption.NOFOLLOW_LINKS)
   }
 
   private fun migrateLegacyState(autoDir: File, atomicWrite: (File, ByteArray) -> Unit): String? {

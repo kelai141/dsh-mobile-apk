@@ -1,5 +1,9 @@
 package com.dsharnessmobile.shell
 
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+
 /**
  * 公共导出目录（`Documents/dshdata`）的**供给结果**与展示口径（纯逻辑，JVM 可直接测）。
  *
@@ -125,6 +129,21 @@ internal object PublicRepoProvision {
    * 再没有任何重试点，而成功之后也无需重复做文件系统操作。
    */
   fun needsRetry(status: PublicRepoStatus): Boolean = status != PublicRepoStatus.OK
+
+  /**
+   * The startup fast path is valid only when provisioning recorded [PublicRepoStatus.OK] and every
+   * postcondition is still a real, non-link object. `NEEDS_RETRY` is intentionally not consulted:
+   * the caller uses this predicate to skip work, so a damaged OK snapshot must fall back to repair.
+   */
+  fun fastPathReady(status: PublicRepoStatus, versionMarker: File, dshData: File): Boolean = try {
+    status == PublicRepoStatus.OK &&
+      Files.isRegularFile(versionMarker.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+      Files.isRegularFile(File(dshData, ".nomedia").toPath(), LinkOption.NOFOLLOW_LINKS) &&
+      Files.isDirectory(File(dshData, "exports").toPath(), LinkOption.NOFOLLOW_LINKS) &&
+      Files.isRegularFile(File(dshData, "README.txt").toPath(), LinkOption.NOFOLLOW_LINKS)
+  } catch (_: Throwable) {
+    false
+  }
 
   /**
    * 展示口径。**只有 [PublicRepoStatus.OK] 可以映射到 [PublicRepoPresentation.READY]**——

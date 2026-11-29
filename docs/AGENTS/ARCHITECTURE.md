@@ -25,7 +25,7 @@
 | AndroidBridge.kt | `window.androidBridge` 全部 @JavascriptInterface（计数由 check-bridge-symmetry 守；含设置/chooser/ScreenScope/BrowserHost/虚拟屏/BackGate 接线） | MainActivity（唯一 addJavascriptInterface 点） |
 | BrowserHost.kt / BrowserHostNavigationPolicy.kt / BrowserOverlayPolicy.kt / BrowserHostProfile.kt | Session/tab 捕获目标与 model/UI focus 分离；每tab无桥WebView先验证nonDefault profile，再允许HTTP/loopback并保留受保护控制origin拒绝；stage/letterbox/TTL租约（客户端可见时1000ms续租、原生4000ms过期）；前台只重放新鲜舞台；不支持profile拒绝、不回Default | MainActivity、可信browserHostCommand、模型controlOp |
 | ScreenScope.kt | 0.14 新增：ScreenScope/ScreenTargets/ScreenScopePrefs——用户屏幕范围的 native 真源（损坏/未知回落 virtual-only） | AndroidBridge、DeviceControlService |
-| WebViewShim.kt | WebView 版本敏感面唯一入口：provider 回读（`getCurrentWebViewPackage`+major 解析单实现）、androidx.webkit 特性门、settings 两档（baseline=引擎页/控制台，+isolation=BrowserHost）；LocalDocs 静态文档面刻意不走 baseline | MainActivity、BrowserHost、ConsoleActivity、EngineManager |
+| WebViewShim.kt | WebView 版本敏感面唯一入口：provider 回读（`getCurrentWebViewPackage`+major 解析单实现）、androidx.webkit 特性门、settings 两档（baseline=引擎页/控制台，+isolation=BrowserHost）及主引擎页按 Chromium major 分层 HTTP 缓存策略（>=100 用 `LOAD_DEFAULT`、旧版/未知/SafeMode 退回 `LOAD_NO_CACHE`）；LocalDocs 静态文档面刻意不走 baseline | MainActivity、BrowserHost、ConsoleActivity、EngineManager |
 
 注入方向：MainActivity 字段初始化阶段 `by lazy`/直接构造各协作类并传 `this`（如 `engineFlow = EngineStartFlow(this)`）；ActivityResult 注册必须在 STARTED 前，故 dirPickerController/mediaPickerController 为字段直接构造。协作类只回调 MainActivity 的 internal 方法，不持有彼此。
 
@@ -73,7 +73,8 @@
 
 | 文件 | 职责一句话 | 被引用 |
 |---|---|---|
-| EngineManager.kt | 快照部署/指纹刷新（事务化）/引擎 spawn（linker64 回退）/shellEnv/运行时补丁部署 | EngineService、EngineStartFlow、ConsoleSession、MainActivity、UpdateManager、UndoGate |
+| EngineManager.kt | 快照部署/指纹刷新（事务化）/引擎 spawn（linker64 回退）/shellEnv/运行时补丁部署/publicRepo 标记快路径与后台预算清理调度 | EngineService、EngineStartFlow、ConsoleSession、MainActivity、UpdateManager、UndoGate |
+| CompileCachePolicy.kt | 快照世代隔离的 `NODE_COMPILE_CACHE`（`snap-<fp12>`）、96 MiB 后台预算裁剪与自动重试清缓存熔断 | EngineManager、EngineStartFlow |
 | EngineService.kt | ServiceEpoch拥有startup/watchdog/undo caller与WakeLockOwner；等待后重复epoch检查；pending最多六次2/4/8/16/30/30秒重查，耗尽不自旋 | BootReceiver、EngineStartFlow、MainActivity、WatchdogV2 |
 | WatchdogV2.kt | 深度探活/熔断指数退避/PARTIAL_WAKE_LOCK + task-done 标记按字节偏移消费（ST-12） | EngineService、BootReceiver、EngineStartFlow、UndoGate、GuideChrome（注释） |
 | UndoGate.kt | 看门狗/启动失败恢复：按当前 transaction-authorized Hard `{id,name}` manifest 判归属；非 Hard 故障只追加 disabled override 保留原配置；整份恢复要求同一 Soft digest 在两次实际引擎 spawn 上通过 authenticated Cordis/preset/session/modelCatalog health | EngineService、EngineStartFlow |
@@ -86,6 +87,13 @@
 | RepairActivity.kt / RepairModelClient.kt | 引擎启动失败后的原生聊天式诊断与修复面 | 不依赖 Node、WebView 或插件；读取 DSH 模型路由与凭据，历史保持 provider 原生 tool 形状，工具面限定私有运行时与公共诊断目录 |
 | ConsoleActivity.kt | 内置 bash 控制台（assets/console.html + consoleBridge 6 方法） | MainActivity、GuidePageRenderer |
 | ConsoleSession.kt | 快照 bash 子进程（stdin 管道 + Listener 回调，随 Activity 生死） | ConsoleActivity |
+
+启动缓存与快路径后置条件（PR #1881）：
+
+- Safe Mode 启动守卫同时识别当前 `safe-mode.json` 与 legacy `safe-mode-state.json`。全部存在性检查使用 `NOFOLLOW_LINKS`；损坏内容、目录、链接以及平铺/作用域双位置冲突都按启用或歧义处理并 fail closed。启动检查只读，不迁移 legacy 状态。[实现](<app/src/main/java/com/dsharnessmobile/shell/SafeMode.kt#L454-L468>)、[状态标记](<app/src/main/java/com/dsharnessmobile/shell/SafeMode.kt#L600-L615>)、[测试](<app/src/test/java/com/dsharnessmobile/shell/SafeModeTest.kt#L130-L161>)
+- 延迟编译缓存清理在等待结束后进入 `transactionStateLock`，重新读取 `liveFingerprint()`。工厂刷新或在线更新正在运行、指纹缺失或非法时 defer 整批世代清理；否则只淘汰当时的当前 `snap-<fp12>` 与其它 stale generations，不回落到 cache root。[调度](<app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt#L3194-L3234>)、[判据](<app/src/main/java/com/dsharnessmobile/shell/CompileCachePolicy.kt#L34-L62>)、[策略测试](<app/src/test/java/com/dsharnessmobile/shell/CompileCachePolicyTest.kt#L96-L107>)、[接线测试](<app/src/test/java/com/dsharnessmobile/shell/RuntimePruneWiringTest.kt#L33-L53>)
+- public repo 标记快路径仅在状态为 `OK`，且版本 marker、`.nomedia`、`README.txt` 都是非链接普通文件、`exports` 是非链接目录时成立。任一后置条件损坏都回到 provisioning 修复路径。[判据](<app/src/main/java/com/dsharnessmobile/shell/PublicRepoProvision.kt#L133-L146>)、[接线](<app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt#L1341-L1344>)、[测试](<app/src/test/java/com/dsharnessmobile/shell/PublicRepoFastPathTest.kt#L27-L76>)
+- `appboot-scope-fastpath-S1` 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。两个 BFS 入口各自创建上下文并把同一对象传给本次扫描的调用，不保留模块级缓存，跨扫描与并发扫描都不共享结果；符号链接仍走完整 realpath。[实现](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L21-L24>)、[局部上下文](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L90-L116>)、[测试](<scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs#L65-L79>)
 
 ## 4. ADB / Shizuku / 设备控制 / 通知 / 日志 / UI 工具
 
