@@ -8,7 +8,6 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.TreeMap
-import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -26,7 +25,11 @@ internal interface RepairStreamListener {
 }
 
 /** One bounded model request. It never opens a browser, Node process, or engine dependency. */
-internal class RepairModelClient {
+internal class RepairModelClient(
+  private val connectionFactory: (URL) -> HttpURLConnection = { url ->
+    url.openConnection() as HttpURLConnection
+  },
+) {
   /** anthropic 分支的 token 常量（issue #1015；详见 [anthropicTokenPlan]）。 */
   internal companion object {
     /** 不留思考预算时（effort=off/null）的回复上限。与原硬写值一致，保持既有行为不变。 */
@@ -48,11 +51,16 @@ internal class RepairModelClient {
 
     /** 单次响应（普通 JSON 或整条 SSE 流）的字节上限。 */
     private const val MAX_RESPONSE_BYTES = 2_000_000
+    private const val MAX_SSE_RECORDS = 100_000
+    private const val MAX_SSE_EVENT_CHARS = 1_000_000
+    private const val MAX_STREAM_JSON_DEPTH = 64
+    private const val MAX_STREAM_STRUCTURE_ITEMS = 1_024
 
     private val REASONING_FIELDS = listOf("reasoning_content", "reasoning", "reasoning_text")
   }
 
-  private val active = AtomicReference<HttpURLConnection?>(null)
+  private val connectionLock = Any()
+  private var active: HttpURLConnection? = null
 
   /**
    * 请求级取消标记。cancel() 之后读循环、重试判定与所有回调都看它；
@@ -69,7 +77,10 @@ internal class RepairModelClient {
 
   fun cancel() {
     synchronized(callbackLock) { cancelled = true }
-    active.getAndSet(null)?.disconnect()
+    val connection = synchronized(connectionLock) {
+      active.also { active = null }
+    }
+    connection?.disconnect()
   }
 
   fun complete(
@@ -531,8 +542,11 @@ internal class RepairModelClient {
   ): String {
     state.beginAttempt()
     if (cancelled) throw InterruptedException()
-    val conn = URL(endpoint).openConnection() as HttpURLConnection
-    active.set(conn)
+    val conn = connectionFactory(URL(endpoint))
+    if (!publishConnection(conn)) {
+      conn.disconnect()
+      throw InterruptedException()
+    }
     try {
       conn.requestMethod = "POST"
       conn.connectTimeout = 20_000
@@ -584,8 +598,25 @@ internal class RepairModelClient {
       if (cancelled) throw InterruptedException()
       throw RepairModelFailure("模型连接失败：" + redactUrlQuery(e.message ?: e.javaClass.simpleName))
     } finally {
-      active.compareAndSet(conn, null)
-      conn.disconnect()
+      if (clearConnection(conn)) conn.disconnect()
+    }
+  }
+
+  private fun publishConnection(connection: HttpURLConnection): Boolean = synchronized(connectionLock) {
+    if (cancelled) {
+      false
+    } else {
+      active = connection
+      true
+    }
+  }
+
+  private fun clearConnection(connection: HttpURLConnection): Boolean = synchronized(connectionLock) {
+    if (active === connection) {
+      active = null
+      true
+    } else {
+      false
     }
   }
 
@@ -650,10 +681,13 @@ internal class RepairModelClient {
     var event = ""
     val data = StringBuilder()
     var terminal = false
+    var records = 0
     while (!terminal) {
       if (cancelled) throw InterruptedException()
       val line = reader.readLine() ?: break
       if (line.isEmpty()) {
+        records++
+        if (records > MAX_SSE_RECORDS) throw RepairModelFailure("模型流式响应事件过多")
         if (data.isNotEmpty() || event.isNotEmpty()) {
           terminal = accumulator.accept(event, data.toString())
           event = ""
@@ -671,6 +705,7 @@ internal class RepairModelClient {
         "data" -> {
           if (data.isNotEmpty()) data.append('\n')
           data.append(value)
+          if (data.length > MAX_SSE_EVENT_CHARS) throw RepairModelFailure("模型流式响应单事件过大")
         }
       }
     }
@@ -946,8 +981,50 @@ internal class RepairModelClient {
     }
   }
 
-  private fun parseStreamJson(data: String): JSONObject =
-    runCatching { JSONObject(data) }.getOrElse { throw RepairModelFailure("模型流式响应格式错误") }
+  private fun parseStreamJson(data: String): JSONObject {
+    if (exceedsJsonDepth(data, MAX_STREAM_JSON_DEPTH)) {
+      throw RepairModelFailure("模型流式响应嵌套过深")
+    }
+    return runCatching { JSONObject(data) }.getOrElse { throw RepairModelFailure("模型流式响应格式错误") }
+  }
+
+  private fun exceedsJsonDepth(data: String, limit: Int): Boolean {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (ch in data) {
+      if (inString) {
+        when {
+          escaped -> escaped = false
+          ch == '\\' -> escaped = true
+          ch == '"' -> inString = false
+        }
+        continue
+      }
+      when (ch) {
+        '"' -> inString = true
+        '{', '[' -> {
+          depth++
+          if (depth > limit) return true
+        }
+        '}', ']' -> if (depth > 0) depth--
+      }
+    }
+    return false
+  }
+
+  private fun streamIndex(value: Int, field: String): Int {
+    if (value !in 0 until MAX_STREAM_STRUCTURE_ITEMS) {
+      throw RepairModelFailure("模型流式响应结构索引越界：$field")
+    }
+    return value
+  }
+
+  private fun requireStructureSize(size: Int, field: String) {
+    if (size > MAX_STREAM_STRUCTURE_ITEMS) {
+      throw RepairModelFailure("模型流式响应结构项过多：$field")
+    }
+  }
 
   private interface SseAccumulator {
     fun accept(event: String, data: String): Boolean
@@ -970,11 +1047,15 @@ internal class RepairModelClient {
     private val reasoning = StringBuilder()
     private val calls = TreeMap<Int, ChatToolCall>()
     private var terminal = false
+    private var finishReason = ""
 
     override fun accept(event: String, data: String): Boolean {
       val payload = data.trim()
       if (payload.isEmpty()) return false
       if (payload == "[DONE]") {
+        if (finishReason.isEmpty()) {
+          throw RepairModelFailure("模型流式响应中断：缺少 finish_reason")
+        }
         terminal = true
         return true
       }
@@ -982,6 +1063,7 @@ internal class RepairModelClient {
       if (root.optJSONObject("error") != null) throw streamFailure(connection, root)
       if (fieldText(root, "type") == "error") throw streamFailure(connection, root)
       val choices = root.optJSONArray("choices") ?: return false
+      requireStructureSize(choices.length(), "choices")
       val choice = choices.optJSONObject(0) ?: return false
       val delta = choice.optJSONObject("delta")
       if (delta != null) {
@@ -1012,16 +1094,29 @@ internal class RepairModelClient {
           accumulateCalls(message)
         }
       }
-      val finish = choice.opt("finish_reason")
-      if (finish is String && finish.isNotBlank()) terminal = true
+      val finish = fieldText(choice, "finish_reason")
+      if (finish.isNotEmpty()) {
+        when (finish) {
+          "stop" -> Unit
+          "tool_calls", "function_call" -> {
+            if (calls.isEmpty()) throw RepairModelFailure("模型流式响应终止原因为 $finish，但没有工具调用")
+          }
+          "length" -> throw RepairModelFailure("模型响应被截断：达到最大长度")
+          "content_filter" -> throw RepairModelFailure("模型响应被内容策略拦截")
+          else -> throw RepairModelFailure("模型流式响应终止原因无效：$finish")
+        }
+        finishReason = finish
+        terminal = true
+      }
       return terminal
     }
 
     private fun accumulateCalls(source: JSONObject) {
       val deltaCalls = source.optJSONArray("tool_calls") ?: return
+      requireStructureSize(deltaCalls.length(), "tool_calls")
       for (j in 0 until deltaCalls.length()) {
         val item = deltaCalls.optJSONObject(j) ?: continue
-        val index = item.optInt("index", j)
+        val index = streamIndex(item.optInt("index", j), "tool_calls.index")
         val call = calls.getOrPut(index) { ChatToolCall() }
         val id = fieldText(item, "id")
         if (id.isNotEmpty()) call.id = id
@@ -1039,7 +1134,9 @@ internal class RepairModelClient {
     }
 
     override fun payload(): JSONObject {
-      if (!terminal) throw RepairModelFailure("模型流式响应中断：未收到终止事件")
+      if (!terminal || finishReason.isEmpty()) {
+        throw RepairModelFailure("模型流式响应中断：未收到有效终止原因")
+      }
       val message = JSONObject().put("role", "assistant").put("content", text.toString())
       if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
       if (calls.isNotEmpty()) {
@@ -1058,7 +1155,7 @@ internal class RepairModelClient {
       }
       return JSONObject().put(
         "choices",
-        JSONArray().put(JSONObject().put("message", message).put("finish_reason", "stop")),
+        JSONArray().put(JSONObject().put("message", message).put("finish_reason", finishReason)),
       )
     }
   }
@@ -1077,10 +1174,12 @@ internal class RepairModelClient {
 
     override fun accept(event: String, data: String): Boolean {
       if (data.isBlank()) {
-        if (event == "response.completed") terminal = true
         if (event == "response.failed") throw RepairModelFailure("模型响应失败：未提供原因")
         if (event == "response.incomplete") throw RepairModelFailure("模型响应不完整：未提供原因")
-        return terminal
+        if (event == "response.completed") {
+          throw RepairModelFailure("模型流式响应中断：response.completed 缺少数据")
+        }
+        return false
       }
       val root = parseStreamJson(data)
       if (root.optJSONObject("error") != null) throw streamFailure(connection, root)
@@ -1088,7 +1187,7 @@ internal class RepairModelClient {
       when (type) {
         "error" -> throw streamFailure(connection, root)
         "response.output_item.added", "response.output_item.done" -> {
-          val index = root.optInt("output_index", items.size)
+          val index = streamIndex(root.optInt("output_index", items.size), "output_index")
           val item = root.optJSONObject("item") ?: return false
           if (type.endsWith(".done")) items[index] = JSONObject(item.toString())
           else if (!items.containsKey(index)) items[index] = JSONObject(item.toString())
@@ -1096,12 +1195,12 @@ internal class RepairModelClient {
         "response.output_text.delta" -> {
           val delta = fieldText(root, "delta")
           if (delta.isEmpty()) return false
-          val index = root.optInt("output_index", 0)
+          val index = streamIndex(root.optInt("output_index", 0), "output_index")
           val builder = textByIndex.getOrPut(index) { StringBuilder() }
           builder.append(delta)
           val item = ensureMessage(index)
           val content = item.optJSONArray("content") ?: JSONArray().also { item.put("content", it) }
-          val contentIndex = root.optInt("content_index", 0)
+          val contentIndex = streamIndex(root.optInt("content_index", 0), "content_index")
           while (content.length() <= contentIndex) {
             content.put(JSONObject().put("type", "output_text").put("text", ""))
           }
@@ -1113,7 +1212,7 @@ internal class RepairModelClient {
         "response.output_text.done" -> {
           val full = fieldText(root, "text")
           if (full.isEmpty()) return false
-          val index = root.optInt("output_index", 0)
+          val index = streamIndex(root.optInt("output_index", 0), "output_index")
           val item = ensureMessage(index)
           item.put(
             "content",
@@ -1124,14 +1223,14 @@ internal class RepairModelClient {
         "response.function_call_arguments.delta" -> {
           val delta = fieldText(root, "delta")
           if (delta.isEmpty()) return false
-          val index = root.optInt("output_index", 0)
+          val index = streamIndex(root.optInt("output_index", 0), "output_index")
           val builder = argumentsByIndex.getOrPut(index) { StringBuilder() }
           builder.append(delta)
           val item = ensureFunctionCall(index, root)
           item.put("arguments", builder.toString())
         }
         "response.function_call_arguments.done" -> {
-          val index = root.optInt("output_index", 0)
+          val index = streamIndex(root.optInt("output_index", 0), "output_index")
           val full = fieldText(root, "arguments")
           if (full.isNotEmpty()) {
             argumentsByIndex[index] = StringBuilder(full)
@@ -1142,12 +1241,12 @@ internal class RepairModelClient {
         "response.reasoning_text.delta" -> {
           val delta = fieldText(root, "delta")
           if (delta.isEmpty()) return false
-          val index = root.optInt("output_index", 0)
+          val index = streamIndex(root.optInt("output_index", 0), "output_index")
           val builder = reasoningByIndex.getOrPut(index) { StringBuilder() }
           builder.append(delta)
           val item = ensureReasoning(index)
           val summary = item.optJSONArray("summary") ?: JSONArray().also { item.put("summary", it) }
-          val summaryIndex = root.optInt("summary_index", 0)
+          val summaryIndex = streamIndex(root.optInt("summary_index", 0), "summary_index")
           while (summary.length() <= summaryIndex) {
             summary.put(JSONObject().put("type", "summary_text").put("text", ""))
           }
@@ -1157,7 +1256,13 @@ internal class RepairModelClient {
           emitReasoning(listener, state, delta)
         }
         "response.completed" -> {
-          finalResponse = root.optJSONObject("response") ?: root
+          val response = root.optJSONObject("response") ?: root
+          val status = fieldText(response, "status")
+          if (status != "completed") {
+            val detail = status.ifEmpty { "缺少 status" }
+            throw RepairModelFailure("模型流式响应终止状态无效：$detail")
+          }
+          finalResponse = response
           terminal = true
         }
         "response.failed" -> throw streamFailure(
@@ -1201,6 +1306,7 @@ internal class RepairModelClient {
       if (response != null) {
         val output = response.optJSONArray("output")
         if (output != null && output.length() > 0) {
+          requireStructureSize(output.length(), "output")
           return JSONObject().put("status", "completed").put("output", JSONArray(output.toString()))
         }
       }
@@ -1250,11 +1356,14 @@ internal class RepairModelClient {
   ) : SseAccumulator {
     private val blocks = TreeMap<Int, AnthropicBlock>()
     private var terminal = false
+    private var stopReason = ""
 
     override fun accept(event: String, data: String): Boolean {
       if (data.isBlank()) {
-        if (event == "message_stop") terminal = true
-        return terminal
+        if (event == "message_stop") {
+          throw RepairModelFailure("模型流式响应中断：message_stop 缺少数据")
+        }
+        return false
       }
       val root = parseStreamJson(data)
       val type = if (event.isBlank() || event == "message") fieldText(root, "type") else event
@@ -1263,13 +1372,14 @@ internal class RepairModelClient {
         "message_start" -> {
           val message = root.optJSONObject("message") ?: return false
           val content = message.optJSONArray("content") ?: return false
+          requireStructureSize(content.length(), "message.content")
           for (i in 0 until content.length()) {
             val block = content.optJSONObject(i) ?: continue
             blocks[i] = AnthropicBlock(block)
           }
         }
         "content_block_start" -> {
-          val index = root.optInt("index", blocks.size)
+          val index = streamIndex(root.optInt("index", blocks.size), "index")
           val block = root.optJSONObject("content_block") ?: return false
           val stateBlock = AnthropicBlock(block)
           blocks[index] = stateBlock
@@ -1285,7 +1395,7 @@ internal class RepairModelClient {
           }
         }
         "content_block_delta" -> {
-          val index = root.optInt("index", 0)
+          val index = streamIndex(root.optInt("index", 0), "index")
           val block = blocks.getOrPut(index) { AnthropicBlock(JSONObject().put("type", "text")) }
           val delta = root.optJSONObject("delta") ?: return false
           when (fieldText(delta, "type")) {
@@ -1315,19 +1425,36 @@ internal class RepairModelClient {
         }
         "content_block_stop" -> {
           // 块内容在 payload() 里统一 build；这里只需要保证索引已存在。
-          val index = root.optInt("index", 0)
+          val index = streamIndex(root.optInt("index", 0), "index")
           if (!blocks.containsKey(index)) blocks[index] = AnthropicBlock(JSONObject().put("type", "text"))
         }
         "message_delta" -> {
-          // stop_reason 与 usage 不参与正文，终止由 message_stop 负责。
+          val finish = fieldText(root.optJSONObject("delta") ?: JSONObject(), "stop_reason")
+          if (finish.isNotEmpty()) {
+            when (finish) {
+              "end_turn", "tool_use", "stop_sequence" -> Unit
+              "max_tokens" -> throw RepairModelFailure("模型响应被截断：达到最大长度")
+              "refusal" -> throw RepairModelFailure("模型响应被拒绝")
+              "pause_turn" -> throw RepairModelFailure("模型响应已暂停")
+              else -> throw RepairModelFailure("模型流式响应终止原因无效：$finish")
+            }
+            stopReason = finish
+          }
         }
-        "message_stop" -> terminal = true
+        "message_stop" -> {
+          if (stopReason.isEmpty()) {
+            throw RepairModelFailure("模型流式响应中断：缺少 stop_reason")
+          }
+          terminal = true
+        }
       }
       return terminal
     }
 
     override fun payload(): JSONObject {
-      if (!terminal) throw RepairModelFailure("模型流式响应中断：未收到终止事件")
+      if (!terminal || stopReason.isEmpty()) {
+        throw RepairModelFailure("模型流式响应中断：未收到有效终止原因")
+      }
       val content = JSONArray()
       for ((_, block) in blocks) content.put(block.build())
       return JSONObject().put("content", content)

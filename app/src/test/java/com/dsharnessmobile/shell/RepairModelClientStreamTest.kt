@@ -3,10 +3,12 @@ package com.dsharnessmobile.shell
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.InputStream
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -561,6 +563,109 @@ class RepairModelClientStreamTest {
   }
 
   @Test
+  fun cancelWhileConnectionFactoryIsPendingDisconnectsTheUnpublishedConnectionOnce() {
+    val factoryEntered = CountDownLatch(1)
+    val releaseFactory = CountDownLatch(1)
+    val trackingConnection = TrackingHttpURLConnection(URL("http://127.0.0.1/"))
+    val client = RepairModelClient { _ ->
+      factoryEntered.countDown()
+      releaseFactory.await(5, TimeUnit.SECONDS)
+      trackingConnection
+    }
+    val failure = AtomicReference<Throwable?>()
+    val runner = Thread {
+      try {
+        client.complete(
+          connection("openai-completions", 1),
+          JSONArray().put(JSONObject().put("role", "user").put("content", "go")),
+          JSONArray(), null, RecordingListener(),
+        )
+      } catch (t: Throwable) {
+        failure.set(t)
+      }
+    }
+    runner.start()
+    assertTrue("连接工厂应已开始执行", factoryEntered.await(5, TimeUnit.SECONDS))
+    client.cancel()
+    releaseFactory.countDown()
+    runner.join(5_000)
+    assertFalse("取消后请求线程不得继续执行", runner.isAlive)
+    assertTrue("取消时必须中断请求", failure.get() is InterruptedException)
+    assertEquals("迟到的连接必须只断开一次", 1, trackingConnection.disconnectCount.get())
+  }
+
+  // ── Bounded SSE structure and terminal validation ─────────────────────────
+
+  @Test
+  fun chatDoneWithoutFinishReasonIsRejected() {
+    val failure = streamFailure("openai-completions", "data: [DONE]\n\n")
+    assertTrue(failure.message.orEmpty().contains("缺少 finish_reason"))
+  }
+
+  @Test
+  fun chatExcessiveChoiceCountIsRejected() {
+    val choices = JSONArray()
+    repeat(1_025) { choices.put(JSONObject()) }
+    val body = sse(JSONObject().put("choices", choices))
+    val failure = streamFailure("openai-completions", body)
+    assertTrue(failure.message.orEmpty().contains("结构项过多"))
+  }
+
+  @Test
+  fun chatTruncatedFinishReasonIsRejected() {
+    val body = sse(
+      JSONObject().put(
+        "choices",
+        JSONArray().put(JSONObject().put("delta", JSONObject().put("content", "半句"))
+          .put("finish_reason", "length")),
+      ),
+    )
+    val failure = streamFailure("openai-completions", body)
+    assertTrue(failure.message.orEmpty().contains("达到最大长度"))
+  }
+
+  @Test
+  fun responsesSparseStructureIndexIsRejected() {
+    val body = sseNamed(
+      "response.output_text.delta",
+      JSONObject().put("output_index", 1024).put("content_index", 0).put("delta", "x"),
+    )
+    val failure = streamFailure("openai-responses", body)
+    assertTrue(failure.message.orEmpty().contains("索引越界"))
+  }
+
+  @Test
+  fun responsesCompletedWithNonCompletedStatusIsRejected() {
+    val body = sseNamed(
+      "response.completed",
+      JSONObject().put("response", JSONObject().put("status", "incomplete")),
+    )
+    val failure = streamFailure("openai-responses", body)
+    assertTrue(failure.message.orEmpty().contains("终止状态无效"))
+  }
+
+  @Test
+  fun responsesCompletedWithoutStatusIsRejected() {
+    val body = sseNamed("response.completed", JSONObject().put("response", JSONObject()))
+    val failure = streamFailure("openai-responses", body)
+    assertTrue(failure.message.orEmpty().contains("缺少 status"))
+  }
+
+  @Test
+  fun streamJsonExceedingMaximumDepthIsRejectedBeforeParsing() {
+    val nested = "[".repeat(65) + "]".repeat(65)
+    val failure = streamFailure("openai-completions", "data: " + nested + "\n\n")
+    assertTrue(failure.message.orEmpty().contains("嵌套过深"))
+  }
+
+  @Test
+  fun anthropicMessageStopWithoutStopReasonIsRejected() {
+    val body = sseNamed("message_stop", JSONObject())
+    val failure = streamFailure("anthropic-messages", body)
+    assertTrue(failure.message.orEmpty().contains("缺少 stop_reason"))
+  }
+
+  @Test
   fun disconnectAfterDeltaIsNeverRetried() {
     val first = sse(JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("content", "已发射")))))
     val firstBytes = first.toByteArray(StandardCharsets.UTF_8)
@@ -600,6 +705,28 @@ class RepairModelClientStreamTest {
   private fun sse(json: JSONObject): String = "data: " + json + "\n\n"
 
   private fun sseNamed(event: String, json: JSONObject): String = "event: " + event + "\ndata: " + json + "\n\n"
+
+  private fun streamFailure(api: String, body: String): RepairModelFailure {
+    val bytes = body.toByteArray(StandardCharsets.UTF_8)
+    val server = HttpProbeServer { socket, _, _ ->
+      val out = streamHead(socket, bytes.size)
+      out.write(bytes)
+      out.flush()
+    }
+    try {
+      val failure = assertThrows(RepairModelFailure::class.java) {
+        RepairModelClient().complete(
+          connection(api, server.port),
+          JSONArray().put(JSONObject().put("role", "user").put("content", "go")),
+          JSONArray(), null, RecordingListener(),
+        )
+      }
+      server.assertNoError()
+      return failure
+    } finally {
+      server.close()
+    }
+  }
 
   private fun toolCall(id: String, name: String, arguments: String): JSONObject = JSONObject()
     .put("id", id).put("type", "function")
@@ -662,6 +789,18 @@ class RepairModelClientStreamTest {
     fun textJoined(): String = synchronized(lock) { text.joinToString("") }
 
     fun reasoningJoined(): String = synchronized(lock) { reasoning.joinToString("") }
+  }
+
+  private class TrackingHttpURLConnection(url: URL) : HttpURLConnection(url) {
+    val disconnectCount = AtomicInteger()
+
+    override fun disconnect() {
+      disconnectCount.incrementAndGet()
+    }
+
+    override fun usingProxy(): Boolean = false
+
+    override fun connect() = Unit
   }
 
   private inner class HttpProbeServer(
