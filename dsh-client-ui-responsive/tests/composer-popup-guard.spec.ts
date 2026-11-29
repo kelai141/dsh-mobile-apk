@@ -217,6 +217,7 @@ describe('ComposerPopupGuard', () => {
     document.documentElement.style.removeProperty('--dsh-android-ime-bottom')
     document.documentElement.style.removeProperty('--dsh-android-page-ime-overlap')
     document.documentElement.style.removeProperty('--dsh-android-page-ime-target')
+    document.documentElement.style.removeProperty('--dsh-page-ime-layout')
     if (previousVisualViewport === undefined) delete (window as { visualViewport?: unknown }).visualViewport
     else Object.defineProperty(window, 'visualViewport', previousVisualViewport)
     if (previousAndroidBridge === undefined) delete window.androidBridge
@@ -280,7 +281,8 @@ describe('ComposerPopupGuard', () => {
   })
 
   it('recovers the tablet suggestion surface height when the keyboard closes', async () => {
-    const { card: surface, listbox } = mountComposer({ left: 130, right: 785, bottom: 450 })
+    const rect = { left: 130, right: 785, bottom: 450 }
+    const { card: surface, listbox } = mountComposer(rect)
     const height = '--dsh-mobile-menu-max-height'
     const tabletMarker = 'data-dsh-tablet-trigger-menu'
     surface.setAttribute('data-trigger-menu', '')
@@ -318,6 +320,15 @@ describe('ComposerPopupGuard', () => {
     await flush()
     expect(surface.style.getPropertyValue(height)).toBe('400px')
     expect(listbox.style.getPropertyValue(height)).toBe('')
+
+    // The animated composer commits its layout after the native insets settle.
+    ime.setProperty('--dsh-android-page-ime-target', '200px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
+    rect.bottom = 310
+    ime.setProperty('--dsh-page-ime-layout', '200px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('298px')
 
     delete window.androidBridge
     window.dispatchEvent(new Event('resize'))

@@ -234,6 +234,7 @@ export class ComposerPopupGuard {
   })
   private lastImeInset = ''
   private lastPageImeOverlap = 0
+  private lastImeLayout = ''
   /** Open popup count from the last apply(); 0 short-circuits viewport-driven passes. */
   private openPopups = 0
   private frame: number | null = null
@@ -247,6 +248,7 @@ export class ComposerPopupGuard {
     // composer through its IME CSS inset. Observe that input, never our styles.
     this.lastImeInset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
     this.lastPageImeOverlap = pageImeOverlap()
+    this.lastImeLayout = document.documentElement.style.getPropertyValue('--dsh-page-ime-layout')
     this.mutationObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     window.addEventListener('resize', this.onViewportChange)
     window.addEventListener('scroll', this.onViewportChange, true)
@@ -442,9 +444,11 @@ export class ComposerPopupGuard {
     if (record.type === 'attributes' && record.target === document.documentElement) {
       const inset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
       const overlap = pageImeOverlap()
-      if (inset === this.lastImeInset && overlap === this.lastPageImeOverlap) return false
+      const layout = document.documentElement.style.getPropertyValue('--dsh-page-ime-layout')
+      if (inset === this.lastImeInset && overlap === this.lastPageImeOverlap && layout === this.lastImeLayout) return false
       this.lastImeInset = inset
       this.lastPageImeOverlap = overlap
+      this.lastImeLayout = layout
       return true
     }
     if (record.target instanceof Element && record.target.closest('[data-composer-card]') !== null) return true
