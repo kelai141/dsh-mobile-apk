@@ -22,6 +22,8 @@
 
 /** Design cap on the slash-command menu height (figma SLASH 39:26572 MenuDropdown). */
 const LISTBOX_HEIGHT_CAP = 320
+/** Upstream trigger surface cap for wider layouts. */
+const TABLET_TRIGGER_HEIGHT_CAP = 400
 /** Design cap on the model menu height (upstream ModelSelect .menu). */
 const MENU_HEIGHT_CAP = 360
 /** Space kept between a popup and the mobile top bar. */
@@ -69,26 +71,20 @@ export interface VisibleViewport {
   readonly height: number
 }
 
-/**
- * The visible viewport, or null when the host cannot report one.
- *
- * On Android the layout viewport does NOT shrink when the soft keyboard opens
- * (edge-to-edge), while visualViewport does. A clamp that reads
- * document.documentElement.clientHeight therefore keeps placing cards under the
- * IME. visualViewport wins where it exists; window.innerHeight is the plain
- * browser fallback. A host that reports neither (jsdom has no layout at all)
- * gets null, and callers must then skip the clamp entirely rather than treat a
- * missing measurement as a zero-height viewport.
- * @returns the visible region in CSS pixels, or null when unmeasurable.
- */
-export function visibleViewport(): VisibleViewport | null {
-  const layout = Number(window.innerHeight)
+function pageImeOverlap(): number {
   const style = document.documentElement.style
-  // While the layout animates, protect popups from both the current and incoming keyboard area.
-  const overlap = Math.max(
+  return Math.max(
+    0,
     parseFloat(style.getPropertyValue('--dsh-android-page-ime-overlap')) || 0,
     parseFloat(style.getPropertyValue('--dsh-android-page-ime-target')) || 0,
   )
+}
+
+/** Returns the visible area in CSS pixels, including shell-reported IME overlap. */
+export function visibleViewport(): VisibleViewport | null {
+  const layout = Number(window.innerHeight)
+  // While the layout animates, protect popups from both the current and incoming keyboard area.
+  const overlap = pageImeOverlap()
   const imeBottom = layout > 0 && overlap > 0 ? layout - overlap : Infinity
   const viewport = window.visualViewport
   if (viewport !== null && viewport !== undefined) {
@@ -237,6 +233,8 @@ export class ComposerPopupGuard {
     if (changed) this.apply()
   })
   private lastImeInset = ''
+  private lastPageImeOverlap = 0
+  private lastImeLayout = ''
   /** Open popup count from the last apply(); 0 short-circuits viewport-driven passes. */
   private openPopups = 0
   private frame: number | null = null
@@ -245,10 +243,17 @@ export class ComposerPopupGuard {
 
   /** Start observing composer popup geometry. */
   attach(): void {
-    this.mutationObserver.observe(document.body, { childList: true, subtree: true })
+    this.mutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-dsh-ime-motion'],
+    })
     // Some WebViews keep visualViewport unchanged while the shell moves the
     // composer through its IME CSS inset. Observe that input, never our styles.
     this.lastImeInset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
+    this.lastPageImeOverlap = pageImeOverlap()
+    this.lastImeLayout = document.documentElement.style.getPropertyValue('--dsh-page-ime-layout')
     this.mutationObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     window.addEventListener('resize', this.onViewportChange)
     window.addEventListener('scroll', this.onViewportChange, true)
@@ -314,7 +319,12 @@ export class ComposerPopupGuard {
     }
 
     const viewportWidth = document.documentElement.clientWidth
-    const widthCap = `${popupMaxWidth(viewportWidth)}px`
+    const phoneForm = document.documentElement.hasAttribute('data-dsh-mobile-form')
+    const android = window.androidBridge !== undefined
+    const defaultWidthCap = popupMaxWidth(viewportWidth)
+    const composerWidth = phoneForm
+      ? Math.min(card.getBoundingClientRect().width, viewportWidth - 2 * POPUP_EDGE_GAP)
+      : 0
     const topbarBottom = topbar?.getBoundingClientRect().bottom ?? 0
     // The keyboard shrinks the visual viewport, not the layout viewport, and a pan
     // moves it down; both are measured per pass (no cached value can go stale across
@@ -324,7 +334,7 @@ export class ComposerPopupGuard {
     const visibleTop = visible?.top ?? 0
     const visibleBottom = visible === null ? Number.POSITIVE_INFINITY : visible.top + visible.height
     const styled = new Set<HTMLElement>()
-    const measured: Element[] = topbar === null ? [] : [topbar, card]
+    const measured: Element[] = topbar === null ? [card] : [topbar, card]
 
     for (const popup of popups) {
       // ModelSelect keeps the controlled portal surface as role=menu while
@@ -335,10 +345,14 @@ export class ComposerPopupGuard {
       measured.push(surface, popup)
       if (modelMenus.has(popup)) {
         surface.setAttribute('data-dsh-mobile-model-menu', '')
-        if (window.androidBridge !== undefined) surface.setAttribute('data-dsh-android-model-menu', '')
+        if (android) surface.setAttribute('data-dsh-android-model-menu', '')
         else surface.removeAttribute('data-dsh-android-model-menu')
       }
 
+      // The suggestion surface sits flush with the composer through its own insets.
+      const isTriggerMenu = popup.matches("[data-trigger-menu] > [role='listbox']")
+      const matchesComposer = composerWidth > 0 && isTriggerMenu
+      const widthCap = `${matchesComposer ? composerWidth : defaultWidthCap}px`
       for (const element of surface === popup ? [popup] : [popup, surface]) {
         if (element.style.getPropertyValue('--dsh-mobile-popup-max-width') !== widthCap) {
           element.style.setProperty('--dsh-mobile-popup-max-width', widthCap)
@@ -361,13 +375,17 @@ export class ComposerPopupGuard {
       const anchorBottom = anchored ? triggerRect.top - POPUP_EDGE_GAP : rect.bottom - currentShiftTop
       const topBound = Math.max(topbarBottom + TOPBAR_CLEARANCE, visibleTop + POPUP_EDGE_GAP)
       const bottomBound = Math.min(anchorBottom, visibleBottom - POPUP_EDGE_GAP)
-      const cap = modelMenus.has(popup) || popup.getAttribute('role') === 'menu' ? MENU_HEIGHT_CAP : LISTBOX_HEIGHT_CAP
+      const tabletTrigger = isTriggerMenu && android && !phoneForm
+      const heightTarget = tabletTrigger ? surface : popup
+      const cap = tabletTrigger ? TABLET_TRIGGER_HEIGHT_CAP
+        : modelMenus.has(popup) || popup.getAttribute('role') === 'menu' ? MENU_HEIGHT_CAP : LISTBOX_HEIGHT_CAP
       const heightCap = `${visible === null
-        ? composerPopupMaxHeight(anchorBottom, topbarBottom, chromeHeight(popup), cap)
-        : Math.max(0, Math.min(cap, Math.floor(bottomBound - topBound - chromeHeight(popup))))}px`
-      if (popup.style.getPropertyValue('--dsh-mobile-menu-max-height') !== heightCap) {
-        popup.style.setProperty('--dsh-mobile-menu-max-height', heightCap)
+        ? composerPopupMaxHeight(anchorBottom, topbarBottom, chromeHeight(heightTarget), cap)
+        : Math.max(0, Math.min(cap, Math.floor(bottomBound - topBound - chromeHeight(heightTarget))))}px`
+      if (heightTarget.style.getPropertyValue('--dsh-mobile-menu-max-height') !== heightCap) {
+        heightTarget.style.setProperty('--dsh-mobile-menu-max-height', heightCap)
       }
+      surface.toggleAttribute('data-dsh-tablet-trigger-menu', tabletTrigger)
       // Read after sizing: the first painted frame must use the capped height.
       // Upstream can rewrite top on scroll, but the trigger-derived target stays
       // independent of both its inline position and our previous transform.
@@ -405,6 +423,7 @@ export class ComposerPopupGuard {
     element.style.removeProperty('--dsh-mobile-popup-shift-y')
     element.style.removeProperty('--dsh-mobile-menu-max-height')
     element.removeAttribute('data-dsh-popup')
+    element.removeAttribute('data-dsh-tablet-trigger-menu')
     element.removeAttribute('data-dsh-mobile-model-menu')
     element.removeAttribute('data-dsh-android-model-menu')
   }
@@ -427,10 +446,17 @@ export class ComposerPopupGuard {
   }
 
   private isRelevantMutation(record: MutationRecord): boolean {
+    // Closing commits layout before the transform ends. Its removal can move
+    // the composer without another resize or inset change.
+    if (record.attributeName === 'data-dsh-ime-motion') return this.openPopups > 0
     if (record.type === 'attributes' && record.target === document.documentElement) {
       const inset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
-      if (inset === this.lastImeInset) return false
+      const overlap = pageImeOverlap()
+      const layout = document.documentElement.style.getPropertyValue('--dsh-page-ime-layout')
+      if (inset === this.lastImeInset && overlap === this.lastPageImeOverlap && layout === this.lastImeLayout) return false
       this.lastImeInset = inset
+      this.lastPageImeOverlap = overlap
+      this.lastImeLayout = layout
       return true
     }
     if (record.target instanceof Element && record.target.closest('[data-composer-card]') !== null) return true

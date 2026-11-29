@@ -215,6 +215,9 @@ describe('ComposerPopupGuard', () => {
     guard = null
     document.body.innerHTML = ''
     document.documentElement.style.removeProperty('--dsh-android-ime-bottom')
+    document.documentElement.style.removeProperty('--dsh-android-page-ime-overlap')
+    document.documentElement.style.removeProperty('--dsh-android-page-ime-target')
+    document.documentElement.style.removeProperty('--dsh-page-ime-layout')
     if (previousVisualViewport === undefined) delete (window as { visualViewport?: unknown }).visualViewport
     else Object.defineProperty(window, 'visualViewport', previousVisualViewport)
     if (previousAndroidBridge === undefined) delete window.androidBridge
@@ -232,6 +235,121 @@ describe('ComposerPopupGuard', () => {
     expect(card.hasAttribute('data-dsh-popup')).toBe(true)
     expect(listbox.style.getPropertyValue('--dsh-mobile-popup-max-width')).toBe('331px')
     expect(listbox.style.getPropertyValue('--dsh-mobile-menu-max-height')).not.toBe('')
+  })
+
+  it('matches the phone suggestion menu to its composer and preserves the other menu cap', async () => {
+    const rect = { left: 16, right: 396, bottom: 668 }
+    const { card: surface, listbox } = mountComposer(rect)
+    const composer = surface.parentElement!
+    const html = document.documentElement
+    surface.setAttribute('data-menu-material', 'translucent')
+    surface.setAttribute('data-trigger-menu', '')
+    composer.getBoundingClientRect = surface.getBoundingClientRect
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('data-menu-material', 'translucent')
+    composer.append(menu)
+    Object.defineProperty(html, 'clientWidth', { configurable: true, value: 412 })
+    html.setAttribute('data-dsh-mobile-form', '')
+    try {
+      guard = new ComposerPopupGuard()
+      guard.attach()
+      await flush()
+
+      const width = '--dsh-mobile-popup-max-width'
+      expect(surface.style.getPropertyValue(width)).toBe('380px')
+      expect(listbox.style.getPropertyValue(width)).toBe('380px')
+      expect(menu.style.getPropertyValue(width)).toBe('340px')
+
+      rect.right = 376
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      expect(surface.style.getPropertyValue(width)).toBe('360px')
+
+      rect.right = 426
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      expect(surface.style.getPropertyValue(width)).toBe('396px')
+
+      html.removeAttribute('data-dsh-mobile-form')
+      window.dispatchEvent(new Event('resize'))
+      await flush()
+      expect(surface.style.getPropertyValue(width)).toBe('340px')
+    } finally {
+      html.removeAttribute('data-dsh-mobile-form')
+    }
+  })
+
+  it('recovers the tablet suggestion surface height when the keyboard closes', async () => {
+    const rect = { left: 130, right: 785, bottom: 450 }
+    const { card: surface, listbox } = mountComposer(rect)
+    const composerMotion = surface.parentElement!
+    const height = '--dsh-mobile-menu-max-height'
+    const tabletMarker = 'data-dsh-tablet-trigger-menu'
+    surface.setAttribute('data-trigger-menu', '')
+    surface.style.maxHeight = '88px'
+    const viewport = { height: 686, offsetTop: 0, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    const ime = document.documentElement.style
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 915 })
+    const measure = surface.getBoundingClientRect
+    surface.getBoundingClientRect = () => {
+      const shift = parseFloat(surface.style.getPropertyValue('--dsh-mobile-popup-shift-y')) || 0
+      const rect = measure()
+      const measuredHeight = parseFloat(surface.style.getPropertyValue(height)) || 88
+      return { ...rect, height: measuredHeight, top: rect.bottom + shift - measuredHeight, bottom: rect.bottom + shift }
+    }
+    window.androidBridge = {} as never
+
+    guard = new ComposerPopupGuard()
+    guard.attach()
+    await flush()
+    expect(surface.hasAttribute(tabletMarker)).toBe(true)
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
+
+    // The shell publishes its target before any DOM or visual-viewport resize.
+    ime.setProperty('--dsh-android-page-ime-target', `${window.innerHeight - 250}px`)
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('230px')
+
+    ime.setProperty('--dsh-android-page-ime-overlap', `${window.innerHeight - 250}px`)
+    ime.setProperty('--dsh-android-page-ime-target', '0px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('230px')
+
+    ime.setProperty('--dsh-android-page-ime-overlap', '0px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
+    expect(listbox.style.getPropertyValue(height)).toBe('')
+
+    // The animated composer commits its layout after the native insets settle.
+    ime.setProperty('--dsh-android-page-ime-target', '200px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
+    rect.bottom = 310
+    ime.setProperty('--dsh-page-ime-layout', '200px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('298px')
+
+    composerMotion.setAttribute('data-dsh-ime-motion', '')
+    ime.setProperty('--dsh-android-page-ime-target', '0px')
+    ime.setProperty('--dsh-page-ime-layout', '0px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('298px')
+    rect.bottom = 450
+    composerMotion.removeAttribute('data-dsh-ime-motion')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
+
+    delete window.androidBridge
+    window.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(surface.hasAttribute(tabletMarker)).toBe(false)
+    expect(surface.style.maxHeight).toBe('88px')
+
+    guard.detach()
+    guard = null
+    expect(surface.style.getPropertyValue(height)).toBe('')
   })
 
   it('re-measures an already shifted surface without drifting', async () => {
