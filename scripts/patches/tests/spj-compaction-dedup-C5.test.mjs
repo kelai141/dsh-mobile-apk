@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -26,7 +26,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..', '..', '..')
 const TARGET = 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js'
 const FIXTURE = versionedFixture('dsh-session-persistence-jsonl', 'lib', 'index.js')
-const ASSET = join(repoRoot, 'app', 'src', 'main', 'assets', 'patched', 'session-persistence-jsonl-index.js')
+const ASSET_CANDIDATES = [
+  join(repoRoot, 'app', 'src', 'main', 'assets', 'patched', 'session-persistence-jsonl-index.js'),
+  join(repoRoot, 'dsh-mobile-apk', 'app', 'src', 'main', 'assets', 'patched', 'session-persistence-jsonl-index.js'),
+]
+const ASSET = ASSET_CANDIDATES.find((path) => existsSync(path))
+const ASSET_SKIP = ASSET
+  ? false
+  : 'source-only checkout 不含 APK 的 app/src/main/assets/patched 资产；完整字节断言在 APK 仓执行'
 
 function extractSection(source, startMarker, endMarker) {
   const s = source.indexOf(startMarker)
@@ -79,7 +86,7 @@ function makeCheckpointUserEvent(seq, cid, summaryBlocks) {
   }
 }
 
-test('spj-compaction-dedup-C5 patch output matches runtime asset and passes syntax check', () => {
+test('spj-compaction-dedup-C5 patch output matches runtime asset and passes syntax check', { skip: ASSET_SKIP }, () => {
   const scratch = mkdtempSync(join(tmpdir(), 'c5-patch-'))
   try {
     const target = join(scratch, TARGET)
@@ -104,7 +111,7 @@ test('spj-compaction-dedup-C5 patch output matches runtime asset and passes synt
   }
 })
 
-test('spj-compaction-dedup-C5 round-trips deduped & legacy events, preserves fork/replay fidelity, and shrinks multi-compaction growth', () => {
+test('spj-compaction-dedup-C5 round-trips deduped & legacy events, preserves fork/replay fidelity, and shrinks multi-compaction growth', { skip: ASSET_SKIP }, () => {
   const asset = readFileSync(ASSET, 'utf8').replace(/\r\n/g, '\n')
   const helpersSrc = extractSection(
     asset,
