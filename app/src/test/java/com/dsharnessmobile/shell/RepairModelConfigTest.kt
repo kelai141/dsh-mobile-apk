@@ -238,6 +238,85 @@ class RepairModelConfigTest {
     assertTrue(routes.first().label.startsWith("selected-model"))
   }
 
+  @Test
+  fun routeCompatAppliesToEveryModelAndModelCompatWinsFieldByField() {
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(
+      """
+      - id: llm-pi-ai
+        config:
+          providers:
+            merged-compat:
+              apiKeyEnv: MERGED_COMPAT_KEY
+              api: openai-completions
+              baseURL: https://merged-compat.example/v1
+              compat:
+                supportsReasoningEffort: true
+                thinkingFormat: openai
+                requiresReasoningContentOnAssistantMessages: true
+                maxTokensField: max_completion_tokens
+                toolHistoryMode: route-history
+              models:
+                - id: merged-model
+                  compat:
+                    supportsReasoningEffort: false
+      """.trimIndent() + "\n",
+    )
+    File(home, ".dsh/.credentials.yaml").writeText("refs:\n  MERGED_COMPAT_KEY: compat-secret\n")
+
+    val route = RepairModelConfig.load(home).single()
+    assertEquals(false, route.supportsReasoningEffort)
+    assertEquals("openai", route.thinkingFormat)
+    assertTrue(route.requiresReasoningContentOnAssistantMessages)
+    assertEquals("max_completion_tokens", route.maxTokensField)
+    assertEquals("route-history", route.toolHistoryMode)
+  }
+
+  @Test
+  fun modelOverridesSupplyKnownCatalogIdsOnlyWhenModelsAreEmpty() {
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(
+      """
+      - id: llm-pi-ai
+        config:
+          providers:
+            overridden:
+              apiKeyEnv: OVERRIDDEN_KEY
+              baseURL: https://overridden.example/v1
+              compat:
+                supportsReasoningEffort: true
+                thinkingFormat: openai
+              models: []
+              modelOverrides:
+                catalog-a:
+                  name: Catalog A
+                  reasoningEfforts:
+                    low: low
+                    high: high
+                  compat:
+                    thinkingFormat: deepseek
+            explicit:
+              apiKeyEnv: EXPLICIT_KEY
+              baseURL: https://explicit.example/v1
+              models:
+                - id: explicit-model
+              modelOverrides:
+                ignored-override:
+                  name: Must Not Appear
+      """.trimIndent() + "\n",
+    )
+    File(home, ".dsh/.credentials.yaml").writeText(
+      "refs:\n  OVERRIDDEN_KEY: override-secret\n  EXPLICIT_KEY: explicit-secret\n",
+    )
+
+    val routes = RepairModelConfig.load(home)
+    assertEquals(setOf("catalog-a", "explicit-model"), routes.map { it.model }.toSet())
+    assertTrue("非空 models 旁的同级 modelOverrides 必须忽略", routes.none { it.model == "ignored-override" })
+    val overridden = routes.single { it.model == "catalog-a" }
+    assertEquals("Catalog A", overridden.modelLabel)
+    assertEquals(listOf("low", "high"), overridden.reasoningEfforts.map { it.id })
+    assertEquals(true, overridden.supportsReasoningEffort)
+    assertEquals("deepseek", overridden.thinkingFormat)
+  }
+
   // ── 根缺失：issue #1012 ───────────────────────────────────────────────────
 
   @Test
