@@ -243,7 +243,12 @@ export class ComposerPopupGuard {
 
   /** Start observing composer popup geometry. */
   attach(): void {
-    this.mutationObserver.observe(document.body, { childList: true, subtree: true })
+    this.mutationObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-dsh-ime-motion'],
+    })
     // Some WebViews keep visualViewport unchanged while the shell moves the
     // composer through its IME CSS inset. Observe that input, never our styles.
     this.lastImeInset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
@@ -441,6 +446,9 @@ export class ComposerPopupGuard {
   }
 
   private isRelevantMutation(record: MutationRecord): boolean {
+    // Closing commits layout before the transform ends. Its removal can move
+    // the composer without another resize or inset change.
+    if (record.attributeName === 'data-dsh-ime-motion') return this.openPopups > 0
     if (record.type === 'attributes' && record.target === document.documentElement) {
       const inset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
       const overlap = pageImeOverlap()

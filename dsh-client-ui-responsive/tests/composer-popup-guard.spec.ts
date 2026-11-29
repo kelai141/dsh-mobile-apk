@@ -283,6 +283,7 @@ describe('ComposerPopupGuard', () => {
   it('recovers the tablet suggestion surface height when the keyboard closes', async () => {
     const rect = { left: 130, right: 785, bottom: 450 }
     const { card: surface, listbox } = mountComposer(rect)
+    const composerMotion = surface.parentElement!
     const height = '--dsh-mobile-menu-max-height'
     const tabletMarker = 'data-dsh-tablet-trigger-menu'
     surface.setAttribute('data-trigger-menu', '')
@@ -329,6 +330,16 @@ describe('ComposerPopupGuard', () => {
     ime.setProperty('--dsh-page-ime-layout', '200px')
     await flush()
     expect(surface.style.getPropertyValue(height)).toBe('298px')
+
+    composerMotion.setAttribute('data-dsh-ime-motion', '')
+    ime.setProperty('--dsh-android-page-ime-target', '0px')
+    ime.setProperty('--dsh-page-ime-layout', '0px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('298px')
+    rect.bottom = 450
+    composerMotion.removeAttribute('data-dsh-ime-motion')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
 
     delete window.androidBridge
     window.dispatchEvent(new Event('resize'))
