@@ -139,6 +139,36 @@ class RepairModelConfigYamlCompatTest {
   }
 
   @Test
+  fun brokenAuthoritativeDotYmlFallsBackToHealthyDotYaml() {
+    val profile = File(home, ".dsh/profiles/web")
+    File(profile, "cordis.patch.yml").writeText("- id: llm-pi-ai\n    config: broken-indent\n")
+    File(profile, "cordis.patch.yaml").writeText(
+      """
+      - id: llm-pi-ai
+        config:
+          providers:
+            yaml-fallback:
+              apiKeyEnv: YAML_FALLBACK_KEY
+              baseURL: https://yaml-fallback.example/v1
+              models:
+                - id: yaml-fallback-model
+      """.trimIndent() + "\n",
+    )
+    writeCredentials("refs:\n  YAML_FALLBACK_KEY: yaml-fallback-secret")
+
+    val result = RepairModelConfig.loadDetailed(home)
+    assertEquals("权威 .yml 坏掉时必须回退 .yaml", 1, result.connections.size)
+    assertEquals("yaml-fallback-model", result.connections.single().model)
+    val statuses = result.sources.joinToString { it.path + "=" + it.status }
+    assertTrue("坏 .yml 必须如实记为 invalid（实际：$statuses）",
+      result.sources.any { it.path.endsWith("cordis.patch.yml") && it.status == "invalid" })
+    assertTrue("好 .yaml 必须如实记为 parsed（实际：$statuses）",
+      result.sources.any { it.path.endsWith("cordis.patch.yaml") && it.status == "parsed" })
+    assertTrue("采用来源应是 .yaml", result.appliedPatches.any { it.endsWith("cordis.patch.yaml") })
+    assertTrue("坏 .yml 不应算作采用", result.appliedPatches.none { it.endsWith("cordis.patch.yml") })
+  }
+
+  @Test
   fun dashscopeEnvironmentAndDerivedKeyRefAreBothHonored() {
     File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(
       """

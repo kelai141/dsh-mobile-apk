@@ -242,32 +242,27 @@ internal object RepairModelConfig {
     // 助手于是报「没有可用模型」，而引擎明明能用。
     // 所以这层底改成无条件铺：优先级最低（同 id 的 patch 配置覆盖它），但没有任何标记能关掉它。
     /**
-     * 取同一个目录下的 cordis.patch 文档：**两种扩展名都认**（.yaml 优先，其次 .yml）。
+     * 取同一个目录下的 cordis.patch 文档：引擎权威名是 `.yml`，`.yaml` 只作回退。
      *
-     * 真机 16448 实测（2026-11-01）：web profile 下只有 `cordis.patch.yml`，`.dsh` 根下两份都没有；
-     * 但用户自建/手工编辑的现场会出现 `.yaml`（YAML 的常见扩展名），旧实现只拼 `.yml`，
-     * 于是那份配置整个读不到——这正是「助手说没模型、引擎却能用」的又一来源。
+     * 两份都在且 `.yml` 可解析时只采用 `.yml`，并把 `.yaml` 记为冲突后忽略；两者叠起来会
+     * 产生用户没写过的合并结果。`.yml` 缺失或解析失败时才读取 `.yaml`，这样手工改名后
+     * 的有效配置仍能被助手发现，同时不会因一份坏文件把整层候选丢掉。
      *
-     * 同目录下两份都在时**优先 .yaml**，但 .yaml 解析失败（invalid）时自动回退 .yml：
-     * 用户把 .yaml 改坏后，旧 .yml 往往还是引擎正在用的那一份，不能因为一份坏文件把整层候选丢掉。
-     * 两份都正常时仍只取 .yaml 并显式记一条冲突来源，不静默双用：两份配置叠起来会产生
-     * 用户没写过的合并结果（例如两边各写一半 provider），比缺一份更难排查。
+     * 只有 `.yaml` 时仍返回这一对，让来源表同时记录权威 `.yml` 缺失和实际采用的
+     * `.yaml`；两份都不存在时只记一条 `.yml` missing。
      *
      * @param sink 来源表收集器，冲突/缺失时在这里留痕。
      * @param directory 文档所在目录。
-     * @returns 候选文件（0..2 个），按尝试优先级排列；都不存在时返回空列表，并由这里记一条 missing。
+     * @returns 0 或 1 组候选；都不存在时返回空列表。
      */
-    fun firstPatch(sink: MutableList<RepairModelSource>, directory: File): List<File> {
+    fun firstPatch(sink: MutableList<RepairModelSource>, directory: File): List<PatchCandidates> {
       val yaml = File(directory, "cordis.patch.yaml")
       val yml = File(directory, "cordis.patch.yml")
       val yamlExists = yaml.isFile
       val ymlExists = yml.isFile
       return when {
-        yamlExists && ymlExists -> listOf(yaml, yml)
-        yamlExists -> listOf(yaml)
-        ymlExists -> listOf(yml)
+        yamlExists || ymlExists -> listOf(PatchCandidates(yml, yaml.takeIf { yamlExists }))
         else -> {
-          // 两份都不在：如实记一条 missing（沿用 .yml 的展示路径，避免来源表里出现两条 missing）。
           sink += RepairModelSource(rel(yml), "missing")
           emptyList()
         }
@@ -278,39 +273,33 @@ internal object RepairModelConfig {
       val layer = Layer()
       (readInto(sink, File(dsh, "settings.yaml")) as? RepairYamlValue.Mapping)?.let(layer::legacy)
       val profileDir = File(dsh, "profiles/web")
-      for (document in selectedBundlePatches(home, profileDir)) {
-        applied += rel(document)
-        layer.apply(readInto(sink, document))
-      }
-      fun applyDirectory(directory: File) {
-        val candidates = firstPatch(sink, directory)
-        if (candidates.isEmpty()) return
-        val primary = readInto(sink, candidates.first())
+      fun applyPatch(candidates: PatchCandidates) {
+        val primary = readInto(sink, candidates.primary)
         if (primary != null) {
-          applied += rel(candidates.first())
+          applied += rel(candidates.primary)
           layer.apply(primary)
-          if (candidates.size > 1) {
-            // 两份都正常：只采用 .yaml，并把「忽略的是 .yml」写进来源。
-            // 只记一个状态码不够——诊断包里看不出被忽略的是哪一份，用户也就没法判断该删哪个。
-            sink += RepairModelSource(
-              rel(candidates[1]),
-              "conflict-skipped",
-              detail = "ignored because " + candidates.first().name + " also exists in the same directory",
-            )
+          candidates.alternate?.let { alternate ->
+            // Parse the alternate even when the authoritative file wins. Otherwise a
+            // malformed fallback would be mislabelled "conflict-skipped" instead of invalid.
+            if (readInto(sink, alternate) != null) {
+              sink += RepairModelSource(
+                rel(alternate),
+                "conflict-skipped",
+                detail = "ignored because " + candidates.primary.name + " is authoritative in the same directory",
+              )
+            }
           }
           return
         }
-        if (candidates.size > 1) {
-          // .yaml 解析失败：回退读取 .yml；readInto 已分别留下 .yaml=invalid 与 .yml 的真实状态。
-          val alternate = readInto(sink, candidates[1])
-          if (alternate != null) {
-            applied += rel(candidates[1])
-            layer.apply(alternate)
-          }
+        candidates.alternate?.let { alternate ->
+          val root = readInto(sink, alternate) ?: return@let
+          applied += rel(alternate)
+          layer.apply(root)
         }
       }
-      applyDirectory(profileDir)
-      applyDirectory(dsh)
+      for (patch in selectedBundlePatches(home, profileDir)) applyPatch(patch)
+      firstPatch(sink, profileDir).forEach(::applyPatch)
+      firstPatch(sink, dsh).forEach(::applyPatch)
       return layer
     }
     val allCredentials = credentials + environment.filterValues { it.isNotBlank() }.filterKeys { it !in credentials }
@@ -402,8 +391,11 @@ internal object RepairModelConfig {
     return !hasSettings && !hasCredentials && !hasHomePatch && !hasWebProfile
   }
 
+  /** A declared patch and its optional extension fallback. */
+  private data class PatchCandidates(val primary: File, val alternate: File?)
+
   /** Resolve declared patch files like app-boot (installation first), restricted to private data. */
-  private fun selectedBundlePatches(home: File, profile: File): List<File> = runCatching {
+  private fun selectedBundlePatches(home: File, profile: File): List<PatchCandidates> = runCatching {
     val packageFile = File(profile, "package.json")
     if (!packageFile.isFile || packageFile.length() > 1024 * 1024) return@runCatching emptyList()
     val selected = org.json.JSONObject(packageFile.readText()).optJSONObject("dsh")
@@ -411,7 +403,7 @@ internal object RepairModelConfig {
     if (selected.length() > 256) return@runCatching emptyList()
     val privateRoot = home.parentFile.canonicalFile.toPath()
     val install = File(home.parentFile, "usr/lib/node_modules/@deepseek-ai/dsh/node_modules")
-    val out = ArrayList<File>()
+    val out = ArrayList<PatchCandidates>()
     for (index in 0 until selected.length()) {
       val name = selected.opt(index) as? String ?: continue
       if (!Regex("(?:@[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+").matches(name) || name in setOf(".", "..")) continue
@@ -429,16 +421,17 @@ internal object RepairModelConfig {
       for (relative in paths.take(32)) {
         val file = File(directory, relative)
         if (File(relative).isAbsolute || !file.canonicalFile.toPath().startsWith(directory.canonicalFile.toPath())) continue
-        // 声明里写 .yml 但实物是 .yaml（或反过来）时按另一个扩展名兜一次：bundle 作者换扩展名
-        // 不该让整条 bundle 的 provider 消失。两边都在时仍只用声明里的那一个。
-        if (file.isFile) { out += file; continue }
         val alternate = when {
           relative.endsWith(".yml") -> File(directory, relative.dropLast(4) + ".yaml")
           relative.endsWith(".yaml") -> File(directory, relative.dropLast(5) + ".yml")
           else -> null
         }
-        if (alternate != null && alternate.isFile &&
-          alternate.canonicalFile.toPath().startsWith(directory.canonicalFile.toPath())) out += alternate
+        val safeAlternate = alternate?.takeIf {
+          it.isFile && it.canonicalFile.toPath().startsWith(directory.canonicalFile.toPath())
+        }
+        // Manifest path is the engine's authority. The other extension is parsed only when
+        // the declared file is missing or invalid, matching the profile/home fallback rule.
+        out += PatchCandidates(file, safeAlternate)
       }
     }
     out
@@ -489,6 +482,7 @@ internal object RepairModelConfig {
       val api = profile.string("api") ?: "openai-completions"
       val display = profile.string("displayName") ?: route
       val routeHeaders = headers(profile)
+      val routeCompat = profile.mapping("compat")
       // models 允许对象数组、字符串数组；一个都没写时按引擎口径回落单 model / modelId。
       val models = modelSpecs(profile, listOf("model", "modelId"))
       if (models.isEmpty()) continue
@@ -502,7 +496,8 @@ internal object RepairModelConfig {
         continue
       }
       for (model in models) {
-        out += connection(route, display, base, api, key, routeHeaders, model.label, model.id, model.config)
+        out += connection(route, display, base, api, key, routeHeaders, model.label, model.id,
+          model.config, routeCompat)
       }
     }
   }
@@ -531,8 +526,10 @@ internal object RepairModelConfig {
       return
     }
     val base = baseUrlOf(config) ?: "https://api.deepseek.com/anthropic"
+    val routeCompat = config.mapping("compat")
     for (model in models) {
-      out += connection(route, "DeepSeek", base, "anthropic-messages", key, routeHeaders, model.label, model.id, model.config)
+      out += connection(route, "DeepSeek", base, "anthropic-messages", key, routeHeaders,
+        model.label, model.id, model.config, routeCompat)
     }
   }
 
@@ -597,8 +594,10 @@ internal object RepairModelConfig {
     val api = profile.string("api") ?: "openai-completions"
     val display = profile.string("displayName") ?: profile.string("label") ?: fallbackLabel
     val routeHeaders = headers(profile)
+    val routeCompat = profile.mapping("compat")
     for (model in models) {
-      out += connection(route, display, base, api, key, routeHeaders, model.label, model.id, model.config)
+      out += connection(route, display, base, api, key, routeHeaders, model.label, model.id,
+        model.config, routeCompat)
     }
   }
 
@@ -634,6 +633,17 @@ internal object RepairModelConfig {
       }
     }
     if (listed.isNotEmpty()) return listed
+    // modelOverrides customizes installed-catalog entries and the id lives in the dict key.
+    // The assistant cannot enumerate the bundled catalog, so it exposes only the ids the user
+    // explicitly names here. Upstream treats models: [] as absent, so this fallback also applies.
+    val overridden = profile.mapping("modelOverrides")?.values.orEmpty().mapNotNull { (id, item) ->
+      val override = item as? RepairYamlValue.Mapping ?: return@mapNotNull null
+      val cleanId = id.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+      // An id inside the value is invalid and would silently rename the model upstream.
+      if (override.string("id") != null) return@mapNotNull null
+      ModelSpec(override.string("name") ?: cleanId, cleanId, override)
+    }
+    if (overridden.isNotEmpty()) return overridden
     for (field in fallbackFields) {
       val single = profile.string(field)?.trim()?.takeIf { it.isNotBlank() } ?: continue
       return listOf(ModelSpec(single, single, emptyMapping()))
@@ -654,8 +664,10 @@ internal object RepairModelConfig {
   /**
    * 解析一条路由真正可用的 key，同时给出**只用于诊断**的引用名。
    *
-   * 优先级与引擎一致：显式引用名 > 配置里直接写的明文密钥（只进连接内部 key） > deriveKeyRef 回落。
-   * 明文密钥绝不进入第二个返回值，调用方拿它写 RepairModelUnavailable 就不会泄漏。
+   * 字段语义由名字决定，不再按字符串长度猜：引用字段（apiKeyEnv/apiKeyRef/tokenEnv/tokenRef）
+   * 永远按引用名 join；直接字段（apiKey/token/accessToken）永远按明文 key 使用。显式引用优先于
+   * 直接值，且引用未命中时不得静默改用直接值。两者都没有时才按 deriveKeyRef 回落。
+   * 直接密钥绝不进入第二个返回值；形似密钥的引用名也不会进入诊断。
    *
    * @returns (key, 可上报的引用名)；key 为 null 表示该路由缺凭据。
    */
@@ -665,19 +677,31 @@ internal object RepairModelConfig {
     credentials: Map<String, String>,
     defaultRef: String? = null,
   ): Pair<String?, String?> {
-    val declared = credentialRefOf(profile)
-    if (declared != null) return credentials[declared]?.takeIf { it.isNotBlank() } to declared
-    val literal = literalSecretOf(profile)
+    val declared = declaredReferenceOf(profile)
+    if (declared != null) {
+      val safeRef = declared.takeUnless { looksLikeSecret(it) }
+      return credentials[declared]?.takeIf { it.isNotBlank() } to safeRef
+    }
+    val literal = directSecretOf(profile)
     if (literal != null) return literal to null
     val ref = defaultRef ?: deriveKeyRef(route)
     return credentials[ref]?.takeIf { it.isNotBlank() } to ref
   }
 
   /** 配置里直接写出的明文密钥；只允许作为连接内部 key，绝不回传引用名/UI。 */
-  private fun literalSecretOf(profile: RepairYamlValue.Mapping): String? {
-    for (field in CREDENTIAL_FIELDS) {
+  private fun directSecretOf(profile: RepairYamlValue.Mapping): String? {
+    for (field in DIRECT_CREDENTIAL_FIELDS) {
       val value = profile.string(field)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-      if (looksLikeSecret(value)) return value
+      return value
+    }
+    return null
+  }
+
+  /** First explicitly declared reference, including a secret-looking one for the credential lookup. */
+  private fun declaredReferenceOf(profile: RepairYamlValue.Mapping): String? {
+    for (field in REFERENCE_CREDENTIAL_FIELDS) {
+      val value = profile.string(field)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+      return value
     }
     return null
   }
@@ -685,10 +709,8 @@ internal object RepairModelConfig {
   /**
    * 取一条路由声明的**凭据引用名**（不是 key 值）。
    *
-   * 用户 2026-11-01 明确的事实：cordis patch 里没有真实 key，provider 的 `apiKey`（或同义字段）
-   * 只是一个引用名，真值在 `.credentials.yaml` 的 `refs:` 里，两边按引用名 join。
-   *
-   * 因此这里只回答「这条路由引用了哪个名字」，由调用方拿它去 credentials 里查；查不到就是
+   * 只有带 Env/Ref 后缀的字段才是引用名；`apiKey`、`token`、`accessToken` 是直接值。
+   * 这里只回答「这条路由显式引用了哪个名字」，由调用方拿它去 credentials 里查；查不到就是
    * 「凭据引用未命中」，而不是「这条路由不存在」。
    *
    * 返回值必须能安全进 UI 与诊断包：形如 `sk-xxxx` 的疑似真实密钥**一律不当作引用名**
@@ -698,12 +720,7 @@ internal object RepairModelConfig {
    * @returns 引用名；没有声明或形似密钥时返回 null。
    */
   internal fun credentialRefOf(profile: RepairYamlValue.Mapping): String? {
-    for (field in CREDENTIAL_FIELDS) {
-      val value = profile.string(field)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-      if (looksLikeSecret(value)) continue
-      return value
-    }
-    return null
+    return declaredReferenceOf(profile)?.takeUnless { looksLikeSecret(it) }
   }
 
   /**
@@ -723,9 +740,8 @@ internal object RepairModelConfig {
     return false
   }
 
-  private val CREDENTIAL_FIELDS = listOf(
-    "apiKeyEnv", "apiKeyRef", "tokenEnv", "tokenRef", "apiKey", "token", "accessToken",
-  )
+  private val REFERENCE_CREDENTIAL_FIELDS = listOf("apiKeyEnv", "apiKeyRef", "tokenEnv", "tokenRef")
+  private val DIRECT_CREDENTIAL_FIELDS = listOf("apiKey", "token", "accessToken")
 
 
   /**
@@ -744,8 +760,9 @@ internal object RepairModelConfig {
     modelName: String,
     modelId: String,
     entry: RepairYamlValue.Mapping,
+    routeCompat: RepairYamlValue.Mapping?,
   ): RepairModelConnection {
-    val compat = entry.mapping("compat")
+    val compat = mergeCompat(routeCompat, entry.mapping("compat"))
     return RepairModelConnection(
       provider = route, providerLabel = display, modelLabel = modelName,
       model = modelId, baseUrl = baseUrl, api = api, key = key, headers = headers,
@@ -760,6 +777,18 @@ internal object RepairModelConfig {
       // 写 provider 历史，也会毁掉稳定前缀缓存。
       toolHistoryMode = compat?.string("toolHistoryMode")?.takeIf { it.isNotBlank() },
     )
+  }
+
+  /** Route compat is the default for every model; a present model field wins field by field. */
+  private fun mergeCompat(
+    route: RepairYamlValue.Mapping?,
+    model: RepairYamlValue.Mapping?,
+  ): RepairYamlValue.Mapping? {
+    if (route == null) return model
+    if (model == null) return route
+    val values = LinkedHashMap(route.values)
+    for ((key, value) in model.values) values[key] = value
+    return RepairYamlValue.Mapping(values)
   }
 
   private fun repairReasoningEfforts(mapping: RepairYamlValue.Mapping?): List<RepairReasoningEffort> {
