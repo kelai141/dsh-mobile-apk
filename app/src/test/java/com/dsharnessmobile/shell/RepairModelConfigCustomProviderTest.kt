@@ -225,8 +225,8 @@ class RepairModelConfigCustomProviderTest {
   }
 
   @Test
-  fun bothExtensionsPresentRecordsConflictAndTakesOnlyOne() {
-    // 两份都在时只取一份并留痕：叠起来会产出用户没写过的合并结果。
+  fun bothExtensionsPresentUsesAuthoritativeYmlAndRecordsConflict() {
+    // 两份都在时引擎权威的 .yml 胜出，只取一份并留痕：叠起来会产出用户没写过的合并结果。
     File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(realPatchFragment)
     File(home, ".dsh/profiles/web/cordis.patch.yaml").writeText(
       "- id: llm-pi-ai\n  config:\n    providers:\n      other:\n        apiKeyEnv: ZMYF_API_KEY\n" +
@@ -234,24 +234,23 @@ class RepairModelConfigCustomProviderTest {
     )
     File(home, ".dsh/.credentials.yaml").writeText("refs:\n  ZMYF_API_KEY: k1\n  FARO_API_KEY: k2\n")
     val result = RepairModelConfig.loadDetailed(home)
-    assertEquals("只取 .yaml 一份，不得双用", 1, result.connections.size)
-    assertEquals("other-model", result.connections.single().model)
+    assertEquals("只取 .yml 一份，不得双用", 2, result.connections.size)
+    assertTrue(result.connections.any { it.model == "global:deepseek-v4.1-flash" })
     val conflict = result.sources.singleOrNull { it.status == "conflict-skipped" }
     assertNotNull("冲突必须留痕（实际：" + result.sources.joinToString { it.path + "=" + it.status } + "）", conflict)
-    // 用户 2026-11-01 要求：source 里要写明「同时存在 .yml，已忽略」，不能只给一个状态码。
-    assertTrue("被忽略的必须是 .yml", conflict!!.path.endsWith("cordis.patch.yml"))
+    assertTrue("被忽略的必须是 .yaml", conflict!!.path.endsWith("cordis.patch.yaml"))
     assertTrue(
-      "source 说明里必须点出同目录还有 .yaml（实际：" + conflict.detail + "）",
-      conflict.detail.orEmpty().contains("cordis.patch.yaml"),
+      "source 说明里必须点出权威文件 .yml（实际：" + conflict.detail + "）",
+      conflict.detail.orEmpty().contains("cordis.patch.yml"),
     )
-    // 候选侧同样要有据可查：实际采用的是 .yaml。
+    // 候选侧同样要有据可查：实际采用的是 .yml。
     assertTrue(
       "采用来源必须可查（实际：" + result.appliedPatches + "）",
-      result.appliedPatches.any { it.endsWith("cordis.patch.yaml") },
+      result.appliedPatches.any { it.endsWith("cordis.patch.yml") },
     )
     assertTrue(
-      "被忽略的 .yml 不得出现在采用清单里",
-      result.appliedPatches.none { it.endsWith("cordis.patch.yml") },
+      "被忽略的 .yaml 不得出现在采用清单里",
+      result.appliedPatches.none { it.endsWith("cordis.patch.yaml") },
     )
   }
 
@@ -269,18 +268,18 @@ class RepairModelConfigCustomProviderTest {
     File(profile, "package.json").writeText("""{"dsh":{"profile":{"bundles":["@user/model-config"]}}}""")
     val bundle = File(profile, "node_modules/@user/model-config").apply { mkdirs() }
     File(bundle, "package.json").writeText(
-      """{"name":"@user/model-config","dsh":{"bundle":{"patch":"cordis.patch.yaml"}}}""",
+      """{"name":"@user/model-config","dsh":{"bundle":{"patch":"cordis.patch.yml"}}}""",
     )
     File(bundle, "cordis.patch.yaml").writeText(realPatchFragment)
     File(home, ".dsh/.credentials.yaml").writeText("refs:\n  ZMYF_API_KEY: k1\n  FARO_API_KEY: k2\n")
-    assertEquals("bundle 声明的 .yaml 必须被读到", 2, RepairModelConfig.load(home).size)
+    assertEquals("bundle 声明 .yml 但实物只有 .yaml 时必须回退读取", 2,
+      RepairModelConfig.load(home).size)
   }
 
   // ── 引用名 join（用户 2026-11-01 明确的事实）────────────────────────────────
   //
-  // cordis patch 里**没有真实 key**：provider 的 apiKey 只是一个引用名，真值在
-  // .credentials.yaml 的 refs 里，两边按引用名 join。join 不上时该路由必须仍然「被看见」，
-  // 只是标成「凭据引用未命中」——不能 crash，也不能静默丢掉。
+  // apiKeyEnv/apiKeyRef/tokenEnv/tokenRef 是引用名，真值在 .credentials.yaml 的 refs 里。
+  // join 不上时该路由必须仍然「被看见」，只是标成「凭据引用未命中」。
 
   private val refPatch = """
     - id: llm-pi-ai
@@ -288,7 +287,7 @@ class RepairModelConfigCustomProviderTest {
         providers:
           deepseek:
             displayName: DeepSeek 自建
-            apiKey: deepseek
+            apiKeyEnv: deepseek
             api: openai-completions
             baseURL: http://10.0.0.9:8000/v1
             models:
@@ -297,7 +296,7 @@ class RepairModelConfigCustomProviderTest {
   """.trimIndent() + "\n"
 
   @Test
-  fun apiKeyInPatchIsAReferenceNameJoinedAgainstCredentialsRefs() {
+  fun apiKeyEnvInPatchIsAReferenceNameJoinedAgainstCredentialsRefs() {
     File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(refPatch)
     File(home, ".dsh/.credentials.yaml").writeText("refs:\n  deepseek: sk-fixture-not-a-real-key\n")
     val result = RepairModelConfig.loadDetailed(home)
@@ -328,7 +327,9 @@ class RepairModelConfigCustomProviderTest {
   @Test
   fun typoInCredentialRefIsReportedWithTheWrongName() {
     // 负例②：patch 里的引用名写错一个字符。
-    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(refPatch.replace("apiKey: deepseek", "apiKey: deepseak"))
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(
+      refPatch.replace("apiKeyEnv: deepseek", "apiKeyEnv: deepseak"),
+    )
     File(home, ".dsh/.credentials.yaml").writeText("refs:\n  deepseek: sk-fixture-not-a-real-key\n")
     val result = RepairModelConfig.loadDetailed(home)
     assertTrue(result.connections.isEmpty())
@@ -340,7 +341,7 @@ class RepairModelConfigCustomProviderTest {
   fun keyMaterialNeverLeaksIntoTheUnavailableReport() {
     // 用户铁律：任何日志/落盘/异常文案都不得出现 key 值（含前 4 位）。
     File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(
-      refPatch.replace("apiKey: deepseek", "apiKey: sk-live-abcdef0123456789abcdef"),
+      refPatch.replace("apiKeyEnv: deepseek", "apiKeyEnv: sk-live-abcdef0123456789abcdef"),
     )
     File(home, ".dsh/.credentials.yaml").writeText("refs:\n  deepseek: sk-fixture-not-a-real-key\n")
     val result = RepairModelConfig.loadDetailed(home)
@@ -350,7 +351,29 @@ class RepairModelConfigCustomProviderTest {
       assertTrue("凭据/引用名不得出现在不可用报告里（泄漏片段：" + leak + "，实际：" + rendered + "）",
         !rendered.contains(leak))
     }
-    // 形似密钥的值不当引用名，于是这条路由连「引用名」都不报（宁缺勿泄）。
+    // 引用字段里形似密钥的值不当引用名，于是这条路由连「引用名」都不报（宁缺勿泄）。
     assertEquals(null, result.unavailable.singleOrNull()?.credentialRef)
+  }
+
+  @Test
+  fun directCredentialFieldStaysDirectEvenWhenAReferenceWithTheSameNameExists() {
+    val patch = refPatch.replace("apiKeyEnv: deepseek", "apiKey: short")
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(patch)
+    File(home, ".dsh/.credentials.yaml").writeText("refs:\n  short: wrong-secret\n")
+
+    val result = RepairModelConfig.loadDetailed(home)
+    assertEquals(1, result.connections.size)
+    assertEquals("apiKey 是直接值，不按引用名 join", "short", result.connections.single().apiKey)
+    assertTrue(result.unavailable.isEmpty())
+  }
+
+  @Test
+  fun unresolvedExplicitReferenceDoesNotFallThroughToADirectField() {
+    val patch = refPatch.replace("apiKeyEnv: deepseek", "apiKeyEnv: MISSING_KEY\n        apiKey: short")
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(patch)
+
+    val result = RepairModelConfig.loadDetailed(home)
+    assertTrue("显式引用未命中就不可用，不能静默改用直接值", result.connections.isEmpty())
+    assertEquals("MISSING_KEY", result.unavailable.single().credentialRef)
   }
 }
