@@ -32,6 +32,19 @@ internal object CompileCachePolicy {
   }
 
   /**
+   * Delayed maintenance may touch only the generation that is current after its wait. A snapshot
+   * transaction or an absent/malformed live fingerprint defers all generation pruning.
+   */
+  fun delayedRuntimePruneGeneration(
+    factoryTransactionActive: Boolean,
+    onlineUpdateActive: Boolean,
+    currentFingerprint: String?,
+  ): String? {
+    if (factoryTransactionActive || onlineUpdateActive) return null
+    return generationDirName(currentFingerprint)
+  }
+
+  /**
    * Removes stale `snap-*` generations and legacy un-scoped top-level cache entries under
    * [cacheRoot] while preserving [activeGenerationName] and never following symlinks.
    */

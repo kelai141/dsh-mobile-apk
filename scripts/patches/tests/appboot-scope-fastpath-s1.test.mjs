@@ -57,9 +57,25 @@ test('S1 在真实产物上四组锚点各命中一次、幂等、marker 落字�
   // marker 恰好出现 3 次：函数体注释 1 处 + 两个 BFS 入口各 1 处。
   assert.equal(patched.split(APPSCOPE_FASTPATH_MARKER).length - 1, 3)
   // 只增加代码，不删上游字节：补丁后必须包含上游每一个函数原样。
-  for (const marker of ['function readPackageManifest(anchor) {', 'function packageDirFromAnchor(anchor, packageName) {']) {
+  for (const marker of ['function readPackageManifest(anchor) {', 'function packageDirFromAnchor(anchor, packageName, scan = null) {']) {
     assert.ok(patched.includes(marker), '不得改动无关函数: ' + marker)
   }
+})
+
+test('S1 缓存生命周期限于一次 BFS 扫描：无模块级缓存，两个入口各自创建局部 scan', () => {
+  assert.doesNotMatch(patched, /^let dshMobile/m, '不得存在模块级缓存变量')
+  const collectStart = patched.indexOf('function collectInstallationScopePackages(')
+  const collect = patched.slice(collectStart, patched.indexOf('\nfunction ', collectStart + 1))
+  const closureStart = patched.indexOf('function dependencyClosure(')
+  const closure = patched.slice(closureStart, patched.indexOf('\nfunction ', closureStart + 1))
+  for (const [name, body] of [['collectInstallationScopePackages', collect], ['dependencyClosure', closure]]) {
+    assert.match(body, /const dshMobileScan = \{ realDirectories: .*requires: .*packageManifests: .* \};/, name + ' 必须创建局部 scan')
+  }
+  assert.equal(patched.split('packageDirFromAnchor(next.anchor, dep, dshMobileScan)').length - 1, 2)
+  assert.equal(patched.split('realModuleDirectory(dir, dshMobileScan)').length - 1, 2)
+  assert.match(patched, /function realModuleDirectory\(path, scan = null\) \{/)
+  assert.match(patched, /lstatSync\(join\(resolvedParent, basename\(path\)\)\)\.isSymbolicLink\(\)/,
+    '符号链接判别仍须保留完整 realpath 分支')
 })
 
 test('S1 产物仍是可解析的 ESM', () => {
@@ -157,7 +173,7 @@ test('S1 等价性：dependencyClosure 与 skippedBundles 分支逐项相等', (
   })
 })
 
-test('S1 per-scan 缓存不跨调用残留：删包后再扫，补丁后与上游同样看见变化', () => {
+test('S1 下一轮扫描不继承上一轮结果：删包后再扫，补丁后与上游同样看见变化', () => {
   const upstream = buildScopeModule(source)
   const patchedModule = buildScopeModule(patched)
   makeTree(({ write, app, nm }) => {

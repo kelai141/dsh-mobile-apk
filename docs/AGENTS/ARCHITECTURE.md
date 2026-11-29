@@ -88,6 +88,13 @@
 | ConsoleActivity.kt | 内置 bash 控制台（assets/console.html + consoleBridge 6 方法） | MainActivity、GuidePageRenderer |
 | ConsoleSession.kt | 快照 bash 子进程（stdin 管道 + Listener 回调，随 Activity 生死） | ConsoleActivity |
 
+启动缓存与快路径后置条件（PR #1881）：
+
+- Safe Mode 启动守卫同时识别当前 `safe-mode.json` 与 legacy `safe-mode-state.json`。全部存在性检查使用 `NOFOLLOW_LINKS`；损坏内容、目录、链接以及平铺/作用域双位置冲突都按启用或歧义处理并 fail closed。启动检查只读，不迁移 legacy 状态。[实现](<app/src/main/java/com/dsharnessmobile/shell/SafeMode.kt#L454-L468>)、[状态标记](<app/src/main/java/com/dsharnessmobile/shell/SafeMode.kt#L600-L615>)、[测试](<app/src/test/java/com/dsharnessmobile/shell/SafeModeTest.kt#L130-L161>)
+- 延迟编译缓存清理在等待结束后进入 `transactionStateLock`，重新读取 `liveFingerprint()`。工厂刷新或在线更新正在运行、指纹缺失或非法时 defer 整批世代清理；否则只淘汰当时的当前 `snap-<fp12>` 与其它 stale generations，不回落到 cache root。[调度](<app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt#L3194-L3234>)、[判据](<app/src/main/java/com/dsharnessmobile/shell/CompileCachePolicy.kt#L34-L62>)、[策略测试](<app/src/test/java/com/dsharnessmobile/shell/CompileCachePolicyTest.kt#L96-L107>)、[接线测试](<app/src/test/java/com/dsharnessmobile/shell/RuntimePruneWiringTest.kt#L33-L53>)
+- public repo 标记快路径仅在状态为 `OK`，且版本 marker、`.nomedia`、`README.txt` 都是非链接普通文件、`exports` 是非链接目录时成立。任一后置条件损坏都回到 provisioning 修复路径。[判据](<app/src/main/java/com/dsharnessmobile/shell/PublicRepoProvision.kt#L133-L146>)、[接线](<app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt#L1341-L1344>)、[测试](<app/src/test/java/com/dsharnessmobile/shell/PublicRepoFastPathTest.kt#L27-L76>)
+- `appboot-scope-fastpath-S1` 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。两个 BFS 入口各自创建上下文并把同一对象传给本次扫描的调用，不保留模块级缓存，跨扫描与并发扫描都不共享结果；符号链接仍走完整 realpath。[实现](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L21-L24>)、[局部上下文](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L90-L116>)、[测试](<scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs#L65-L79>)
+
 ## 4. ADB / Shizuku / 设备控制 / 通知 / 日志 / UI 工具
 
 | 文件 | 职责一句话 | 被引用 |

@@ -19,9 +19,9 @@
  * 跳过它们会拿到未解析路径，与上游结果不同（反证见测试）。
  *
  * 缓存生命周期 = 一次扫描，**不是**模块级常驻：两个 BFS 入口（`collectInstallationScopePackages`、
- * `dependencyClosure`）各自在函数第一行重建缓存，于是每次扫描都从磁盘重新解析，跨扫描不存在陈旧
- * 窗口，也就不需要任何失效判据。这正是本项调研判定「不做落盘缓存」的同一理由（落盘要自己造失效
- * 判据，见 docs/contrib/kelai141/2026-10-22-appboot-scope-cache-assessment.md）。
+ * `dependencyClosure`）各自创建局部 scan context，并把同一个对象传给该次 BFS 的解析调用。于是
+ * 每次扫描都从磁盘重新解析，跨扫描不存在陈旧窗口，并发扫描也不共享结果。这正是本项调研判定
+ * 「不做落盘缓存」的同一理由（落盘要自己造失效判据，见 docs/AGENTS/RUNTIME-PATCHES.md 的 S1 段）。
  *
  * 实测（真实引擎树 486 包 / 654 探测目录，Node 24.17，15 轮配对同轮比较以消负载漂移）：
  *   上游 median 325 ms → 改写 median 198 ms，配对比值中位 0.663，**省 34%**（逐轮 24–52%）；
@@ -44,20 +44,19 @@ const REAL_MODULE_DIRECTORY_ANCHOR = 'function realModuleDirectory(path) {\n'
 const REAL_MODULE_DIRECTORY_REPLACEMENT = '/* ' + APPSCOPE_FASTPATH_MARKER + ': resolve each parent directory once per scan.\n'
   + ' * realpath(parent)/child === realpath(parent/child) when child is not a symlink, so only the\n'
   + ' * parent chain needs the syscall. Symlinked entries still take the full realpath. */\n'
-  + 'let dshMobileRealDirectoryCache = null, dshMobileRequireCache = null, dshMobilePkgExistsCache = null;\n'
-  + '/** Resolve one directory, reusing a parent already canonicalized in this scan. */\n'
-  + 'function dshMobileRealDirectory(path) {\n'
-  + '\tconst cached = dshMobileRealDirectoryCache?.get(path);\n'
+  + '/** Resolve one directory, reusing a parent already canonicalized by this scan. */\n'
+  + 'function dshMobileRealDirectory(path, scan) {\n'
+  + '\tconst cached = scan.realDirectories.get(path);\n'
   + '\tif (cached !== void 0) return cached;\n'
   + '\tconst resolved = isPackagedExecutable() ? realpathSync(path) : realpathSync.native(path);\n'
-  + '\tdshMobileRealDirectoryCache?.set(path, resolved);\n'
+  + '\tscan.realDirectories.set(path, resolved);\n'
   + '\treturn resolved;\n'
   + '}\n'
-  + 'function realModuleDirectory(path) {\n'
-  + '\tif (dshMobileRealDirectoryCache === null) return isPackagedExecutable() ? realpathSync(path) : realpathSync.native(path);\n'
-  + '\tconst resolvedParent = dshMobileRealDirectory(dirname(path));\n'
+  + 'function realModuleDirectory(path, scan = null) {\n'
+  + '\tif (scan === null) return isPackagedExecutable() ? realpathSync(path) : realpathSync.native(path);\n'
+  + '\tconst resolvedParent = dshMobileRealDirectory(dirname(path), scan);\n'
   + '\treturn lstatSync(join(resolvedParent, basename(path))).isSymbolicLink()\n'
-  + '\t\t? dshMobileRealDirectory(path)\n'
+  + '\t\t? dshMobileRealDirectory(path, scan)\n'
   + '\t\t: join(resolvedParent, basename(path));\n'
   + '}'
 
@@ -69,38 +68,36 @@ const PACKAGE_DIR_ANCHOR = 'function packageDirFromAnchor(anchor, packageName) {
   + '\t}\n'
   + '}'
 
-const PACKAGE_DIR_REPLACEMENT = 'function packageDirFromAnchor(anchor, packageName) {\n'
+const PACKAGE_DIR_REPLACEMENT = 'function packageDirFromAnchor(anchor, packageName, scan = null) {\n'
   + '\t/* v8 ignore next */\n'
   + '\tlet req;\n'
-  + '\tif (dshMobileRequireCache !== null) {\n'
-  + '\t\treq = dshMobileRequireCache.get(anchor);\n'
-  + '\t\tif (req === void 0) { req = createRequire(anchor); dshMobileRequireCache.set(anchor, req); }\n'
+  + '\tif (scan !== null) {\n'
+  + '\t\treq = scan.requires.get(anchor);\n'
+  + '\t\tif (req === void 0) { req = createRequire(anchor); scan.requires.set(anchor, req); }\n'
   + '\t} else { req = createRequire(anchor); }\n'
   + '\tfor (const searchPath of req.resolve.paths(packageName) ?? []) {\n'
   + '\t\tconst candidate = join(searchPath, packageName);\n'
   + '\t\tconst manifestFile = join(candidate, "package.json");\n'
   + '\t\tlet hit;\n'
-  + '\t\tif (dshMobilePkgExistsCache !== null) {\n'
-  + '\t\t\thit = dshMobilePkgExistsCache.get(manifestFile);\n'
-  + '\t\t\tif (hit === void 0) { hit = existsSync(manifestFile); dshMobilePkgExistsCache.set(manifestFile, hit); }\n'
+  + '\t\tif (scan !== null) {\n'
+  + '\t\t\thit = scan.packageManifests.get(manifestFile);\n'
+  + '\t\t\tif (hit === void 0) { hit = existsSync(manifestFile); scan.packageManifests.set(manifestFile, hit); }\n'
   + '\t\t} else { hit = existsSync(manifestFile); }\n'
   + '\t\tif (hit) return candidate;\n'
   + '\t}\n'
   + '}'
 
 /**
- * 两个 BFS 入口：函数第一行重建缓存。锚点取「签名行 + 紧随的、该函数独有的第一行」，
- * 命中即在该行**之前**插入重建语句——不触碰函数尾部，因此不需要任何括号匹配。
+ * 两个 BFS 入口：函数第一行创建局部 scan context。锚点取「签名行 + 紧随的、该函数独有的
+ * 第一行」，命中即在该行**之前**插入声明——不触碰函数尾部，因此不需要任何括号匹配。
  */
 const COLLECT_ENTRY_ANCHOR = 'function collectInstallationScopePackages(installAnchor, skippedBundles) {\n'
   + '\tconst canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor));'
 
 const COLLECT_ENTRY_REPLACEMENT = 'function collectInstallationScopePackages(installAnchor, skippedBundles) {\n'
   + '\t/* ' + APPSCOPE_FASTPATH_MARKER + ': one realpath per parent directory for this scan. */\n'
-  + '\tdshMobileRealDirectoryCache = /* @__PURE__ */ new Map();\n'
-  + '\tdshMobileRequireCache = /* @__PURE__ */ new Map();\n'
-  + '\tdshMobilePkgExistsCache = /* @__PURE__ */ new Map();\n'
-  + '\tconst canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor));'
+  + '\tconst dshMobileScan = { realDirectories: /* @__PURE__ */ new Map(), requires: /* @__PURE__ */ new Map(), packageManifests: /* @__PURE__ */ new Map() };\n'
+  + '\tconst canonicalAnchor = join(realModuleDirectory(dirname(installAnchor), dshMobileScan), basename(installAnchor));'
 
 const CLOSURE_ENTRY_ANCHOR = 'function dependencyClosure(anchors, reserved, declarers, versions) {\n'
   + '\tconst links = /* @__PURE__ */ new Map();\n'
@@ -108,20 +105,26 @@ const CLOSURE_ENTRY_ANCHOR = 'function dependencyClosure(anchors, reserved, decl
 
 const CLOSURE_ENTRY_REPLACEMENT = 'function dependencyClosure(anchors, reserved, declarers, versions) {\n'
   + '\t/* ' + APPSCOPE_FASTPATH_MARKER + ': one realpath per parent directory for this scan. */\n'
-  + '\tdshMobileRealDirectoryCache = /* @__PURE__ */ new Map();\n'
-  + '\tdshMobileRequireCache = /* @__PURE__ */ new Map();\n'
-  + '\tdshMobilePkgExistsCache = /* @__PURE__ */ new Map();\n'
+  + '\tconst dshMobileScan = { realDirectories: /* @__PURE__ */ new Map(), requires: /* @__PURE__ */ new Map(), packageManifests: /* @__PURE__ */ new Map() };\n'
   + '\tconst links = /* @__PURE__ */ new Map();\n'
   + '\tconst visited = new Set(reserved);'
+
+/** Both BFS bodies contain these calls with only indentation differing. */
+const BFS_PACKAGE_DIR_CALL_ANCHOR = 'packageDirFromAnchor(next.anchor, dep);'
+const BFS_PACKAGE_DIR_CALL_REPLACEMENT = 'packageDirFromAnchor(next.anchor, dep, dshMobileScan);'
+const BFS_REAL_DIRECTORY_CALL_ANCHOR = 'realModuleDirectory(dir)'
+const BFS_REAL_DIRECTORY_CALL_REPLACEMENT = 'realModuleDirectory(dir, dshMobileScan)'
 
 /** 是否已施加。marker 与四处替换形态同时在场才算，防「marker 在、函数体被改回」的假绿。 */
 export function hasAppbootScopeFastpath(source) {
   return source.includes(APPSCOPE_FASTPATH_MARKER)
-    && source.includes('function dshMobileRealDirectory(path) {')
+    && source.includes('function dshMobileRealDirectory(path, scan) {')
     && source.includes(REAL_MODULE_DIRECTORY_REPLACEMENT)
     && source.includes(PACKAGE_DIR_REPLACEMENT)
     && source.includes(COLLECT_ENTRY_REPLACEMENT)
     && source.includes(CLOSURE_ENTRY_REPLACEMENT)
+    && source.split(BFS_PACKAGE_DIR_CALL_REPLACEMENT).length - 1 === 2
+    && source.split(BFS_REAL_DIRECTORY_CALL_REPLACEMENT).length - 1 === 2
 }
 
 /**
@@ -168,7 +171,18 @@ export function patchAppbootScopeFastpath(source) {
       throw new Error('S1 ' + label + ': 期望恰好命中 1 处，实际 ' + count + '——上游形态已变，须人工核对')
     }
   }
+  for (const [anchor, , label] of [
+    [BFS_PACKAGE_DIR_CALL_ANCHOR, BFS_PACKAGE_DIR_CALL_REPLACEMENT, 'BFS packageDirFromAnchor calls'],
+    [BFS_REAL_DIRECTORY_CALL_ANCHOR, BFS_REAL_DIRECTORY_CALL_REPLACEMENT, 'BFS realModuleDirectory calls'],
+  ]) {
+    const count = source.split(anchor).length - 1
+    if (count !== 2) {
+      throw new Error('S1 ' + label + ': 期望恰好命中 2 处，实际 ' + count + '——上游形态已变，须人工核对')
+    }
+  }
   let patched = source
   for (const [anchor, replacement] of REPLACE_GROUPS) patched = patched.replace(anchor, replacement)
+  patched = patched.replaceAll(BFS_PACKAGE_DIR_CALL_ANCHOR, BFS_PACKAGE_DIR_CALL_REPLACEMENT)
+  patched = patched.replaceAll(BFS_REAL_DIRECTORY_CALL_ANCHOR, BFS_REAL_DIRECTORY_CALL_REPLACEMENT)
   return patched
 }

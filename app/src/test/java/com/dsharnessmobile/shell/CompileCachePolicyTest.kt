@@ -92,4 +92,17 @@ class CompileCachePolicyTest {
     assertFalse(CompileCachePolicy.shouldPurgeOnRetry(retryCount = 1, alreadyPurgedThisSession = true))
     assertFalse(CompileCachePolicy.shouldPurgeOnRetry(retryCount = 2, alreadyPurgedThisSession = true))
   }
+
+  @Test
+  fun delayedPruneUsesOnlyCurrentGenerationAndDefersOnTransactionsOrBadFingerprint() {
+    assertEquals(
+      "等待结束后必须保护当时的当前世代",
+      CompileCachePolicy.generationDirName(fpB),
+      CompileCachePolicy.delayedRuntimePruneGeneration(false, false, fpB),
+    )
+    assertNull("factory snapshot transaction active", CompileCachePolicy.delayedRuntimePruneGeneration(true, false, fpA))
+    assertNull("online update transaction active", CompileCachePolicy.delayedRuntimePruneGeneration(false, true, fpA))
+    assertNull("missing live fingerprint must not fall back to cache root", CompileCachePolicy.delayedRuntimePruneGeneration(false, false, ""))
+    assertNull("malformed live fingerprint", CompileCachePolicy.delayedRuntimePruneGeneration(false, false, "not-a-fingerprint"))
+  }
 }

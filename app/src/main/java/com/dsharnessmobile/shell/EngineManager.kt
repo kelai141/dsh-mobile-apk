@@ -1339,11 +1339,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
   }
 
   private fun publicRepoFastPathReady(): Boolean {
-    if (publicRepoStatus() != PublicRepoStatus.OK) return false
     val versionMarker = File(context.filesDir, ".public-repo-readme-" + BuildConfig.VERSION_NAME)
-    if (!versionMarker.isFile) return false
-    val dshData = dshDataDir
-    return File(dshData, "exports").isDirectory && File(dshData, "README.txt").isFile
+    return PublicRepoProvision.fastPathReady(publicRepoStatus(), versionMarker, dshDataDir)
   }
 
   /**
@@ -3197,24 +3194,36 @@ class EngineManager(private val context: Context, private val pickToken: String?
   private fun scheduleBackgroundRuntimeBudgetPrune() {
     if (!runtimeBudgetPruneInFlight.compareAndSet(false, true)) return
     val dsh = ensurePrivateDshData()
-    val fp = liveFingerprint()
     val filesDir = context.filesDir
     val sharedDiag = File(dshDataDir, "diagnostics")
     Thread {
       try {
         try { Thread.sleep(20_000L) } catch (_: InterruptedException) { return@Thread }
-        val cacheRoot = File(dsh, CompileCachePolicy.ROOT_DIR_NAME)
-        val activeGen = CompileCachePolicy.generationDirName(fp)
-        val staleRemoved = CompileCachePolicy.pruneStaleGenerations(cacheRoot, activeGen)
-        val activeCacheDir = CompileCachePolicy.resolveEngineCacheDir(dsh, fp)
-        val evicted = pruneCompileCacheDir(activeCacheDir)
+        var staleRemoved = 0
+        var evicted = 0
+        var cachePruneDeferred = false
+        synchronized(transactionStateLock) {
+          val activeGen = CompileCachePolicy.delayedRuntimePruneGeneration(
+            factoryTransactionActive = snapshotRefreshing.get(),
+            onlineUpdateActive = onlineUpdateActive.get(),
+            currentFingerprint = liveFingerprint(),
+          )
+          if (activeGen == null) {
+            cachePruneDeferred = true
+          } else {
+            val cacheRoot = File(dsh, CompileCachePolicy.ROOT_DIR_NAME)
+            staleRemoved = CompileCachePolicy.pruneStaleGenerations(cacheRoot, activeGen)
+            evicted = pruneCompileCacheDir(File(cacheRoot, activeGen))
+          }
+        }
         val diagPrivate = pruneDiagnosticsDirs(File(filesDir, "diagnostics"))
         val diagShared = pruneDiagnosticsDirs(sharedDiag)
-        if (staleRemoved > 0 || evicted > 0 || diagPrivate > 0 || diagShared > 0) {
+        if (cachePruneDeferred || staleRemoved > 0 || evicted > 0 || diagPrivate > 0 || diagShared > 0) {
           LogCollector.log(
             TAG,
             "background runtime budget prune: staleGens=" + staleRemoved +
-              " evictedBlobs=" + evicted + " diagPrivate=" + diagPrivate + " diagShared=" + diagShared,
+              " evictedBlobs=" + evicted + " cacheDeferred=" + cachePruneDeferred +
+              " diagPrivate=" + diagPrivate + " diagShared=" + diagShared,
           )
         }
       } catch (t: Throwable) {

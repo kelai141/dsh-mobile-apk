@@ -138,6 +138,10 @@
 
 **与本节 assets/patched/ 的分界**：同一份引擎文件的修复若能在构建期落地（随发行快照固化），优先走 `scope: engine`；运行时 asset 只承担「必须每次启动前覆盖」或「与引擎版本无关的壳侧定制」（见 §3-2）。已退役：pi-drift-F1（上游 0.1.5 原生 strict/deferred 校验）。**assets/patched/ 是设备端运行时补丁**——壳在每次引擎启动前对快照内上游引擎包做覆盖。两者层不同、目标不同、幂等机制不同（构建期 = registry 幂等标记；运行时 = 内容指纹），勿混用；构建期补丁登记见协调仓 scripts/patches/README.md 与 registry.json。
 
+### 6.2 `appboot-scope-fastpath-S1` 缓存生命周期
+
+S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectInstallationScopePackages` 与 `dependencyClosure` 各自创建上下文，并把同一对象传给本次扫描的 `realModuleDirectory` / `packageDirFromAnchor` 调用。源码中不保留模块级缓存，因此下一轮扫描和并发扫描都不继承旧结果；非扫描路径仍直接 realpath，符号链接仍走完整 realpath。回归断言同时检查无模块级变量、两个入口各有局部上下文，以及两处调用各出现两次。[生命周期说明与实现](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L21-L24>)、[入口上下文](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L90-L116>)、[回归](<scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs#L65-L79>)。
+
 ## 7. 0.13.7 重出（引擎 0.1.5-rc.1，2026-09-10）
 
 约定不变（§3-2）：**从对应版本包文件改起，不从旧 asset 迭代**。生成器：协调仓

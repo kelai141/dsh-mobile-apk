@@ -70,16 +70,14 @@ const NEEDED = ['isPackagedExecutable', 'realModuleDirectory', 'readPackageManif
 /**
  * 用产物里的真实函数字节组装可执行闭包。
  *
- * 顶层 'let dshMobileRealDirectoryCache'（补丁引入的 per-scan 缓存变量）在函数体外，
- * 单独搬运；readProfileManifest 只被 skippedBundles 分支用到，按产物同名契约注入。
+ * 补丁后的缓存由两个 BFS 入口各自创建的局部 scan context 持有，不再需要从模块顶层搬运变量；
+ * readProfileManifest 只被 skippedBundles 分支用到，按产物同名契约注入。
  * @param source dsh-app-boot 的 lib/index.js 全文（上游态或补丁后态均可）。
  * @returns 暴露 collectInstallationScopePackages / dependencyClosure / realModuleDirectory 的对象。
  */
 export function buildScopeModule(source) {
   const parts = []
-  const cacheDecl = /^let dshMobileRealDirectoryCache = .*$/m.exec(source)
-  if (cacheDecl !== null) parts.push(cacheDecl[0])
-  if (source.includes('function dshMobileRealDirectory(path) {')) {
+  if (source.includes('function dshMobileRealDirectory(path, scan) {')) {
     parts.push(extractFunction(source, 'dshMobileRealDirectory'))
   }
   for (const name of NEEDED) parts.push(extractFunction(source, name))
