@@ -71,26 +71,20 @@ export interface VisibleViewport {
   readonly height: number
 }
 
-/**
- * The visible viewport, or null when the host cannot report one.
- *
- * On Android the layout viewport does NOT shrink when the soft keyboard opens
- * (edge-to-edge), while visualViewport does. A clamp that reads
- * document.documentElement.clientHeight therefore keeps placing cards under the
- * IME. visualViewport wins where it exists; window.innerHeight is the plain
- * browser fallback. A host that reports neither (jsdom has no layout at all)
- * gets null, and callers must then skip the clamp entirely rather than treat a
- * missing measurement as a zero-height viewport.
- * @returns the visible region in CSS pixels, or null when unmeasurable.
- */
-export function visibleViewport(): VisibleViewport | null {
-  const layout = Number(window.innerHeight)
+function pageImeOverlap(): number {
   const style = document.documentElement.style
-  // While the layout animates, protect popups from both the current and incoming keyboard area.
-  const overlap = Math.max(
+  return Math.max(
+    0,
     parseFloat(style.getPropertyValue('--dsh-android-page-ime-overlap')) || 0,
     parseFloat(style.getPropertyValue('--dsh-android-page-ime-target')) || 0,
   )
+}
+
+/** Returns the visible area in CSS pixels, including shell-reported IME overlap. */
+export function visibleViewport(): VisibleViewport | null {
+  const layout = Number(window.innerHeight)
+  // While the layout animates, protect popups from both the current and incoming keyboard area.
+  const overlap = pageImeOverlap()
   const imeBottom = layout > 0 && overlap > 0 ? layout - overlap : Infinity
   const viewport = window.visualViewport
   if (viewport !== null && viewport !== undefined) {
@@ -239,6 +233,7 @@ export class ComposerPopupGuard {
     if (changed) this.apply()
   })
   private lastImeInset = ''
+  private lastPageImeOverlap = 0
   /** Open popup count from the last apply(); 0 short-circuits viewport-driven passes. */
   private openPopups = 0
   private frame: number | null = null
@@ -251,6 +246,7 @@ export class ComposerPopupGuard {
     // Some WebViews keep visualViewport unchanged while the shell moves the
     // composer through its IME CSS inset. Observe that input, never our styles.
     this.lastImeInset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
+    this.lastPageImeOverlap = pageImeOverlap()
     this.mutationObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     window.addEventListener('resize', this.onViewportChange)
     window.addEventListener('scroll', this.onViewportChange, true)
@@ -445,8 +441,10 @@ export class ComposerPopupGuard {
   private isRelevantMutation(record: MutationRecord): boolean {
     if (record.type === 'attributes' && record.target === document.documentElement) {
       const inset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
-      if (inset === this.lastImeInset) return false
+      const overlap = pageImeOverlap()
+      if (inset === this.lastImeInset && overlap === this.lastPageImeOverlap) return false
       this.lastImeInset = inset
+      this.lastPageImeOverlap = overlap
       return true
     }
     if (record.target instanceof Element && record.target.closest('[data-composer-card]') !== null) return true

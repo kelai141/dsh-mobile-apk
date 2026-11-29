@@ -215,6 +215,8 @@ describe('ComposerPopupGuard', () => {
     guard = null
     document.body.innerHTML = ''
     document.documentElement.style.removeProperty('--dsh-android-ime-bottom')
+    document.documentElement.style.removeProperty('--dsh-android-page-ime-overlap')
+    document.documentElement.style.removeProperty('--dsh-android-page-ime-target')
     if (previousVisualViewport === undefined) delete (window as { visualViewport?: unknown }).visualViewport
     else Object.defineProperty(window, 'visualViewport', previousVisualViewport)
     if (previousAndroidBridge === undefined) delete window.androidBridge
@@ -283,7 +285,8 @@ describe('ComposerPopupGuard', () => {
     const tabletMarker = 'data-dsh-tablet-trigger-menu'
     surface.setAttribute('data-trigger-menu', '')
     surface.style.maxHeight = '88px'
-    const viewport = { height: 250, offsetTop: 0, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    const viewport = { height: 686, offsetTop: 0, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    const ime = document.documentElement.style
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
     Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 915 })
     const measure = surface.getBoundingClientRect
@@ -299,10 +302,19 @@ describe('ComposerPopupGuard', () => {
     guard.attach()
     await flush()
     expect(surface.hasAttribute(tabletMarker)).toBe(true)
+    expect(surface.style.getPropertyValue(height)).toBe('400px')
+
+    // The shell publishes its target before any DOM or visual-viewport resize.
+    ime.setProperty('--dsh-android-page-ime-target', `${window.innerHeight - 250}px`)
+    await flush()
     expect(surface.style.getPropertyValue(height)).toBe('230px')
 
-    viewport.height = 686
-    window.dispatchEvent(new Event('resize'))
+    ime.setProperty('--dsh-android-page-ime-overlap', `${window.innerHeight - 250}px`)
+    ime.setProperty('--dsh-android-page-ime-target', '0px')
+    await flush()
+    expect(surface.style.getPropertyValue(height)).toBe('230px')
+
+    ime.setProperty('--dsh-android-page-ime-overlap', '0px')
     await flush()
     expect(surface.style.getPropertyValue(height)).toBe('400px')
     expect(listbox.style.getPropertyValue(height)).toBe('')
