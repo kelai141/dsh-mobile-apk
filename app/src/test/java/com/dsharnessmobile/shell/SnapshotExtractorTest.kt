@@ -154,4 +154,53 @@ class SnapshotExtractorTest {
     }
   }
 
+  /**
+   * issue #1895：多用户/双开（user 999）解压快照时，归档内本包的 `/data/data/<pkg>/files/...`
+   * 与 `/data/user/0/<pkg>/files/...` 绝对软链必须重定位到当前用户的 `runtimeCanon`，
+   * 同时外包（`com.termux`）与 `../` 逃逸路径仍被严格拒绝。
+   */
+  @Test
+  fun relocateBakedLinkTargetSupportsDualAppAndPreservesSandboxBoundary() {
+    val pkg = "com.dsharnessmobile.shell"
+    val runtime999 = "/data/user/999/$pkg/files"
+
+    assertEquals(
+      "$runtime999/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/ee-first",
+      SnapshotExtractor.relocateBakedLinkTarget(
+        "/data/data/$pkg/files/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/ee-first",
+        runtime999,
+      ),
+    )
+    assertEquals(
+      "$runtime999/usr/bin/more",
+      SnapshotExtractor.relocateBakedLinkTarget(
+        "/data/user/0/$pkg/files/usr/bin/more",
+        runtime999,
+      ),
+    )
+    assertEquals(
+      "别的包名绝不得重定位",
+      "/data/data/com.termux/files/usr/bin/bash",
+      SnapshotExtractor.relocateBakedLinkTarget(
+        "/data/data/com.termux/files/usr/bin/bash",
+        runtime999,
+      ),
+    )
+    assertEquals(
+      "相对软链保持原样",
+      "../libexec/busybox/vi",
+      SnapshotExtractor.relocateBakedLinkTarget("../libexec/busybox/vi", runtime999),
+    )
+
+    // 负控：即使带本包前缀，企图用 `../` 逃出 `runtimeCanon` 在重定位后仍须被 `isLinkTargetAllowed` 拒绝。
+    val escaped = SnapshotExtractor.relocateBakedLinkTarget(
+      "/data/data/$pkg/files/../../../../etc/passwd",
+      runtime999,
+    )
+    assertFalse(
+      "重定位后的路径穿越仍必须被沙箱边界拦截",
+      SnapshotExtractor.isLinkTargetAllowed(escaped, File(runtime999), "$runtime999/.stage", runtime999),
+    )
+  }
+
 }

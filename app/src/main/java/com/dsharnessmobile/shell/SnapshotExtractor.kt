@@ -579,8 +579,13 @@ object SnapshotExtractor {
         entry.isDirectory -> target.mkdirs()
         entry.isSymbolicLink -> {
           target.parentFile?.mkdirs()
-          val linkPath = java.nio.file.Paths.get(entry.linkName)
-          if (!isLinkTargetAllowed(entry.linkName, target.parentFile, destCanon, runtimeCanon)) {
+          // issue #1895：快照内自带指向 `/data/data/<pkg>/files/...` 与 `/data/user/0/<pkg>/files/...`
+          // 的绝对软链（如 `home/.dsh/profiles/node_modules/*` 与 `usr/bin/*`）。多用户/双开（user 999）
+          // 下必须先将本包构建期前缀重定位为当前用户的 `runtimeCanon`，再过沙箱边界判据，
+          // 否则会被判成越界软链整批跳过，导致引擎启动缺少依赖模块。
+          val effectiveLinkName = relocateBakedLinkTarget(entry.linkName, runtimeCanon)
+          val linkPath = java.nio.file.Paths.get(effectiveLinkName)
+          if (!isLinkTargetAllowed(effectiveLinkName, target.parentFile, destCanon, runtimeCanon)) {
             Log.w(TAG, "skipping unsafe symlink: " + entry.name + " -> " + entry.linkName)
             entry = tar.nextEntry
             continue
@@ -890,6 +895,25 @@ object SnapshotExtractor {
         Thread.currentThread().interrupt()
       }
     }
+  }
+
+  private val RUNTIME_FILES_PKG_REGEX = Regex("^/data/(?:user/[0-9]+|data)/([^/]+)/files/?$")
+
+  /**
+   * 把快照归档内烧死的**本包**绝对软链目标（`/data/data/<pkg>/files/...` 或
+   * `/data/user/<N>/<pkg>/files/...`）重定位为当前用户的 [runtimeCanon]（issue #1895）。
+   *
+   * 仅当 [runtimeCanon] 符合 Android 应用私有 `files` 目录形态且 [linkName] 命中同一个包名时才改写；
+   * 其它包名（如 `com.termux`）、相对链及任何非本包绝对路径一律原样返回，交由下游
+   * [isLinkTargetAllowed] 严格拦截（重定位后再校验，防止 `/files/../../../../etc/passwd` 逃逸）。
+   */
+  internal fun relocateBakedLinkTarget(linkName: String, runtimeCanon: String): String {
+    if (!linkName.startsWith("/")) return linkName
+    val runtimeNorm = runtimeCanon.replace('\\', '/').trimEnd('/')
+    val pkg = RUNTIME_FILES_PKG_REGEX.matchEntire(runtimeNorm)?.groupValues?.get(1) ?: return linkName
+    val bakedRegex = Regex("^/data/(?:user/[0-9]+|data)/" + Regex.escape(pkg) + "/files(?=/|$)")
+    val match = bakedRegex.find(linkName) ?: return linkName
+    return runtimeNorm + linkName.substring(match.range.last + 1)
   }
 
   /**

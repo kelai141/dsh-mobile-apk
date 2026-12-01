@@ -67,6 +67,20 @@ internal object PrefixRelocation {
   }
 
   /**
+   * `TERMUX_APP__LEGACY_DATA_DIR` 的用户感知取值（issue #1895）。
+   *
+   * 只有 user 0 上 `/data/data/<pkg>` 指向本用户的真实数据目录；双开/手机分身/工作资料
+   * （user 10 / 999）上 `/data/data/<pkg>` 指向 user 0 的安装，必须退回当前用户自己的
+   * [dataDir]（`/data/user/<N>/<pkg>`），避免 `libtermux-exec` 误把跨用户路径当成本地根。
+   */
+  internal fun legacyDataDir(dataDir: String, pkg: String, currentUser: Int): String {
+    if (currentUser == 0 && pkg.isNotEmpty()) return "/data/data/" + pkg
+    val norm = dataDir.replace(java.io.File.separatorChar, '/').trimEnd('/')
+    if (norm.isNotEmpty()) return norm
+    return "/data/user/" + currentUser + "/" + pkg
+  }
+
+  /**
    * 该文件是否文本 shim/脚本（只有这些才重写）；ELF 与共享库一律 false。
    *
    * ELF 本来就不该硬改（会破坏加载），功能路径由 `shellEnv()` 的 env 兜住。

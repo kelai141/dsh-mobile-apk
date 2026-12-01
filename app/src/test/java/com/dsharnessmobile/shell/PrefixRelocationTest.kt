@@ -74,4 +74,21 @@ class PrefixRelocationTest {
     assertEquals(null, PrefixRelocation.userOfAbsolutePath("/data/data/$pkg/files/usr"))
     assertEquals(null, PrefixRelocation.userOfAbsolutePath("/system/bin/sh"))
   }
+
+  /** issue #1895：非 0 用户不得把 `TERMUX_APP__LEGACY_DATA_DIR` 指到 user 0 的 `/data/data/<pkg>`。 */
+  @Test
+  fun legacyDataDirStaysInsideCurrentUser() {
+    assertEquals(
+      "/data/data/$pkg",
+      PrefixRelocation.legacyDataDir("/data/user/0/$pkg", pkg, currentUser = 0),
+    )
+    assertEquals(
+      "/data/user/999/$pkg",
+      PrefixRelocation.legacyDataDir("/data/user/999/$pkg", pkg, currentUser = 999),
+    )
+    assertEquals(
+      "/data/user/10/$pkg",
+      PrefixRelocation.legacyDataDir("/data/user/10/$pkg", pkg, currentUser = 10),
+    )
+  }
 }
