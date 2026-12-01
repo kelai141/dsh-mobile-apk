@@ -19,7 +19,8 @@ export const DEV_SECTION_CSS: string = `
 [data-plugin='dev-section'],
 [data-plugin='dev-notify-settings'],
 [data-plugin='dev-phone-control'],
-[data-plugin='dev-apk-update'] {
+[data-plugin='dev-apk-update'],
+[data-plugin='android-storage-mount'] {
   display: flex;
   flex-direction: column;
 }
@@ -27,7 +28,8 @@ export const DEV_SECTION_CSS: string = `
 [data-plugin='dev-section'] .dsh-gs-row,
 [data-plugin='dev-notify-settings'] .dsh-gs-row,
 [data-plugin='dev-phone-control'] .dsh-gs-row,
-[data-plugin='dev-apk-update'] .dsh-gs-row {
+[data-plugin='dev-apk-update'] .dsh-gs-row,
+[data-plugin='android-storage-mount'] .dsh-gs-row {
   box-sizing: border-box;
   display: flex;
   align-items: center;

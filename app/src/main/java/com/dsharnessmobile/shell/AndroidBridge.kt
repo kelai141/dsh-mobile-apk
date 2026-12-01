@@ -187,6 +187,12 @@ class AndroidBridge(
    * 接线在 MainActivity（那里才有 webView 与 Activity 作用域的 launcher）。
    */
   private val onCapturePhoto: ((action: String) -> String)? = null,
+  /**
+   * 手机存储桥（设置页「手机存储」分区）：单方法 + action 参数（state/pick/enable/disable），
+   * 与 apkUpdate / linuxInstallJob 同形。真源在 Android 侧（SAF 选择 + 偏好 + HOME 挂点），
+   * 引擎侧插件读不到，故走桥不走 /api 路由。默认 fail-closed（未接线时返回空 ok）。接线在 MainActivity。
+   */
+  private val onStorageMount: (String) -> String = { _ -> """{"ok":false,"reason":"bridge not wired"}""" },
   private val onNotifySelfCheck: () -> String = {
     val app = ShellAppContext.get()
     if (app == null) """{"ok":false,"reason":"no-shell-context"}"""
@@ -825,6 +831,15 @@ class AndroidBridge(
    */
   @JavascriptInterface
   fun apkUpdate(action: String): String = trusted { onApkUpdate(action) }
+
+  /**
+   * 手机存储桥：把用户选定的共享存储目录接进 Harness 运行环境（HOME 内挂点 `~/phone-storage`
+   * + spawn 环境变量）。action 闭集：`state`（状态快照）/ `pick`（SAF 选目录，受理后异步结算）/
+   * `enable`（对已存路径重探测后启用）/ `disable`（停用并摘挂点）。返回状态/受理 JSON；
+   * `probe` / `link` 等闭集值由页面映射成双语文案，不上屏原值。
+   */
+  @JavascriptInterface
+  fun storageMount(action: String): String = trusted { onStorageMount(action) }
 
   /**
    * 0.14.1 批 4：通知自检（每个渠道的系统实际状态 + 是否被降级 + 该走哪个设置页）。

@@ -103,6 +103,8 @@ class ConsoleSession(private val context: Context) {
   /** Start the PTY session; on failure report the reason via listener.onStatus and return false. */
   fun start(listener: Listener): Boolean {
     val engineManager = EngineManager(context, EngineManager.ensurePickToken())
+    // 手机存储桥：控制台是 Harness 的另一条独立入口——拉起前自愈 HOME 挂点（幂等，失败不阻断）。
+    StorageMount.refreshForSpawn(context, File(context.filesDir, "home"))
     val bash = File(engineManager.usrDir, "bin/bash")
     if (!bash.exists()) {
       // P3-6：快照内的相对路径不上屏（用户看不懂 `usr/bin/bash`，也做不了什么）——

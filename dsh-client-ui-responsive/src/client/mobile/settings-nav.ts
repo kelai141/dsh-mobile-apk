@@ -146,6 +146,7 @@ const OWN_SECTION_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
   ['通知', '任务提醒与授权请求'],
   ['模型能力', '补齐第三方模型的思考档位'],
   ['应用更新', '检查新版本并下载安装包'],
+  ['手机存储', '把手机文件夹接进内置运行环境'],
   ['可选资源', '下载和管理 Linux 工作环境'],
   ['关于', '应用与引擎版本'],
 ])
@@ -157,7 +158,7 @@ const OWN_SECTION_DESCRIPTIONS_EN: ReadonlyMap<string, string> = new Map([
   ['通知', 'Task alerts and approval requests'],
   ['模型能力', 'Thinking levels for third-party models'],
   ['应用更新', 'Check for a new version and download the installer'],
-  ['可选资源', 'Download and manage the Linux workspace'],
+  ['手机存储', 'Bridge a phone folder into the harness'],
   ['Optional resources', 'Download and manage the Linux workspace'],
   ['关于', 'App and engine versions'],
 ])
@@ -233,6 +234,15 @@ const OWN_SECTION_ICONS: ReadonlyMap<string, SectionIcon> = new Map([
       'M8 1.95317V10.0469',
       'M4.25 6.29688L8 10.0469L11.75 6.29688',
       'M1.5 10.0469V13.158C1.5 13.3937 1.60536 13.6198 1.79289 13.7865C1.98043 13.9532 2.23478 14.0469 2.5 14.0469H13.5C13.7652 14.0469 14.0196 13.9532 14.2071 13.7865C14.3946 13.6198 14.5 13.3937 14.5 13.158V10.0469',
+    ],
+  }],
+  // IconFolderOutlineMedium 同源几何：对应「把手机文件夹接进内置运行环境」。
+  // 三段全为描边，与 `sectionIcon` 只能表达「首段填充」的能力相符。
+  ['手机存储', {
+    viewBox: '0 0 16 16',
+    paths: [
+      'M1.5 4.5C1.5 3.39543 2.39543 2.5 3.5 2.5H6.17157C6.43669 2.5 6.69097 2.60536 6.87868 2.79289L8.20711 4.12132C8.39482 4.30903 8.6491 4.41432 8.91421 4.41432H12.5C13.6046 4.41432 14.5 5.30975 14.5 6.41432V11.5C14.5 12.6046 13.6046 13.5 12.5 13.5H3.5C2.39543 13.5 1.5 12.6046 1.5 11.5V4.5Z',
+      'M1.5 6.91432H14.5',
     ],
   }],
 ])

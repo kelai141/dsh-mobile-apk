@@ -236,6 +236,19 @@ export interface AndroidShellBridge {
    * `window.__dshBridge` 有幂等守卫且被整体赋值，挂回调有被整体跳过/被覆盖的风险（见 host-web-compat 的 PICKER_SCRIPT）。
    */
   apkUpdate?: (action: string) => string
+  /**
+   * 「手机存储」分区：把选定的共享存储目录接进 Harness 运行环境（HOME 内挂点 + spawn 环境变量）。
+   *
+   * **单方法 + action 参数**，与壳侧 `AndroidBridge.storageMount(action)` **逐名对称**。动作：
+   *  - `"state"`：**只读**状态快照 `{ok, enabled, path, probe, allFilesAccess, linkPresent, linkOk}`；
+   *  - `"pick"`：发起 SAF 目录选择（受理即返回 `{ok, code:"pick-started"}`，结果异步结算——
+   *    随后轮询 `state` 收敛；`probe`/`link` 为闭集值，页面映射成双语文案，不上屏原值）；
+   *  - `"enable"`：对已存路径再跑一次真实写探测，通过才启用并建挂点；
+   *  - `"disable"`：停用并摘挂点。
+   *
+   * 返回 JSON 字符串；桥未接线时 `{ok:false}`。桌面宿主（无 androidBridge）不显示该分区。
+   */
+  storageMount?: (action: string) => string
 }
 
 declare global {

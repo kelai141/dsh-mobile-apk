@@ -460,6 +460,16 @@ export function apply(ctx: ClientContext): void {
     label: () => tr('手机控制', 'Phone control'),
   }, PhoneControlSection))
 
+  // 手机存储（feat/bind-mount-android-storage）：把选定的共享存储文件夹接进内置 Harness
+  // 运行环境（HOME 挂点 ~/phone-storage + spawn 环境变量）。真源在壳侧（SAF + 真实写探测），
+  // 故走桥不走 /api 路由；与通知/应用更新同一提级理由——这是每个用户都可能用到的能力。
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'android-storage-mount',
+    order: 94,
+    label: () => tr('手机存储', 'Phone storage'),
+  }, StorageMountSection))
+
   // Linux 环境（实验性内部插件）：**唯一注册方是本文件**（0.15.1 改回）。
   // 现实：vendored 的 dsh-linux-bootstrap 客户端条目 inject 了 `linuxBootstrap`，而浏览器侧
   // 永远拿不到引擎 Cordis 上下文里的服务，且该包并未作为 client provider 装载——0.15.0 撤回本
@@ -1226,6 +1236,7 @@ const DevSection = lazyPanel(async () => ({ default: (await import('./dev-sectio
 const PhoneControlSection = lazyPanel(async () => ({ default: (await import('./dev-section/phone-control.tsx')).PhoneControlSection }))
 const NotifySettingsSection = lazyPanel(async () => ({ default: (await import('./dev-section/notify-settings.tsx')).NotifySettingsSection }))
 const ApkUpdateSection = lazyPanel(async () => ({ default: (await import('./dev-section/apk-update.tsx')).ApkUpdateSection }))
+const StorageMountSection = lazyPanel(async () => ({ default: (await import('./dev-section/storage-mount.tsx')).StorageMountSection }))
 const LazyLinuxEnvironmentSection = lazyPanel(async () => ({ default: (await import('./linux-environment/LinuxEnvironmentPanel.tsx')).LinuxEnvironmentSection }))
 const LazyLinuxEnvironmentPanel = lazyPanel(async () => ({ default: (await import('./linux-environment/LinuxEnvironmentPanel.tsx')).LinuxEnvironmentPanel }))
 const AboutSection = lazyPanel(async () => ({ default: (await import('./mobile/about-section.tsx')).AboutSection }))

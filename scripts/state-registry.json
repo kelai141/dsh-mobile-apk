@@ -180,6 +180,18 @@
         "file": "scripts/patches/data/reasoning-envelope-1304.mjs",
         "pattern": "dshReasoningScope"
       }
+    },
+    {
+      "id": "phone-storage-mount",
+      "holder": "壳侧 StorageMountController（设置页「手机存储」分区；引擎/控制台 spawn 时消费）",
+      "writePath": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/StorageMount.kt:savePick/setEnabled/clear → StorageMountController.enableFromSavedPath",
+      "sourceOfTruth": "壳偏好 storage_mount_prefs（enabled + path + probe 真实写探测结论）；SAF 授权事实以系统 getPersistedUriPermissions 为准",
+      "syncPath": "设置页经桥 storageMount(state/pick/enable/disable) 读写并轮询快照；引擎与控制台 spawn 前 refreshForSpawn 重建 HOME 挂点（~/phone-storage）并经 shellEnv 注入真路径；页面不持久化任何副本",
+      "evidence": {
+        "kind": "grep",
+        "file": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/StorageMount.kt",
+        "pattern": "storage_mount_prefs"
+      }
     }
   ]
 }
