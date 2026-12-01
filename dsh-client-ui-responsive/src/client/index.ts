@@ -1189,6 +1189,27 @@ export function apply(ctx: ClientContext): void {
     )
   })
 
+  // Models 页自定义 provider 入口的兜底（挂上游官方 footer 座位）。
+  //
+  // 上游把自定义添加路径押在描述视图的运行期合取上（pi-ai 命名空间 / 协议枚举 / 可写 /
+  // 就绪），任何一条缺席时 provider 卡片仍在而自定义入口整个消失，页面没有恢复路径。
+  // 本注册只在入口**确实不可达**时渲染双语兜底卡片；上游流程健康时零足迹（组件返回
+  // 隐藏占位，不与上游按钮并存）。分类与措辞见 models/provider-entry.tsx。
+  ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
+    name: 'settings.models.footer',
+    id: 'android-custom-provider-entry',
+    order: 10,
+    locale: providerEntryNS,
+  } as never, CustomProviderEntry as never))
+  // 同 #979 的教训：座位声明的 locale 命名空间必须真的注册过，否则引擎 translate 兜底
+  // 返回 key，卡片上屏的是字面量。座位注册保持无条件执行，locale 注册单独一块。
+  ctx.inject(['locale'], (scope) => {
+    scope.effect(
+      () => scope.locale.register(providerEntryNS, { zh: providerEntryZh, en: providerEntryEn }),
+      'ui-responsive: custom provider entry copy',
+    )
+  })
+
   // 虚拟屏 tab 与终端九键条（迁移自旧 dsh-android-vdisplay 的共享 UI）。
   // 九键条必须随客户端装配挂上，不能等虚拟屏 tab 被打开——它是侧栏终端的功能，也用于
   // 「AI 在虚拟屏上操作、用户看终端」的常规路径。旧插件的 HTTP 状态端点与 controlExec
@@ -1210,6 +1231,7 @@ import { DocumentExternalMenuAction } from './mobile/DocumentExternalMenuAction.
 import { FilePathCopy } from './mobile/file-path-copy.ts'
 import { FILE_PATH_COPY_CSS } from './mobile/file-path-copy.css.ts'
 import { zh as pathCopyZh, en as pathCopyEn } from './mobile/file-path-copy.locales.ts'
+import { CustomProviderEntry, LOCALE_NS as providerEntryNS, zh as providerEntryZh, en as providerEntryEn } from './models/provider-entry.tsx'
 
 /** Keep the slot registration synchronous and suspend only the selected panel body. */
 function lazyPanel<Props extends object>(load: () => Promise<{ default: (props: Props) => ReactElement }>) {

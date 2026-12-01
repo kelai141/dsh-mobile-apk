@@ -2015,6 +2015,9 @@ dsh-client-ui-responsive/tests/sidebar-file-actions.spec.ts
 dsh-client-ui-responsive/tests/file-path-copy.spec.ts
 dsh-client-ui-responsive/src/client/models/provider-hint.tsx
 dsh-client-ui-responsive/src/client/models/provider-hint.locales.ts
+dsh-client-ui-responsive/src/client/models/provider-entry.tsx
+dsh-client-ui-responsive/src/client/models/provider-entry.locales.ts
+dsh-client-ui-responsive/tests/provider-entry.spec.tsx
 scripts/verify-sidebar-bubbles.mjs
 scripts/verify-third-party-sidebar.mjs
 scripts/patches/data/sidebar-bubble-reorder.mjs
