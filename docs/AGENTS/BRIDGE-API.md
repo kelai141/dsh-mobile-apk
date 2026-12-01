@@ -77,6 +77,12 @@ tier-2（`isolationTier=process-suffix`）把浏览器视图放在 `:browser` �
 
 页面历史不是新增JavascriptInterface：原受控OverlayPageHost.state读取公开SessionBinding.eventSource，transcript合同为role=user/assistant/tool，工具字段toolName/arguments/result/state及truncated；字段与全JSON UTF8共享上限、真实配对和安全渲染唯一细节见[设计§5.5](<docs/overlay-refactor-2026-11/design.md>)。debug UI快照仅既有debuggable诊断面，不注册模型工具、不作为可信业务输入。新增桥必须跑对称门禁，源码/静态绿不替代设备验收；**CURRENT VERIFICATION PENDING**。
 
+### 2.6 控制台危险命令确认（consoleBridge）
+
+`consoleBridge.getDangerousCommandApproval()` / `setDangerousCommandApproval(enable)`（[ConsoleActivity](<app/src/main/java/com/dsharnessmobile/shell/ConsoleActivity.kt>)）是控制台顶栏开关的读写面：真源是壳偏好 `console_guard`（缺省 true = 安全默认，登记于 scripts/state-registry.json 的 console-dangerous-command-approval 与 docs/AGENTS/PERSISTENT-DATA.md）；写后回读真值，读回与请求不一致时页面如实渲染不乐观置位。
+
+拦截语义在 `ConsoleBridge.submit`：开关开启且 [DangerousCommandGuard](<app/src/main/java/com/dsharnessmobile/shell/DangerousCommandGuard.kt>)（词法闸，JVM 可测）命中危险闭集（`rm`/`mv`/`curl`/`wget`/`dd`/`mkfs*`/递归 `chmod`/`chown`/关机重启族，含环境变量前缀、包装词、`xargs` 参数位与 `$()`/反引号替换段）时，命令**不直写 PTY**，先弹双语确认弹窗；批准走与未拦截完全相同的 `writeCommand`，拒绝（含点弹窗外/返回键）在输出区写一行双语说明。**边界**：本闸只覆盖壳自有的控制台输入口（`submit`）；引擎工具调用有自己的审批通道（`approval/request` → 系统通知，上游所有）；PTY 裸键路径（`writeKeys`，方向键/编辑场景）不在确认面内。文案 zh/en 双语，枚举名/reason key/内部码不上屏；页面侧开关按钮在旧壳（桥上无这两个方法）整体隐藏。相关测试：`DangerousCommandGuardTest`（词法矩阵/文案闭集）、`scripts/console-command-guard.test.mjs`（页面开关行为）。
+
 ### 悬浮窗页面宿主
 
 原生通过 [OverlayPageHost.kt](<app/src/main/java/com/dsharnessmobile/shell/OverlayPageHost.kt>) 求值 [overlay-host.ts](<dsh-client-ui-responsive/src/client/mobile/overlay-host.ts>)。附件状态来自浏览器草稿和上传存储。预览、删除和重试都校验会话及附件 ID。预览按点击回传单张有界 JPEG，附件栏默认使用本地 SVG。上传完的文件和图片以存储凭据提交。原生发起附件发送时提供操作 ID，可用 operation(id) 核对原操作。

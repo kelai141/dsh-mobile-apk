@@ -1879,6 +1879,10 @@ app/src/test/java/com/dsharnessmobile/shell/ConsoleShellOverrideTest.kt
 app/src/main/java/com/dsharnessmobile/shell/ConsoleLaunch.kt
 app/src/test/java/com/dsharnessmobile/shell/ConsoleLaunchTest.kt
 app/src/test/java/com/dsharnessmobile/shell/ConsoleSessionSingleStartGuardTest.kt
+# 危险命令确认（feat/dangerous-command-approval）：词法闸 + 控制台执行前确认弹窗；
+# 页面侧开关与 submit 拦截见 console.html（资产）与 scripts/console-command-guard.test.mjs
+app/src/main/java/com/dsharnessmobile/shell/DangerousCommandGuard.kt
+app/src/test/java/com/dsharnessmobile/shell/DangerousCommandGuardTest.kt
 app/src/main/java/com/dsharnessmobile/shell/FileExternalBridge.kt
 app/src/main/java/com/dsharnessmobile/shell/PhotoCapture.kt
 app/src/main/java/com/dsharnessmobile/shell/JsConfirmChromeClient.kt

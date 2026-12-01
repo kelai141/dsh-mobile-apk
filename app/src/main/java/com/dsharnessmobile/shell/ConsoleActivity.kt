@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -32,6 +33,9 @@ class ConsoleActivity : ComponentActivity() {
   private companion object {
     /** issue #871 兜底：页面异常（不调 resize）时最多等这么久就照常启动。 */
     const val START_DEFER_MS = 600L
+
+    /** 危险命令确认弹窗的日志 tag（与 ConsoleSession 同族前缀）。 */
+    const val TAG = "dsh-console"
   }
   private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -228,6 +232,49 @@ class ConsoleActivity : ComponentActivity() {
     super.onDestroy()
   }
 
+  /**
+   * 危险命令确认弹窗（主线程调用）：双语标题/正文/按钮，命令原文截断展示。
+   *
+   * 交互语义：
+   *  - 「执行」= 用户明确批准，命令此时才进 PTY（与未拦截路径完全同一写法）；
+   *  - 「取消」/ 点弹窗外 / 返回键 = 拒绝：**不执行**，并在输出区写一行双语说明，
+   *    让「为什么我敲的命令没跑」有答案（而不是无声无息）；
+   *  - 弹窗期间不阻塞其它桥调用（submit 在 JavaBridge 线程受理后立即返回，
+   *    等待用户决策的只是这一条命令的落笔时机）。
+   */
+  private fun showCommandApproval(command: String) {
+    val english = UiText.isEnglish(this)
+    val verdict = DangerousCommandGuard.inspect(command)
+    val reason = verdict.reason ?: return
+    val snippet = if (command.length > DangerousCommandGuard.COMMAND_SNIPPET_LIMIT) {
+      command.take(DangerousCommandGuard.COMMAND_SNIPPET_LIMIT) + if (english) " … (truncated)" else " …（已截断）"
+    } else {
+      command
+    }
+    val body = DangerousCommandGuard.approvalBody(reason, verdict.token ?: "", english) + "\n\n" + snippet
+    try {
+      android.app.AlertDialog.Builder(this)
+        .setTitle(DangerousCommandGuard.approvalTitle(english))
+        .setMessage(body)
+        .setPositiveButton(DangerousCommandGuard.approveLabel(english)) { _, _ ->
+          // 批准：与未拦截路径同一条写入（PTY 正常回显、历史正常记录）。
+          session.writeCommand(command)
+        }
+        .setNegativeButton(DangerousCommandGuard.denyLabel(english)) { _, _ ->
+          sessionListener.onOutput(DangerousCommandGuard.denialNotice(english) + "\n")
+        }
+        .setOnCancelListener {
+          // 点弹窗外 / 返回键等同拒绝（安全默认：没批准就没执行）。
+          sessionListener.onOutput(DangerousCommandGuard.denialNotice(english) + "\n")
+        }
+        .show()
+    } catch (t: Throwable) {
+      // 弹窗失败（界面已关闭等）：按拒绝处理——绝不因 UI 异常变成放行。
+      Log.w(TAG, "dangerous command approval dialog failed: " + (t.message ?: t.javaClass.simpleName))
+      sessionListener.onOutput(DangerousCommandGuard.denialNotice(english) + "\n")
+    }
+  }
+
   /** JS bridge: command submission + engine status query. */
   inner class ConsoleBridge {
     @JavascriptInterface
@@ -237,6 +284,13 @@ class ConsoleActivity : ComponentActivity() {
       // 且引擎已死时控制台仍可用，正是这条口令存在的理由。
       val action = parseSafeCommand(command)
       if (action == null) {
+        // 危险命令确认（feat/dangerous-command-approval）：删除/搬移/网络取回等闭集命中且
+        // 开关开启时，不直写 PTY，先弹双语确认（拒绝则把说明写进输出区）。
+        // 判据在 DangerousCommandGuard（词法、保守、JVM 可测）；开关真源在 console_guard 偏好。
+        if (DangerousCommandGuard.shouldPrompt(command, ConsoleGuardPrefs.enabled(this@ConsoleActivity))) {
+          handler.post { showCommandApproval(command) }
+          return
+        }
         // I1（2026-10-25 审计）：输入框是 <input type="text">，不可能含换行——旧注释的前提
         // 不成立；而对原文跑 decode 会二次转义：含反斜杠的命令被改写甚至拆分执行
         // （echo 'C:\new' 拆成两条命令、grep '\d\+' 变 'd+'）。submit 直传原文，
@@ -301,6 +355,19 @@ class ConsoleActivity : ComponentActivity() {
 
     @JavascriptInterface
     fun ready(): Boolean = session.isAlive()
+
+    /**
+     * 危险命令确认开关（读面）：页面顶栏按钮据此显示当前态。缺省恒为 true（安全默认）。
+     */
+    @JavascriptInterface
+    fun getDangerousCommandApproval(): Boolean = ConsoleGuardPrefs.enabled(this@ConsoleActivity)
+
+    /**
+     * 危险命令确认开关（写面）：写后回读真值，读回与请求不一致即未生效（页面如实提示）。
+     */
+    @JavascriptInterface
+    fun setDangerousCommandApproval(enable: Boolean): Boolean =
+      ConsoleGuardPrefs.setEnabled(this@ConsoleActivity, enable)
 
     /**
      * 页面尺寸变化时下发（PTY 化之后才有意义）。
