@@ -361,6 +361,17 @@ export const MOBILE_SETTINGS_CSS: string = `
     padding: 0 16px 24px;
   }
 
+  /* 手机形态下隐藏二级页占宽的经典滚动条轨道，避免折叠块（如文件属主维护）展开跨过一屏高度时
+     突发右侧滚动条把整页内容挤窄导致全部段落重新断行。 */
+  html[data-dsh-mobile-form] [data-dsh-settings-dialog][data-dsh-settings-level='detail'] > div:last-child,
+  html[data-dsh-mobile-form] [data-dsh-settings-dialog][data-dsh-settings-level] > div:last-child > div:nth-child(2) {
+    scrollbar-width: none;
+  }
+  html[data-dsh-mobile-form] [data-dsh-settings-dialog][data-dsh-settings-level='detail'] > div:last-child::-webkit-scrollbar,
+  html[data-dsh-mobile-form] [data-dsh-settings-dialog][data-dsh-settings-level] > div:last-child > div:nth-child(2)::-webkit-scrollbar {
+    display: none;
+  }
+
   /* ── 无分层模块时的回退：保持旧行为（横向标签行）──────────────────
    * 分层属性由 settings-nav.ts 写；它缺席（模块未装配 / attach 抛错）时退回 0.14.6
    * 的单列加横向标签行，面板仍可用——横向标签会被裁切是这条回退路本身的固有代价，

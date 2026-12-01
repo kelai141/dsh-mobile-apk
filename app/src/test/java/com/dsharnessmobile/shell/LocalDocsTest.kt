@@ -1,6 +1,7 @@
 package com.dsharnessmobile.shell
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,5 +70,76 @@ class LocalDocsTest {
     assertTrue("WebView 必须在 runOnUiThread 之内创建（顺序钉死）", webviewAt > postedAt)
     assertTrue("AlertDialog 必须在 runOnUiThread 之内创建", body.indexOf("AlertDialog.Builder") > postedAt)
     assertTrue("UI 组装必须抓 Throwable（Error 也要拦住，否则又是进程级闪退）", body.contains("catch (t: Throwable)"))
+    assertTrue("必须监听滚动到底部", body.contains("setOnScrollChangeListener"))
+    assertTrue("必须启动 5 秒倒计时", body.contains("postDelayed(tick, 1000L)"))
+    assertTrue("关闭时必须清理 Handler 倒计时防泄漏", body.contains("removeCallbacksAndMessages(null)"))
+    assertTrue("确定后必须由壳侧落盘同意", body.contains("RootGrant.setConsent(activity, true)"))
+    assertTrue("点弹窗外部不得误关闭", body.contains("setCanceledOnTouchOutside(false)"))
+  }
+
+  @Test
+  fun `disclaimer gate requires both scrolling to bottom and 5s countdown`() {
+    var s = DisclaimerGateState()
+    assertEquals(5, LocalDocs.DISCLAIMER_WAIT_SECONDS)
+    assertFalse("初始态不得可确定", s.canConfirm)
+    assertFalse("仅滚到底部但倒计时未完不得可确定", s.onReachedBottom().canConfirm)
+
+    // 先等满 5 秒但未滚动到底部：仍不可确定。
+    repeat(5) { s = s.onTick() }
+    assertEquals(0, s.remainingSeconds)
+    assertFalse("倒计时归零但未滚到底部不得可确定", s.canConfirm)
+    // 再多 tick 不得变成负数。
+    assertEquals(0, s.onTick().remainingSeconds)
+
+    // 补齐滚到底部后解锁确定。
+    s = s.onReachedBottom()
+    assertTrue("滚到底部且倒计时归零后必须可确定", s.canConfirm)
+
+    // 反序：先滚到底部，逐秒递减到第 5 秒才解锁。
+    var s2 = DisclaimerGateState().onReachedBottom()
+    repeat(4) {
+      s2 = s2.onTick()
+      assertFalse("倒计时未满 5 秒不得提前解锁", s2.canConfirm)
+    }
+    s2 = s2.onTick()
+    assertTrue("第 5 秒结束且已到底部必须解锁", s2.canConfirm)
+  }
+
+  @Test
+  fun `isScrolledToBottom fails closed before layout and honors bottom slop`() {
+    assertFalse("视口未就绪 fail-closed", isScrolledToBottom(0, 0, 1000, 16))
+    assertFalse("内容未就绪 fail-closed", isScrolledToBottom(0, 500, 0, 16))
+    assertFalse("未滑到底部", isScrolledToBottom(0, 500, 1200, 16))
+    assertFalse("差 1px 仍未到底部", isScrolledToBottom(683, 500, 1200, 16))
+    assertTrue("进入底部容差即判到底部", isScrolledToBottom(684, 500, 1200, 16))
+    assertTrue("一屏能放下的短文档排版完成后不卡死", isScrolledToBottom(0, 600, 480, 0))
+    assertFalse("负数 scrollY 按 0 处理", isScrolledToBottom(-50, 500, 1200, 16))
+  }
+
+  @Test
+  fun `disclaimer confirm button and status labels reflect gate state bilingually`() {
+    val bothPending = DisclaimerGateState(reachedBottom = false, remainingSeconds = 5)
+    assertEquals("请先滑到底部 (5s)", disclaimerConfirmButtonText(bothPending, english = false))
+    assertEquals("Scroll to bottom (5s)", disclaimerConfirmButtonText(bothPending, english = true))
+
+    val scrollOnly = DisclaimerGateState(reachedBottom = false, remainingSeconds = 0)
+    assertEquals("请先滑到底部", disclaimerConfirmButtonText(scrollOnly, english = false))
+    assertEquals("Scroll to bottom", disclaimerConfirmButtonText(scrollOnly, english = true))
+
+    val timerOnly = DisclaimerGateState(reachedBottom = true, remainingSeconds = 3)
+    assertEquals("确定 (3s)", disclaimerConfirmButtonText(timerOnly, english = false))
+    assertEquals("Confirm (3s)", disclaimerConfirmButtonText(timerOnly, english = true))
+
+    val ready = DisclaimerGateState(reachedBottom = true, remainingSeconds = 0)
+    assertEquals("确定", disclaimerConfirmButtonText(ready, english = false))
+    assertEquals("Confirm", disclaimerConfirmButtonText(ready, english = true))
+    assertEquals("同意并开启", disclaimerConfirmButtonText(ready, english = false, enableOnConfirm = true))
+    assertEquals("Agree & enable", disclaimerConfirmButtonText(ready, english = true, enableOnConfirm = true))
+    assertEquals("同意并开启 (3s)", disclaimerConfirmButtonText(timerOnly, english = false, enableOnConfirm = true))
+    assertEquals("Agree & enable (3s)", disclaimerConfirmButtonText(timerOnly, english = true, enableOnConfirm = true))
+    assertTrue(disclaimerScrollStatusText(ready, english = false).contains("已读到底部"))
+    assertTrue(disclaimerTimerStatusText(ready, english = false).contains("倒计时完成"))
+    assertTrue(disclaimerScrollStatusText(ready, english = true).contains("Scrolled"))
+    assertTrue(disclaimerTimerStatusText(ready, english = true).contains("Timer done"))
   }
 }
