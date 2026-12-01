@@ -180,6 +180,18 @@
         "file": "scripts/patches/data/reasoning-envelope-1304.mjs",
         "pattern": "dshReasoningScope"
       }
+    },
+    {
+      "id": "console-dangerous-command-approval",
+      "holder": "壳侧 ConsoleGuardPrefs（ConsoleActivity 控制台的危险命令确认开关）",
+      "writePath": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/DangerousCommandGuard.kt:ConsoleGuardPrefs.setEnabled → ConsoleActivity.ConsoleBridge.setDangerousCommandApproval",
+      "sourceOfTruth": "壳偏好 console_guard（dangerous_command_approval，缺省 true = 安全默认）",
+      "syncPath": "控制台页面顶栏按钮经 consoleBridge get/set 读写并写后回读展示；submit 按开关 + DangerousCommandGuard 词法判定决定是否弹确认；页面不持久化任何副本",
+      "evidence": {
+        "kind": "grep",
+        "file": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/DangerousCommandGuard.kt",
+        "pattern": "console_guard"
+      }
     }
   ]
 }

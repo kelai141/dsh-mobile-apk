@@ -129,6 +129,7 @@
       <span class="pill grow" id="enginePill" role="button" title="点此立即重新检测引擎"><span class="dot" id="engineDot"></span><span id="engineStatus">引擎检测中…</span></span>
       <button class="ghost" id="copyBtn" type="button" aria-label="复制输出">复制</button>
       <button class="ghost" id="clearBtn" type="button" aria-label="清空输出">清空</button>
+      <button class="ghost" id="guardBtn" type="button" aria-label="危险命令确认开关" style="display:none">危险命令确认：开</button>
       <button class="ghost" id="restartBtn" type="button" aria-label="重连控制台">重连</button>
     </div>
     <div id="engineHint" style="display:none"></div>
@@ -611,6 +612,49 @@
   });
   // S1-17：引擎栏可点 = 立即重试探活（离线时不再只是「报个状态」，而是给一个动作）。
   document.getElementById('enginePill').addEventListener('click', function () { refreshEngine(); });
+
+  // 危险命令确认开关（feat/dangerous-command-approval）：真源在壳侧偏好（console_guard），
+  // 页面只展示写后回读的事实。旧壳没有这两个桥方法时按钮整体隐藏（不摆点了没反应的开关）。
+  // 默认（读不到/桥缺席）按「开」渲染文案，但不显示按钮。
+  (function () {
+    var btn = document.getElementById('guardBtn');
+    if (!btn) return;
+    var LABEL = {
+      on: { zh: '危险命令确认：开', en: 'Command guard: on' },
+      off: { zh: '危险命令确认：关', en: 'Command guard: off' },
+    };
+    var en = false;
+    function label(state) {
+      var pair = LABEL[state] || LABEL.on;
+      return en ? pair.en : pair.zh;
+    }
+    function stateNow() {
+      try {
+        if (window.consoleBridge && typeof window.consoleBridge.getDangerousCommandApproval === 'function') {
+          return window.consoleBridge.getDangerousCommandApproval() === true ? 'on' : 'off';
+        }
+      } catch (e) {}
+      return 'on';
+    }
+    function render() { btn.textContent = label(stateNow()); }
+    btn.addEventListener('click', function () {
+      var next;
+      try {
+        if (!window.consoleBridge || typeof window.consoleBridge.setDangerousCommandApproval !== 'function') return;
+        next = window.consoleBridge.setDangerousCommandApproval(stateNow() !== 'on');
+        // 写后回读：展示值一律取壳侧真值；不一致也如实渲染（不乐观置位）。
+        btn.textContent = label(next === true ? 'on' : 'off');
+      } catch (e) { render(); }
+    });
+    // 桥在页面脚本之后才可用不了——这里同步可查（addJavascriptInterface 先于 loadUrl）。
+    if (window.consoleBridge && typeof window.consoleBridge.getDangerousCommandApproval === 'function') {
+      btn.style.display = '';
+      render();
+    }
+    // 双语切换回调（__dshConsoleSetLang 之后到达时按当前语言重渲染）。
+    window.__dshGuardSyncLang = function (english) { en = !!english; render(); };
+  })();
+
   document.querySelectorAll('.chip').forEach(function (el) {
     el.addEventListener('click', function () {
       cmd.value = el.getAttribute('data-cmd') || '';
@@ -652,7 +696,9 @@
     'bash 已就绪（快照 Termux 环境，真 PTY）': 'bash ready (snapshot Termux, real PTY)',
     'bash 已就绪（快照 Termux 环境，无 PTY）': 'bash ready (snapshot Termux, no PTY)',
     'bash 已就绪（快照 Termux 环境，正在建立 PTY）': 'bash ready (snapshot Termux, creating PTY)',
-    '快照内嵌 Termux bash。引擎未运行时也可排查启动失败。': 'Snapshot-embedded Termux bash. You can debug startup failures even when the engine is not running.'
+    '快照内嵌 Termux bash。引擎未运行时也可排查启动失败。': 'Snapshot-embedded Termux bash. You can debug startup failures even when the engine is not running.',
+    '危险命令确认：开': 'Command guard: on',
+    '危险命令确认：关': 'Command guard: off'
   };
   var EN = false;
   function applyLang() {
@@ -708,6 +754,8 @@
   }
   window.__dshConsoleSetLang = function (english) {
     EN = !!english;
+    // 危险命令确认按钮跟随同一语言面（en 下换英文文案，zh 下回中文）。
+    if (window.__dshGuardSyncLang) window.__dshGuardSyncLang(english);
     if (!EN) { revertLang(); return }
     applyLang();
   };
