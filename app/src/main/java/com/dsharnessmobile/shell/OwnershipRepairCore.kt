@@ -77,6 +77,8 @@ class OwnershipRepairCore(
   sealed class OpenResult {
     data class Opened(val handle: Handle) : OpenResult()
     data object Symlink : OpenResult()
+    /** Same-device socket/FIFO already owned by the target app UID; never opened or mutated. */
+    data object AlreadyOwnedSpecial : OpenResult()
     data object Unsupported : OpenResult()
   }
   interface Backend {
@@ -282,6 +284,10 @@ class OwnershipRepairCore(
                       fail(if (last) "symlink-target" else "symlink-ancestor")
                       break
                     }
+                    OpenResult.AlreadyOwnedSpecial -> {
+                      if (last) { alreadyOwned++; budget() } else fail("ancestor-not-directory")
+                      break
+                    }
                     OpenResult.Unsupported -> { unsupportedNodes++; fail("unsupported-node"); break }
                     is OpenResult.Opened -> {
                       val previous = current
@@ -349,6 +355,7 @@ class OwnershipRepairCore(
             when (val opened = openChild(handle, name, directoryOnly = false)) {
               null -> Unit
               OpenResult.Symlink -> { symlinksSkipped++; budget() }
+              OpenResult.AlreadyOwnedSpecial -> { alreadyOwned++; budget() }
               OpenResult.Unsupported -> { unsupportedNodes++; fail("unsupported-node"); budget() }
               is OpenResult.Opened -> try {
                 val value = stat(opened.handle, "stat-failed")

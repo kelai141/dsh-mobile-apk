@@ -31,7 +31,7 @@ class OwnershipRepairCoreTest {
     var failIteration = false
     var generatedWidth = 0
   }
-  private class Fake(val root: Node) : OwnershipRepairCore.Backend {
+  private class Fake(val root: Node, val targetUid: Int = 110_123) : OwnershipRepairCore.Backend {
     var liveHandles = 0
     var maxLiveHandles = 0
     var liveListings = 0
@@ -70,6 +70,10 @@ class OwnershipRepairCoreTest {
         Node(1000L + name.removePrefix("entry-").toInt()) else throw IOException("missing")
       opens++
       if (child.symlink) return OwnershipRepairCore.OpenResult.Symlink
+      if (child.kind == OwnershipRepairCore.Kind.OTHER && !directoryOnly &&
+        child.device == parent.device && child.owner == targetUid && child.group == targetUid) {
+        return OwnershipRepairCore.OpenResult.AlreadyOwnedSpecial
+      }
       if (directoryOnly && child.kind != OwnershipRepairCore.Kind.DIRECTORY) throw IOException("not-directory")
       val held = Held(child)
       afterOpen?.invoke(parent, name, child)
@@ -379,6 +383,21 @@ class OwnershipRepairCoreTest {
     assertEquals(1, result.cyclesRejected)
     assertEquals(2, result.failures)
     assertEquals(0, result.mutations)
+    assertClosed(fake)
+  }
+
+  @Test fun appOwnedSocketsAndFifosCountAsAlreadyOwnedWithoutMutation() {
+    val root = directory(1)
+    root.children["control-v1.sock"] = Node(2, kind = OwnershipRepairCore.Kind.OTHER, owner = uid, group = uid)
+    root.children["root-owned.file"] = Node(3, owner = 0, group = 0)
+    val fake = Fake(root)
+    val result = repair(fake)
+    assertTrue("应用自有的 socket/FIFO 不得导致维护失败", result.ok)
+    assertEquals(0, result.failures)
+    assertEquals(0, result.unsupportedNodes)
+    assertEquals(1, result.healed)
+    assertEquals(2, result.alreadyOwned)
+    assertEquals(listOf(3L), fake.mutations)
     assertClosed(fake)
   }
 

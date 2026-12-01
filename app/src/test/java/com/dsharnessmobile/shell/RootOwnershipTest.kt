@@ -49,6 +49,9 @@ class RootOwnershipTest {
   @Test fun `repair pins metadata and mutates only held ordinary inodes`() {
     val adapter = kotlin("OwnershipRepair")
     assertTrue(adapter.contains("0x200000 or OsConstants.O_NOFOLLOW"))
+    assertTrue("O_DIRECTORY 必须按架构解析，不得写死 x86 的 0x10000（arm64 上是 O_DIRECT 会报 EINVAL）",
+      adapter.contains("private val directoryFlag = linuxDirectoryFlag()"))
+    assertFalse(adapter.contains("private val directoryFlag = 0x10000"))
     assertTrue(adapter.contains("Os.fstat"))
     assertTrue(adapter.contains("Os.fchown((handle as AndroidHandle).fd, uid, gid)"))
     // 内核硬链接保护不是本原语的安全前提（逐条 linkCount == 1 已覆盖），因此这里守的是
@@ -59,6 +62,18 @@ class RootOwnershipTest {
     assertFalse(adapter.contains("Os.lchown("))
     assertFalse(adapter.contains("Os.chown("))
     assertTrue(adapter.contains(""""selinuxRelabeled" to false"""))
+  }
+
+  @Test fun `linuxDirectoryFlag matches arm64 and x86_64 kernel fcntl ABI`() {
+    assertEquals(0x4000, OwnershipRepair.linuxDirectoryFlag(0x8000))
+    assertEquals(0x10000, OwnershipRepair.linuxDirectoryFlag(0x20000))
+    var rejected = false
+    try {
+      OwnershipRepair.linuxDirectoryFlag(0)
+    } catch (_: IllegalStateException) {
+      rejected = true
+    }
+    assertTrue("未知架构常量必须 fail-closed 抛错", rejected)
   }
 
   @Test fun `startup repair walks deeply within the shared single flight`() {
