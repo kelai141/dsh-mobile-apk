@@ -1932,6 +1932,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
    * mechanism as native libraries (always permitted for app data).
    */
   private fun startWithArgs(args: Array<String>, env: Map<String, String>): Process {
+    // 手机存储桥：spawn 前自愈 HOME 挂点（快照刷新可能清掉符号链接；幂等重建，失败不阻断启动）。
+    StorageMount.refreshForSpawn(context, File(context.filesDir, "home"))
     val log = File(context.filesDir, "engine.log")
     rotateEngineLog(log)
     // Rotation must isolate the active path; otherwise an old token could survive a failed rename.
@@ -3170,7 +3172,15 @@ class EngineManager(private val context: Context, private val pickToken: String?
       //
       // 只在目录建成功时才设（PythonPackages.environment 的契约）：PYTHONUSERBASE 指向不存在的
       // 目录时 user site **不进 sys.path**，设了等于没设，还会让旧默认 user site 一起失联。
-      PythonPackages.environment(context.filesDir, usrDir)
+      PythonPackages.environment(context.filesDir, usrDir) +
+      // 手机存储桥：启用且目标目录真实在场时注入真路径（引擎/控制台/修复等所有经 shellEnv()
+      // 派生的子进程同源共享这一份口径）。目标是「指路」，不改变任何既有路径语义。
+      StorageMount.envContribution(
+        enabled = StorageMount.enabled(context),
+        target = StorageMount.path(context),
+        targetIsDirectory = StorageMount.path(context).isNotEmpty() &&
+          File(StorageMount.path(context)).isDirectory,
+      )
   }
 
   internal fun activeCompileCacheDir(): File =

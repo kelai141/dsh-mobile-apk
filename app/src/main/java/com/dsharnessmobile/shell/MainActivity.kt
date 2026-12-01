@@ -146,6 +146,8 @@ class MainActivity : ComponentActivity() {
   internal val splashImportController = SplashImportController(this)
   /** 原生拍照（权限 launcher + 相机 ActivityResult 必须在 STARTED 之前注册）。 */
   internal val photoCaptureController = PhotoCaptureController(this)
+  /** 手机存储桥（SAF 目录选择 launcher 必须在 STARTED 之前注册）。 */
+  internal val storageMountController = StorageMountController(this)
 
   /** 开屏视频覆盖层；在 onCreate 建好 root 之后初始化。 */
   private var splashOverlay: SplashOverlay? = null
@@ -1087,6 +1089,8 @@ class MainActivity : ComponentActivity() {
     }
     // M3：从系统授权页返回——上次 pick 因缺权限挂起时按授权结果续启/结算（迁至 DirectoryPickerController）。
     dirPickerController.settlePendingOnResume()
+    // 手机存储桥：从系统授权页返回——上次选择因缺权限挂起时按授权结果重判同一路径。
+    storageMountController.settlePendingOnResume()
     // 0.13.8 批 H：从「安装未知应用」授权页返回——已授权则续继 APK 更新包的安装。
     // 0.14.6：结算动作搬进唯一状态机（引导页与设置页走同一条闭环，不会再出现某入口卡在「等授权」）。
     apkUpdate.settleAfterResume()
@@ -1850,6 +1854,8 @@ class MainActivity : ComponentActivity() {
         // 原生拍照：只受理并立即返回，最终回执经 window.__dshBridge.onPhotoCaptured 推回页面
         // （相机是外部 Activity，取景时间不可预知，同步桥会把 JS 线程堵到用户按快门）。
         onCapturePhoto = { action -> photoCaptureController.handleBridgeAction(action) },
+        // 手机存储桥：设置页「手机存储」分区（SAF 选择 + 启停 + 状态快照）。
+        onStorageMount = { action -> storageMountController.handleBridgeAction(action) },
         pickToken = pickToken,
         onRestartEngine = { engineFlow.restart() },  // S3-15：返回 Boolean，页面据此如实反馈
         onShutdownToGuide = { engineFlow.shutdownToGuide() },
