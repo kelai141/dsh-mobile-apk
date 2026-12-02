@@ -1096,14 +1096,13 @@ describe('应用级 Root 授权面（2026-09-30 主人定例）', () => {
    * 已 root 设备上开启 AI root → 卸载 root / 加进 Magisk DenyList → 回设置页：开关 ON 但灰、
    * 点不动，无法从本页收回已生效的 root 授权。
    *
-   * 判据是**行为**：granted=true + no-su 时必须可点（能关）；granted=false + no-su 时必须置灰
-   * （开不了）。两条一起跑，才能把「放宽了关闭」与「干脆不置灰」区分开。
+   * 已授权时可以收回。开启时单独验证 Root Shizuku 和无可用通道两种情形。
    */
   it('no-su 且已开启：开关必须可点（收回授权不依赖 su）', async () => {
     const rootGrantOff = vi.fn()
     const el = await renderRoot({
       shizukuStatus: () => shizukuJson(),
-      rootGrantState: () => rootGrantJson({ granted: true, consentValid: true, channelRoot: true, rootGranted: true }),
+      rootGrantState: () => rootGrantJson({ granted: true, consentValid: true, channelRoot: false, rootGranted: false }),
       rootAccessState: () => rootAccessJson({ state: 'no-su', suExists: false }),
       setRootGranted: rootGrantOff,
     })
@@ -1119,15 +1118,33 @@ describe('应用级 Root 授权面（2026-09-30 主人定例）', () => {
     expect(rootGrantOff, '关掉必须真的调用壳侧写接口').toHaveBeenCalledWith(false)
   })
 
-  it('no-su 且未开启：开关仍必须置灰（重试永远不会成功）', async () => {
+  it('没有 Root 通道且未开启：开关置灰并解释 su 不可用', async () => {
     const el = await renderRoot({
       shizukuStatus: () => shizukuJson(),
-      rootGrantState: () => rootGrantJson({ granted: false, consentValid: true, channelRoot: true, rootGranted: true }),
+      rootGrantState: () => rootGrantJson({ granted: false, consentValid: true, channelRoot: false, rootGranted: false }),
       rootAccessState: () => rootAccessJson({ state: 'no-su', suExists: false }),
     })
     expect(toggleOf(el, '授权 AI 使用 root').disabled).toBe(true)
     const hint = el.querySelector('[data-code="root-no-su"]')
     expect(hint!.textContent).toContain('重试也不会成功')
+  })
+
+  it.each([false, true])('Root Shizuku 可独立使用，免责声明已确认=%s', async (consentValid) => {
+    const setRootGranted = vi.fn(() => rootGrantJson({ granted: true, consentValid, channelUid: 0, channelRoot: true, rootGranted: false }))
+    const requestRootAccess = vi.fn()
+    const el = await renderRoot({
+      shizukuStatus: () => shizukuJson(),
+      rootGrantState: () => rootGrantJson({ granted: false, consentValid, channelUid: 0, channelRoot: true, rootGranted: false }),
+      rootAccessState: () => rootAccessJson({ state: 'no-su', suExists: false }),
+      setRootGranted,
+      requestRootAccess,
+    })
+    const toggle = toggleOf(el, '授权 AI 使用 root')
+    expect(toggle.disabled).toBe(!consentValid)
+    expect(el.querySelector('[data-code="root-no-su"]')).toBeNull()
+    await act(async () => { toggle.click() })
+    expect(setRootGranted.mock.calls).toEqual(consentValid ? [[true]] : [])
+    expect(requestRootAccess).not.toHaveBeenCalled()
   })
 
   it('Root 设置分为应用授权、AI 免责开关、折叠维护三组，互不混淆', async () => {
