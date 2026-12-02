@@ -684,6 +684,15 @@
       "test": "scripts/patches/tests/custom-provider-form-960.test.mjs"
     },
     {
+      "id": "custom-provider-availability-1899",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js",
+      "scope": "engine",
+      "summary": "模型设置缺少自定义供应商命名空间或协议选项时说明原因并可重新加载",
+      "provenance": "issue #1899：预置供应商正常显示时，自定义入口可能因运行时配置缺失而消失",
+      "marker": "dsh-mobile custom provider availability (#1899)",
+      "test": "scripts/patches/tests/custom-provider-availability-1899.test.mjs"
+    },
+    {
       "id": "model-catalog-section-labels-960",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js",
       "scope": "engine",

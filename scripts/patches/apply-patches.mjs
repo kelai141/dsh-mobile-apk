@@ -44,6 +44,7 @@ import { planImageExpiry } from './image-expiry-E1.mjs'
 import { replaceAtMostOnce, replaceAtMostOnceRe, replaceOnce, replaceOnceRe } from './lib/replace-once.mjs'
 import { hasCustomEndpointDiscovery, patchCustomEndpointDiscovery } from './data/custom-endpoint-discovery-960.mjs'
 import { hasCustomFirstModelRow, patchCustomFirstModelRow } from './data/custom-first-model-row-960.mjs'
+import { hasCustomProviderAvailability, patchCustomProviderAvailability } from './data/custom-provider-availability-1899.mjs'
 import { hasModelCatalogSectionLabels, patchModelCatalogSectionLabels } from './data/model-catalog-section-labels-960.mjs'
 /* issue #1582：移除类补丁的**肯定式**判据（marker 在场 = 真的删过），见该模块头注释。 */
 import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
@@ -829,6 +830,13 @@ const IMPLS = {
     scope: 'engine',
     check: hasCustomFirstModelRow,
     apply: patchCustomFirstModelRow,
+  },
+
+  'custom-provider-availability-1899': {
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js',
+    scope: 'engine',
+    check: hasCustomProviderAvailability,
+    apply: patchCustomProviderAvailability,
   },
 
   // 中：三个 section[aria-label="模型目录"] 重名，读屏与自动化分不清当前在编辑哪个。
