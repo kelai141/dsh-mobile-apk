@@ -1684,15 +1684,8 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               <div className="dsh-gs-control">
                 <Switch
                   checked={rootGrant.granted}
-                  // issue #1377：no-su 时开关**不能开**——重试永远不会成功。置灰的原因由下方
-                  // data-code="root-no-su" 那条明文解释（灰开关不解释 = 用户以为坏了）。
-                  //
-                  // issue #1592：no-su 只约束「开」，不约束「关」。壳侧 RootAccess.state() 的判据是
-                  // `su == null && state != requesting → no-su`，而 granted 是 SharedPreferences 持久化的，
-                  // 两者独立：已 root 设备上开启 AI root 后卸载 root / 把本应用加进 Magisk DenyList
-                  // （suPath() 返回 null），开关 ON 但灰、点不动，用户无法从本页收回已生效的 root 授权，
-                  // 唯一出路是去点名字完全不同的「已阅读免责声明」开关。收回权限必须是永远可做的动作。
-                  disabled={!rootGrant.readable || (!rootGrant.granted && (rootAccess.state === 'no-su' || !canToggleRootGrant(rootGrant) || !rootGrant.consentValid))}
+                  // Root Shizuku and direct app su are alternative channels. Revocation requires neither.
+                  disabled={!rootGrant.readable || (!rootGrant.granted && (!canToggleRootGrant(rootGrant) || !rootGrant.consentValid))}
                   onChange={(next) => toggleRootGrant(next)}
                   label={tr('授权 AI 使用 root', 'Allow model root access')}
                 />
@@ -1701,8 +1694,8 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
             {rootGrant.readable && canToggleRootGrant(rootGrant) && !rootGrant.consentValid ? (
               <p className="dsh-dev-hint">{tr('请先阅读并确认免责声明，才能开启 AI root 权限。', 'Read and accept the disclaimer before turning on model root access.')}</p>
             ) : null}
-            {/* issue #1377：灰开关必须解释为什么；issue #1592：已开启时改成「可关闭」口径。 */}
-            {rootAccess.state === 'no-su' ? (
+            {/* Explain unavailable app su here only when Root Shizuku cannot provide the channel. */}
+            {rootAccess.state === 'no-su' && !rootGrant.channelRoot ? (
               rootGrant.granted ? (
                 <p className="dsh-dev-hint" data-code="root-no-su">
                   {tr(
