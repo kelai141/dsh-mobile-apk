@@ -38,6 +38,19 @@ object OwnershipRepair {
   }
 
   /**
+   * 按当前架构的 `O_NOFOLLOW` 解析 Linux `O_DIRECTORY` 常量（纯函数，JVM 可直测）。
+   *
+   * - arm / arm64（`arch/arm{,64}/include/uapi/asm/fcntl.h`）：`O_NOFOLLOW = 0x8000` → `O_DIRECTORY = 0x4000`
+   *   （此架构下 `0x10000` 是 `O_DIRECT`，对目录 open 必报 `EINVAL`）；
+   * - x86 / x86_64 / riscv64（`asm-generic/fcntl.h`）：`O_NOFOLLOW = 0x20000` → `O_DIRECTORY = 0x10000`。
+   */
+  internal fun linuxDirectoryFlag(oNoFollow: Int = OsConstants.O_NOFOLLOW): Int = when (oNoFollow) {
+    0x8000 -> 0x4000
+    0x20000 -> 0x10000
+    else -> throw IllegalStateException("unsupported-o-nofollow:0x" + Integer.toHexString(oNoFollow))
+  }
+
+  /**
    * The transport must call off the main thread, only after real root authorization, and before
    * Termux boot. Failures/truncation/deadline are not success; healed counts only verified mutations.
    * A same-device inode is not a proof against a privileged adversary adding bind mounts or links.
@@ -66,7 +79,7 @@ object OwnershipRepair {
     // **永久禁用**：实测返回 hardlink-protection-unavailable、checked=0、1 秒退出，于是残留永远
     // 不会被修，启动只能撞 AccessDenied 后落成 snapshot-refresh-unclassified。改为继续执行，并把
     // 探测结果作为 hardlinkProtection 如实回报（诊断可见，判定不隐藏）。
-    return OwnershipRepairCore(AndroidBackend()).repair(
+    return OwnershipRepairCore(AndroidBackend(uid)).repair(
       OwnershipRepairCore.Request(dataDir, relative, uid, maxEntries, timeoutMs, recursive = recursive),
     )
   }
@@ -137,11 +150,13 @@ object OwnershipRepair {
     override fun close() { descriptor.close() }
   }
 
-  private class AndroidBackend : OwnershipRepairCore.Backend {
+  private class AndroidBackend(private val targetUid: Int) : OwnershipRepairCore.Backend {
     // Linux O_PATH pins metadata without invoking FIFO/device open methods. Supported Android
     // kernels all provide this flag; do not fall back to opening a mutable user pathname for I/O.
-    // Android public OsConstants omits Linux O_DIRECTORY even on supported kernels.
-    private val directoryFlag = 0x10000
+    // Android public OsConstants omits Linux O_DIRECTORY even on supported kernels, and its bit
+    // value differs by architecture (arm/arm64=0x4000 vs x86/x86_64/riscv64=0x10000; on arm64
+    // 0x10000 is O_DIRECT, which makes open() on directories fail with EINVAL).
+    private val directoryFlag = linuxDirectoryFlag()
     private val metadataFlags = 0x200000 or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC
     private fun duplicate(original: FileDescriptor): AndroidHandle {
       var duplicate: ParcelFileDescriptor? = null
@@ -195,14 +210,25 @@ object OwnershipRepair {
     ): OwnershipRepairCore.OpenResult {
       require(OwnershipRepairCore.isValidName(name))
       val parent = directory as AndroidHandle
-      require(OsConstants.S_ISDIR(Os.fstat(parent.fd).st_mode))
+      val parentStat = Os.fstat(parent.fd)
+      require(OsConstants.S_ISDIR(parentStat.st_mode))
       val child = parent.procPath + "/" + name
       // Early no-follow classification avoids opening known FIFOs/sockets/devices. This is not
       // an atomic type guard against a competing writer; held-FD fstat remains authoritative.
-      val mode = Os.lstat(child).st_mode
+      val childStat = Os.lstat(child)
+      val mode = childStat.st_mode
       if (OsConstants.S_ISLNK(mode)) return OwnershipRepairCore.OpenResult.Symlink
-      if (!OsConstants.S_ISDIR(mode) && !OsConstants.S_ISREG(mode))
-        return OwnershipRepairCore.OpenResult.Unsupported
+      if (!OsConstants.S_ISDIR(mode) && !OsConstants.S_ISREG(mode)) {
+        // 应用自有的同设备 Unix socket / FIFO（如 .native-control/control-v1.sock）本就归属目标 uid，
+        // 无需也不能 open/fchown，按已归属跳过；root/异主特殊节点及字符/块设备仍一律 fail-closed。
+        val appOwnedSocketOrFifo = !directoryOnly &&
+          childStat.st_dev == parentStat.st_dev &&
+          childStat.st_uid == targetUid &&
+          childStat.st_gid == targetUid &&
+          (OsConstants.S_ISSOCK(mode) || OsConstants.S_ISFIFO(mode))
+        return if (appOwnedSocketOrFifo) OwnershipRepairCore.OpenResult.AlreadyOwnedSpecial
+        else OwnershipRepairCore.OpenResult.Unsupported
+      }
       return try {
         val opened = held(child, directoryOnly)
         val pinned = Os.fstat(opened.fd).st_mode
