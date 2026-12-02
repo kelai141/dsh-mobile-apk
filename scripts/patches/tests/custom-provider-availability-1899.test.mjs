@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Script, runInNewContext } from 'node:vm'
 import { MARKER, hasCustomProviderAvailability, patchCustomProviderAvailability } from '../data/custom-provider-availability-1899.mjs'
+import { versionedFixture } from './lib/fixture.mjs'
 
-const fixture = readFileSync(new URL('./fixtures/dsh-client-ui-settings-models-0.2.2-rc.3/lib/client.js', import.meta.url), 'utf8')
+const fixture = readFileSync(versionedFixture('dsh-client-ui-settings-models', 'lib', 'client.js'), 'utf8')
 const patched = patchCustomProviderAvailability(fixture)
 
 test('补丁对实际客户端产物幂等，缺失、重复锚点或半补丁状态明确判红', () => {
