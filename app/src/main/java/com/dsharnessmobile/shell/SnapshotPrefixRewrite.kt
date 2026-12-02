@@ -52,6 +52,16 @@ internal object SnapshotPrefixRewrite {
     Regex("/data/(?:user/[0-9]+|data)/" + Regex.escape(pkg) + "/files/usr")
 
   /**
+   * 判定「这是构建期烧死的本包 files 前缀」（issue #1895：`cordis.patch.yml` 里同时出现
+   * `/files/usr/...` 与 `/files/home/...`）。尾部零宽边界防止误匹配 `/files_backup` 之类同前缀兄弟目录。
+   */
+  private fun bakedFilesRegex(pkg: String): Regex =
+    Regex("/data/(?:user/[0-9]+|data)/" + Regex.escape(pkg) + "/files(?=/|[\\s\"']|$)")
+
+  /** profile 装配清单扫描上限（正常只有 web 1 个，留足余量并满足有界 I/O 门禁）。 */
+  internal const val MAX_PROFILE_PATCHES = 64
+
+  /**
    * 构建期烧进快照的前缀。与 `scripts/build-snapshot-013.mjs` 的 `NEW_PREFIX` 必须逐字相同。
    *
    * 用途只有一个：判断「本机的 usr 是不是就是这个前缀」——是的话整步无事可做。
@@ -101,6 +111,97 @@ internal object SnapshotPrefixRewrite {
     val actual = usrDir.trimEnd(SLASH)
     if (actual.isEmpty()) return text
     return bakedPrefixRegex(pkg).replace(text, escapeReplacement(actual))
+  }
+
+  /**
+   * 把配置文本里的本包构建期 `/data/{data|user/<N>}/<pkg>/files` 换成本机真实的 [filesDir]（纯函数，JVM 可测）。
+   *
+   * 背景（issue #1895）：出厂 `scripts/profile-web.cordis.patch.yml` 的 `shell-termux`
+   * （`bashPath` / `prefix` / `home` / `cwd` / `workspaceRoot`）与 `ptc-runtime`（`executable`）
+   * 均写成 `/data/data/<pkg>/files/...`。手机分身 / 双开 / 第二空间（user 999 / user 10）里
+   * `/data/data/<pkg>` 指向 user 0 的不可访问目录，导致 `bash` 与 PTC 启动即报无权或不可执行。
+   * 仅匹配本应用 [pkg]；别的包名（如 `com.termux`）与无关路径逐字原样保留。
+   */
+  internal fun relocateBakedFilesPrefix(text: String, pkg: String, filesDir: String): String {
+    if (pkg.isEmpty() || filesDir.isEmpty()) return text
+    val actual = filesDir.replace(BACKSLASH, SLASH).trimEnd(SLASH)
+    if (actual.isEmpty()) return text
+    return bakedFilesRegex(pkg).replace(text, escapeReplacement(actual))
+  }
+
+  /**
+   * 重定位 `<files>/home/.dsh/profiles/<name>/cordis.patch.yml`（及可选 home 级 `cordis.patch.yml`）中
+   * 写死的本包 `/data/data/<pkg>/files` 或 `/data/user/<N>/<pkg>/files` 前缀（issue #1895）。
+   *
+   * 独立于 `usr/` 的 shebang 标记运行：只涉及 1–2 个 KB 级文本文件，未命中改写时零写盘，
+   * 既覆盖新装分身也覆盖已写过 `.prefix-rewrite-*` 标记的老分身自愈。
+   *
+   * @return 实际被原子写回的配置文件数。
+   */
+  internal fun relocateProfilePatches(filesDir: File, pkg: String): Int {
+    if (pkg.isEmpty()) return 0
+    val dshDir = File(filesDir, "home/.dsh")
+    if (!dshDir.isDirectory) return 0
+    val candidates = ArrayList<File>(4)
+    val homePatch = File(dshDir, "cordis.patch.yml")
+    if (homePatch.isFile) candidates.add(homePatch)
+    val profilesDir = File(dshDir, "profiles")
+    if (profilesDir.isDirectory) {
+      val children = try { profilesDir.listFiles() } catch (_: Throwable) { null }
+      if (children != null) {
+        var seen = 0
+        for (child in children) {
+          if (seen >= MAX_PROFILE_PATCHES) break
+          seen += 1
+          if (!child.isDirectory || isSymlink(child)) continue
+          val patch = File(child, "cordis.patch.yml")
+          if (patch.isFile) candidates.add(patch)
+        }
+      }
+    }
+    val actualFiles = filesDir.absolutePath
+    var rewritten = 0
+    for (patch in candidates) {
+      if (isSymlink(patch)) continue
+      val length = try { patch.length() } catch (_: Throwable) { continue }
+      if (length <= 0L || length > MAX_BYTES) continue
+      val before = try { patch.readText(Charsets.UTF_8) } catch (_: Throwable) { continue }
+      val after = relocateBakedFilesPrefix(before, pkg, actualFiles)
+      if (after == before) continue
+      if (writeTextAtomically(patch, after)) rewritten += 1
+    }
+    return rewritten
+  }
+
+  private fun writeTextAtomically(target: File, content: String): Boolean {
+    val parent = target.parentFile ?: return false
+    val tmp = File(parent, "." + target.name + ".relocate-" + System.nanoTime() + ".tmp")
+    val bytes = content.toByteArray(Charsets.UTF_8)
+    return try {
+      java.io.FileOutputStream(tmp).use { out ->
+        out.write(bytes)
+        out.flush()
+        out.fd.sync()
+      }
+      try {
+        java.nio.file.Files.move(
+          tmp.toPath(),
+          target.toPath(),
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+          java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+      } catch (_: Throwable) {
+        java.nio.file.Files.move(
+          tmp.toPath(),
+          target.toPath(),
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
+      }
+      true
+    } catch (_: Throwable) {
+      try { tmp.delete() } catch (_: Throwable) {}
+      false
+    }
   }
 
   /**
@@ -299,6 +400,9 @@ internal object SnapshotPrefixRewrite {
    * **不是正确性前提**：读不到、为空、或路径不存在时一律回落，绝不因此跳过重写。
    */
   internal fun runOnce(context: Context, version: String, snapshotId: String): Result {
+    // issue #1895：独立于 usr/ shebang 标记，先对 profile cordis.patch.yml 做轻量重定位（1-2 个 KB 级文本），
+    // 保证新装分身、老分身升级以及 user 0 的 /data/data 路径都能收敛到本机真实的 context.filesDir。
+    relocateProfilePatches(context.filesDir, context.packageName)
     val usr = File(context.filesDir, "usr")
     return runOnce(
       context.filesDir, usr, version, context.packageName, snapshotId,

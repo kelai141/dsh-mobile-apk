@@ -287,4 +287,69 @@ class SnapshotPrefixRewriteTest {
     assertFalse("别的用户号不匹配", SnapshotPrefixRewrite.usrMatchesBakedPrefix(File(usr10)))
     assertFalse("任意相对路径不匹配", SnapshotPrefixRewrite.usrMatchesBakedPrefix(File("usr")))
   }
+
+  /**
+   * issue #1895：profile `cordis.patch.yml` 中的 `shell-termux` 与 `ptc-runtime` 路径在多用户/双开
+   * （如 user 999）下必须重定位到本机真实 `filesDir`，同时不误改别的包或同前缀兄弟目录。
+   */
+  @Test
+  fun relocateBakedFilesPrefixRewritesOwnPackageOnly() {
+    val files999 = "/data/user/999/$pkg/files"
+    val yaml = """
+      - insert:
+          - id: shell-termux
+            config:
+              bashPath: /data/data/$pkg/files/usr/bin/bash
+              prefix: /data/data/$pkg/files/usr
+              home: /data/data/$pkg/files/home
+              cwd: /data/data/$pkg/files/home
+              workspaceRoot: /data/data/$pkg/files/home/.dsh/workspaces
+      - id: ptc-runtime
+        config:
+          launch:
+            kind: node-script
+            executable: /data/user/0/$pkg/files/usr/libexec/dsh-node
+      # unrelated paths must stay untouched:
+      otherPkg: /data/data/com.termux/files/usr/bin/bash
+      sibling: /data/data/$pkg/files_backup/keep
+    """.trimIndent()
+
+    val out = SnapshotPrefixRewrite.relocateBakedFilesPrefix(yaml, pkg, files999)
+    assertTrue("bashPath 必须重定位", out.contains("bashPath: $files999/usr/bin/bash"))
+    assertTrue("prefix 必须重定位", out.contains("prefix: $files999/usr"))
+    assertTrue("home 必须重定位", out.contains("home: $files999/home"))
+    assertTrue("workspaceRoot 必须重定位", out.contains("workspaceRoot: $files999/home/.dsh/workspaces"))
+    assertTrue("ptc executable 必须重定位", out.contains("executable: $files999/usr/libexec/dsh-node"))
+    assertFalse("不得残留本包 /data/data 前缀（排除 files_backup）", out.contains("/data/data/$pkg/files/"))
+    assertFalse("不得残留本包 /data/user/0 前缀", out.contains("/data/user/0/$pkg/files/"))
+    assertTrue("别的包名必须原样保留", out.contains("otherPkg: /data/data/com.termux/files/usr/bin/bash"))
+    assertTrue("同前缀兄弟目录 files_backup 不得误改", out.contains("sibling: /data/data/$pkg/files_backup/keep"))
+    assertEquals("二次调用必须幂等", out, SnapshotPrefixRewrite.relocateBakedFilesPrefix(out, pkg, files999))
+  }
+
+  /**
+   * issue #1895：端到端验证 `relocateProfilePatches` 会重写 `home/.dsh/profiles/web/cordis.patch.yml`
+   * 且第二次调用零改写（幂等）。
+   */
+  @Test
+  fun relocateProfilePatchesRewritesOnceAndIsIdempotent() {
+    val files = tempDir("profile-patch-999")
+    val webDir = File(files, "home/.dsh/profiles/web")
+    webDir.mkdirs()
+    val patch = File(webDir, "cordis.patch.yml")
+    patch.writeText(
+      "bashPath: /data/data/$pkg/files/usr/bin/bash\n" +
+        "executable: /data/data/$pkg/files/usr/libexec/dsh-node\n",
+    )
+
+    val first = SnapshotPrefixRewrite.relocateProfilePatches(files, pkg)
+    assertEquals("首次调用必须改写 1 个 profile patch", 1, first)
+    val expectedBase = files.absolutePath.replace('\\', '/').trimEnd('/')
+    val rewrittenText = patch.readText()
+    assertTrue("改写后应指向本机 filesDir", rewrittenText.contains("bashPath: $expectedBase/usr/bin/bash"))
+    assertTrue("改写后 dsh-node 应指向本机 filesDir", rewrittenText.contains("executable: $expectedBase/usr/libexec/dsh-node"))
+
+    val second = SnapshotPrefixRewrite.relocateProfilePatches(files, pkg)
+    assertEquals("二次调用必须零改写（幂等）", 0, second)
+  }
 }
