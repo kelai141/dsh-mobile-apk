@@ -828,15 +828,8 @@ const IMPLS = {
   'custom-first-model-row-960': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js',
     scope: 'engine',
-    check: hasCustomFirstModelRow,
-    apply: patchCustomFirstModelRow,
-  },
-
-  'custom-provider-availability-1899': {
-    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js',
-    scope: 'engine',
-    check: hasCustomProviderAvailability,
-    apply: patchCustomProviderAvailability,
+    check: (source) => hasCustomFirstModelRow(source) && hasCustomProviderAvailability(source),
+    apply: (source) => patchCustomProviderAvailability(patchCustomFirstModelRow(source)),
   },
 
   // 中：三个 section[aria-label="模型目录"] 重名，读屏与自动化分不清当前在编辑哪个。
