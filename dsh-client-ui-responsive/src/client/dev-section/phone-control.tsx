@@ -184,11 +184,11 @@ function a11yRowState(status: A11yStatus): string {
 
 function rootRowState(status: RootGrantStatus, access: RootAccessStatus): string {
   if (!status.readable) return tr('状态不可读', 'Unreadable')
-  if (status.granted) return tr('AI 已开启', 'Model on')
+  if (status.granted) return tr('已开启', 'On')
   if (!status.channelRoot && !status.rootGranted) {
     return access.readable && !access.suExists ? tr('本机不可用', 'Unavailable') : tr('需授权', 'Needs grant')
   }
-  return tr('AI 未开启', 'Model off')
+  return tr('未开启', 'Off')
 }
 
 function shizukuRowHint(status: ShizukuStatus): string {
@@ -997,8 +997,17 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   }, [refreshRootGrant, refreshRootAccess])
 
   const toggleRootGrant = useCallback((next: boolean) => {
-    // 尝试开启 ⇒ 记 pending：若壳侧因「root 未授权」拦下并弹出授权框，授权一到自动续开。
+    // 尝试开启 ⇒ 若尚未确认当前版本免责声明，直接拉起原生免责声明弹窗（滑到底部 + 5 秒倒计时后点「同意并开启」），
+    // 不再拆成「已阅读免责声明」和「授权 AI 使用 root」两个开关让用户来回点两次。
     setPendingEnable(false)
+    if (next && !rootGrant.consentValid && window.androidBridge?.openRootDisclaimer) {
+      runRootAction(
+        () => window.androidBridge!.openRootDisclaimer!(),
+        tr('已打开免责声明：请滚动到底部并等待 5 秒后点击「同意并开启」。', 'Disclaimer opened: scroll to the bottom and wait 5 seconds, then tap Agree & enable.'),
+        tr('打开免责声明失败', 'Could not open the disclaimer'),
+      )
+      return
+    }
     let raw: string | undefined
     try {
       raw = window.androidBridge?.setRootGranted ? window.androidBridge.setRootGranted(next) : undefined
@@ -1023,7 +1032,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       next ? tr('开启 AI root 权限失败', 'Could not turn on model root access') : tr('关闭 AI root 权限失败', 'Could not turn off model root access'),
       raw,
     )
-  }, [runRootAction, refreshRootGrant, refreshRootAccess])
+  }, [rootGrant.consentValid, runRootAction, refreshRootGrant, refreshRootAccess])
 
   /**
    * 检测 / 尝试获取 root 授权（壳侧后台跑一次 `su -c id`；本页 2s 轮询看到结果）。
@@ -1148,15 +1157,21 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     return () => window.clearTimeout(timer)
   }, [pendingEnable])
 
-  const toggleRootConsent = useCallback((next: boolean) => {
+  // 免责声明弹窗确认落盘后自动清掉「已打开免责声明…」等待提示，避免确认完成仍残留旧回执。
+  useEffect(() => {
+    if (rootGrant.consentValid && rootOk === true && rootMsg !== null &&
+      (rootMsg.includes('已打开免责声明') || rootMsg.includes('Disclaimer opened'))) {
+      setRootMsg(null)
+    }
+  }, [rootGrant.consentValid, rootOk, rootMsg])
+
+  const revokeRootConsent = useCallback(() => {
     runRootAction(
       window.androidBridge?.setRootConsent
-        ? () => window.androidBridge!.setRootConsent!(next)
+        ? () => window.androidBridge!.setRootConsent!(false)
         : undefined,
-      next
-        ? tr('已记录「已阅读」——与免责声明版本绑定，应用升级不需重新确认；免责声明内容更新后才需再确认。', 'Marked as read; this stays valid across app updates until the disclaimer text changes.')
-        : tr('已撤销同意，并同时关闭了 AI root 权限。', 'Consent withdrawn; model root access was turned off too.'),
-      next ? tr('记录「已阅读」失败', 'Could not record the read confirmation') : tr('撤销同意失败', 'Could not withdraw consent'),
+      tr('已撤销同意，并同时关闭了 AI root 权限。', 'Consent withdrawn; model root access was turned off too.'),
+      tr('撤销同意失败', 'Could not withdraw consent'),
     )
   }, [runRootAction])
 
@@ -1165,7 +1180,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       window.androidBridge?.openRootDisclaimer
         ? () => window.androidBridge!.openRootDisclaimer!()
         : undefined,
-      tr('已打开免责声明（APK 内置文档，离线可读）。', 'The disclaimer is open (bundled in the app, works offline).'),
+      tr('已打开免责声明：请滚动到底部并等待 5 秒后点击「确定」完成确认。', 'Disclaimer opened: scroll to the bottom and wait 5 seconds, then tap Confirm.'),
       tr('打开免责声明失败', 'Could not open the disclaimer'),
     )
   }, [runRootAction])
@@ -1618,12 +1633,6 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       ) : null}
       {view === 'root' ? (
         <section className="dsh-root-access-card dsh-pc-plain" aria-label={tr('Root 权限设置', 'Root access settings')}>
-          <div className="dsh-screen-control-detail">
-            <strong>{tr('Root 权限', 'Root access')}</strong>
-            <span data-code={rootGrant.readable ? undefined : 'root-grant-unreadable'}>{rootGrantStateLabel(rootGrant)}</span>
-          </div>
-          <p className="dsh-dev-hint">{tr('先确认可用通道，再决定是否允许 AI 使用。', 'Confirm an available channel before letting the model use it.')}</p>
-
           <div className="dsh-root-step">
             <div className="dsh-screen-control-detail">
               <strong>{tr('1. 应用 root 授权', '1. App root access')}</strong>
@@ -1655,44 +1664,50 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
                 {rootGrantChannelHint(rootGrant).text}
               </p>
             ) : (
-              <p className="dsh-dev-hint">{tr('可用通道：', 'Channel: ')}{rootGrant.channelRoot ? 'Shizuku root' : tr('应用 su root', 'app su root')}{tr('。应用获得授权不等于已允许 AI 使用。', '. An app grant does not by itself allow the model.')}</p>
+              <p className="dsh-dev-hint">{tr('可用通道：', 'Channel: ')}{rootGrant.rootGranted ? tr('应用 su root', 'app su root') : 'Shizuku root'}{tr('。应用获得授权不等于已允许 AI 使用。', '. An app grant does not by itself allow the model.')}</p>
             )}
-            <button type="button" className="dsh-dev-link" onClick={openRootDisclaimer}>{tr('阅读《AI root 权限免责声明》', 'Read the root access disclaimer')}</button>
-            <div className="dsh-gs-row">
-              <div className="dsh-gs-text">
-                <div className="dsh-gs-title">{tr('已阅读免责声明', 'Disclaimer read')}</div>
-                <div className="dsh-gs-desc">
-                  {tr('理解 root 操作可能修改或删除系统与个人数据，并承担相应风险。应用升级不需重新确认（免责声明内容更新时才需）；撤销同意会同时关闭 AI 开关。', 'Root operations can change or delete system and personal data, and you accept that risk. App updates keep this consent; revoking it also turns model access off.')}
-                </div>
-              </div>
-              <div className="dsh-gs-control">
-                <Switch
-                  checked={rootGrant.consentValid}
-                  disabled={!rootGrant.readable}
-                  onChange={(next) => toggleRootConsent(next)}
-                  label={tr('已阅读免责声明', 'Disclaimer read')}
-                />
-              </div>
-            </div>
             <div className="dsh-gs-row">
               <div className="dsh-gs-text">
                 <div className="dsh-gs-title">{tr('授权 AI 使用 root', 'Allow model root access')}</div>
                 <div className="dsh-gs-desc">
-                  {rootGrant.honesty || tr('这是策略与知情同意开关，不是技术沙箱。关闭后 AI 的 root 执行路径会被拒绝。', 'This is a policy and consent switch, not a sandbox. When off, model root execution is refused.')}
+                  {rootGrant.honesty || tr('这是策略与知情同意开关，不是技术沙箱。首次开启需先在免责声明弹窗内滚动到底部并等待 5 秒确认；关闭后 AI 的 root 执行路径立即拒绝。', 'This is a policy and consent switch, not a sandbox. First enable opens the disclaimer (scroll to bottom + 5s); when off, model root execution is refused.')}
                 </div>
               </div>
               <div className="dsh-gs-control">
                 <Switch
                   checked={rootGrant.granted}
                   // Root Shizuku and direct app su are alternative channels. Revocation requires neither.
-                  disabled={!rootGrant.readable || (!rootGrant.granted && (!canToggleRootGrant(rootGrant) || !rootGrant.consentValid))}
+                  // 合并体验：有原生免责声明弹窗（openRootDisclaimer）时，未确认免责声明不再把本开关置灰，
+                  // 而是点击开启时直接弹出免责声明（滚到底 + 5 秒后点「同意并开启」一步到位）。
+                  disabled={!rootGrant.readable || (!rootGrant.granted && (!canToggleRootGrant(rootGrant) || (!rootGrant.consentValid && !window.androidBridge?.openRootDisclaimer)))}
                   onChange={(next) => toggleRootGrant(next)}
                   label={tr('授权 AI 使用 root', 'Allow model root access')}
                 />
               </div>
             </div>
             {rootGrant.readable && canToggleRootGrant(rootGrant) && !rootGrant.consentValid ? (
-              <p className="dsh-dev-hint">{tr('请先阅读并确认免责声明，才能开启 AI root 权限。', 'Read and accept the disclaimer before turning on model root access.')}</p>
+              <p className="dsh-dev-hint">{tr('开启前需先在免责声明弹窗内滚动到底部并等待 5 秒后确认。', 'Turning this on opens the disclaimer: scroll to the bottom and wait 5 seconds to confirm.')}</p>
+            ) : null}
+            <button type="button" className="dsh-pc-row dsh-root-doc-row" onClick={openRootDisclaimer}>
+              <span className="dsh-pc-row-main">
+                <span className="dsh-gs-title">{tr('AI root 权限免责声明', 'AI root access disclaimer')}</span>
+                <span className="dsh-gs-desc">
+                  {rootGrant.consentValid
+                    ? tr('已确认当前版本条款；应用升级无需重复确认，点击可随时复查。', 'Accepted for the current notice; stays valid across app updates. Tap to review anytime.')
+                    : tr('离线内置文档；完整阅读至底部并等待 5 秒后即可确认。', 'Bundled offline notice; read to the bottom and wait 5 seconds to confirm.')}
+                </span>
+              </span>
+              <span className="dsh-pc-side">
+                <span className="dsh-pc-state">{rootGrant.consentValid ? tr('已确认', 'Accepted') : tr('未确认', 'Not accepted')}</span>
+                <span className="dsh-pc-chevron" aria-hidden="true">›</span>
+              </span>
+            </button>
+            {rootGrant.readable && rootGrant.consentValid ? (
+              <div className="dsh-root-consent-foot">
+                <button type="button" className="dsh-pc-inline" onClick={revokeRootConsent}>
+                  {tr('撤销免责同意', 'Withdraw disclaimer consent')}
+                </button>
+              </div>
             ) : null}
             {/* Explain unavailable app su here only when Root Shizuku cannot provide the channel. */}
             {rootAccess.state === 'no-su' && !rootGrant.channelRoot ? (

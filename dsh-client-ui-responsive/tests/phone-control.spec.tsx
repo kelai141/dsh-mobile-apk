@@ -793,16 +793,20 @@ function rootAccessJson(over: Record<string, unknown> = {}): string {
 
 describe('AI root 权限开关（issue #262 方案 A）', () => {
   const grantedInput = (el: HTMLElement) => toggleOf(el, '授权 AI 使用 root')
-  const consentInput = (el: HTMLElement) => toggleOf(el, '已阅读免责声明')
+  const disclaimerRow = (el: HTMLElement) => {
+    const found = [...el.querySelectorAll<HTMLButtonElement>('button.dsh-pc-row')]
+      .find((btn) => btn.querySelector('.dsh-gs-title')?.textContent?.trim() === 'AI root 权限免责声明')
+    expect(found, '免责声明入口行必须在场').toBeTruthy()
+    return found as HTMLButtonElement
+  }
 
-  it('两条 root 路径均不可用：AI 开关置灰，但同意和免责声明仍可读可撤销', async () => {
+  it('两条 root 路径均不可用：AI 开关置灰，但免责声明入口仍可打开', async () => {
     const el = await renderRoot({
       shizukuStatus: () => shizukuJson(),
       rootGrantState: () => rootGrantJson({ channelUid: -1, channelRoot: false, canToggle: false }),
     })
     expect(grantedInput(el).disabled).toBe(true)
-    expect(consentInput(el).disabled).toBe(false)
-    expect(buttonByText(el, '阅读《AI root 权限免责声明》').disabled).toBe(false)
+    expect(disclaimerRow(el).disabled).toBe(false)
     const red = el.querySelector('.dsh-dev-error[data-code="not-root-channel"]')
     expect(red, '红字必须在场').toBeTruthy()
     expect(red!.textContent).toBe(ROOT_GRANT_NOT_ROOT_TEXT)
@@ -821,15 +825,28 @@ describe('AI root 权限开关（issue #262 方案 A）', () => {
     expect(el.querySelector('.dsh-dev-error[data-code="not-root-channel"]')).toBe(null)
   })
 
-  it('root 通道 + 未确认：开关在场但不可开启（issue：未勾选时不可开启）', async () => {
-    const el = await renderRoot({
+  it('root 通道 + 未确认：无弹窗桥时置灰；有弹窗桥时点开关直接弹出免责声明且不直接写 granted', async () => {
+    const elNoDialog = await renderRoot({
       shizukuStatus: () => shizukuJson(),
       rootGrantState: () => rootGrantJson({ consentValid: false }),
     })
-    expect(grantedInput(el).disabled).toBe(true)
-    expect(grantedInput(el).checked).toBe(false)
-    expect(consentInput(el).disabled).toBe(false)
-    expect(el.querySelector('.dsh-dev-error[data-code="not-root-channel"]')).toBe(null)
+    expect(grantedInput(elNoDialog).disabled).toBe(true)
+    expect(grantedInput(elNoDialog).checked).toBe(false)
+    expect(elNoDialog.querySelector('.dsh-dev-error[data-code="not-root-channel"]')).toBe(null)
+
+    const openRootDisclaimer = vi.fn(() => JSON.stringify({ ok: true }))
+    const setRootGranted = vi.fn()
+    const elWithDialog = await renderRoot({
+      shizukuStatus: () => shizukuJson(),
+      rootGrantState: () => rootGrantJson({ consentValid: false }),
+      openRootDisclaimer,
+      setRootGranted,
+    })
+    expect(grantedInput(elWithDialog).disabled).toBe(false)
+    await act(async () => { grantedInput(elWithDialog).click() })
+    expect(openRootDisclaimer).toHaveBeenCalledTimes(1)
+    expect(setRootGranted).not.toHaveBeenCalled()
+    expect(elWithDialog.textContent).toContain('滚动到底部并等待 5 秒')
   })
 
   it('root 通道 + 已确认：开关可点，切换走桥并回读', async () => {
@@ -863,8 +880,8 @@ describe('AI root 权限开关（issue #262 方案 A）', () => {
     expect(grantedInput(el).disabled).toBe(false)
   })
 
-  it('记录同意后仍需显式开启；取消同意写后回读并连带关 AI 开关', async () => {
-    const state = { consent: false, granted: false }
+  it('撤销免责同意写后回读并连带关闭 AI 开关', async () => {
+    const state = { consent: true, granted: true }
     const rootGrantState = vi.fn(() => rootGrantJson({ granted: state.granted, consentValid: state.consent }))
     const setRootConsent = vi.fn((on: boolean) => {
       state.consent = on
@@ -873,21 +890,16 @@ describe('AI root 权限开关（issue #262 方案 A）', () => {
     })
     const setRootGranted = vi.fn()
     const el = await renderRoot({ rootGrantState, setRootConsent, setRootGranted })
-    await act(async () => { consentInput(el).click() })
-    expect(setRootConsent).toHaveBeenLastCalledWith(true)
-    expect(consentInput(el).checked).toBe(true)
-    expect(grantedInput(el).checked).toBe(false)
-    expect(setRootGranted).not.toHaveBeenCalled()
-    state.granted = true
-    await act(async () => { consentInput(el).click() })
+    expect(grantedInput(el).checked).toBe(true)
+    await act(async () => { buttonByText(el, '撤销免责同意').click() })
     expect(setRootConsent).toHaveBeenLastCalledWith(false)
-    expect(consentInput(el).checked).toBe(false)
     expect(grantedInput(el).checked).toBe(false)
     expect(el.textContent).toContain('已撤销同意，并同时关闭了 AI root 权限')
     expect(el.textContent).not.toContain('撤销同意失败')
+    expect(queryButtonByText(el, '撤销免责同意')).toBeUndefined()
   })
 
-  it('root 消失后仍能撤销已记录同意，也能关闭持有的 AI 开关', async () => {
+  it('root 消失后仍能关闭持有的 AI 开关，也能撤销已记录同意', async () => {
     const state = { consent: true, granted: true }
     const rootGrantState = () => rootGrantJson({
       channelUid: -1, channelRoot: false, rootGranted: false,
@@ -901,29 +913,41 @@ describe('AI root 权限开关（issue #262 方案 A）', () => {
     })
     const el = await renderRoot({ rootGrantState, setRootGranted, setRootConsent })
     expect(grantedInput(el).disabled).toBe(false)
-    expect(consentInput(el).disabled).toBe(false)
     await act(async () => { grantedInput(el).click() })
     expect(setRootGranted).toHaveBeenCalledWith(false)
     expect(grantedInput(el).disabled).toBe(true)
-    await act(async () => { consentInput(el).click() })
+    await act(async () => { buttonByText(el, '撤销免责同意').click() })
     expect(setRootConsent).toHaveBeenCalledWith(false)
-    expect(consentInput(el).checked).toBe(false)
+    expect(queryButtonByText(el, '撤销免责同意')).toBeUndefined()
   })
 
-  it.each([-1, 2000])('应用 su 已授权可替代 Shizuku root（uid=%s），但不代替免责确认', async (channelUid) => {
-    const state = { consent: false }
+  it.each([-1, 2000])('应用 su 已授权可替代 Shizuku root（uid=%s），未确认时点开关拉起免责声明', async (channelUid) => {
+    const openRootDisclaimer = vi.fn(() => JSON.stringify({ ok: true }))
+    const setRootGranted = vi.fn()
     const rootGrantState = () => rootGrantJson({ channelUid, channelRoot: false,
-      rootGranted: true, rootState: 'granted', consentValid: state.consent })
-    const setRootConsent = vi.fn((on: boolean) => { state.consent = on; return rootGrantState() })
-    const el = await renderRoot({ rootGrantState, setRootConsent })
-    expect(grantedInput(el).disabled).toBe(true)
-    expect(consentInput(el).disabled).toBe(false)
+      rootGranted: true, rootState: 'granted', consentValid: false })
+    const el = await renderRoot({ rootGrantState, openRootDisclaimer, setRootGranted })
+    expect(grantedInput(el).disabled).toBe(false)
     expect(el.textContent).toContain('应用 su root')
     expect(el.querySelector('[data-code="not-root-channel"]')).toBeNull()
     expect(el.querySelector('[data-code="shizuku-shell-identity"]')).toBeNull()
-    await act(async () => { consentInput(el).click() })
-    expect(grantedInput(el).disabled).toBe(false)
+    await act(async () => { grantedInput(el).click() })
+    expect(openRootDisclaimer).toHaveBeenCalledTimes(1)
+    expect(setRootGranted).not.toHaveBeenCalled()
     expect(grantedInput(el).checked).toBe(false)
+  })
+
+  it('应用 su 与 Shizuku root 同时存在时，可用通道优先展示「应用 su root」（与执行优先级一致）', async () => {
+    const elBoth = await renderRoot({
+      rootGrantState: () => rootGrantJson({ channelUid: 0, channelRoot: true, rootGranted: true }),
+    })
+    expect(elBoth.textContent).toContain('可用通道：应用 su root')
+    expect(elBoth.textContent).not.toContain('可用通道：Shizuku root')
+
+    const elShizukuOnly = await renderRoot({
+      rootGrantState: () => rootGrantJson({ channelUid: 0, channelRoot: true, rootGranted: false }),
+    })
+    expect(elShizukuOnly.textContent).toContain('可用通道：Shizuku root')
   })
 
   // ── 2026-09-30 用户实测缺陷的回归钉（撤销同意显示「失败：原因未在本版登记」）──
@@ -959,16 +983,37 @@ describe('AI root 权限开关（issue #262 方案 A）', () => {
     expect(notRoot.text).not.toContain('未在本版登记')
   })
 
-  it('免责声明链接点开走本地文档通道', async () => {
+  it('免责声明入口行点开走本地文档通道', async () => {
     const openRootDisclaimer = vi.fn(() => JSON.stringify({ ok: true }))
     const el = await renderRoot({
       shizukuStatus: () => shizukuJson(),
       rootGrantState: () => rootGrantJson(),
       openRootDisclaimer,
     })
-    const link = buttonByText(el, '阅读《AI root 权限免责声明》')
-    await act(async () => { link.click() })
+    await act(async () => { disclaimerRow(el).click() })
     expect(openRootDisclaimer).toHaveBeenCalled()
+  })
+
+  it('未确认免责声明时拨开授权开关拉起原生弹窗，已开启时拨关直接关闭（不弹窗）', async () => {
+    const state = { consent: false, granted: false }
+    const rootGrantState = vi.fn(() => rootGrantJson({ granted: state.granted, consentValid: state.consent }))
+    const openRootDisclaimer = vi.fn(() => JSON.stringify({ ok: true }))
+    const setRootGranted = vi.fn((on: boolean) => {
+      state.granted = on
+      return rootGrantState()
+    })
+    const el = await renderRoot({ rootGrantState, openRootDisclaimer, setRootGranted })
+    await act(async () => { grantedInput(el).click() })
+    expect(openRootDisclaimer).toHaveBeenCalledTimes(1)
+    expect(setRootGranted).not.toHaveBeenCalled()
+    expect(el.textContent).toContain('滚动到底部并等待 5 秒')
+
+    state.consent = true
+    state.granted = true
+    const el2 = await renderRoot({ rootGrantState, openRootDisclaimer, setRootGranted })
+    await act(async () => { grantedInput(el2).click() })
+    expect(setRootGranted).toHaveBeenCalledWith(false)
+    expect(openRootDisclaimer).toHaveBeenCalledTimes(1)
   })
 
   it('状态不可读：开关置灰且不冒充任何状态（fail-closed 呈现）', async () => {
@@ -1155,7 +1200,7 @@ describe('应用级 Root 授权面（2026-09-30 主人定例）', () => {
     expect(groups[0]!.textContent).toContain('1. 应用 root 授权')
     expect(groups[0]!.querySelector('input')).toBeNull()
     expect(groups[1]!.textContent).toContain('2. AI root 权限')
-    expect(groups[1]!.querySelectorAll('button[role="switch"]')).toHaveLength(2)
+    expect(groups[1]!.querySelectorAll('button[role="switch"]')).toHaveLength(1)
     const maintenance = groups[2] as HTMLDetailsElement
     expect(maintenance.open).toBe(false)
     expect(maintenance.querySelector('summary')!.textContent).toBe('文件属主维护')
@@ -1208,12 +1253,14 @@ describe('Root 桥回执形状与失败呈现', () => {
     expect(describeOwnershipRepair(parsed.ownership!)).toBeUndefined()
   })
 
-  it('坏 root 状态在页面上不可读，两开关均不可点，文档入口仍保留', async () => {
+  it('坏 root 状态在页面上不可读，授权开关不可点，文档入口仍保留', async () => {
     const el = await renderRoot({ rootGrantState: () => '[{"granted":true}]', rootAccessState: () => 'null' })
     expect(detailLine(el, '2. AI root 权限')).toContain('状态不可读')
     expect(toggleOf(el, '授权 AI 使用 root').disabled).toBe(true)
-    expect(toggleOf(el, '已阅读免责声明').disabled).toBe(true)
-    expect(buttonByText(el, '阅读《AI root 权限免责声明》').disabled).toBe(false)
+    const docRow = [...el.querySelectorAll<HTMLButtonElement>('button.dsh-pc-row')]
+      .find((btn) => btn.querySelector('.dsh-gs-title')?.textContent?.trim() === 'AI root 权限免责声明')
+    expect(docRow).toBeTruthy()
+    expect(docRow!.disabled).toBe(false)
   })
 
   it.each([
@@ -1222,15 +1269,14 @@ describe('Root 桥回执形状与失败呈现', () => {
     { label: '坏 JSON', raw: '{' },
     { label: '未知拒绝码', raw: '{"ok":false,"reason":"future-native-private-code"}' },
     { label: '拒收', raw: '{"ok":false,"reason":"consent-required"}' },
-  ])('同意写入 $label 不谎报成功也不泄漏机器码', async ({ raw }) => {
-    const el = await renderRoot({ rootGrantState: () => rootGrantJson(), setRootConsent: () => raw })
-    await act(async () => { toggleOf(el, '已阅读免责声明').click() })
+  ])('撤销同意写入 $label 不谎报成功也不泄漏机器码', async ({ raw }) => {
+    const el = await renderRoot({ rootGrantState: () => rootGrantJson({ consentValid: true }), setRootConsent: () => raw })
+    await act(async () => { buttonByText(el, '撤销免责同意').click() })
     const receipt = el.querySelector('.dsh-root-step [role="status"]')!
     expect(receipt.className).toContain('dsh-dev-error')
-    expect(receipt.textContent).toContain('记录「已阅读」失败')
+    expect(receipt.textContent).toContain('撤销同意失败')
     expect(receipt.textContent).not.toContain('future-native-private-code')
-    expect(receipt.textContent).not.toContain('已记录「已阅读」')
-    expect(toggleOf(el, '已阅读免责声明').checked).toBe(false)
+    expect(receipt.textContent).not.toContain('已撤销同意')
   })
 
   it('request-started 是等待而非已开启；当前同意失效后不得自动续开', async () => {

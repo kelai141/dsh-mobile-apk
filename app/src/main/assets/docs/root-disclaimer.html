@@ -4,41 +4,41 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#121418" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f7f8fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <title>AI root 权限免责声明</title>
 <style>
   :root {
     color-scheme: dark light;
-    --bg: #121418;
-    --surface: #191c22;
-    --surface-2: #1f232b;
-    --border: #2b3039;
-    --text: #e9ecf1;
-    --text-dim: #9aa3b2;
-    --text-faint: #6d7684;
-    --danger: #ff6b6b;
-    --danger-soft: rgba(255, 107, 107, .12);
-    --warn: #ffb454;
-    --warn-soft: rgba(255, 180, 84, .12);
-    --ok: #4ade80;
+    --bg: #1c1c1e;
+    --surface: #252528;
+    --surface-2: #2c2c2e;
+    --border: rgba(255, 255, 255, .14);
+    --text: #f5f5f7;
+    --text-dim: #a1a1a6;
+    --text-faint: #7d7d82;
+    --danger: #ff6960;
+    --danger-soft: rgba(255, 105, 96, .15);
+    --warn: #ff9f0a;
+    --warn-soft: rgba(255, 159, 10, .14);
+    --ok: #30d158;
     --radius: 12px;
     --gap: 16px;
   }
   @media (prefers-color-scheme: light) {
     :root {
-      --bg: #f7f8fa;
-      --surface: #ffffff;
-      --surface-2: #f1f3f6;
-      --border: #e2e5ea;
-      --text: #1a1d23;
-      --text-dim: #5b6472;
-      --text-faint: #8a93a2;
-      --danger: #d33a3a;
-      --danger-soft: rgba(211, 58, 58, .08);
-      --warn: #a86400;
-      --warn-soft: rgba(168, 100, 0, .09);
-      --ok: #15803d;
+      --bg: #ffffff;
+      --surface: #f5f5f7;
+      --surface-2: #ececef;
+      --border: rgba(0, 0, 0, .09);
+      --text: #1d1d1f;
+      --text-dim: #6e6e73;
+      --text-faint: #86868b;
+      --danger: #d70015;
+      --danger-soft: rgba(215, 0, 21, .08);
+      --warn: #b25000;
+      --warn-soft: rgba(255, 149, 0, .12);
+      --ok: #248a3d;
     }
   }
 
@@ -251,8 +251,9 @@
         <div>
           <h3 class="t">策略门</h3>
           <div class="d">
-            当 <code translate="no">Shizuku</code> 通道以 <code translate="no">root</code>（<code translate="no">uid 0</code>）运行时，
-            未开启本开关则特权通道<strong>整体拒绝执行</strong>；开启后特权命令按通道身份（<code translate="no">root</code>）执行。
+            当设备通过已授权的应用 <code translate="no">su</code>（Root 管理器）或以 <code translate="no">root</code>（<code translate="no">uid 0</code>）运行的
+            <code translate="no">Shizuku</code> 提供 <code translate="no">root</code> 通道时，未开启本开关则 AI 的 root 执行路径<strong>整体拒绝执行</strong>；开启后优先经应用
+            <code translate="no">su</code>（无直连 <code translate="no">su</code> 时经 <code translate="no">uid 0 Shizuku</code>）以 <code translate="no">root</code> 身份执行。
           </div>
         </div>
       </li>
@@ -261,7 +262,7 @@
         <div>
           <h3 class="t">知情同意</h3>
           <div class="d">
-            开启前必须阅读本声明并勾选「已阅读」；同意与本声明的<strong>内容版本</strong>绑定，应用升级不需重新确认，仅当本声明内容更新时才需重新确认；
+            开启前必须完整滚动阅读本声明并等待倒计时结束后点击「确定」；同意与本声明的<strong>内容版本</strong>绑定，应用升级不需重新确认，仅当本声明内容更新时才需重新确认；
             取消勾选会同时关闭开关。
           </div>
         </div>
@@ -309,8 +310,8 @@
         <div>
           <h3 class="t">风险本来就在</h3>
           <div class="d">
-            上述风险在未开启本开关时同样存在——只要设备已 <code translate="no">root</code> 且
-            <code translate="no">Shizuku</code> 以 <code translate="no">root</code> 运行。本开关提供的是
+            上述风险在未开启本开关时同样存在——只要设备已 <code translate="no">root</code> 且应用获得了
+            <code translate="no">su</code> 授权（或 <code translate="no">Shizuku</code> 以 <code translate="no">root</code> 运行）。本开关提供的是
             <strong>你知情并同意的记录</strong>，不是风险消失的保证。
           </div>
         </div>
@@ -355,7 +356,7 @@
   </section>
 
   <footer>
-    继续操作即表示你已理解并接受上述全部风险。若不同意，请不要勾选「已阅读」。
+    已阅读至文档底部。点击下方「确定」即表示你已理解并接受上述全部风险；若不同意，请点击「关闭」。
   </footer>
 
 </body>
