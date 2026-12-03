@@ -109,6 +109,22 @@ class MainActivity : ComponentActivity() {
   private var initialAuthRecoveryDeadline = 0L
   @Volatile private var initialAuthRecoveryPending = false
   private val initialAuthRecoveryInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+  /**
+   * issue #1914：同步 `CookieManager.setCookie` 是 Chromium IPC，WebView 服务繁忙时会把
+   * 主线程按住数秒（系统采样落在 `loadConfirmedEnginePage` 的这一行）。鉴权 cookie 的写入
+   * 与随后的导航统一交给 [EngineCookieInjection]：写入在工作线程，导航回主线程，且只认最新一次。
+   */
+  private val engineCookieInjection by lazy {
+    EngineCookieInjection(
+      inject = { cookie ->
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        android.webkit.CookieManager.getInstance().setCookie(EngineProbe.ENGINE_URL, cookie)
+        // 设备层证据：这条耗时出现在工作线程，主线程不再被它按住。
+        Log.i("dsh-engine-auth", "cookie injection took " + (android.os.SystemClock.elapsedRealtime() - startedAt) + "ms (off main)")
+      },
+      runOnMain = { action -> runOnUiThread(action) },
+    )
+  }
   internal val pageUiActive: Boolean get() = pageRecovery.foreground && !pageRecovery.rendererGone && !isFinishing && !isDestroyed
   // Overlay RPC is allowed while backgrounded, never before readiness or after renderer/activity teardown.
   private var overlayDocumentReady = false
@@ -509,12 +525,15 @@ class MainActivity : ComponentActivity() {
     applyEngineWebViewCachePolicy()
     val authCookie = EngineAuth.cookie(this)
     if (authCookie != null) {
-      try {
-        android.webkit.CookieManager.getInstance().setCookie(EngineProbe.ENGINE_URL, authCookie)
-      } catch (t: Throwable) {
-        Log.w("dsh-engine-auth", "CookieManager injection failed: " + t.message)
+      // issue #1914：同步写入会阻塞主线程（焦点/触摸分发超时的根因），改为工作线程写入、
+      // 回主线程再导航；失败仍照常导航，交给引擎 401/令牌回退路径自愈（与旧行为一致）。
+      engineCookieInjection.injectThen(authCookie) { failure ->
+        if (failure != null) {
+          Log.w("dsh-engine-auth", "CookieManager injection failed: " + failure.message)
+        }
+        if (!webViewReady || isFinishing || isDestroyed) return@injectThen
+        webView.loadUrl(EngineProbe.ENGINE_URL)
       }
-      webView.loadUrl(EngineProbe.ENGINE_URL)
     } else {
       val token = EngineAuth.tokenFromLog(this)
       webView.loadUrl(if (token != null) EngineProbe.ENGINE_URL + "/?token=" + token else EngineProbe.ENGINE_URL)
@@ -533,13 +552,24 @@ class MainActivity : ComponentActivity() {
       ForegroundPageRecoveryPolicy.Recovery.NONE -> false
       ForegroundPageRecoveryPolicy.Recovery.RELOAD -> {
         if (!userClosedEngine && webViewReady) {
-          pendingEngineCookie?.let { cookie ->
-            try { android.webkit.CookieManager.getInstance().setCookie(EngineProbe.ENGINE_URL, cookie) } catch (e: Exception) { Log.w(TAG, "deferred auth cookie injection failed", e) }
-            pendingEngineCookie = null
+          val cookie = pendingEngineCookie
+          pendingEngineCookie = null
+          val reload = {
+            if (!userClosedEngine && webViewReady && !isFinishing && !isDestroyed) {
+              enginePageFailed = false
+              clearEngineWebViewCache("page-recovery-reload")
+              try { webView.reload() } catch (e: Exception) { Log.w(TAG, "foreground page recovery reload failed", e) }
+            }
           }
-          enginePageFailed = false
-          clearEngineWebViewCache("page-recovery-reload")
-          try { webView.reload() } catch (e: Exception) { Log.w(TAG, "foreground page recovery reload failed", e) }
+          if (cookie != null) {
+            // issue #1914：同样不得在主线程同步写 cookie；写完再回主线程 reload。
+            engineCookieInjection.injectThen(cookie) { failure ->
+              if (failure != null) Log.w(TAG, "deferred auth cookie injection failed", failure)
+              reload()
+            }
+          } else {
+            reload()
+          }
         }
         false
       }
