@@ -91,6 +91,36 @@ class CallSiteContractTest {
     assertTrue("FX-210.5：refresh 只允许出现在后台线程块内", beforeRefresh.contains("Thread {"))
   }
 
+  /**
+   * issue #1914：鉴权 cookie 的同步写入不得回到主线程。
+   *
+   * 行为回归在 [EngineCookieInjectionTest] 里（注入线程、先后顺序、最新请求获胜）；
+   * 这里再钉住调用点：导航入口与恢复路径必须经过 `engineCookieInjection`，
+   * 否则以后谁把 `CookieManager.getInstance().setCookie` 直接写回来，单测仍会全绿。
+   */
+  @Test
+  fun enginePageNavigationNeverInjectsCookieSynchronously() {
+    val code = codeOnly(source("MainActivity.kt"))
+    val load = memberBody(code, "private fun loadConfirmedEnginePage()")
+    assertFalse(
+      "issue #1914：导航入口不得同步调用 CookieManager.setCookie",
+      load.contains("CookieManager.getInstance().setCookie"),
+    )
+    assertTrue(
+      "issue #1914：导航入口必须经工作线程注入后再导航",
+      load.contains("engineCookieInjection.injectThen("),
+    )
+    val recovery = memberBody(code, "private fun recoverPageIfPending()")
+    assertFalse(
+      "issue #1914：前台恢复路径同样不得同步写 cookie",
+      recovery.contains("CookieManager.getInstance().setCookie"),
+    )
+    assertTrue(
+      "issue #1914：恢复路径必须经同一注入器",
+      recovery.contains("engineCookieInjection.injectThen("),
+    )
+  }
+
   /** ST-02：开关真源 = 偏好 && 系统权限 && 服务实例在场。 */
   @Test
   fun overlayEnabledMergesPreferencePermissionAndServiceInstance() {
