@@ -402,6 +402,15 @@
       "test": "scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs"
     },
     {
+      "id": "plugin-pnpm-platform",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-plugin-manager/lib/index.js",
+      "scope": "engine",
+      "summary": "APK 插件管理服务调用 pnpm 安装或更新时，仅获取当前操作系统、CPU 与 libc 的可选依赖",
+      "provenance": "使用快照的 pnpm 10.12.1 对多平台可选依赖执行安装与更新对照",
+      "marker": "dsh-mobile APK plugin install platform",
+      "test": "scripts/patches/tests/plugin-pnpm-platform.test.mjs"
+    },
+    {
       "id": "typert-registry-scan-C4",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-typert-loader/lib/index.js",
       "scope": "engine",
