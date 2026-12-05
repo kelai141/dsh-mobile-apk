@@ -96,6 +96,7 @@ internal class RemoteRendererHost(
     connection?.let { stale -> runCatching { appContext.unbindService(stale) } }
     val conn = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+        if (connection !== this) return
         renderer = IBrowserRenderer.Stub.asInterface(service)
         binding = false
         bindLatch.countDown()
@@ -110,6 +111,7 @@ internal class RemoteRendererHost(
       }
 
       override fun onServiceDisconnected(name: ComponentName?) {
+        if (connection !== this) return
         renderer = null
         releaseSurfacePackages()
         projectionSizes.clear()
@@ -125,6 +127,7 @@ internal class RemoteRendererHost(
     if (!ok) {
       binding = false
       connection = null
+      bindLatch.countDown()
     }
   }
 
@@ -147,12 +150,14 @@ internal class RemoteRendererHost(
     .put("enginePort", EngineEndpoint.port)
     .toString()
 
-  fun awaitBound(timeoutS: Long = BIND_TIMEOUT_S): Boolean = bindLatch.await(timeoutS, TimeUnit.SECONDS)
+  fun awaitBound(timeoutS: Long = BIND_TIMEOUT_S): Boolean = bindLatch.await(timeoutS, TimeUnit.SECONDS) && ready
 
   fun disconnect() {
     connection?.let { runCatching { appContext.unbindService(it) } }
     connection = null
     renderer = null
+    binding = false
+    bindLatch.countDown()
     releaseSurfacePackages()
     projectionSizes.clear()
   }
