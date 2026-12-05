@@ -158,21 +158,29 @@ internal object LinuxInstallJob {
     val assets = job.getJSONArray("assets")
     val version = job.getString("version")
     val runtimeId = job.getString("runtimeId")
-    fun installed(status: JSONObject): Boolean =
-      status.optBoolean("installed") && status.optString("version") == version && status.optString("runtimeId") == runtimeId
+    val checkpoint = job.getInt("index").coerceIn(0, assets.length())
+    if ((checkpoint == assets.length() || job.optString("state") == "installing") &&
+      healthyInstall(statusFromEngine(app, "status"), version, runtimeId)) {
+      synchronized(lock) { save(path, job, "done") }
+      return
+    }
 
-    val rootfsIndex = (0 until assets.length()).firstOrNull { assets.getJSONObject(it).optBoolean("rootfsCandidate") }
-    var index = job.getInt("index")
-    if (rootfsIndex != null && index > rootfsIndex) {
-      // Activation may have committed or consumed the one-use directory before the last checkpoint.
-      if (installed(statusFromEngine(app, "status"))) {
-        synchronized(lock) { save(path, job, "done") }
-        return
+    var index = checkpoint
+    for (i in 0 until checkpoint) {
+      val asset = assets.getJSONObject(i)
+      val ready = if (asset.optBoolean("rootfsCandidate")) {
+        LinuxAssetPrepare.hasCandidate(app.filesDir, job.optString("rootfsCandidate")).also {
+          if (!it) job.remove("rootfsCandidate")
+        }
+      } else {
+        LinuxAssetPrepare.hasStagedAsset(app.filesDir, asset.getString("sha256"), asset.getLong("size"))
       }
-      val id = job.optString("rootfsCandidate")
-      if (!LinuxAssetPrepare.hasCandidate(app.filesDir, id)) {
-        index = rootfsIndex
-        job.remove("rootfsCandidate")
+      if (!ready) index = minOf(index, i)
+    }
+    if (index != checkpoint) {
+      synchronized(lock) {
+        job.put("index", index)
+        save(path, job, "queued")
       }
     }
     var deferredNode: Int? = null
@@ -214,11 +222,13 @@ internal object LinuxInstallJob {
     }
     synchronized(lock) { save(path, job, "installing") }
     LinuxDownloadNotification.show("installing", 0, 0)
-    if (!installed(statusFromEngine(app, "status"))) {
+    if (!healthyInstall(statusFromEngine(app, "status"), version, runtimeId)) {
       val install = JSONObject().put("confirmed", true).put("runtimeId", runtimeId).put("expectedVersion", version)
       if (job.has("rootfsCandidate")) install.put("rootfsCandidate", job.getString("rootfsCandidate"))
       try {
-        check(installed(statusFromEngine(app, "install", install))) { "Linux did not install the selected runtime and release" }
+        check(healthyInstall(statusFromEngine(app, "install", install), version, runtimeId)) {
+          "Linux did not activate a healthy runtime for the selected release"
+        }
       } catch (miss: NodeStageRequired) {
         if (deferredNode == null) throw miss
         synchronized(lock) {
@@ -229,6 +239,13 @@ internal object LinuxInstallJob {
       }
     }
     synchronized(lock) { save(path, job, "done") }
+  }
+
+  internal fun healthyInstall(status: JSONObject, version: String, runtimeId: String): Boolean {
+    val runtime = status.optJSONObject("runtime") ?: return false
+    return status.optBoolean("installed") && status.optBoolean("enabled") && status.optBoolean("injectionActivated") &&
+      status.optString("version") == version && status.optString("runtimeId") == runtimeId &&
+      runtime.optBoolean("healthy") && runtime.optString("version") == version && runtime.optString("runtimeId") == runtimeId
   }
 
   private fun statusFromEngine(app: Context, action: String, payload: JSONObject? = null): JSONObject {

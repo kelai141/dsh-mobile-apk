@@ -94,7 +94,7 @@ async function stageDummyAsset(stagingRoot, sha256) {
   return dir
 }
 
-async function createUpgradeFixture({ managerInstallShouldFail = false, appVersion = '0.15.1' } = {}) {
+async function createUpgradeFixture({ managerInstallShouldFail = false, appVersion = '0.15.1', transactional = false } = {}) {
   const filesRoot = await mkdtemp(path.join(tmpdir(), 'dsh-upgrade-cleanup-'))
   const dataDir = path.join(filesRoot, 'linux-environment')
   const stagingRoot = path.join(dataDir, 'staging')
@@ -121,17 +121,31 @@ async function createUpgradeFixture({ managerInstallShouldFail = false, appVersi
   let failNetwork = false
   let failManagerInstall = managerInstallShouldFail
   let activeDirectory = null
+  let installedRuntime
+  let previousRuntime
 
   const manager = {
-    install: async (manifest) => {
+    install: async (manifest, runtimeId, { pendingInstallId } = {}) => {
       if (failManagerInstall && manifest.version === '0.10.8') {
         throw new Error('simulated manager upgrade failure')
       }
+      previousRuntime = installedRuntime
+      installedRuntime = { healthy: true, runtimeId, version: manifest.version,
+        instanceId: 'instance-' + manifest.version, pendingInstallId }
     },
     reinstall: async () => {},
     uninstall: async () => {},
-    status: () => ({ healthy: true, version: activeManifest.version }),
+    status: () => installedRuntime,
   }
+  if (transactional) Object.assign(manager, {
+    verify: async () => installedRuntime,
+    finalizeInstall: async id => {
+      if (installedRuntime?.pendingInstallId === id) delete installedRuntime.pendingInstallId
+    },
+    rollbackInstall: async id => {
+      if (installedRuntime?.pendingInstallId === id) installedRuntime = previousRuntime
+    },
+  })
 
   const pluginHost = {
     install: async ({ directory }) => {
@@ -151,7 +165,7 @@ async function createUpgradeFixture({ managerInstallShouldFail = false, appVersi
     },
   }
 
-  const bootstrap = createMobileBootstrap({
+  const reopen = () => createMobileBootstrap({
     dataDir,
     stagingDirectory: pluginRoot,
     hostStagingRoot: stagingRoot,
@@ -198,14 +212,64 @@ async function createUpgradeFixture({ managerInstallShouldFail = false, appVersi
     pluginV2,
     digestsV1,
     digestsV2,
+    manifestV2,
+    manager,
     sharedNodeSha,
-    bootstrap,
+    bootstrap: reopen(),
+    reopen,
     latestRequests,
     setManifestV2: () => { activeManifest = manifestV2 },
     setFailNetwork: (value) => { failNetwork = value },
     setFailManagerInstall: (value) => { failManagerInstall = value },
   }
 }
+
+test('cold restore keeps the staged trees and archives referenced by the unfinished APK queue', async (t) => {
+  const f = await createUpgradeFixture()
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  await f.bootstrap.install({ confirmed: true, activate: true })
+
+  const incoming = await stagePluginInHostStaging(f.stagingRoot, f.pluginV2)
+  const active = await stageDummyAsset(f.stagingRoot, f.digestsV1.backend)
+  const stale = await stageDummyAsset(f.stagingRoot, shaOf('abandoned-archive'))
+  await writeFile(path.join(f.dataDir, 'install-job.json'), JSON.stringify({
+    state: 'installing', index: 4, assets: [{ sha256: f.pluginV2.sha256 }],
+  }))
+  await f.reopen().ready
+  assert.equal(await exists(path.join(incoming, 'asset.tar.xz')), true)
+  assert.equal(await exists(path.join(incoming, 'unpacked', 'package', 'lib', 'index.js')), true)
+  assert.equal(await exists(path.join(active, 'asset.tar.xz')), true)
+  assert.equal(await exists(path.join(active, 'unpacked')), false)
+  assert.equal(await exists(stale), false)
+})
+
+test('cold bootstrap records a probed cutover before releasing the old runtime', async (t) => {
+  const f = await createUpgradeFixture({ transactional: true })
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  await f.bootstrap.install({ confirmed: true, activate: true })
+  const filename = path.join(f.dataDir, 'linux-bootstrap-state.json')
+  const previous = JSON.parse(await readFile(filename, 'utf8'))
+  const directory = path.join(f.pluginRoot, f.pluginV2.sha256)
+  await mkdir(path.join(directory, 'lib'), { recursive: true })
+  await writeFile(path.join(directory, 'lib', 'index.js'), f.pluginV2.entryJs)
+  const pending = { id: 'after-cutover', manifest: f.manifestV2, runtimeId: 'debian-minimal',
+    directory, mobileVersion: '0.15.1', previous }
+  await writeFile(filename, JSON.stringify({ ...previous, pendingInstall: pending }))
+  await f.manager.install(f.manifestV2, pending.runtimeId, { pendingInstallId: pending.id })
+
+  const restarted = f.reopen()
+  const restored = await restarted.status()
+  assert.equal(restored.version, '0.10.8')
+  assert.equal(restored.runtime.healthy, true)
+  assert.equal(restored.runtime.version, restored.version)
+  assert.equal(f.manager.status().pendingInstallId, undefined)
+  assert.equal(JSON.parse(await readFile(filename, 'utf8')).pendingInstall, null)
+  assert.equal((await f.reopen().status()).version, restored.version)
+})
 
 test('release discovery and staged downloads are independent of Mobile version', async (t) => {
   const f = await createUpgradeFixture({ appVersion: '0.1.0' })

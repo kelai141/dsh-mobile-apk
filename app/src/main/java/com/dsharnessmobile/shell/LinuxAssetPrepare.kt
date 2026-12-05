@@ -257,8 +257,24 @@ internal object LinuxAssetPrepare {
     if (!candidateName.matches(id)) return false
     val parent = File(File(filesDir, LinuxAssetIO.ENV_DIR), ROOTFS_CANDIDATES)
     val candidate = File(parent, id)
-    return Files.isDirectory(candidate.toPath(), NOFOLLOW_LINKS) &&
-      Files.isRegularFile(File(candidate, "receipt.json").toPath(), NOFOLLOW_LINKS)
+    val receipt = File(candidate, "receipt.json")
+    if (!Files.isDirectory(candidate.toPath(), NOFOLLOW_LINKS) ||
+      !Files.isRegularFile(receipt.toPath(), NOFOLLOW_LINKS) || receipt.length() > 4096 ||
+      !Files.isRegularFile(File(candidate, "asset.tar.xz").toPath(), NOFOLLOW_LINKS) ||
+      !Files.isDirectory(File(candidate, "unpacked").toPath(), NOFOLLOW_LINKS)) return false
+    val created = runCatching { JSONObject(receipt.readText()).getLong("createdAt") }.getOrNull() ?: return false
+    val elapsed = System.currentTimeMillis() - created
+    return elapsed in 0..CANDIDATE_MAX_AGE_MS
+  }
+
+  // A resume checkpoint is only a hint. The installer independently checks the archive's digest.
+  fun hasStagedAsset(filesDir: File, sha256: String, size: Long): Boolean {
+    val root = File(filesDir, LinuxAssetIO.ENV_DIR)
+    val staged = stagedDir(root, sha256) ?: return false
+    val archive = File(staged, "asset.tar.xz")
+    return Files.isDirectory(staged.toPath(), NOFOLLOW_LINKS) &&
+      Files.isDirectory(File(staged, "unpacked").toPath(), NOFOLLOW_LINKS) &&
+      Files.isRegularFile(archive.toPath(), NOFOLLOW_LINKS) && archive.length() == size
   }
 
   private fun prepareCandidate(root: File, spec: LinuxAssetIO.Spec, id: String, cacheDir: File?,

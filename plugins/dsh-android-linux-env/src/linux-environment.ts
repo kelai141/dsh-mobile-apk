@@ -137,7 +137,7 @@ export function effectSafeApply(
 /** The runtime side's handle: exactly the shape the bootstrap's own `isManager` check accepts. */
 export interface RuntimeManager {
   install(...args: unknown[]): unknown
-  installFromRootfsCandidate?(manifest: unknown, runtimeId: unknown, candidateId: string): unknown
+  installFromRootfsCandidate?(manifest: unknown, runtimeId: unknown, candidateId: string, options?: unknown): unknown
   uninstall(...args: unknown[]): unknown
   reinstall?(...args: unknown[]): unknown
 }
@@ -153,7 +153,7 @@ function managerForInstall(manager: RuntimeManager): RuntimeManager {
           if (typeof target.installFromRootfsCandidate !== 'function') {
             throw new Error('The selected Linux runtime cannot accept a rootfs candidate')
           }
-          return target.installFromRootfsCandidate(args[0], args[1], candidateId)
+          return target.installFromRootfsCandidate(args[0], args[1], candidateId, args[2])
         }
       }
       const value = Reflect.get(target, key, target)
