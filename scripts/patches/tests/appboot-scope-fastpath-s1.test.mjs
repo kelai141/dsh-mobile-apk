@@ -15,6 +15,18 @@ import {
   patchAppbootScopeFastpath,
 } from '../data/appboot-scope-fastpath-S1.mjs'
 
+test('S1 verifier accepts the startup timing probe and still requires the scoped lookup', () => {
+  const patched = patchAppbootScopeFastpath(source)
+  const withProbe = patched.replace('function collectInstallationScopePackages(installAnchor, skippedBundles) {\n',
+    'function collectInstallationScopePackages(installAnchor, skippedBundles) {\n'
+    + '\t/* dsh-mobile boot attribution */\n'
+    + '\tglobalThis.__dshMobileBootAttribution?.mark("installation-scan-start");\n')
+  assert.notEqual(withProbe, patched)
+  assert.equal(hasAppbootScopeFastpath(withProbe), true)
+  assert.equal(hasAppbootScopeFastpath(withProbe.replace('packageDirFromAnchor(next.anchor, dep, dshMobileScan)',
+    'packageDirFromAnchor(next.anchor, dep)')), false)
+})
+
 const HERE = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(versionedFixture('dsh-app-boot', 'lib', 'index.js'), 'utf8')
 const patched = patchAppbootScopeFastpath(source)
