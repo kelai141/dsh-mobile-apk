@@ -194,10 +194,13 @@ export function createMobileBootstrap(options = {}) {
     autoUpdateEnabled,
     onChange,
     verifyManifest,
+    pinnedReleaseManifest,
+    requirePinnedManifest = false,
     arch,
   } = options
 
   const hostArch = resolveHostArchitecture(arch)
+  const pinnedRelease = pinnedReleaseManifest === undefined ? null : validateManifestShape(pinnedReleaseManifest)
   if (typeof dataDir !== 'string' || !dataDir) throw new TypeError('dataDir is required')
   if (typeof releaseUrl !== 'string' || !releaseUrl) throw new TypeError('releaseUrl is required')
   if (!pluginHost || typeof pluginHost.install !== 'function' || typeof pluginHost.uninstall !== 'function') throw new TypeError('linuxPluginHost.install and uninstall are required')
@@ -250,6 +253,8 @@ export function createMobileBootstrap(options = {}) {
     return mobileVersion
   }
   const fetchManifest = async () => {
+    if (pinnedRelease) return pinnedRelease
+    if (requirePinnedManifest) throw new Error('This APK has no verified Bionilux release manifest')
     const { manifest, releaseTag } = await fetchLatestManifest(releaseUrl, fetchImpl)
     let checked = validateManifestShape(manifest, releaseTag)
     if (typeof verifyManifest === 'function' && await verifyManifest(checked) !== true) throw new Error('Release manifest verification failed')
@@ -415,9 +420,18 @@ export function createMobileBootstrap(options = {}) {
   }
 
   async function installRuntime({ manifest, runtimeId, reinstall = false, automatic = false, activate = false }) {
+    await updateMobileVersion()
+    if (requirePinnedManifest && !pinnedRelease) throw new Error('This APK has no verified Bionilux release manifest')
+    if (pinnedRelease) {
+      if (pinnedRelease.version !== manifest.version) throw new Error('The prepared Linux release differs from this APK’s verified release')
+      // Only the APK asset supplies download identities, even with previously persisted manifests.
+      manifest = pinnedRelease
+      if (manifest.minMobileVersion && (!mobileVersion || compareVersions(mobileVersion, manifest.minMobileVersion) < 0)) {
+        throw new Error(`Bionilux ${manifest.version} requires DSH Mobile ${manifest.minMobileVersion}`)
+      }
+    }
     const runtime = selectRuntimeForArch(manifest, runtimeId, hostArch)
     runtimeId = runtime.id
-    await updateMobileVersion()
     if (state.installedLinuxVersion) {
       const comparison = compareVersions(manifest.version, state.installedLinuxVersion)
       if (comparison < 0) throw new Error(`Refusing to downgrade Linux runtime ${state.installedLinuxVersion} to ${manifest.version}`)
@@ -614,6 +628,18 @@ export function createMobileBootstrap(options = {}) {
       await save()
     }
     await updateMobileVersion()
+    if (pinnedRelease) {
+      state.availableManifest = publicManifest(pinnedRelease)
+      state.latestReleaseVersion = pinnedRelease.version
+      const comparison = state.installedLinuxVersion ? compareVersions(pinnedRelease.version, state.installedLinuxVersion) : 1
+      state.updateBlocked = comparison < 0
+      state.updateAvailable = comparison > 0
+      await save()
+    } else if (requirePinnedManifest) {
+      state.availableManifest = null
+      state.latestReleaseVersion = null
+      state.updateAvailable = false
+    }
     // Restore before the host view is reconciled (see restoreActivation).
     state.injectionActivated = false
     await restoreActivation()

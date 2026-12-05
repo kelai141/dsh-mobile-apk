@@ -388,6 +388,8 @@ export function createLinuxBootstrapConfig(options: {
   appVersion: string
   releaseUrl?: string
   nativeLibDir?: string
+  pinnedManifest?: string
+  requirePinnedManifest?: boolean
 }): Record<string, unknown> {
   const { filesDir, appVersion, releaseUrl = LINUX_RELEASE_URL, nativeLibDir } = options
   const dataDir = linuxEnvironmentRoot(filesDir)
@@ -395,6 +397,8 @@ export function createLinuxBootstrapConfig(options: {
   return {
     dataDir,
     releaseUrl,
+    pinnedReleaseManifest: options.pinnedManifest === undefined ? undefined : JSON.parse(options.pinnedManifest),
+    requirePinnedManifest: options.requirePinnedManifest === true,
     linuxAssetIO,
     fetchImpl: createLinuxReleaseFetch({ filesDir }),
     prepareRuntimeInstallation,

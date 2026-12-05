@@ -587,6 +587,8 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
     const bootstrapConfig = createLinuxBootstrapConfig({
       filesDir,
       appVersion,
+      pinnedManifest: process.env.DSH_LINUX_PINNED_MANIFEST || undefined,
+      requirePinnedManifest: process.env.DSH_DEBUG_BUILD === '0',
       ...(typeof _config.releaseUrl === 'string' ? { releaseUrl: _config.releaseUrl } : {}),
       ...(typeof process.env.DSH_NATIVE_LIB_DIR === 'string' ? { nativeLibDir: process.env.DSH_NATIVE_LIB_DIR } : {}),
     })
