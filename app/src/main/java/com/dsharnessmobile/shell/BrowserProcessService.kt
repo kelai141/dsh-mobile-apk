@@ -399,10 +399,10 @@ class BrowserProcessService : Service() {
       val display: Display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         ?: throw IllegalStateException("default display lookup null")
       // SCVH 官方要求：窗口上下文保证密度/配置与显示一致（spike 验证路径）。
-      val windowContext: Context = if (Build.VERSION.SDK_INT >= 30) {
+      val windowContext: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         baseContext.createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION, null)
       } else {
-        baseContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
+        baseContext.createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
       }
       hostWindowContext = windowContext
 
