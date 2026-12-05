@@ -105,7 +105,7 @@ internal class BrowserHost(
   private fun browserStatus(workspace: Workspace? = currentWorkspace): BrowserStatus {
     val surfacePresent = workspace?.tabs?.values?.any { it.view != null || it.remoteCreated } == true
     val surfaceCreatable = BrowserHostProfile.supported() || remote != null
-    val profileAttached = remote != null || workspace?.profile?.isAssigned == true
+    val profileAttached = remote?.ready ?: (workspace?.profile?.isAssigned == true)
     return BrowserStatusSemantics.derive(
       tier = isolation.tier(),
       profileError = workspace?.profileError.orEmpty(),
@@ -198,14 +198,42 @@ internal class BrowserHost(
    */
   private val pushedGeometry = HashMap<String, RemoteProjectionPolicy.Geometry>()
 
-  /** 档位解析（PR2 模型）：tier-2 就绪性 = 渲染进程已绑定。 */
+  /** Tier selection describes device capability. The attached profile is reported separately. */
   private val isolation = BrowserIsolation(
     multiProfileSupported = { BrowserHostProfile.supported() },
-    processSuffixSupported = { remote?.ready == true },
+    processSuffixSupported = { remote != null },
   )
 
-  init {
-    remote?.connect { remote?.refreshEndpoint() }
+  private val rendererRequests = AtomicInteger()
+  private var destroyed = false
+
+  private fun <T> withRendererRequest(openPage: Boolean, unavailable: () -> T, block: () -> T): T {
+    val renderer = remote ?: return block()
+    if (!openPage) return block()
+    rendererRequests.incrementAndGet()
+    try {
+      val started = onMain {
+        if (destroyed) false else {
+          renderer.connect()
+          true
+        }
+      } == true
+      if (!started || (!renderer.ready && (Looper.myLooper() == Looper.getMainLooper() || !renderer.awaitBound()))) {
+        return unavailable()
+      }
+      return block()
+    } finally {
+      rendererRequests.decrementAndGet()
+      main.post { disconnectIdleRenderer() }
+    }
+  }
+
+  private fun disconnectIdleRenderer() {
+    val renderer = remote ?: return
+    if (rendererRequests.get() != 0 || pendingJs.isNotEmpty() || workspaces.values.any { it.tabs.isNotEmpty() }) return
+    runCatching { renderer.renderer?.flushCookies() }
+    renderer.disconnect()
+    renderer.detachHostSurface()
   }
 
   /** 远端 tabId = 会话键/页 id（各会话页 id 都是 tab-N 序列，必须加前缀避免跨会话碰撞）。 */
@@ -245,7 +273,9 @@ internal class BrowserHost(
       // （届时上面的 rendererConnected 分支会清降级）；对不重启的 OEM 电池管理器场景，延迟重绑
       // 一次——connect() 自带 renderer!=null/binding 早退，恢复中重入是安全的 no-op。
       main.postDelayed({
-        if (remote != null && remote?.ready != true) remote?.connect { remote?.refreshEndpoint() }
+        if (!destroyed && (rendererRequests.get() != 0 || workspaces.values.any { it.tabs.isNotEmpty() })) {
+          remote?.connect()
+        }
       }, 5_000L)
       return
     }
@@ -443,6 +473,7 @@ internal class BrowserHost(
     if (workspace.sessionKey != ANONYMOUS_SESSION) workspaces.remove(workspace.sessionKey)
     if (currentWorkspace === workspace) currentWorkspace = null
     applyVisibility()
+    disconnectIdleRenderer()
   }
 
   /**
@@ -568,22 +599,31 @@ internal class BrowserHost(
   fun statusJson(): String = onMain { status().toString() } ?: unavailable("main-thread-timeout")
 
   /** Trusted UI command vocabulary only: no page JavaScript, shell, or arbitrary native dispatch. */
-  fun command(raw: String): String = onMain {
-    if (raw.length > 20_480) return@onMain commandUnavailable("", "browser-command-too-large")
+  fun command(raw: String): String {
+    if (raw.length > 20_480) return commandUnavailable("", "browser-command-too-large")
     val args = try { JSONObject(raw) } catch (_: Throwable) {
-      return@onMain commandUnavailable("", "browser-command-invalid")
+      return commandUnavailable("", "browser-command-invalid")
     }
     val session = args.opt("session") as? String ?: ""
-    if (!validUiId(session, 2048)) return@onMain commandUnavailable(session, "browser-session-invalid")
+    if (!validUiId(session, 2048)) return commandUnavailable(session, "browser-session-invalid")
     val action = args.opt("action") as? String ?: ""
     if (action !in setOf("open", "back", "forward", "reload", "select", "close", "status", "tabs")) {
-      return@onMain commandUnavailable(session, "browser-command-unknown")
+      return commandUnavailable(session, "browser-command-unknown")
     }
     for (key in listOf("tabId", "uiTabId")) {
       if (args.has(key) && !validUiId(args.opt(key) as? String ?: "", 256)) {
-        return@onMain commandUnavailable(session, "browser-tab-id-invalid")
+        return commandUnavailable(session, "browser-tab-id-invalid")
       }
     }
+    if (action == "open" && !validPageAddress(args.opt("url") as? String)) {
+      return commandUnavailable(session, "unsupported-url")
+    }
+    return withRendererRequest(action == "open", { commandUnavailable(session, "browser-renderer-unavailable") }) {
+      commandOnMain(args, session, action)
+    }
+  }
+
+  private fun commandOnMain(args: JSONObject, session: String, action: String): String = onMain {
     val workspace = workspaceFor(session)
     val requestedId = args.optString("tabId", "").takeIf { it.isNotEmpty() }
     val uiId = args.optString("uiTabId", "").takeIf { it.isNotEmpty() }
@@ -677,8 +717,13 @@ internal class BrowserHost(
    * Show the browser workbench, creating the untrusted WebView on first use.
    * 0.14.0：入参兼容裸 URL（旧调用/设备脚本）与 JSON `{url?, session?}`（可信面板带会话）。
    */
-  fun show(rawUrl: String?): String = onMain {
+  fun show(rawUrl: String?): String {
     val payload = showPayload(rawUrl)
+    if (payload.first != null && !validPageAddress(payload.first)) return unavailable("unsupported-url")
+    return withRendererRequest(true, { unavailable("browser-renderer-unavailable") }) { showOnMain(payload) }
+  }
+
+  private fun showOnMain(payload: Pair<String?, String?>): String = onMain {
     switchTo(workspaceFor(payload.second ?: viewerSessionId))
     val shownTab = ensureTab(null)
     ensureSurface(shownTab) ?: return@onMain rejected(lastError)
@@ -733,7 +778,12 @@ internal class BrowserHost(
   } ?: unavailable("main-thread-timeout")
 
   /** Navigate only in a verified nonDefault profile; protected engine and unsafe URLs stay denied. */
-  fun navigate(rawUrl: String): String = onMain {
+  fun navigate(rawUrl: String): String {
+    if (!validPageAddress(rawUrl)) return unavailable("unsupported-url")
+    return withRendererRequest(true, { unavailable("browser-renderer-unavailable") }) { navigateOnMain(rawUrl) }
+  }
+
+  private fun navigateOnMain(rawUrl: String): String = onMain {
     val navTab = ensureTab(null)
     ensureSurface(navTab) ?: return@onMain rejected(lastError)
     val target = normalizeUrl(rawUrl)
@@ -873,20 +923,12 @@ internal class BrowserHost(
         followTabOp(args).also { if (it.optBoolean("ok")) target.workspace.modelTabId = activeTabId }
       }
       "browserCloseTab" -> controlOnMain(target) { closeTabOp(args) }
-      "browserShow" -> controlOnMain(target) {
-        // Do not route through show(), which claims the global foreground workspace.
-        val raw = args.optString("url", "")
-        val normalized = if (raw.isBlank()) null else normalizeUrl(raw)
-          ?: return@controlOnMain targetFailure(target, "unsupported-url")
-        val tab = target.tab ?: ensureTab(null)
-        val wasReady = surfaceReady(tab)
-        ensureSurface(tab) ?: return@controlOnMain status().put("ok", false)
-        target.workspace.modelTabId = tab.id
-        if (normalized != null || (!wasReady && tab.url != "about:blank")) {
-          invalidateNavigation(tab)
-          loadInto(tab, normalized ?: tab.url)
+      "browserShow" -> {
+        val address = args.optString("url", "")
+        if (address.isNotBlank() && !validPageAddress(address)) return targetFailure(target, "unsupported-url")
+        withRendererRequest(true, { targetFailure(target, "browser-renderer-unavailable") }) {
+          showControlPage(args, target)
         }
-        status()
       }
       "browserHide" -> controlOnMain(target) { controlJson(hide()) }
       "browserClose" -> controlOnMain(target) {
@@ -902,6 +944,21 @@ internal class BrowserHost(
       "browserShot" -> shotOp(args, target)
       else -> targetFailure(target, "unknown-op").put("__error", "未知浏览器操作 $op")
     }
+  }
+
+  private fun showControlPage(args: JSONObject, target: ControlTarget): JSONObject = controlOnMain(target) {
+    val raw = args.optString("url", "")
+    val normalized = if (raw.isBlank()) null else normalizeUrl(raw)
+      ?: return@controlOnMain targetFailure(target, "unsupported-url")
+    val tab = target.tab ?: ensureTab(null)
+    val wasReady = surfaceReady(tab)
+    ensureSurface(tab) ?: return@controlOnMain status().put("ok", false)
+    target.workspace.modelTabId = tab.id
+    if (normalized != null || (!wasReady && tab.url != "about:blank")) {
+      invalidateNavigation(tab)
+      loadInto(tab, normalized ?: tab.url)
+    }
+    status()
   }
 
   private inner class ControlTarget(
@@ -1004,6 +1061,7 @@ internal class BrowserHost(
   /** Dispose the isolated renderer with the owning Activity. */
   fun destroy() {
     onMain {
+      destroyed = true
       stageBounds = null
       // 看门狗随 Activity 一起退场（否则它持有的 root/View 引用会泄漏到下一次 attach）。
       root.removeCallbacks(boundsWatchdog)
@@ -1057,7 +1115,7 @@ internal class BrowserHost(
     if (rh != null) {
       // tier-2：执行位在 :browser 渲染进程；进程边界即隔离，不存在 profile API 面。
       if (tab.remoteCreated && workspace.profileError.isEmpty()) return null
-      if (!rh.ready && !rh.awaitBound(8L)) {
+      if (!rh.ready) {
         workspace.profileError = "browser-renderer-unavailable"
         lastError = workspace.profileError
         tab.loadState = "error"
@@ -1682,9 +1740,16 @@ internal class BrowserHost(
   private fun navigateOp(args: JSONObject, captured: ControlTarget): JSONObject {
     openConfigProblem(args)?.let { return targetFailure(captured, it) }
     val raw = args.optString("url", "")
-    if (raw.length > 16_384 || BrowserHostNavigationPolicy.normalize(
-        raw, isolatedProfile = true, allowAnonymousEngineAccess = allowAnonymousEngineAccess,
-      ) == null) return targetFailure(captured, "unsupported-url")
+    if (!validPageAddress(raw)) return targetFailure(captured, "unsupported-url")
+    return withRendererRequest(true, { targetFailure(captured, "browser-renderer-unavailable") }) {
+      openControlPage(args, raw, captured)
+    }
+  }
+
+  private fun validPageAddress(raw: String?): Boolean = raw != null && raw.length <= 16_384 &&
+    BrowserHostNavigationPolicy.normalize(raw, isolatedProfile = true, allowAnonymousEngineAccess = allowAnonymousEngineAccess) != null
+
+  private fun openControlPage(args: JSONObject, raw: String, captured: ControlTarget): JSONObject {
     val requestedTabId = args.optString("tabId", "").takeIf { it.isNotBlank() }
     val wantsNewTab = args.optBoolean("newTab", false)
     var navigationTarget: ControlTarget? = null
@@ -2014,6 +2079,7 @@ internal class BrowserHost(
       requestedVisible = false
       stageVisible = false
       applyVisibility()
+      disconnectIdleRenderer()
       return JSONObject().put("ok", true).put("closedTabId", tab.id)
         .put("activeTabId", "").put("tabs", JSONArray())
     }
@@ -2544,6 +2610,7 @@ internal class BrowserHost(
   /** Match the renderer's remote id and the owning page generation before delivering a value. */
   private fun deliverJsResult(tabId: String, seq: Int, result: JSONObject) {
     val entry = pendingJs.remove(seq) ?: return
+    main.post { disconnectIdleRenderer() }
     val live = tabByRemoteId(entry.remoteTabId)?.takeIf { it === entry.owner }?.generation?.get()
     val reason = when (PendingJsDispatch.decide(entry, tabId, live)) {
       PendingJsDispatch.Decision.DELIVER -> {
