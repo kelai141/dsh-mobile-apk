@@ -6,9 +6,12 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.SurfaceControlViewHost
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -23,7 +26,7 @@ import org.json.JSONObject
  * BrowserHost 的兼容档执行位（tier-2，process-suffix）：持有 :browser 渲染进程的
  * 绑定连接、每个 tab 的 SurfacePackage、宿主 SurfaceView 与手动输入转发。
  *
- * 生命周期：构造即发起绑定（仅当 MULTI_PROFILE 缺位且 API>=29 时由 BrowserHost 创建）；
+ * 生命周期：MULTI_PROFILE 缺位且 API>=29 时由 BrowserHost 创建，由开页请求触发绑定；
  * 绑定完成后 start() 下发受保护引擎端口快照；引擎换代时 BrowserHost 调 refreshEndpoint()
  * 重发。进程死亡走 onServiceDisconnected → 状态退回 unbound，由 BrowserHost 决定重连。
  *
@@ -57,6 +60,7 @@ internal class RemoteRendererHost(
   }
 
   private val appContext = context.applicationContext
+  private val main = Handler(Looper.getMainLooper())
   @Volatile var renderer: IBrowserRenderer? = null
     private set
   @Volatile var binding = false
@@ -81,6 +85,8 @@ internal class RemoteRendererHost(
   /** 宿主 SurfaceView（由 BrowserHost 挂进 root；本类负责触摸转发）。 */
   var hostSurface: SurfaceView? = null
     private set
+  private var displayedTab: String? = null
+  private var displayedPackage: SurfaceControlViewHost.SurfacePackage? = null
 
   val ready: Boolean get() = renderer != null
 
@@ -97,12 +103,13 @@ internal class RemoteRendererHost(
     val conn = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
         if (connection !== this) return
-        renderer = IBrowserRenderer.Stub.asInterface(service)
+        val api = IBrowserRenderer.Stub.asInterface(service)
+        renderer = runCatching {
+          api?.also { it.start(this@RemoteRendererHost, startConfig()) }
+        }.getOrNull()
         binding = false
         bindLatch.countDown()
-        runCatching {
-          renderer?.start(this@RemoteRendererHost, startConfig())
-        }
+        if (!ready) return
         // #13：BIND_AUTO_CREATE 下渲染进程死亡后系统会重启服务并**重新投递本回调**——
         // 把「回来了」的事实播报给宿主，让它清掉断线时烙下的降级标记；没有这一条，
         // 自动恢复的绑定也救不回已降级的面板（直到重启应用）。
@@ -169,7 +176,9 @@ internal class RemoteRendererHost(
       // #1574：远端每次 relayout 都会重建投影并重新上报包；旧实现直接覆盖表项，同 tabId 的旧包
       // 没有任何 release() ⇒ native Surface 句柄与远端 buffer 生产者都留着（1 小时约 7200 个包）。
       RemoteProjectionPolicy.replacePackage(surfacePackages, tabId, pkg) { stale -> releasePackage(stale) }
-      hostSurface?.let { surface -> surface.post { surface.setChildSurfacePackage(pkg) } }
+      main.post {
+        if (displayedTab == tabId) showTab(tabId)
+      }
     }
   }
 
@@ -190,36 +199,59 @@ internal class RemoteRendererHost(
 
   // ── 宿主面 ──────────────────────────────────────────────────────────
 
-  /** 把宿主 SurfaceView 挂到 root（置底，应用覆盖层在其上）；触摸经本类转发。 */
-  fun attachHostSurface(root: ViewGroup) {
+  /** 在主 WebView 的舞台矩形打洞，并保留其上的原生覆盖层。 */
+  fun attachHostSurface(root: ViewGroup, chrome: View) {
     if (hostSurface?.parent === root) return
     detachHostSurface()
-    // SurfaceView 默认位于窗口内容之下（Z-ordered below），正是需要的投影档；
-    // 触摸由本类经 AIDL 转发（原生 child-surface 转发不生效，spike 实锤）。
+    // SurfaceView 用普通 View 绘制顺序打洞。放在主 WebView 之下会被其不透明背景盖住。
     val surface = SurfaceView(appContext).apply {
+      visibility = View.INVISIBLE
       setOnTouchListener { _, event -> forwardMotionOfActiveTab(this, event) }
     }
-    root.addView(surface, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     hostSurface = surface
+    surface.holder.addCallback(object : SurfaceHolder.Callback {
+      override fun surfaceCreated(holder: SurfaceHolder) = attachDisplayedPackage(surface)
+      override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+        attachDisplayedPackage(surface)
+
+      override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (hostSurface === surface) displayedPackage = null
+      }
+    })
+    root.addView(
+      surface, root.indexOfChild(chrome) + 1,
+      FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+    )
   }
 
   fun detachHostSurface() {
-    hostSurface?.let { surface ->
-      surface.visibility = View.INVISIBLE
-      (surface.parent as? ViewGroup)?.removeView(surface)
-    }
+    val surface = hostSurface
     hostSurface = null
+    displayedTab = null
+    displayedPackage = null
+    (surface?.parent as? ViewGroup)?.removeView(surface)
   }
 
   /** 显示指定 tab 的投影（换包 + SurfaceView 可见）。 */
   fun showTab(tabId: String) {
-    surfacePackages[tabId]?.let { pkg -> hostSurface?.post {
-      hostSurface?.setChildSurfacePackage(pkg)
-      hostSurface?.setVisibility(View.VISIBLE)
-    } }
+    displayedTab = tabId
+    hostSurface?.let { surface ->
+      surface.visibility = if (surfacePackages.containsKey(tabId)) View.VISIBLE else View.INVISIBLE
+      attachDisplayedPackage(surface)
+    }
+  }
+
+  /** Android 11 needs the parent surface before it can reparent a child package. */
+  private fun attachDisplayedPackage(surface: SurfaceView) {
+    if (surface !== hostSurface || surface.visibility != View.VISIBLE || !surface.holder.surface.isValid) return
+    val pkg = displayedTab?.let(surfacePackages::get) ?: return
+    if (displayedPackage === pkg) return
+    surface.setChildSurfacePackage(pkg)
+    displayedPackage = pkg
   }
 
   fun hideSurface() {
+    displayedTab = null
     // setChildSurfacePackage(null) 编译面不接受 null、clearChildSurfacePackage 仅 API 31+；
     // 用可见性开关隐藏（SurfaceView 不可见即不打洞不显示子面），全 API 适用。
     hostSurface?.setVisibility(View.INVISIBLE)

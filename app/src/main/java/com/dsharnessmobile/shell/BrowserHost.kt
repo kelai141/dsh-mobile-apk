@@ -1384,7 +1384,7 @@ internal class BrowserHost(
     if (rh != null) {
       // tier-2：宿主 SurfaceView 布局到同一物理矩形，并同步远端 SCVH 窗口尺寸
       //（spike 实锤：复用 WebView 的 SCVH 换手后需显式 layout 促使渲染器视口跟随）。
-      rh.attachHostSurface(root)
+      rh.attachHostSurface(root, dshWebView)
       rh.hostSurface?.let { surface ->
         val lp = surface.layoutParams as? FrameLayout.LayoutParams
         if (lp == null || lp.width != width || lp.height != height ||

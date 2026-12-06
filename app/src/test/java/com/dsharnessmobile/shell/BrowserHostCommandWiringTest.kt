@@ -44,6 +44,19 @@ class BrowserHostCommandWiringTest {
   }
 
   @Test
+  fun legacyProjectionWaitsForTheStartedServiceAndAValidHostSurface() {
+    val file = "RemoteRendererHost.kt"
+    val connected = body(file, "override fun onServiceConnected(")
+    assertBefore(connected, "it.start(", "bindLatch.countDown()")
+    val attachHost = body(file, "fun attachHostSurface(")
+    assertBefore(attachHost, "surface.holder.addCallback(", "root.addView(")
+    assertTrue(attachHost.contains("root.indexOfChild(chrome) + 1"))
+    val attachPackage = body(file, "private fun attachDisplayedPackage(")
+    assertBefore(attachPackage, "surface.holder.surface.isValid", "surface.setChildSurfacePackage(pkg)")
+    assertBefore(attachPackage, "displayedTab?.let(surfacePackages::get)", "surface.setChildSurfacePackage(pkg)")
+  }
+
+  @Test
   fun commandsValidateSizeVocabularySessionAndOccurrenceBeforeWorkspaceMutation() {
     val command = body("BrowserHost.kt", "fun command(")
     assertBefore(command, "raw.length > 20_480", "JSONObject(raw)")
