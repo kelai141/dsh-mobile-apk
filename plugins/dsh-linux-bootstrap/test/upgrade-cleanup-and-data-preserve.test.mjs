@@ -140,7 +140,7 @@ async function createUpgradeFixture({ managerInstallShouldFail = false, appVersi
   if (transactional) Object.assign(manager, {
     verify: async () => installedRuntime,
     finalizeInstall: async id => {
-      if (installedRuntime?.pendingInstallId === id) delete installedRuntime.pendingInstallId
+      if (installedRuntime?.pendingInstallId === id) installedRuntime = { ...installedRuntime, pendingInstallId: undefined }
     },
     rollbackInstall: async id => {
       if (installedRuntime?.pendingInstallId === id) installedRuntime = previousRuntime
@@ -267,7 +267,9 @@ test('cold bootstrap records a probed cutover before releasing the old runtime',
   assert.equal(restored.runtime.healthy, true)
   assert.equal(restored.runtime.version, restored.version)
   assert.equal(f.manager.status().pendingInstallId, undefined)
-  assert.equal(JSON.parse(await readFile(filename, 'utf8')).pendingInstall, null)
+  const recoveredRecord = JSON.parse(await readFile(filename, 'utf8'))
+  assert.equal(recoveredRecord.pendingInstall, null)
+  assert.equal(recoveredRecord.runtime.pendingInstallId, undefined)
   assert.equal((await f.reopen().status()).version, restored.version)
 })
 
@@ -326,7 +328,7 @@ test('release discovery and staged downloads are independent of Mobile version',
 })
 
 test('overwrite upgrade prunes old runtime slots, old staging dirs, and .part leftovers while preserving user data and shared assets', async (t) => {
-  const f = await createUpgradeFixture()
+  const f = await createUpgradeFixture({ transactional: true })
   t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
 
   // Install 0.10.7 first.
@@ -391,6 +393,8 @@ test('overwrite upgrade prunes old runtime slots, old staging dirs, and .part le
   assert.equal(await readFile(path.join(nonSlotNoteDir, 'keep.txt'), 'utf8'), 'keep')
   const state = JSON.parse(await readFile(path.join(f.dataDir, 'linux-bootstrap-state.json'), 'utf8'))
   assert.equal(state.installedLinuxVersion, '0.10.8')
+  assert.equal(state.pendingInstall, null)
+  assert.equal(state.runtime.pendingInstallId, undefined)
 })
 
 test('failed upgrade rolls back and never prunes the active previous version or staging', async (t) => {

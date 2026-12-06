@@ -384,7 +384,10 @@ export function createMobileBootstrap(options = {}) {
     if (recovered) {
       recordInstall(manifest, pending.runtimeId, directory, runtime, pending.mobileVersion)
       await save()
-      if (pendingActive) await candidate.finalizeInstall(pending.id)
+      if (pendingActive) {
+        await candidate.finalizeInstall(pending.id)
+        state.runtime = { ...runtime, pendingInstallId: undefined }
+      }
       restoredThisLoad = true
       installedPlugin = true
     } else {
@@ -574,6 +577,7 @@ export function createMobileBootstrap(options = {}) {
       committed = true
       if (pendingId) {
         await resolvedManager.finalizeInstall(pendingId)
+        state.runtime = { ...installed, pendingInstallId: undefined }
         state.pendingInstall = null
         await save()
       }
