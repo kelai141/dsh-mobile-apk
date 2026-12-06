@@ -182,9 +182,9 @@ internal class BrowserHost(
     }
   }
 
-  // 仅在 MULTI_PROFILE 缺位且 API>=29 时存在；114+ 设备零开销（不建进程不绑定）。
+  // SurfaceControlViewHost requires Android 11. Multi-profile WebViews use the local renderer.
   private val remote: RemoteRendererHost? =
-    if (!BrowserHostProfile.supported() && Build.VERSION.SDK_INT >= 29) {
+    if (!BrowserHostProfile.supported() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       RemoteRendererHost(activity, allowAnonymousEngineAccess, rendererListener)
     } else null
 

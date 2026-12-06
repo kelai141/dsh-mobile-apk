@@ -398,11 +398,12 @@ class BrowserProcessService : Service() {
     init {
       val display: Display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         ?: throw IllegalStateException("default display lookup null")
-      // SCVH 官方要求：窗口上下文保证密度/配置与显示一致（spike 验证路径）。
-      val windowContext: Context = if (Build.VERSION.SDK_INT >= 30) {
+      // Android 11 registers an application window token for createWindowContext(TYPE_APPLICATION).
+      // The remote view host is windowless, so it needs only display-specific resources on Android 11.
+      val windowContext: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         baseContext.createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION, null)
       } else {
-        baseContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION, null)
+        baseContext.createDisplayContext(display)
       }
       hostWindowContext = windowContext
 
