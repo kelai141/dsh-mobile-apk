@@ -9,7 +9,7 @@
 
 内置 AI 浏览器当前依赖 androidx `MULTI_PROFILE`（要求 WebView 提供方 114+）。WebView 110 的设备（MuMu 全部四台、部分真机）被 fail-closed 拒绝（`browser-profile-unsupported`）。候选兼容架构：
 
-> 浏览器 WebView 移入独立 `:browser` 进程（`WebView.setDataDirectorySuffix` 隔离数据目录，API 28+），经 `SurfaceControlViewHost`（API 30+）把远端视图树投影回主界面 SurfaceView。API 30 先创建显示设备的上下文，再创建窗口上下文。主进程 BrowserHost 维持原有接口。
+> 浏览器 WebView 移入独立 `:browser` 进程（`WebView.setDataDirectorySuffix` 隔离数据目录，API 28+），经 `SurfaceControlViewHost`（API 30+）把远端视图树投影回主界面 SurfaceView。Android 11 使用显示设备上下文，由 `SurfaceControlViewHost` 管理无窗口视图。主进程 BrowserHost 维持原有接口。
 
 本 spike 用一个 debug 源集探针（`BrowserSpikeService` @ `:browser_spike` 进程 + `BrowserSpikeActivity` 宿主 + `IBrowserSpike` AIDL + `BrowserCompatSpikeTest` androidTest）在真机 WebView110 上逐项验证。所有代码仅 debug 源集，不进发布产物。
 
