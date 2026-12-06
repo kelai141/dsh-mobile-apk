@@ -271,6 +271,34 @@ test('cold bootstrap records a probed cutover before releasing the old runtime',
   assert.equal((await f.reopen().status()).version, restored.version)
 })
 
+test('retry confirms a probed cutover after the host restores missing staging', async (t) => {
+  const f = await createUpgradeFixture({ transactional: true })
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  await f.bootstrap.install({ confirmed: true, activate: true })
+  f.setManifestV2()
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+
+  const filename = path.join(f.dataDir, 'linux-bootstrap-state.json')
+  const previous = JSON.parse(await readFile(filename, 'utf8'))
+  const pending = {
+    id: 'missing-staging-after-cutover', manifest: previous.availableManifest, runtimeId: 'debian-minimal',
+    directory: path.join(f.pluginRoot, f.pluginV2.sha256), mobileVersion: '0.15.1', previous,
+  }
+  await writeFile(filename, JSON.stringify({ ...previous, pendingInstall: pending }))
+  await f.manager.install(f.manifestV2, pending.runtimeId, { pendingInstallId: pending.id })
+
+  const restarted = f.reopen()
+  assert.equal((await restarted.status()).injectionActivated, false)
+  await stagePluginInHostStaging(f.stagingRoot, f.pluginV2)
+  const resumed = await restarted.install({ confirmed: true, activate: true, expectedVersion: '0.10.8' })
+  assert.equal(resumed.version, '0.10.8')
+  assert.equal(resumed.runtime.healthy, true)
+  assert.equal(f.manager.status().pendingInstallId, undefined)
+  assert.equal(JSON.parse(await readFile(filename, 'utf8')).pendingInstall, null)
+})
+
 test('release discovery and staged downloads are independent of Mobile version', async (t) => {
   const f = await createUpgradeFixture({ appVersion: '0.1.0' })
   t.after(() => rm(f.filesRoot, { recursive: true, force: true }))

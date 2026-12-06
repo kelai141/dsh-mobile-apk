@@ -380,7 +380,8 @@ export function createMobileBootstrap(options = {}) {
     const runtime = await candidate.verify()
     const pendingActive = runtime?.pendingInstallId === pending.id
     const saved = state.pluginDirectory === directory && state.runtime?.instanceId === runtime?.instanceId
-    if ((pendingActive || saved) && matchesHealthyRuntime(runtime, manifest, pending.runtimeId)) {
+    const recovered = (pendingActive || saved) && matchesHealthyRuntime(runtime, manifest, pending.runtimeId)
+    if (recovered) {
       recordInstall(manifest, pending.runtimeId, directory, runtime, pending.mobileVersion)
       await save()
       if (pendingActive) await candidate.finalizeInstall(pending.id)
@@ -395,6 +396,7 @@ export function createMobileBootstrap(options = {}) {
     }
     state.pendingInstall = null
     await save()
+    return recovered ? pending : null
   }
 
   /**
@@ -482,12 +484,16 @@ export function createMobileBootstrap(options = {}) {
   }
 
   async function installRuntime({ manifest, runtimeId, reinstall = false, automatic = false, activate = false }) {
-    if (state.pendingInstall) {
-      await recoverInstall()
-      if (!manager && state.installedLinuxVersion) await restoreActivation(true)
-    }
     const runtime = selectRuntimeForArch(manifest, runtimeId, hostArch)
     runtimeId = runtime.id
+    if (state.pendingInstall) {
+      const recovered = await recoverInstall()
+      if (!manager && state.installedLinuxVersion) await restoreActivation(true)
+      if (!reinstall && recovered?.runtimeId === runtimeId &&
+        JSON.stringify(publicManifest(manifest)) === JSON.stringify(recovered.manifest)) {
+        return emit()
+      }
+    }
     await updateMobileVersion()
     if (state.installedLinuxVersion) {
       const comparison = compareVersions(manifest.version, state.installedLinuxVersion)
