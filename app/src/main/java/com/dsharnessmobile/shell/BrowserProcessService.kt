@@ -80,11 +80,20 @@ class BrowserProcessService : Service() {
     private const val BLOCKED_REQUEST_LOG_LIMIT = 8
     /** 单 tab 待发触摸上限（见 [MotionCoalescer.DEFAULT_CAPACITY]）。 */
     private const val MOTION_QUEUE_CAPACITY = MotionCoalescer.DEFAULT_CAPACITY
+
+    // Android can keep this process after the last service binding is released.
+    // A new Service instance in that process must reuse the WebView directory.
+    private val processSuffixSetup by lazy {
+      runCatching {
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) { "api-${Build.VERSION.SDK_INT}-below-28" }
+        WebView.setDataDirectorySuffix(SUFFIX)
+      }
+    }
   }
 
   private val main = Handler(Looper.getMainLooper())
-  private var suffixApplied = false
-  private var suffixError = ""
+  private val suffixApplied: Boolean get() = processSuffixSetup.isSuccess
+  private val suffixError: String get() = processSuffixSetup.exceptionOrNull()?.toString().orEmpty()
   private var callback: IBrowserRendererCallback? = null
   @Volatile private var allowAnonymousEngineAccess = false
   private val tabs = LinkedHashMap<String, RemoteTab>()
@@ -96,17 +105,8 @@ class BrowserProcessService : Service() {
 
   override fun onCreate() {
     super.onCreate()
-    if (Build.VERSION.SDK_INT >= 28) {
-      try {
-        // 本进程第一个 WebView 族调用必须是后缀登记（生产约束，与 spike 同）。
-        WebView.setDataDirectorySuffix(SUFFIX)
-        suffixApplied = true
-      } catch (t: Throwable) {
-        suffixError = t.toString()
-      }
-    } else {
-      suffixError = "api-" + Build.VERSION.SDK_INT + "-below-28"
-    }
+    // Register the data directory before any other WebView call in this process.
+    processSuffixSetup.onFailure { android.util.Log.w("dsh-browser", "Cannot initialize browser data directory", it) }
     // 主进程同口径：仅 debuggable 才开远程调试（release 调用 setWebContentsDebuggingEnabled
     // 同样生效——该 API 不看构建类型，此前"发布构建会被系统拒绝"的注释是错误声明）。
     // debug 构建的 CDP 验收面不受影响（verify 脚本都在 debug 包上跑）。
