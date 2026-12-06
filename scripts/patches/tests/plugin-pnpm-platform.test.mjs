@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { patchPluginPnpmPlatform } from '../data/plugin-pnpm-platform.mjs'
+import { hasPluginPnpmPlatform, patchPluginPnpmPlatform } from '../data/plugin-pnpm-platform.mjs'
 
 const original = 'async function runProfilePnpm(context, args, options) { return args }'
 const patched = patchPluginPnpmPlatform(original)
+
+test('platform filter patches the actual current plugin-manager artifact', () => {
+  const { baseline } = JSON.parse(readFileSync(new URL('../../contract.json', import.meta.url)))
+  const artifact = new URL(`fixtures/dsh-plugin-manager-${baseline}/lib/index.js`, import.meta.url)
+  const source = readFileSync(artifact, 'utf8')
+  assert.equal(hasPluginPnpmPlatform(source), false)
+  const updated = patchPluginPnpmPlatform(source)
+  assert.equal(hasPluginPnpmPlatform(updated), true)
+  assert.equal(patchPluginPnpmPlatform(updated), updated)
+})
 
 test('only APK Android service installation commands restrict optional packages', async () => {
   for (const [platform, appDirectory, execution, command, restricted] of [
