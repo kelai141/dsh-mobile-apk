@@ -146,10 +146,12 @@ function managerForInstall(manager: RuntimeManager): RuntimeManager {
   if (requestedRootfsCandidate() === undefined) return manager
   return new Proxy(manager, {
     get(target, key) {
-      if (key === 'install') {
+      if (key === 'install' || key === 'reinstall') {
         return (...args: unknown[]) => {
           const candidateId = requestedRootfsCandidate()
-          if (candidateId === undefined) return target.install(...args)
+          if (candidateId === undefined) {
+            return key === 'reinstall' && target.reinstall ? target.reinstall(...args) : target.install(...args)
+          }
           if (typeof target.installFromRootfsCandidate !== 'function') {
             throw new Error('The selected Linux runtime cannot accept a rootfs candidate')
           }
@@ -566,7 +568,7 @@ export function registerLinuxEnvironmentRoutes(options: {
           if (action !== 'check') {
             try { confirmation = await readConfirmation(req) } catch { send(res, 400, { error: '请求确认信息无效。' }); return }
             if (!confirmation.confirmed) { send(res, 400, { error: '操作需要用户明确确认。' }); return }
-            if (confirmation.rootfsCandidate !== undefined && action !== 'install') {
+            if (confirmation.rootfsCandidate !== undefined && action !== 'install' && action !== 'reinstall') {
               send(res, 400, { error: 'Rootfs candidates are accepted only when installing.' }); return
             }
           }
@@ -574,10 +576,13 @@ export function registerLinuxEnvironmentRoutes(options: {
             case 'check': await bootstrap.checkForUpdates({ source: 'manual' }); break
             // confirmed/activate 必须逐次显式下发：bootstrap 的 install/reinstall 要求两者皆为 true，
             // uninstall 要求 confirmed:true。runtimeId 由 UI 按 process.arch 选，缺席交给 bootstrap。
-            case 'install': {
+            case 'install':
+            case 'reinstall': {
               const { runtimeId, expectedVersion, rootfsCandidate } = confirmation ?? {}
-              const install = () => bootstrap.install({ ...(runtimeId === undefined ? {} : { runtimeId }),
-                ...(expectedVersion === undefined ? {} : { expectedVersion }), confirmed: true, activate: true })
+              const install = () => action === 'reinstall'
+                ? bootstrap.reinstall({ confirmed: true, activate: true })
+                : bootstrap.install({ ...(runtimeId === undefined ? {} : { runtimeId }),
+                  ...(expectedVersion === undefined ? {} : { expectedVersion }), confirmed: true, activate: true })
               if (rootfsCandidate === undefined) await install()
               else {
                 const scope = { candidateId: rootfsCandidate, active: true }
@@ -586,7 +591,6 @@ export function registerLinuxEnvironmentRoutes(options: {
               }
               break
             }
-            case 'reinstall': await bootstrap.reinstall({ confirmed: true, activate: true } as never); break
             case 'uninstall': await bootstrap.uninstall({ confirmed: true } as never); break
             case 'auto-update-on': await bootstrap.setAutoUpdateEnabled(true); break
             case 'auto-update-off': await bootstrap.setAutoUpdateEnabled(false); break

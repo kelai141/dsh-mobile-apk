@@ -216,8 +216,12 @@ export function installEnvironment(runtimeId?: string, rootfsCandidate?: string)
 }
 
 /** Re-stage the pinned release with the same guarantees. */
-export function reinstallEnvironment(): Promise<LinuxStatus> {
-  return request<LinuxStatus>('POST', LINUX_ROUTES.reinstall, { confirmed: true, activate: true })
+export function reinstallEnvironment(rootfsCandidate?: string): Promise<LinuxStatus> {
+  return request<LinuxStatus>('POST', LINUX_ROUTES.reinstall, {
+    confirmed: true,
+    activate: true,
+    ...(rootfsCandidate ? { rootfsCandidate } : {}),
+  })
 }
 
 /** Remove the runtime and its plugin scope. */

@@ -402,6 +402,7 @@ export function LinuxEnvironmentSection({ close, sidebar = false, downloads }: L
           return installEnvironment(runtime.id, candidate)
         })
       } else {
+        let rootfsCandidate: string | undefined
         if (window.androidBridge?.linuxAssetPrepare) {
           const manifest = await fetchManifest({ pinned: true })
           const { runtime, specs } = assetsFor(manifest, {
@@ -411,13 +412,13 @@ export function LinuxEnvironmentSection({ close, sidebar = false, downloads }: L
           if (runtime !== null && specs.length > 0) {
             setPhase('assets')
             setProgress({ stage: 'assets', index: 0, total: specs.length, bytes: totalBytes(specs) })
-            await prepareAssets(window.androidBridge, specs, (item: AssetProgress) => {
+            rootfsCandidate = await prepareAssets(window.androidBridge, specs, (item: AssetProgress) => {
               setProgress({ stage: 'assets', ...item })
             }, undefined, undefined, source)
           }
         }
         installing()
-        next = await reinstallEnvironment()
+        next = await reinstallEnvironment(rootfsCandidate)
       }
       if (typeof next.installed === 'boolean') applyStatus(++statusRevision.current.issued, next)
       setPhase('done')

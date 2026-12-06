@@ -110,6 +110,42 @@ test('mutations require bounded explicit confirmation; manual check never instal
   assert.deepEqual(h.bootstrap.calls.at(-1), ['uninstall', { confirmed: true }])
 })
 
+test('reinstall uses the prepared rootfs candidate and preserves the pending install options', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'linux-reinstall-candidate-'))
+  const directory = join(root, 'runtime')
+  const candidate = '12345678-1234-4123-8123-123456781234'
+  const runtimeId = 'debian-minimal'
+  const manifest = { runtimes: [{ id: runtimeId, rootfsCandidateHandoff: true }] }
+  const installOptions = { preserveGuestHome: true, pendingInstallId: 'offline-reinstall' }
+  const calls = []
+  const manager = {
+    ...makeManager(),
+    reinstall: () => calls.push(['legacy']),
+    installFromRootfsCandidate: (...args) => calls.push(args),
+  }
+  const host = createLinuxPluginHost({ root, activate: () => ({ state: 2, dispose() {}, manager }) })
+  try {
+    await mkdir(join(directory, 'lib'), { recursive: true })
+    await writeFile(join(directory, 'lib', 'index.js'), 'export function apply() {}')
+    const bootstrap = makeBootstrap()
+    bootstrap.reinstall = async () => {
+      const result = await host.install({ directory, config: { manifest, runtimeId } })
+      await result.manager.reinstall(manifest, runtimeId, installOptions)
+    }
+    const h = harness(bootstrap)
+    assert.equal((await h.call('reinstall', { body: { confirmed: true, rootfsCandidate: '../bad' } })).code, 400)
+    assert.equal((await h.call('uninstall', { body: { confirmed: true, rootfsCandidate: candidate } })).code, 400)
+    assert.deepEqual(calls, [])
+    assert.equal((await h.call('reinstall', { body: { confirmed: true, rootfsCandidate: candidate } })).code, 200)
+    assert.deepEqual(calls, [[manifest, runtimeId, candidate, installOptions]])
+    assert.equal((await h.call('reinstall')).code, 200)
+    assert.deepEqual(calls.at(-1), ['legacy'])
+  } finally {
+    await host.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('manifest route returns only the persisted manifest and never triggers a check', async () => {
   const manifest = { schemaVersion: 1, version: '1.2.0', runtimes: [{ id: 'debian-minimal', architecture: 'arm64' }] }
   const h = harness(makeBootstrap(), manifest)
