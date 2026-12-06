@@ -47,19 +47,23 @@ class BrowserHostCommandWiringTest {
   fun commandsValidateSizeVocabularySessionAndOccurrenceBeforeWorkspaceMutation() {
     val command = body("BrowserHost.kt", "fun command(")
     assertBefore(command, "raw.length > 20_480", "JSONObject(raw)")
-    assertBefore(command, "validUiId(session, 2048)", "workspaceFor(session)")
-    assertBefore(command, "browser-tab-id-invalid", "workspaceFor(session)")
+    assertBefore(command, "validUiId(session, 2048)", "commandOnMain(args, session, action)")
+    assertBefore(command, "browser-tab-id-invalid", "commandOnMain(args, session, action)")
+    assertBefore(command, "validPageAddress(", "withRendererRequest(")
+    assertTrue(command.contains("""withRendererRequest(action == "open","""))
     assertTrue(command.contains("""setOf("open", "back", "forward", "reload", "select", "close", "status", "tabs")"""))
     assertTrue(command.contains("browser-command-invalid") && command.contains("browser-command-unknown"))
-    assertBefore(command, "browser-ui-tab-conflict", "currentWorkspace = workspace")
-    assertBefore(command, "browser-ui-tab-mismatch", "currentWorkspace = workspace")
-    assertTrue(command.contains("tab.uiTabId != uiId && action != \"select\""))
+    val dispatch = body("BrowserHost.kt", "private fun commandOnMain(")
+    assertBefore(dispatch, "workspaceFor(session)", "currentWorkspace = workspace")
+    assertBefore(dispatch, "browser-ui-tab-conflict", "currentWorkspace = workspace")
+    assertBefore(dispatch, "browser-ui-tab-mismatch", "currentWorkspace = workspace")
+    assertTrue(dispatch.contains("tab.uiTabId != uiId && action != \"select\""))
     assertFalse("UI 命令不是任意 JS 或 shell 派发器", command.contains("evaluateJavascript(") || command.contains("runShell("))
   }
 
   @Test
   fun statusAndTabPollingDoNotCreateViewsOrClaimTheForegroundStage() {
-    val command = body("BrowserHost.kt", "fun command(")
+    val command = body("BrowserHost.kt", "private fun commandOnMain(")
     assertBefore(command, """if (action == "tabs" || action == "status")""", "val previous = currentWorkspace")
     assertBefore(command, "return@onMain nativeReply(workspace, tab).toString()", "ensureSurface(target)")
     assertTrue(command.contains("finally {") && command.contains("currentWorkspace = previous"))
@@ -89,7 +93,7 @@ class BrowserHostCommandWiringTest {
 
   @Test
   fun openingAndPageRequestsUseTheVerifiedOwningProfileBeforeLoading() {
-    val command = body("BrowserHost.kt", "fun command(")
+    val command = body("BrowserHost.kt", "private fun commandOnMain(")
     assertBefore(command, "ensureSurface(target)", "normalizeForWorkspace(workspace, address)")
     assertBefore(command, "normalizeForWorkspace(workspace, address)", "loadInto(target, normalized)")
     val create = body("BrowserHost.kt", "private fun ensureViewFor(")
@@ -126,7 +130,7 @@ class BrowserHostCommandWiringTest {
     assertBefore(detach, "if (workspace.activeTabId == tabId)", "workspace.requestedVisible = false")
     assertTrue(detach.contains("return@onMain nativeReply(workspace, tab)"))
     assertFalse("清理 A 的 UI 不应全局隐藏/关闭 B", detach.contains("hide()") || detach.contains("close()") || detach.contains("switchTo("))
-    val command = body("BrowserHost.kt", "fun command(")
+    val command = body("BrowserHost.kt", "private fun commandOnMain(")
     assertTrue(command.contains("""closeTabOp(JSONObject().put("tabId", target.id))"""))
     assertTrue(command.contains(""".put("closedTabId", target.id)"""))
   }
@@ -162,8 +166,11 @@ class BrowserHostCommandWiringTest {
   fun atomicOpenValidatesOptionsAndRebuildsOnlyTargetWithoutReplayingOldUrl() {
     val control = body("BrowserHost.kt", "fun controlOp(")
     assertBefore(control, "openConfigProblem(args)", "workspaceFor(session)")
-    val open = body("BrowserHost.kt", "private fun navigateOp(")
-    assertBefore(open, "openConfigProblem(args)", "controlOnMain(captured)")
+    val navigate = body("BrowserHost.kt", "private fun navigateOp(")
+    assertBefore(navigate, "openConfigProblem(args)", "withRendererRequest(true,")
+    assertBefore(navigate, "withRendererRequest(true,", "openControlPage(args, raw, captured)")
+    val open = body("BrowserHost.kt", "private fun openControlPage(")
+    assertBefore(open, "controlOnMain(captured)", "ensureSurface(tab)")
     assertBefore(open, "navigationTarget = ControlTarget(workspace, tab)", "tab.requestedViewport = nextViewport")
     assertBefore(open, "tab.requestedViewport = nextViewport", "ensureSurface(tab)")
     assertBefore(open, "tab.identityId = nextIdentity", "ensureSurface(tab)")
