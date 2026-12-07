@@ -78,7 +78,7 @@ class BrowserHostCommandWiringTest {
   fun statusAndTabPollingDoNotCreateViewsOrClaimTheForegroundStage() {
     val command = body("BrowserHost.kt", "private fun commandOnMain(")
     assertBefore(command, """if (action == "tabs" || action == "status")""", "val previous = currentWorkspace")
-    assertBefore(command, "return@onMain nativeReply(workspace, tab).toString()", "ensureSurface(target)")
+    assertBefore(command, "return@onMain nativeReply(workspace, tab).toString()", "navigateSurface(target, address)")
     assertTrue(command.contains("finally {") && command.contains("currentWorkspace = previous"))
     assertBefore(command, "currentWorkspace = previous", "applyStageBounds()")
     assertBefore(command, "currentWorkspace = previous", "applyVisibility()")
@@ -107,8 +107,10 @@ class BrowserHostCommandWiringTest {
   @Test
   fun openingAndPageRequestsUseTheVerifiedOwningProfileBeforeLoading() {
     val command = body("BrowserHost.kt", "private fun commandOnMain(")
-    assertBefore(command, "ensureSurface(target)", "normalizeForWorkspace(workspace, address)")
-    assertBefore(command, "normalizeForWorkspace(workspace, address)", "loadInto(target, normalized)")
+    assertTrue(command.contains("navigateSurface(target, address)"))
+    val navigate = body("BrowserHost.kt", "private fun navigateSurface(")
+    assertBefore(navigate, "!needsRemoteTab && ensureSurface(tab)", "normalizeForWorkspace(workspace, raw)")
+    assertBefore(navigate, "normalizeForWorkspace(workspace, raw)", "if (!needsRemoteTab) loadInto(tab, normalized)")
     val create = body("BrowserHost.kt", "private fun ensureViewFor(")
     assertBefore(create, "sessionProfile.attach(created)", "created.apply {")
     assertBefore(create, "sessionProfile.attach(created)", "settings.apply {")
@@ -127,6 +129,24 @@ class BrowserHostCommandWiringTest {
     assertBefore(attach, "it.name != name || it.name == Profile.DEFAULT_PROFILE_NAME", "active = true")
     assertBefore(attach, "workers.setServiceWorkerClient(", "active = true")
     assertBefore(attach, "active = true", "workers.serviceWorkerWebSettings.blockNetworkLoads = false")
+  }
+
+  @Test
+  fun coldRemoteOpenValidatesAndLoadsInTheProjectionCreationTask() {
+    val navigate = body("BrowserHost.kt", "private fun navigateSurface(")
+    assertTrue(navigate.contains("remote != null && !tab.remoteCreated"))
+    assertBefore(navigate, "normalizeForWorkspace(workspace, raw)", "needsRemoteTab && ensureSurface(tab, normalized)")
+    assertBefore(navigate, "needsRemoteTab && ensureSurface(tab, normalized)", "recordNavigation(normalized)")
+    assertTrue(navigate.contains("if (!needsRemoteTab) loadInto(tab, normalized)"))
+    val host = body("BrowserHost.kt", "private fun ensureViewFor(")
+    assertBefore(host, """config.put("initialUrl", initialRemoteUrl)""", "rh.renderer?.ensureTab(")
+    val renderer = body("BrowserProcessService.kt", "override fun ensureTab(").substringBefore("override fun destroyTab(")
+    assertBefore(renderer, "= onMain {", "if (!suffixApplied)")
+    assertBefore(renderer, """normalizeNavigationTarget(config.optString("initialUrl"))""", "RemoteTab(id, token,")
+    assertBefore(renderer, "RemoteTab(id, token,", "tab.view.loadUrl(initialUrl)")
+    assertBefore(renderer, "tab.view.loadUrl(initialUrl)", """.put("reused", existing != null)""")
+    val load = body("BrowserProcessService.kt", "override fun loadUrl(").substringBefore("override fun reload(")
+    assertBefore(load, "normalizeNavigationTarget(url)", "tab.view.loadUrl(target)")
   }
 
   @Test
@@ -183,13 +203,12 @@ class BrowserHostCommandWiringTest {
     assertBefore(navigate, "openConfigProblem(args)", "withRendererRequest(true,")
     assertBefore(navigate, "withRendererRequest(true,", "openControlPage(args, raw, captured)")
     val open = body("BrowserHost.kt", "private fun openControlPage(")
-    assertBefore(open, "controlOnMain(captured)", "ensureSurface(tab)")
+    assertBefore(open, "controlOnMain(captured)", "navigateSurface(tab, raw)")
     assertBefore(open, "navigationTarget = ControlTarget(workspace, tab)", "tab.requestedViewport = nextViewport")
-    assertBefore(open, "tab.requestedViewport = nextViewport", "ensureSurface(tab)")
-    assertBefore(open, "tab.identityId = nextIdentity", "ensureSurface(tab)")
-    assertBefore(open, "recycleView(reloadPreviousUrl = false)", "loadInto(tab, normalized)")
-    assertBefore(open, "ensureSurface(tab)", "normalizeForWorkspace(workspace, raw)")
-    assertBefore(open, "normalizeForWorkspace(workspace, raw)", "loadInto(tab, normalized)")
+    assertBefore(open, "tab.requestedViewport = nextViewport", "navigateSurface(tab, raw)")
+    assertBefore(open, "tab.identityId = nextIdentity", "navigateSurface(tab, raw)")
+    assertBefore(open, "recycleView(reloadPreviousUrl = false)", "navigateSurface(tab, raw)")
+    assertBefore(open, "navigateSurface(tab, raw)", "before = tab.generation.get()")
     assertBefore(open, "awaitNavigation(tab,", "return controlOnMain(target) { status() }")
     assertFalse(open.contains("identityApply(") || open.contains("viewportOp(") || open.contains("tabOrNull("))
     val recycle = body("BrowserHost.kt", "private fun recycleView(")

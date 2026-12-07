@@ -659,20 +659,22 @@ internal class BrowserHost(
       }
       workspace.activeTabId = target.id
       if (action == "select") return@onMain nativeReply(workspace, target).toString()
-      ensureSurface(target)
-        ?: return@onMain nativeReply(workspace, target, workspace.profileError.ifEmpty { "browser-not-created" }).toString()
       if (action == "open") {
         val address = args.opt("url") as? String
         if (address == null || address.length > 16_384) return@onMain nativeReply(workspace, target, "unsupported-url").toString()
-        val normalized = normalizeForWorkspace(workspace, address)
-          ?: return@onMain nativeReply(workspace, target, "unsupported-url").toString()
-        invalidateNavigation(target)
-        target.url = normalized
-        loadInto(target, normalized)
-      } else when (action) {
-        "back" -> if (goBackTab(target)) invalidateNavigation(target)
-        "forward" -> if (goForwardTab(target)) invalidateNavigation(target)
-        "reload" -> { invalidateNavigation(target); reloadTab(target) }
+        val problem = navigateSurface(target, address) { normalized ->
+          invalidateNavigation(target)
+          target.url = normalized
+        }
+        if (problem != null) return@onMain nativeReply(workspace, target, problem).toString()
+      } else {
+        ensureSurface(target)
+          ?: return@onMain nativeReply(workspace, target, workspace.profileError.ifEmpty { "browser-not-created" }).toString()
+        when (action) {
+          "back" -> if (goBackTab(target)) invalidateNavigation(target)
+          "forward" -> if (goForwardTab(target)) invalidateNavigation(target)
+          "reload" -> { invalidateNavigation(target); reloadTab(target) }
+        }
       }
       nativeReply(workspace, target).toString()
     } finally {
@@ -1102,7 +1104,7 @@ internal class BrowserHost(
 
   /** 为指定标签页创建（或取用）它自己的隔离 WebView；一个 tab 一个 renderer。 */
   @SuppressLint("SetJavaScriptEnabled")
-  private fun ensureViewFor(tab: Tab): WebView? {
+  private fun ensureViewFor(tab: Tab, initialRemoteUrl: String? = null): WebView? {
     activeTabId = tab.id
     val existing = tab.view
     val workspace = requireWorkspace()
@@ -1127,6 +1129,7 @@ internal class BrowserHost(
         .put("widthPx", size.first).put("heightPx", size.second)
         .put("identityId", tab.identityId).put("ua", tab.identityUa)
         .put("viewportCssWidth", tab.requestedViewport?.width ?: 0)
+      if (initialRemoteUrl != null) config.put("initialUrl", initialRemoteUrl)
       val result = runCatching { rh.renderer?.ensureTab(remoteTabId(workspace, tab), root.windowToken, config.toString()) }
         .getOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() }
       if (result == null || !result.optBoolean("ok")) {
@@ -1757,8 +1760,6 @@ internal class BrowserHost(
       val workspace = captured.workspace
       // issue #1318：同 URL 的新开请求先按 workspace 口径规范化再查存活标签，命中就复用。
       // 判定逻辑在 BrowserTabReuse（纯函数，JVM 单测钉住两个方向）；这里只负责接线。
-      // 注意：**不得**在 ensureSurface 之前调用 normalizeForWorkspace 做别的事——
-      // 该函数是「导航前解析目标 URL」的语义锚点，接线测试按 assertBefore 钉着它的位置。
       val reusable = BrowserTabReuse.reusableTabId(
         wantsNewTab = wantsNewTab,
         requestedTabId = requestedTabId,
@@ -1801,14 +1802,14 @@ internal class BrowserHost(
       tab.identityUa = nextUa
       // Rebuild at most once. Never replay the previous URL/form before the requested navigation.
       if (reconfigure && surfaceReady(tab)) recycleView(reloadPreviousUrl = false)
-      ensureSurface(tab) ?: return@controlOnMain status().put("ok", false)
-      val normalized = normalizeForWorkspace(workspace, raw) ?: return@controlOnMain status().put("ok", false)
-        .put("reason", "unsupported-url")
-      workspace.modelTabId = tab.id
-      invalidateNavigation(tab)
-      tab.url = normalized
-      val before = tab.generation.get()
-      loadInto(tab, normalized)
+      var before = 0L
+      val problem = navigateSurface(tab, raw) { normalized ->
+        workspace.modelTabId = tab.id
+        invalidateNavigation(tab)
+        tab.url = normalized
+        before = tab.generation.get()
+      }
+      if (problem != null) return@controlOnMain status().put("ok", false).put("reason", problem)
       JSONObject().put("__go", true).put("__before", before).put("__cold", cold)
     }
     if (!started.optBoolean("__go", false)) return started
@@ -2392,10 +2393,24 @@ internal class BrowserHost(
     tab != null && (tab.view != null || (remote != null && tab.remoteCreated))
 
   /** 与 ensureViewFor 同语义，但 tier-2 以「远端执行位已建立」为成功判据。 */
-  private fun ensureSurface(tab: Tab): Tab? {
-    val browser = ensureViewFor(tab)
+  private fun ensureSurface(tab: Tab, initialRemoteUrl: String? = null): Tab? {
+    val browser = ensureViewFor(tab, initialRemoteUrl)
     if (browser != null) return tab
     return if (remote != null && tab.remoteCreated && requireWorkspace().profileError.isEmpty()) tab else null
+  }
+
+  /** New remote tabs create their projection and dispatch the first URL in one renderer main task. */
+  private fun navigateSurface(tab: Tab, raw: String, recordNavigation: (String) -> Unit): String? {
+    val workspace = tab.owner
+    val needsRemoteTab = remote != null && !tab.remoteCreated
+    // In-process tabs must attach the owning profile before normalization can allow a URL.
+    if (!needsRemoteTab && ensureSurface(tab) == null) return workspace.profileError.ifEmpty { "browser-not-created" }
+    val normalized = normalizeForWorkspace(workspace, raw) ?: return "unsupported-url"
+    if (needsRemoteTab && ensureSurface(tab, normalized) == null) return workspace.profileError.ifEmpty { "browser-not-created" }
+    // Renderer callbacks are posted to this host main thread, after the current command returns.
+    recordNavigation(normalized)
+    if (!needsRemoteTab) loadInto(tab, normalized)
+    return null
   }
 
   private fun loadInto(tab: Tab, url: String) {

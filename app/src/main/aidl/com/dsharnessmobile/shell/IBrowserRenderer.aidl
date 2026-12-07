@@ -13,7 +13,8 @@ interface IBrowserRenderer {
   String start(IBrowserRendererCallback cb, String configJson);
   // 建/复用一个 tab 的远端 WebView + SCVH。hostToken=宿主窗口 token（spike 实锤：
   // 不传则 setView 撞 INTERNAL_SYSTEM_WINDOW）。configJson: {widthPx,heightPx,
-  // identityId,ua,viewportCssWidth,allowAnonymousEngineAccess}。回 JSON {ok|reason}；
+  // identityId,ua,viewportCssWidth,initialUrl?}。首次 URL 在创建投影后由同一次主线程任务发起。
+  // 回 JSON {ok|reason}；
   // SurfacePackage 经回调 onSurfacePackage 异步交付。
   String ensureTab(String tabId, in IBinder hostToken, String configJson);
   String destroyTab(String tabId);

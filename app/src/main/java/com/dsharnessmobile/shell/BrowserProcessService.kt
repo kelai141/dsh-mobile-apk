@@ -138,20 +138,35 @@ class BrowserProcessService : Service() {
       val width = config.optInt("widthPx", 0).coerceAtLeast(1)
       val height = config.optInt("heightPx", 0).coerceAtLeast(1)
       val token = hostToken ?: return@onMain fail("host-token-required")
+      val initialUrl = if (config.has("initialUrl")) {
+        normalizeNavigationTarget(config.optString("initialUrl")) ?: return@onMain fail("unsupported-url")
+      } else null
       val existing = tabs[id]
-      if (existing != null) {
+      val tab = if (existing != null) {
         // 复用：仅同步身份/视口配置（需要换 doc-start 脚本时主进程走 destroy+ensure 重建）。
         existing.applyIdentityConfig(config)
-        JSONObject().put("ok", true).put("tabId", id).put("reused", true).toString()
+        existing
       } else {
-        val tab = try {
-          RemoteTab(id, token, width, height, config)
+        try {
+          RemoteTab(id, token, width, height, config).also { tabs[id] = it }
         } catch (t: Throwable) {
           return@onMain fail("tab-create-failed:" + t.javaClass.simpleName)
         }
-        tabs[id] = tab
-        JSONObject().put("ok", true).put("tabId", id).put("reused", false).toString()
       }
+      if (initialUrl != null) {
+        if (!tab.alive) return@onMain fail("tab-not-found")
+        try {
+          // Schedule navigation before yielding to the initial projection traversal.
+          tab.view.loadUrl(initialUrl)
+        } catch (failure: Exception) {
+          if (existing == null) {
+            tabs.remove(id)
+            tab.destroy()
+          }
+          return@onMain fail("tab-navigation-failed:" + failure.javaClass.simpleName)
+        }
+      }
+      JSONObject().put("ok", true).put("tabId", id).put("reused", existing != null).toString()
     }
 
     override fun destroyTab(tabId: String?): String = onMain {
@@ -173,8 +188,7 @@ class BrowserProcessService : Service() {
     override fun loadUrl(tabId: String?, url: String?): String = onMain {
       val tab = liveTab(tabId) ?: return@onMain fail("tab-not-found")
       // 主进程已规范化；这里仍过一遍策略——纵深防御，两端策略代码同源。
-      val target = BrowserHostNavigationPolicy.normalize(url, isolatedProfile = true, allowAnonymousEngineAccess = allowAnonymousEngineAccess)
-        ?: return@onMain fail("unsupported-url")
+      val target = normalizeNavigationTarget(url) ?: return@onMain fail("unsupported-url")
       tab.view.loadUrl(target)
       JSONObject().put("ok", true).put("url", target).toString()
     }
@@ -301,6 +315,9 @@ class BrowserProcessService : Service() {
 
   /** 渲染进程已死/已销毁的 tab 拒绝一切操作（主进程收到 renderGone 后会重建）。 */
   private fun liveTab(tabId: String?): RemoteTab? = tabs[tabId]?.takeIf { it.alive }
+
+  private fun normalizeNavigationTarget(url: String?): String? =
+    BrowserHostNavigationPolicy.normalize(url, isolatedProfile = true, allowAnonymousEngineAccess = allowAnonymousEngineAccess)
 
   private fun infoJson(): JSONObject = JSONObject()
     .put("processName", if (Build.VERSION.SDK_INT >= 28) Application.getProcessName() else "unknown")
