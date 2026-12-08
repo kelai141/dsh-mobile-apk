@@ -82,6 +82,129 @@ class BrowserRendererServiceTest {
   }
 
   @Test
+  fun legacyHostOwnsPixelsAcrossDelayedWorkspacesAndSurfaceRecreation() {
+    assumeTrue("requires a supported Android release with an old provider",
+      Build.VERSION.SDK_INT >= 30 && !BrowserHostProfile.supported())
+    val inst = InstrumentationRegistry.getInstrumentation()
+    val allowA = CountDownLatch(1)
+    val requestedA = CountDownLatch(1)
+    val magenta = android.graphics.Color.rgb(239, 0, 202)
+    val green = android.graphics.Color.rgb(0, 165, 67)
+
+    fun fixture(text: String, color: String, requested: CountDownLatch? = null, release: CountDownLatch? = null): ServerSocket {
+      val server = ServerSocket(0)
+      Thread {
+        try {
+          server.accept().use { socket ->
+            val reader = socket.getInputStream().bufferedReader()
+            while (!reader.readLine().isNullOrEmpty()) Unit
+            requested?.countDown()
+            check(release?.await(20, TimeUnit.SECONDS) != false)
+            val html = "<body style='margin:0;background:$color;font-size:36px'>$text</body>"
+            socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n" +
+              "Content-Length: ${html.length}\r\nConnection: close\r\n\r\n$html").toByteArray())
+          }
+        } catch (_: java.net.SocketException) {
+          // The fixture closes its listener during teardown.
+        }
+      }.apply { isDaemon = true }.start()
+      return server
+    }
+
+    fixture("WORKSPACE A", "#ef00ca", requestedA, allowA).use { a ->
+      fixture("WORKSPACE B", "#00a543").use { b ->
+        ActivityScenario.launch(BrowserRendererHostActivity::class.java).use { scenario ->
+          lateinit var host: BrowserHost
+          lateinit var root: android.widget.FrameLayout
+          lateinit var chrome: android.webkit.WebView
+          scenario.onActivity { activity ->
+            val old = checkNotNull(activity.surfaceView)
+            root = old.parent as android.widget.FrameLayout
+            root.removeView(old)
+            chrome = android.webkit.WebView(activity)
+            root.addView(chrome, android.widget.FrameLayout.LayoutParams(-1, -1))
+            host = BrowserHost(activity, root, chrome)
+          }
+          fun command(session: String, action: String, port: Int? = null, tabId: String? = null): JSONObject {
+            val payload = JSONObject().put("session", session).put("uiTabId", "ui-$session").put("action", action)
+            if (port != null) payload.put("url", "http://127.0.0.1:$port/")
+            if (tabId != null) payload.put("tabId", tabId)
+            return JSONObject(host.command(payload.toString()))
+          }
+          fun bounds(session: String, tab: String, visible: Boolean = true) {
+            val width = root.width
+            val height = root.height
+            val result = JSONObject(host.setStageBounds(JSONObject().put("session", session).put("tabId", tab)
+              .put("uiTabId", "ui-$session").put("visible", visible).put("left", 0).put("top", 0)
+              .put("width", width).put("height", height)
+              .put("viewportWidth", width).put("viewportHeight", height).toString()))
+            assertTrue("bounds rejected: $result", result.optBoolean("ok"))
+          }
+          fun screenHas(color: Int): Boolean {
+            val bitmap = inst.uiAutomation.takeScreenshot() ?: return false
+            return try {
+              bitmap.getPixel(bitmap.width / 2, bitmap.height / 2) == color
+            } finally {
+              bitmap.recycle()
+            }
+          }
+          fun expectScreen(session: String, tab: String, color: Int) {
+            assertTrue("wrong physical body for $session", poll(12_000) {
+              bounds(session, tab)
+              screenHas(color)
+            })
+          }
+          try {
+            lateinit var cancelled: String
+            // Both operations run in one host main-thread turn, before onServiceConnected can run.
+            scenario.onActivity {
+              val pending = command("cancel", "open", a.localPort)
+              assertTrue("host must accept a first open without waiting for Binder: $pending", pending.optBoolean("ok"))
+              cancelled = pending.getString("tabId")
+              host.cancelPendingUiOpen()
+            }
+            assertEquals(0, command("cancel", "tabs").getJSONArray("tabs").length())
+            assertEquals(1L, requestedA.count)
+
+            val openedA = command("A", "open", a.localPort)
+            assertTrue(openedA.toString(), openedA.optBoolean("ok"))
+            val tabA = openedA.getString("tabId")
+            bounds("A", tabA)
+            assertTrue("A did not reach its deliberately delayed HTTP response", requestedA.await(12, TimeUnit.SECONDS))
+
+            val openedB = command("B", "open", b.localPort)
+            assertTrue(openedB.toString(), openedB.optBoolean("ok"))
+            val tabB = openedB.getString("tabId")
+            expectScreen("B", tabB, green)
+            allowA.countDown()
+            assertTrue("A did not finish in the background", poll(10_000) {
+              bounds("B", tabB)
+              command("A", "status", tabId = tabA).getJSONArray("tabs").getJSONObject(0)
+                .optString("loadState") == "loaded"
+            })
+            assertTrue("late A callback replaced B on screen", screenHas(green))
+            assertTrue(command("B", "close", tabId = tabB).optBoolean("ok"))
+            expectScreen("A", tabA, magenta)
+
+            bounds("A", tabA, false)
+            assertTrue("hidden surface still painted", poll(5_000) { !screenHas(magenta) })
+            expectScreen("A", tabA, magenta)
+            assertTrue(command("A", "close", tabId = tabA).optBoolean("ok"))
+            assertEquals("cancelled tab became visible again", 0, command("cancel", "tabs", tabId = cancelled).getJSONArray("tabs").length())
+          } finally {
+            allowA.countDown()
+            scenario.onActivity {
+              host.destroy()
+              root.removeView(chrome)
+              chrome.destroy()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
   fun rendererServiceFullCycle() {
     assumeTrue("renderer needs API 29+ for SCVH", Build.VERSION.SDK_INT >= 29)
     val inst = InstrumentationRegistry.getInstrumentation()
@@ -197,15 +320,14 @@ class BrowserRendererServiceTest {
         report.put("r4_capture", "PASS")
 
         // relayout：视图尺寸跟随（spike 实锤：页面 innerWidth 可能滞后，仅断言视图尺寸）。
-        // latch 必须先于 relayout 注册（包可能在轮询期间送达）。
+        // A resize must leave the installed child package in place.
         collector.expectSurface("t1")
         assertTrue(JSONObject(api.relayout("t1", 1200, 820)).optBoolean("ok"))
         val resized = poll(10_000) {
           val s = JSONObject(api.tabState("t1"))
           s.optInt("width") == 1200 && s.optInt("height") == 820
         }
-        assertTrue("relayout did not deliver a new surface package", collector.surfaceLatches["t1"]!!.await(15, TimeUnit.SECONDS))
-        activity()?.attach(collector.surfacePackages["t1"]!!)
+        assertFalse("relayout replaced the installed child package", collector.surfaceLatches["t1"]!!.await(2, TimeUnit.SECONDS))
         report.put("resizedState", JSONObject(api.tabState("t1")))
         assertTrue("view did not relayout to 1200x820", resized)
         report.put("r2_relayout", "PASS")

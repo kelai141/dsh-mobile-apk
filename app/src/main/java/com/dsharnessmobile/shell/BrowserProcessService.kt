@@ -98,6 +98,16 @@ class BrowserProcessService : Service() {
   @Volatile private var allowAnonymousEngineAccess = false
   private val tabs = LinkedHashMap<String, RemoteTab>()
   private var jsSeq = AtomicInteger(0)
+  private val queuedOpens = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
+  private var usedWebView = false
+  private val bindingGeneration = AtomicLong(0)
+  private var debugEnabled = false
+
+  private fun enableWebViewDebugging() {
+    if (!BuildConfig.DEBUG || debugEnabled) return
+    debugEnabled = true
+    runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+  }
 
   /** tabId → 待重放的触摸样本（binder 线程入队，主线程合帧后重放）。 */
   private val motionQueues = TabMotionQueues(MOTION_QUEUE_CAPACITY, MotionEvent.ACTION_MOVE)
@@ -107,19 +117,22 @@ class BrowserProcessService : Service() {
     super.onCreate()
     // Register the data directory before any other WebView call in this process.
     processSuffixSetup.onFailure { android.util.Log.w("dsh-browser", "Cannot initialize browser data directory", it) }
-    // 主进程同口径：仅 debuggable 才开远程调试（release 调用 setWebContentsDebuggingEnabled
-    // 同样生效——该 API 不看构建类型，此前"发布构建会被系统拒绝"的注释是错误声明）。
-    // debug 构建的 CDP 验收面不受影响（verify 脚本都在 debug 包上跑）。
-    val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-    if (debuggable) {
-      try {
-        WebView.setWebContentsDebuggingEnabled(true)
-      } catch (_: Throwable) {
-      }
-    }
+  }
+
+  override fun onUnbind(intent: Intent?): Boolean {
+    bindingGeneration.incrementAndGet()
+    queuedOpens.values.forEach { it.set(true) }
+    motionQueues.clear()
+    tabs.values.forEach { it.destroy() }
+    tabs.clear()
+    callback = null
+    if (usedWebView) runCatching { android.webkit.CookieManager.getInstance().flush() }
+    return super.onUnbind(intent)
   }
 
   override fun onBind(intent: Intent?): IBinder = object : IBrowserRenderer.Stub() {
+    private val generation = bindingGeneration.incrementAndGet()
+    private fun isCurrent(): Boolean = bindingGeneration.get() == generation
 
     override fun start(cb: IBrowserRendererCallback?, configJson: String?): String = onMain {
       if (cb != null) callback = cb
@@ -132,48 +145,32 @@ class BrowserProcessService : Service() {
     }
 
     override fun ensureTab(tabId: String?, hostToken: IBinder?, configJson: String?): String = onMain {
-      val id = tabId?.takeIf { it.isNotBlank() } ?: return@onMain fail("invalid-tab-id")
-      if (!suffixApplied) return@onMain fail("browser-suffix-unavailable")
-      val config = runCatching { JSONObject(configJson ?: "{}") }.getOrNull() ?: return@onMain fail("invalid-config")
-      val width = config.optInt("widthPx", 0).coerceAtLeast(1)
-      val height = config.optInt("heightPx", 0).coerceAtLeast(1)
-      val token = hostToken ?: return@onMain fail("host-token-required")
-      val initialUrl = if (config.has("initialUrl")) {
-        normalizeNavigationTarget(config.optString("initialUrl")) ?: return@onMain fail("unsupported-url")
-      } else null
-      val existing = tabs[id]
-      val tab = if (existing != null) {
-        // 复用：仅同步身份/视口配置（需要换 doc-start 脚本时主进程走 destroy+ensure 重建）。
-        existing.applyIdentityConfig(config)
-        existing
-      } else {
+      ensureTabOnMain(tabId, hostToken, configJson)
+    }
+
+    override fun openTab(tabId: String?, hostToken: IBinder?, configJson: String?) {
+      val id = tabId ?: return
+      val cancelled = AtomicBoolean(false)
+      if (queuedOpens.putIfAbsent(id, cancelled) != null) return
+      main.post {
         try {
-          RemoteTab(id, token, width, height, config).also { tabs[id] = it }
-        } catch (t: Throwable) {
-          return@onMain fail("tab-create-failed:" + t.javaClass.simpleName)
+          if (!isCurrent() || cancelled.get()) return@post
+          val result = JSONObject(ensureTabOnMain(id, hostToken, configJson) { !isCurrent() || cancelled.get() })
+          if (isCurrent() && !cancelled.get()) emit(id, result.put("type", "uiOpenResult"))
+        } finally {
+          queuedOpens.remove(id, cancelled)
         }
       }
-      if (initialUrl != null) {
-        if (!tab.alive) return@onMain fail("tab-not-found")
-        try {
-          // Schedule navigation before yielding to the initial projection traversal.
-          tab.view.loadUrl(initialUrl)
-        } catch (failure: Exception) {
-          if (existing == null) {
-            tabs.remove(id)
-            tab.destroy()
-          }
-          return@onMain fail("tab-navigation-failed:" + failure.javaClass.simpleName)
-        }
-      }
-      JSONObject().put("ok", true).put("tabId", id).put("reused", existing != null).toString()
+    }
+
+    override fun retireTab(tabId: String?) {
+      val id = tabId ?: return
+      queuedOpens[id]?.set(true)
+      main.post { removeTab(id) }
     }
 
     override fun destroyTab(tabId: String?): String = onMain {
-      tabId?.let { motionQueues.forget(it) }
-      val removed = tabs.remove(tabId)
-      removed?.destroy()
-      JSONObject().put("ok", true).put("tabId", tabId ?: "").put("removed", removed != null).toString()
+      JSONObject().put("ok", true).put("tabId", tabId ?: "").put("removed", removeTab(tabId)).toString()
     }
 
     override fun destroyAll() {
@@ -311,6 +308,68 @@ class BrowserProcessService : Service() {
     }
   }
 
+  private fun removeTab(id: String?): Boolean {
+    id?.let { motionQueues.forget(it) }
+    val removed = tabs.remove(id) ?: return false
+    removed.destroy()
+    return true
+  }
+
+  private fun ensureTabOnMain(
+    tabId: String?,
+    hostToken: IBinder?,
+    configJson: String?,
+    cancelled: () -> Boolean = { false },
+  ): String {
+    val id = tabId?.takeIf { it.isNotBlank() } ?: return fail("invalid-tab-id")
+    if (!suffixApplied) return fail("browser-suffix-unavailable")
+    val config = runCatching { JSONObject(configJson ?: "{}") }.getOrNull() ?: return fail("invalid-config")
+    val width = config.optInt("widthPx", 0).coerceAtLeast(1)
+    val height = config.optInt("heightPx", 0).coerceAtLeast(1)
+    val token = hostToken ?: return fail("host-token-required")
+    val initialUrl = if (config.has("initialUrl")) {
+      normalizeNavigationTarget(config.optString("initialUrl")) ?: return fail("unsupported-url")
+    } else null
+    if (cancelled()) return fail("browser-open-cancelled")
+    if (callback == null) return fail("browser-renderer-unavailable")
+    val existing = tabs[id]
+    val tab = if (existing != null) {
+      // 复用：仅同步身份/视口配置（需要换 doc-start 脚本时主进程走 destroy+ensure 重建）。
+      existing.applyIdentityConfig(config)
+      existing
+    } else {
+      try {
+        RemoteTab(id, token, width, height, config).also { tabs[id] = it }
+      } catch (t: Throwable) {
+        return fail("tab-create-failed:" + t.javaClass.simpleName)
+      }
+    }
+    if (cancelled()) {
+      if (existing == null) removeTab(id)
+      return fail("browser-open-cancelled")
+    }
+    if (initialUrl != null) {
+      if (!tab.alive) return fail("tab-not-found")
+      try {
+        // Schedule navigation before yielding to the initial projection traversal.
+        trace("navigation.begin", id)
+        tab.view.loadUrl(initialUrl)
+      } catch (failure: Exception) {
+        if (existing == null) {
+          tabs.remove(id)
+          tab.destroy()
+        }
+        return fail("tab-navigation-failed:" + failure.javaClass.simpleName)
+      }
+    }
+    if (!debugEnabled) main.post { enableWebViewDebugging() }
+    return JSONObject().put("ok", true).put("tabId", id).put("reused", existing != null).toString()
+  }
+
+  private fun trace(stage: String, tabId: String) {
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} $stage $tabId")
+  }
+
   private fun fail(reason: String): String = JSONObject().put("ok", false).put("reason", reason).toString()
 
   /** 渲染进程已死/已销毁的 tab 拒绝一切操作（主进程收到 renderGone 后会重建）。 */
@@ -370,7 +429,12 @@ class BrowserProcessService : Service() {
   private fun <T> onMain(block: () -> T): T {
     val task = FutureTask(Callable { block() })
     main.post(task)
-    return task.get(MAIN_TIMEOUT_S, TimeUnit.SECONDS)
+    return try {
+      task.get(MAIN_TIMEOUT_S, TimeUnit.SECONDS)
+    } catch (timeout: java.util.concurrent.TimeoutException) {
+      task.cancel(false)
+      throw timeout
+    }
   }
 
   private fun emit(tabId: String, event: JSONObject) {
@@ -408,7 +472,6 @@ class BrowserProcessService : Service() {
     private val docStartHandlers = mutableListOf<androidx.webkit.ScriptHandler>()
     private var identityScriptHandler: androidx.webkit.ScriptHandler? = null
     private var scvh: SurfaceControlViewHost? = null
-    private var hostWindowContext: Context? = null
     lateinit var view: WebView
       private set
 
@@ -422,11 +485,30 @@ class BrowserProcessService : Service() {
       } else {
         baseContext.createDisplayContext(display)
       }
-      hostWindowContext = windowContext
-
       view = createWebView(windowContext)
-      applyIdentityConfig(identityConfig)
-      relayoutInternal(display, windowContext, hostToken, widthPx, heightPx, first = true)
+      usedWebView = true
+      try {
+        applyIdentityConfig(identityConfig)
+        val host = SurfaceControlViewHost(windowContext, display, hostToken)
+        scvh = host
+        val container = FrameLayout(windowContext).apply {
+          addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        host.setView(container, widthPx, heightPx)
+        // Set a nonzero WebView viewport before dispatching the first load in this same task.
+        view.layout(0, 0, widthPx, heightPx)
+        val recipient = checkNotNull(callback)
+        val pkg = checkNotNull(host.surfacePackage)
+        try {
+          recipient.onSurfacePackage(id, pkg)
+          trace("projection.created", id)
+        } finally {
+          pkg.release()
+        }
+      } catch (failure: Throwable) {
+        destroy()
+        throw failure
+      }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -480,7 +562,12 @@ class BrowserProcessService : Service() {
           return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String) {
+          if (alive) trace("content.commit.visible", id)
+        }
+
         override fun onPageStarted(view: WebView, startedUrl: String, favicon: android.graphics.Bitmap?) {
+          if (alive) trace("navigation.started", id)
           if (this@RemoteTab.view !== view) return
           // 内置错误页守卫（与 BrowserHost 同判据）：错误页/data 事件不得覆盖真实状态。
           if (errorPageUrl != null && !startedUrl.startsWith("http")) return
@@ -498,6 +585,8 @@ class BrowserProcessService : Service() {
           if (this@RemoteTab.view !== view) return
           if (errorPageUrl != null && !finishedUrl.startsWith("http")) return
           if (finishedUrl.startsWith("data:")) return
+          if (!alive || (finishedUrl != url && finishedUrl != view.url)) return
+          val finishedGeneration = generation.get()
           url = finishedUrl
           if (loadState == "loading") loadState = "loaded"
           // pageWidth/pageHeight 契约 = 页面 CSS 视口（与主进程 measurePage 的 innerWidth/innerHeight
@@ -506,10 +595,10 @@ class BrowserProcessService : Service() {
           view.evaluateJavascript(
             "(function(){return JSON.stringify({w:window.innerWidth||0,h:window.innerHeight||0,dpr:window.devicePixelRatio||0})})()",
           ) { raw ->
-            if (this@RemoteTab.view !== view) return@evaluateJavascript
+            if (!alive || this@RemoteTab.view !== view || finishedGeneration != generation.get()) return@evaluateJavascript
             val measured = decodeJsonString(raw)
             emit(id, JSONObject().put("type", "pageFinished")
-              .put("url", finishedUrl).put("title", title).put("generation", generation.get())
+              .put("url", finishedUrl).put("title", title).put("generation", finishedGeneration)
               .put("pageWidth", measured?.optInt("w") ?: view.width)
               .put("pageHeight", measured?.optInt("h") ?: view.height)
               .put("pageDevicePixelRatio", measured?.optDouble("dpr") ?: 0.0)
@@ -589,39 +678,9 @@ class BrowserProcessService : Service() {
       identityScriptHandler = null
     }
 
-    /** 重建 SCVH 投影（WebView 保留）。spike 实锤：复用 WebView 需先从旧容器摘除。 */
     fun relayout(widthPx: Int, heightPx: Int) {
-      val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) ?: return
-      val context = hostWindowContext ?: return
-      relayoutInternal(display, context, currentHostToken ?: return, widthPx, heightPx, first = false)
-    }
-
-    private var currentHostToken: IBinder? = null
-
-    private fun relayoutInternal(display: Display, context: Context, hostToken: IBinder, widthPx: Int, heightPx: Int, first: Boolean) {
-      currentHostToken = hostToken
-      destroyProjection()
-      val scvhHost = SurfaceControlViewHost(context, display, hostToken)
-      (view.parent as? ViewGroup)?.removeView(view)
-      val container = FrameLayout(context).apply {
-        addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-      }
-      scvhHost.setView(container, widthPx, heightPx)
-      scvh = scvhHost
-      // 显式 layout（spike 实锤：SCVH 换手后渲染器视口可能不跟随，需主动量一遍）。
+      scvh?.relayout(widthPx, heightPx)
       view.layout(0, 0, widthPx, heightPx)
-      val pkg = try {
-        @Suppress("DEPRECATION")
-        scvhHost.surfacePackage
-      } catch (_: Throwable) {
-        null
-      }
-      if (pkg != null) {
-        try {
-          callback?.onSurfacePackage(id, pkg)
-        } catch (_: Throwable) {
-        }
-      }
     }
 
     private fun destroyProjection() {

@@ -1,6 +1,7 @@
 package com.dsharnessmobile.shell
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -34,7 +35,9 @@ import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -55,7 +58,7 @@ import java.util.concurrent.atomic.AtomicReference
  * and screenshots share the same untransformed letterbox rectangle.
  */
 internal class BrowserHost(
-  private val activity: MainActivity,
+  private val activity: Activity,
   private val root: FrameLayout,
   private val dshWebView: WebView,
   // Trusted native configuration only; never derived from webpage/bridge URL arguments.
@@ -174,11 +177,11 @@ internal class BrowserHost(
 
   private val rendererListener = object : RemoteRendererHost.Listener {
     override fun onRendererEvent(tabId: String, event: JSONObject) {
-      main.post { applyRendererEvent(tabId, event) }
+      applyRendererEvent(tabId, event)
     }
 
     override fun onRendererJsResult(tabId: String, seq: Int, result: JSONObject) {
-      main.post { deliverJsResult(tabId, seq, result) }
+      deliverJsResult(tabId, seq, result)
     }
   }
 
@@ -188,15 +191,9 @@ internal class BrowserHost(
       RemoteRendererHost(activity, allowAnonymousEngineAccess, rendererListener)
     } else null
 
-  /**
-   * 远端 tabId → 上一次**已下推**给渲染进程的投影几何（issue #1574）。
-   *
-   * 为什么要记在宿主侧：`setStageBounds` 的续租每秒到两次（`switchTo` + `applyStageBounds`），
-   * 而 tier-2 的 `relayout` 是「销毁投影 + 重建 SCVH + 重设 View」的重量级动作。判据必须基于
-   * 「上一次真正下推的几何」而不是「上一次算出的几何」，否则跨工作台切换时会把别的 tab 的
-   * 几何当成自己的。
-   */
-  private val pushedGeometry = HashMap<String, RemoteProjectionPolicy.Geometry>()
+  private val remoteTabs = HashMap<String, Tab>()
+  private var nextRemoteId = 0L
+  private var pendingBackTab: Tab? = null
 
   /** Tier selection describes device capability. The attached profile is reported separately. */
   private val isolation = BrowserIsolation(
@@ -228,60 +225,217 @@ internal class BrowserHost(
     }
   }
 
+  private fun hasRendererWork(): Boolean = rendererRequests.get() != 0 || pendingJs.isNotEmpty() ||
+    workspaces.values.any { workspace -> workspace.tabs.values.any { it.remoteRetained || it.pendingUiUrl != null } }
+
   private fun disconnectIdleRenderer() {
-    val renderer = remote ?: return
-    if (rendererRequests.get() != 0 || pendingJs.isNotEmpty() || workspaces.values.any { it.tabs.isNotEmpty() }) return
-    runCatching { renderer.renderer?.flushCookies() }
-    renderer.disconnect()
-    renderer.detachHostSurface()
+    if (!hasRendererWork()) remote?.disconnect()
   }
 
-  /** 远端 tabId = 会话键/页 id（各会话页 id 都是 tab-N 序列，必须加前缀避免跨会话碰撞）。 */
-  private fun remoteTabId(workspace: Workspace, tab: Tab): String = workspace.sessionKey + "/" + tab.id
-
-  private fun tabByRemoteId(remoteId: String): Tab? {
-    val slash = remoteId.indexOf('/')
-    if (slash <= 0) return null
-    return workspaces[remoteId.substring(0, slash)]?.tabs?.get(remoteId.substring(slash + 1))
+  private fun remoteTabId(workspace: Workspace, tab: Tab): String {
+    check(tab.owner === workspace)
+    return tab.remoteId.orEmpty()
   }
+
+  private fun registerRemoteTab(tab: Tab): String {
+    val id = "${tab.owner.sessionKey}/${tab.id}/${++nextRemoteId}"
+    tab.remoteId = id
+    remoteTabs[id] = tab
+    checkNotNull(remote).expectProjection(id)
+    return id
+  }
+
+  private fun forgetRemoteTab(tab: Tab): String? {
+    val id = tab.remoteId ?: return null
+    tab.remoteId = null
+    tab.remoteCreated = false
+    tab.remoteSize = null
+    remoteTabs.remove(id)
+    remote?.forgetProjection(id)
+    return id
+  }
+
+  private fun retireRemoteTab(tab: Tab) {
+    if (pendingBackTab === tab) pendingBackTab = null
+    clearOpenTimeout(tab)
+    tab.pendingUiUrl = null
+    tab.remoteRetained = false
+    val id = forgetRemoteTab(tab) ?: return
+    runCatching { remote?.renderer?.retireTab(id) }
+  }
+
+  private fun tabByRemoteId(remoteId: String): Tab? = remoteTabs[remoteId]
+
+  private fun traceOpen(stage: String, id: String) {
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} $stage $id")
+  }
+
+  private fun queueUiOpen(tab: Tab, url: String) {
+    if (tab.pendingUiUrl == url) return
+    if (tab.pendingUiUrl != null) retireRemoteTab(tab)
+    tab.owner.profileError = ""
+    tab.pendingUiUrl = url
+    pendingBackTab = tab
+    invalidateNavigation(tab)
+    tab.url = url
+    traceOpen("ui.open.accepted", "${tab.owner.sessionKey}/${tab.id}")
+    val renderer = checkNotNull(remote)
+    if (renderer.ready) dispatchUiOpen(tab) else {
+      renderer.connect()
+      if (tab.pendingUiUrl != null && tab.remoteId == null) {
+        setOpenTimeout(tab, 12_000L, "browser-renderer-unavailable")
+      }
+    }
+  }
+
+  private fun dispatchUiOpen(tab: Tab) {
+    val url = tab.pendingUiUrl ?: return
+    if (tab.remoteId != null) return
+    val renderer = checkNotNull(remote)
+    val token = root.windowToken
+    val api = renderer.renderer
+    if (token == null || api == null) {
+      finishUiOpen(tab, "browser-renderer-unavailable")
+      return
+    }
+    val id = registerRemoteTab(tab)
+    val size = remoteSizeFor(tab)
+    tab.remoteSize = size
+    renderer.setProjectionSize(id, size.first, size.second)
+    traceOpen("ui.open.dispatched", id)
+    val sent = runCatching {
+      renderer.refreshEndpoint()
+      api.openTab(id, token, remoteConfig(tab, size, url))
+    }.isSuccess
+    if (!sent) {
+      finishUiOpen(tab, "browser-renderer-unavailable")
+      return
+    }
+    setOpenTimeout(tab, 10_000L, "browser-main-thread-timeout")
+  }
+
+  private fun clearOpenTimeout(tab: Tab) {
+    tab.openTimeout?.let { main.removeCallbacks(it) }
+    tab.openTimeout = null
+  }
+
+  private fun setOpenTimeout(tab: Tab, delayMs: Long, reason: String) {
+    clearOpenTimeout(tab)
+    val timeout = Runnable { finishUiOpen(tab, reason) }
+    tab.openTimeout = timeout
+    main.postDelayed(timeout, delayMs)
+  }
+
+  private fun finishUiOpen(tab: Tab, reason: String) {
+    if (tab.pendingUiUrl == null) return
+    clearOpenTimeout(tab)
+    val id = tab.remoteId.orEmpty()
+    if (reason.isEmpty()) {
+      tab.pendingUiUrl = null
+      if (pendingBackTab === tab) pendingBackTab = null
+      tab.remoteCreated = true
+      tab.remoteRetained = true
+      tab.appliedViewport = tab.requestedViewport
+      traceOpen("ui.open.committed", id)
+    } else {
+      val retained = tab.remoteRetained
+      retireRemoteTab(tab)
+      tab.remoteRetained = retained
+      tab.loadState = "error"
+      tab.reason = reason
+      traceOpen("ui.open.failed $reason", id)
+      disconnectIdleRenderer()
+    }
+    applyStageBounds()
+  }
+
+  /** Android Back exits a first open. Existing tabs remain available when the panel collapses. */
+  fun cancelPendingUiOpen() {
+    val active = activeTab()
+    val tab = active?.takeIf { it.pendingUiUrl != null && !it.remoteRetained }
+      ?: pendingBackTab?.takeIf { !it.remoteRetained && currentWorkspace?.stageVisible != true }
+      ?: return
+    cancelUiOpen(tab)
+  }
+
+  private fun cancelUiOpen(tab: Tab) {
+    if (tab.pendingUiUrl == null) return
+    traceOpen("ui.open.cancelled", tab.remoteId ?: "${tab.owner.sessionKey}/${tab.id}")
+    val previous = currentWorkspace
+    try {
+      currentWorkspace = tab.owner
+      closeTabOp(JSONObject().put("tabId", tab.id))
+    } finally {
+      currentWorkspace = previous
+      applyStageBounds()
+    }
+  }
+
+  private fun restoreSelectedRemoteTab() {
+    val workspace = currentWorkspace ?: return
+    if (!workspace.requestedVisible || remote?.ready != true) return
+    val tab = activeTab()?.takeIf {
+      it.remoteRetained && !it.remoteCreated && it.pendingUiUrl == null && it.reason == "renderer-disconnected" &&
+        it.url != "about:blank"
+    } ?: return
+    queueUiOpen(tab, tab.url)
+  }
+
+  private fun remoteSizeFor(tab: Tab): Pair<Int, Int> = tab.owner.lastStageSize
+    ?: (dshWebView.width.coerceAtLeast(320) to dshWebView.height.coerceAtLeast(480))
+
+  private fun remoteConfig(tab: Tab, size: Pair<Int, Int>, initialUrl: String?): String = JSONObject()
+    .put("widthPx", size.first).put("heightPx", size.second)
+    .put("identityId", tab.identityId).put("ua", tab.identityUa)
+    .put("viewportCssWidth", tab.requestedViewport?.width ?: 0)
+    .apply { if (initialUrl != null) put("initialUrl", initialUrl) }
+    .toString()
 
   /** 远端页面事件 → 本地 Tab 状态（主线程；generation 采用远端计数器的单调值）。 */
   private fun applyRendererEvent(remoteId: String, event: JSONObject) {
+    if (destroyed) return
+    val type = event.optString("type")
     if (remoteId.isEmpty()) {
-      if (event.optString("type") == "rendererConnected") {
-        // #13（2026-10-25 审计）：渲染进程回来了（BIND_AUTO_CREATE 自动重启 + 重新投递
-        // onServiceConnected）。断线时烙下的降级标记必须清掉，否则自动恢复的绑定也救不回
-        // 已降级的面板——用户只能重启应用。**只清我们烙的那一枚**：真实 profile 错误
-        // （browser-not-created 等）另有着落，不得顺手抹掉。tab.remoteCreated 已在断线时清零，
-        // 下一次 ensureSurface/命令会按需重建远端 tab。
-        for (workspace in workspaces.values) {
+      if (type == "rendererConnected") {
+        traceOpen("bind.ready", "")
+        for (workspace in workspaces.values.toList()) {
           if (workspace.profileError == "browser-renderer-unavailable") workspace.profileError = ""
+          workspace.tabs.values.toList().filter { it.pendingUiUrl != null }.forEach(::dispatchUiOpen)
         }
         lastError = ""
-        applyVisibility()
-        return
-      }
-      // 渲染进程断线：全部工作台显式降级，面板/模型立即看到 browser-renderer-unavailable。
-      for (workspace in workspaces.values) {
-        if (workspace.profileError.isEmpty()) workspace.profileError = "browser-renderer-unavailable"
-        for (tab in workspace.tabs.values) tab.remoteCreated = false
-      }
-      lastError = "browser-renderer-unavailable"
-      drainPendingJs("renderer-disconnected")
-      applyVisibility()
-      // #13 兜底：多数 ROM 会在 BIND_AUTO_CREATE 下自动重启服务并重新投递 onServiceConnected
-      // （届时上面的 rendererConnected 分支会清降级）；对不重启的 OEM 电池管理器场景，延迟重绑
-      // 一次——connect() 自带 renderer!=null/binding 早退，恢复中重入是安全的 no-op。
-      main.postDelayed({
-        if (!destroyed && (rendererRequests.get() != 0 || workspaces.values.any { it.tabs.isNotEmpty() })) {
-          remote?.connect()
+        restoreSelectedRemoteTab()
+      } else {
+        traceOpen("bind.lost", "")
+        remoteTabs.values.toList().forEach { tab ->
+          forgetRemoteTab(tab)
+          if (tab.remoteRetained) tab.reason = "renderer-disconnected"
+          tab.generation.incrementAndGet()
+          synchronized(tab.refs) { tab.refs.clear() }
         }
-      }, 5_000L)
+        for (workspace in workspaces.values.toList()) {
+          if (workspace.profileError.isEmpty() && workspace.tabs.values.any { it.remoteRetained }) {
+            workspace.profileError = "browser-renderer-unavailable"
+          }
+          workspace.tabs.values.toList()
+            .filter { it.pendingUiUrl != null }
+            .forEach { finishUiOpen(it, "browser-renderer-unavailable") }
+        }
+        drainPendingJs("renderer-disconnected")
+        lastError = "browser-renderer-unavailable"
+      }
+      applyStageBounds()
       return
     }
     val tab = tabByRemoteId(remoteId) ?: return
-    val workspace = tab.owner
-    when (event.optString("type")) {
+    when (type) {
+      "projectionReady" -> {
+        if (tab.remoteCreated && currentWorkspace === tab.owner) applyStageBounds()
+      }
+      "uiOpenResult" -> finishUiOpen(tab, when {
+        !event.optBoolean("ok") -> event.optString("reason", "tab-create-failed")
+        remote?.hasProjection(remoteId) != true -> "browser-projection-unavailable"
+        else -> ""
+      })
       "pageStarted" -> {
         tab.generation.set(maxOf(event.optLong("generation", 0L), tab.generation.get() + 1))
         synchronized(tab.refs) { tab.refs.clear() }
@@ -321,8 +475,7 @@ internal class BrowserHost(
         tab.generation.incrementAndGet()
         tab.snapshotGeneration = -1L
         synchronized(tab.refs) { tab.refs.clear() }
-        tab.remoteCreated = false
-        pushedGeometry.remove(remoteId)
+        forgetRemoteTab(tab)
         tab.loadState = "error"
         tab.reason = event.optString("reason", "renderer-crashed")
       }
@@ -350,6 +503,11 @@ internal class BrowserHost(
     var view: WebView? = null
     /** tier-2（process-suffix）：远端渲染器里该页的执行位是否已建立。 */
     var remoteCreated = false
+    var remoteRetained = false
+    var remoteId: String? = null
+    var remoteSize: Pair<Int, Int>? = null
+    var pendingUiUrl: String? = null
+    var openTimeout: Runnable? = null
     var remoteCanGoBack = false
     var remoteCanGoForward = false
     var url = "about:blank"
@@ -429,9 +587,8 @@ internal class BrowserHost(
   /** Foreground selection is owned exclusively by trusted UI work on the main thread. */
   private fun switchTo(workspace: Workspace) {
     check(Looper.myLooper() == Looper.getMainLooper())
-    currentWorkspace = workspace; evictOverCap(workspace)
-    applyStageBounds()
-    applyVisibility()
+    currentWorkspace = workspace
+    evictOverCap(workspace)
   }
 
   /**
@@ -449,17 +606,10 @@ internal class BrowserHost(
         browser.destroy()
       }
       tab.view = null
-      if (remote != null && tab.remoteCreated) {
-        tab.remoteCreated = false
-        pushedGeometry.remove(remoteTabId(workspace, tab))
-        runCatching { remote!!.renderer?.destroyTab(remoteTabId(workspace, tab)) }
-      }
+      retireRemoteTab(tab)
       tab.snapshotGeneration = -1L
     }
-    if (remote != null) {
-      // tier-2 无 profile 对象；等价收尾 = flush cookie（保留登录数据的语义与 tier-1 dispose 一致）。
-      runCatching { remote!!.renderer?.flushCookies() }
-    } else try { workspace.profile.dispose() } catch (_: Throwable) {
+    if (remote == null) try { workspace.profile.dispose() } catch (_: Throwable) {
       workspace.profileError = "browser-profile-dispose-failed"
       lastError = workspace.profileError
     }
@@ -618,12 +768,11 @@ internal class BrowserHost(
     if (action == "open" && !validPageAddress(args.opt("url") as? String)) {
       return commandUnavailable(session, "unsupported-url")
     }
-    return withRendererRequest(action == "open", { commandUnavailable(session, "browser-renderer-unavailable") }) {
-      commandOnMain(args, session, action)
-    }
+    return commandOnMain(args, session, action)
   }
 
   private fun commandOnMain(args: JSONObject, session: String, action: String): String = onMain {
+    if (destroyed) return@onMain commandUnavailable(session, "browser-host-destroyed")
     val workspace = workspaceFor(session)
     val requestedId = args.optString("tabId", "").takeIf { it.isNotEmpty() }
     val uiId = args.optString("uiTabId", "").takeIf { it.isNotEmpty() }
@@ -632,7 +781,10 @@ internal class BrowserHost(
     if (action == "tabs" || action == "status") {
       return@onMain nativeReply(workspace, tab).toString()
     }
-    if (requestedId != null && tab == null) return@onMain nativeReply(workspace, reason = "tab-not-found").toString()
+    if (requestedId != null && tab == null && (action != "open" || uiId == null)) {
+      return@onMain nativeReply(workspace, reason = "tab-not-found").toString()
+    }
+    if (tab == null && action == "open" && uiId != null) tab = workspace.tabs.values.firstOrNull { it.uiTabId == uiId }
     if (uiId != null && workspace.tabs.values.any { it.uiTabId == uiId && it !== tab }) {
       return@onMain nativeReply(workspace, tab, "browser-ui-tab-conflict").toString()
     }
@@ -642,6 +794,7 @@ internal class BrowserHost(
       return@onMain nativeReply(workspace, tab, "browser-ui-tab-mismatch").toString()
     }
     val previous = currentWorkspace
+    val previousTab = workspace.activeTabId
     currentWorkspace = workspace
     try {
       if (action == "open" && tab == null) {
@@ -657,11 +810,17 @@ internal class BrowserHost(
         return@onMain nativeReply(workspace, reason = if (closed.optBoolean("ok")) "" else closed.optString("reason", "browser-close-failed"))
           .put("closedTabId", target.id).toString()
       }
-      workspace.activeTabId = target.id
       if (action == "select") return@onMain nativeReply(workspace, target).toString()
+      workspace.activeTabId = target.id
       if (action == "open") {
         val address = args.opt("url") as? String
         if (address == null || address.length > 16_384) return@onMain nativeReply(workspace, target, "unsupported-url").toString()
+        if (remote != null && !target.remoteCreated) {
+          val normalized = normalizeForWorkspace(workspace, address)
+            ?: return@onMain nativeReply(workspace, target, "unsupported-url").toString()
+          queueUiOpen(target, normalized)
+          return@onMain nativeReply(workspace, target).toString()
+        }
         val problem = navigateSurface(target, address) { normalized ->
           invalidateNavigation(target)
           target.url = normalized
@@ -678,7 +837,8 @@ internal class BrowserHost(
       }
       nativeReply(workspace, target).toString()
     } finally {
-      // Commands and polling are addressed operations, not a claim on the foreground stage.
+      // Only a trusted stage publication can select a different tab for the visible occurrence.
+      if (action != "close" && previousTab != null) workspace.activeTabId = previousTab
       currentWorkspace = previous
       applyStageBounds()
       applyVisibility()
@@ -727,6 +887,7 @@ internal class BrowserHost(
 
   private fun showOnMain(payload: Pair<String?, String?>): String = onMain {
     switchTo(workspaceFor(payload.second ?: viewerSessionId))
+    applyStageBounds()
     val shownTab = ensureTab(null)
     ensureSurface(shownTab) ?: return@onMain rejected(lastError)
     val target = normalizeUrl(payload.first)
@@ -759,6 +920,7 @@ internal class BrowserHost(
 
   /** Hide the browser surface without destroying its tab state. */
   fun hide(): String = onMain {
+    cancelPendingUiOpen()
     requestedVisible = false
     // 停画必须把两半都撤掉：只清 requestedVisible 会让 stageVisible 留成 true，
     // 于是下一次 show()/switchTo 回到本工作台时**不需要任何在场 UI** 就又画出来
@@ -826,6 +988,7 @@ internal class BrowserHost(
           return@onMain nativeReply(workspace, tab).toString()
         }
         workspace.activeTabId = tabId
+        if (pendingBackTab?.owner !== workspace) pendingBackTab = null
         viewerSessionId = session
         switchTo(workspace)
         workspace.requestedVisible = true
@@ -841,6 +1004,7 @@ internal class BrowserHost(
       )
       currentWorkspace?.boundsAt = SystemClock.uptimeMillis()
       if (lastError == "invalid-stage-bounds") lastError = ""
+      restoreSelectedRemoteTab()
       applyStageBounds()
       if (session != null && tabId != null) nativeReply(requireWorkspace(), activeTab()).toString() else status().toString()
     } catch (_: Throwable) { rejected("invalid-stage-bounds") }
@@ -1056,6 +1220,7 @@ internal class BrowserHost(
 
   /** Destroy the current page and its renderer; the workbench object stays reusable for a fresh open. */
   fun close(): String = onMain {
+    cancelPendingUiOpen()
     disposeView()
     status().toString()
   } ?: unavailable("main-thread-timeout")
@@ -1071,9 +1236,7 @@ internal class BrowserHost(
       // Activity disposal owns every workspace, not just the currently visible session.
       for (workspace in workspaces.values.toList()) dropWorkspace(workspace)
       remote?.let { rh ->
-        runCatching { rh.renderer?.destroyAll() }
         rh.disconnect()
-        rh.detachHostSurface()
       }
       workspaces.clear(); drainPendingJs("destroy")
       currentWorkspace = null
@@ -1123,26 +1286,24 @@ internal class BrowserHost(
         tab.loadState = "error"
         return null
       }
+      if (tab.pendingUiUrl != null) return null
       rh.refreshEndpoint()
-      val size = lastStageSize ?: (dshWebView.width.coerceAtLeast(320) to dshWebView.height.coerceAtLeast(480))
-      val config = JSONObject()
-        .put("widthPx", size.first).put("heightPx", size.second)
-        .put("identityId", tab.identityId).put("ua", tab.identityUa)
-        .put("viewportCssWidth", tab.requestedViewport?.width ?: 0)
-      if (initialRemoteUrl != null) config.put("initialUrl", initialRemoteUrl)
-      val result = runCatching { rh.renderer?.ensureTab(remoteTabId(workspace, tab), root.windowToken, config.toString()) }
+      val size = remoteSizeFor(tab)
+      val id = registerRemoteTab(tab)
+      val result = runCatching { rh.renderer?.ensureTab(id, root.windowToken, remoteConfig(tab, size, initialRemoteUrl)) }
         .getOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() }
       if (result == null || !result.optBoolean("ok")) {
+        forgetRemoteTab(tab)
+        runCatching { rh.renderer?.retireTab(id) }
         workspace.profileError = result?.optString("reason")?.takeIf { it.isNotEmpty() } ?: "browser-renderer-unavailable"
         lastError = workspace.profileError
         tab.loadState = "error"
         return null
       }
-      rh.setProjectionSize(remoteTabId(workspace, tab), size.first, size.second)
-      // 新建/重建的投影是一块**全新的** SCVH：去重基线必须作废，否则「几何恰好等于上一次」时
-      // 会跳过唯一一次必要的 relayout，新投影停在 1x1（#1574 的反向风险）。
-      pushedGeometry.remove(remoteTabId(workspace, tab))
+      rh.setProjectionSize(id, size.first, size.second)
+      tab.remoteSize = size
       tab.remoteCreated = true
+      tab.remoteRetained = true
       tab.appliedViewport = tab.requestedViewport
       workspace.profileError = ""
       return null
@@ -1384,34 +1545,14 @@ internal class BrowserHost(
       }
     }
     val rh = remote
-    if (rh != null) {
-      // tier-2：宿主 SurfaceView 布局到同一物理矩形，并同步远端 SCVH 窗口尺寸
-      //（spike 实锤：复用 WebView 的 SCVH 换手后需显式 layout 促使渲染器视口跟随）。
-      rh.attachHostSurface(root, dshWebView)
-      rh.hostSurface?.let { surface ->
-        val lp = surface.layoutParams as? FrameLayout.LayoutParams
-        if (lp == null || lp.width != width || lp.height != height ||
-          lp.leftMargin != positionedLeft || lp.topMargin != positionedTop
-        ) {
-          surface.layoutParams = FrameLayout.LayoutParams(width.coerceAtLeast(1), height.coerceAtLeast(1)).apply {
-            leftMargin = positionedLeft
-            topMargin = positionedTop
-          }
-        }
-      }
-      activeTab()?.let { tab ->
-        val rid = remoteTabId(tab.owner, tab)
-        // #1574：续租每秒必到，旧实现无条件 relayout → 远端 destroyProjection + new SCVH + setView，
-        // 画面每秒拆建两次。几何全等时只同步输入换算尺寸，不碰远端投影。
-        val geometry = RemoteProjectionPolicy.Geometry(positionedLeft, positionedTop, width, height)
-        val relaid = RemoteProjectionPolicy.changed(pushedGeometry[rid], geometry)
-        rh.setProjectionSize(rid, width, height)
-        if (relaid) {
-          pushedGeometry[rid] = geometry
-          runCatching { rh.renderer?.relayout(rid, width, height) }
-          measureRemotePage(tab)
-        }
-      }
+    val tab = activeTab()
+    val remoteId = tab?.remoteId
+    if (rh != null && tab != null && tab.remoteCreated && remoteId != null) {
+      rh.layoutTab(remoteId, root, dshWebView, FrameLayout.LayoutParams(width, height).apply {
+        leftMargin = positionedLeft
+        topMargin = positionedTop
+      })
+      resizeRemoteTab(tab, width, height)
     }
     stageVisible = true
     applyVisibility()
@@ -1504,10 +1645,8 @@ internal class BrowserHost(
     }
     if (visibleTab != null && surfaceReady(visibleTab)) {
       val rid = remoteTabId(visibleTab.owner, visibleTab)
-      rh.setActiveInputTab(rid)
       rh.showTab(rid)
     } else {
-      rh.setActiveInputTab(null)
       rh.hideSurface()
     }
   }
@@ -1573,25 +1712,25 @@ internal class BrowserHost(
     val uiH = dshWebView.height.coerceAtLeast(1)
     val w = (stage?.first ?: preset?.width ?: uiW.coerceAtLeast(320)).coerceAtLeast(1)
     val h = (stage?.second ?: preset?.height ?: uiH.coerceAtLeast(480)).coerceAtLeast(1)
-    remote?.let { rh ->
-      // tier-2：舞台不可见≠页面可以不排版——远端窗口同样保持非退化尺寸，只把投影藏起来。
-      activeTab()?.let { tab ->
-        val rid = remoteTabId(tab.owner, tab)
-        // #1574：同 applyStageBounds——舞台不可见分支同样按四元组去重（原实现每次续租都重建投影）。
-        val geometry = RemoteProjectionPolicy.Geometry(0, 0, w, h)
-        val relaid = RemoteProjectionPolicy.changed(pushedGeometry[rid], geometry)
-        rh.setProjectionSize(rid, w, h)
-        if (relaid) {
-          pushedGeometry[rid] = geometry
-          runCatching { rh.renderer?.relayout(rid, w, h) }
-        }
-      }
+    if (remote != null) {
+      activeTab()?.let { resizeRemoteTab(it, w, h) }
       return
     }
     if (browser == null) return
     val lp = browser.layoutParams as? FrameLayout.LayoutParams
     if (lp != null && lp.width == w && lp.height == h) return
     browser.layoutParams = FrameLayout.LayoutParams(w, h)
+  }
+
+  private fun resizeRemoteTab(tab: Tab, width: Int, height: Int) {
+    val id = tab.remoteId ?: return
+    if (!tab.remoteCreated || tab.remoteSize == (width to height)) return
+    val renderer = remote ?: return
+    if (remoteCallOk { renderer.renderer?.relayout(id, width, height) }) {
+      tab.remoteSize = width to height
+      renderer.setProjectionSize(id, width, height)
+      measureRemotePage(tab)
+    }
   }
 
   private fun status(): JSONObject {
@@ -1619,7 +1758,7 @@ internal class BrowserHost(
       .put("jsDiscardCount", jsDiscardCount)
       .put("lastJsDiscardReason", lastJsDiscardReason)
       .put("created", view != null || activeTab()?.remoteCreated == true)
-      .put("visible", view?.visibility == View.VISIBLE || (view == null && remote?.hostSurface?.visibility == View.VISIBLE))
+      .put("visible", view?.visibility == View.VISIBLE || (view == null && remote?.isShowing(activeTab()?.remoteId) == true))
       .put("url", url)
       .put("title", title)
       .put("loadState", loadState)
@@ -1970,11 +2109,7 @@ internal class BrowserHost(
       // tier-2：recycle = 销毁远端页 → 按新身份/视口重建 → 重放 URL（doc-start 脚本不可替换）。
       val tab = activeTab() ?: return
       val reloadTarget = url.takeIf { reloadPreviousUrl && it != "about:blank" }
-      if (tab.remoteCreated) {
-        runCatching { rh.renderer?.destroyTab(remoteTabId(tab.owner, tab)) }
-        tab.remoteCreated = false
-        pushedGeometry.remove(remoteTabId(tab.owner, tab))
-      }
+      forgetRemoteTab(tab)?.let { id -> runCatching { rh.renderer?.destroyTab(id) } }
       tab.generation.incrementAndGet()
       tab.snapshotGeneration = -1L
       synchronized(tab.refs) { tab.refs.clear() }
@@ -2062,11 +2197,7 @@ internal class BrowserHost(
       browser.destroy()
     }
     tab.view = null
-    if (remote != null && tab.remoteCreated) {
-      tab.remoteCreated = false
-      pushedGeometry.remove(remoteTabId(tab.owner, tab))
-      runCatching { remote!!.renderer?.destroyTab(remoteTabId(tab.owner, tab)) }
-    }
+    retireRemoteTab(tab)
     tabs.remove(tab.id)
     if (workspace.modelTabId == tab.id) workspace.modelTabId = tabs.keys.firstOrNull()
     if (tabs.isEmpty()) {
@@ -2515,16 +2646,16 @@ internal class BrowserHost(
 
   private fun <T> onMain(block: () -> T): T? {
     if (Looper.myLooper() == Looper.getMainLooper()) return block()
-    var result: T? = null
-    val latch = CountDownLatch(1)
-    main.post {
-      try {
-        result = block()
-      } finally {
-        latch.countDown()
-      }
+    val task = FutureTask(Callable { block() })
+    main.post(task)
+    return try {
+      task.get(2, TimeUnit.SECONDS)
+    } catch (_: java.util.concurrent.TimeoutException) {
+      task.cancel(false)
+      null
+    } catch (failure: java.util.concurrent.ExecutionException) {
+      throw failure.cause ?: failure
     }
-    return if (latch.await(2, TimeUnit.SECONDS)) result else null
   }
 
   /** Fixed scripts run inside the untrusted page; they never expose a bridge and never mutate it. */

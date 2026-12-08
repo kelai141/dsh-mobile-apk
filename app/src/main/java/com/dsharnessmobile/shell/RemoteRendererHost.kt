@@ -4,8 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.graphics.Rect
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -26,13 +24,12 @@ import org.json.JSONObject
  * BrowserHost 的兼容档执行位（tier-2，process-suffix）：持有 :browser 渲染进程的
  * 绑定连接、每个 tab 的 SurfacePackage、宿主 SurfaceView 与手动输入转发。
  *
- * 生命周期：MULTI_PROFILE 缺位且 API>=29 时由 BrowserHost 创建，由开页请求触发绑定；
+ * 生命周期：MULTI_PROFILE 缺位且 API>=30 时由 BrowserHost 创建，由开页请求触发绑定；
  * 绑定完成后 start() 下发受保护引擎端口快照；引擎换代时 BrowserHost 调 refreshEndpoint()
  * 重发。进程死亡走 onServiceDisconnected → 状态退回 unbound，由 BrowserHost 决定重连。
  *
  * 输入（spike 实锤：原生 child-surface 转发不生效）：宿主 SurfaceView 的触摸经
- * [forwardMotion] 换算成远端视图坐标后跨 Binder 重放；坐标换算 = 平移宿主矩形原点 +
- * 缩放到该 tab 投影尺寸。
+ * [forwardMotion] 将 SurfaceView 的局部坐标缩放为远端投影坐标，再跨 Binder 重放。
  *
  * 线程模型：触摸转发 [forwardMotion] 是 oneway（issue #540）——宿主 SurfaceView 的触摸
  * 回调只做一次非阻塞 Binder 投递就返回，**不再有 UI 线程上的同步 Binder 往返**；触摸回调
@@ -45,7 +42,7 @@ internal class RemoteRendererHost(
   context: Context,
   private val allowAnonymousEngineAccess: Boolean,
   private val listener: Listener,
-) : IBrowserRendererCallback.Stub() {
+) {
 
   interface Listener {
     /** 页面事件（JSON，type=pageStarted|pageFinished|title|loadError|sslError|renderGone|scroll）。 */
@@ -63,8 +60,6 @@ internal class RemoteRendererHost(
   private val main = Handler(Looper.getMainLooper())
   @Volatile var renderer: IBrowserRenderer? = null
     private set
-  @Volatile var binding = false
-    private set
   private var connection: ServiceConnection? = null
 
   /**
@@ -74,82 +69,81 @@ internal class RemoteRendererHost(
    */
   @Volatile private var bindLatch = CountDownLatch(1)
 
-  /** tabId → 最新投影句柄（远端每次 ensureTab/relayout 后刷新）。 */
-  val surfacePackages = ConcurrentHashMap<String, SurfaceControlViewHost.SurfacePackage>()
+  // Main-thread ownership. A package is handed to exactly one SurfaceView, once.
+  private class Projection {
+    var pendingPackage: SurfaceControlViewHost.SurfacePackage? = null
+    var view: SurfaceView? = null
+    var installed = false
+  }
+  private val projections = HashMap<String, Projection>()
+  private var callback: IBrowserRendererCallback? = null
+  private var endpoint: String? = null
 
   /** tabId → 投影尺寸（px），输入坐标换算用。 */
   val projectionSizes = ConcurrentHashMap<String, Pair<Int, Int>>()
 
   private val jsSeq = AtomicInteger(1)
 
-  /** 宿主 SurfaceView（由 BrowserHost 挂进 root；本类负责触摸转发）。 */
-  var hostSurface: SurfaceView? = null
-    private set
   private var displayedTab: String? = null
-  private var displayedPackage: SurfaceControlViewHost.SurfacePackage? = null
 
   val ready: Boolean get() = renderer != null
 
   // ── 绑定与握手 ────────────────────────────────────────────────────────
 
-  @Synchronized fun connect(onBound: () -> Unit = {}) {
-    if (renderer != null || binding) return
-    binding = true
-    // M-r1：新一次绑定使用新闸门（旧闸门可能已被上一轮 countDown 永久敞开）。
+  fun connect() {
+    if (connection != null) return
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} bind.begin")
     bindLatch = CountDownLatch(1)
-    // #13（2026-10-25 审计）：若上一条 ServiceConnection 仍在（重连/竞态路径），先解绑再建新
-    // 连接——否则每次重连泄漏一条旧绑定，且服务重启时旧回调会再次投递。
-    connection?.let { stale -> runCatching { appContext.unbindService(stale) } }
     val conn = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
         if (connection !== this) return
         val api = IBrowserRenderer.Stub.asInterface(service)
+        val receiver = newCallback()
+        callback = receiver
+        val config = startConfig()
         renderer = runCatching {
-          api?.also { it.start(this@RemoteRendererHost, startConfig()) }
+          api?.also {
+            check(JSONObject(it.start(receiver, config)).optBoolean("suffixApplied"))
+            endpoint = config
+          }
         }.getOrNull()
-        binding = false
         bindLatch.countDown()
-        if (!ready) return
-        // #13：BIND_AUTO_CREATE 下渲染进程死亡后系统会重启服务并**重新投递本回调**——
-        // 把「回来了」的事实播报给宿主，让它清掉断线时烙下的降级标记；没有这一条，
-        // 自动恢复的绑定也救不回已降级的面板（直到重启应用）。
-        listener.onRendererEvent("", JSONObject().put("type", "rendererConnected"))
-        onBound()
+        if (ready) listener.onRendererEvent("", JSONObject().put("type", "rendererConnected"))
+        else loseConnection(this)
       }
 
       override fun onServiceDisconnected(name: ComponentName?) {
         if (connection !== this) return
-        renderer = null
-        releaseSurfacePackages()
-        projectionSizes.clear()
+        resetRenderer()
+        // Android will reconnect this binding. It has a new handshake and callback identity.
+        bindLatch = CountDownLatch(1)
         listener.onRendererEvent("", JSONObject().put("type", "rendererDisconnected"))
       }
+
+      override fun onBindingDied(name: ComponentName?) = loseConnection(this)
+      override fun onNullBinding(name: ComponentName?) = loseConnection(this)
     }
     connection = conn
-    val ok = appContext.bindService(
-      Intent(appContext, BrowserProcessService::class.java),
-      conn,
-      Context.BIND_AUTO_CREATE,
-    )
-    if (!ok) {
-      binding = false
-      connection = null
-      bindLatch.countDown()
-    }
+    val ok = runCatching {
+      appContext.bindService(Intent(appContext, BrowserProcessService::class.java), conn, Context.BIND_AUTO_CREATE)
+    }.getOrDefault(false)
+    if (!ok) loseConnection(conn)
   }
 
-  /**
-   * 丢弃全部投影句柄。M-r2（2026-10-25 审计）：SurfacePackage 持有跨进程 Surface 资源，
-   * 旧实现只 `clear()` 表——native 句柄不释放，渲染进程侧的 buffer 生产者也停不下来
-   * （直到 GC 玄学回收）。API 33+ 有显式 [SurfaceControlViewHost.SurfacePackage.release]。
-   */
-  private fun releaseSurfacePackages() {
-    RemoteProjectionPolicy.releaseAll(surfacePackages) { pkg -> releasePackage(pkg) }
+  private fun loseConnection(conn: ServiceConnection) {
+    if (connection !== conn) return
+    disconnect()
+    listener.onRendererEvent("", JSONObject().put("type", "rendererDisconnected"))
   }
 
-  /** 引擎换代/首绑时下发受保护端口快照（未确认=0，渲染进程将拒绝一切引擎端口回环）。 */
+  /** Send endpoint changes only. The initial handshake already publishes this configuration. */
   fun refreshEndpoint() {
-    renderer?.let { runCatching { it.start(this, startConfig()) } }
+    val api = renderer ?: return
+    val config = startConfig()
+    if (endpoint != config) runCatching {
+      api.start(checkNotNull(callback), config)
+      endpoint = config
+    }
   }
 
   private fun startConfig(): String = JSONObject()
@@ -160,151 +154,141 @@ internal class RemoteRendererHost(
   fun awaitBound(timeoutS: Long = BIND_TIMEOUT_S): Boolean = bindLatch.await(timeoutS, TimeUnit.SECONDS) && ready
 
   fun disconnect() {
-    connection?.let { runCatching { appContext.unbindService(it) } }
+    val old = connection
     connection = null
-    renderer = null
-    binding = false
-    bindLatch.countDown()
-    releaseSurfacePackages()
-    projectionSizes.clear()
+    resetRenderer()
+    old?.let { runCatching { appContext.unbindService(it) } }
   }
 
-  // ── 回调（binder 线程）───────────────────────────────────────────────
+  fun isShowing(tabId: String?): Boolean =
+    tabId != null && displayedTab == tabId && projections[tabId]?.view?.visibility == View.VISIBLE
 
-  override fun onSurfacePackage(tabId: String?, pkg: SurfaceControlViewHost.SurfacePackage?) {
-    if (tabId != null && pkg != null) {
-      // #1574：远端每次 relayout 都会重建投影并重新上报包；旧实现直接覆盖表项，同 tabId 的旧包
-      // 没有任何 release() ⇒ native Surface 句柄与远端 buffer 生产者都留着（1 小时约 7200 个包）。
-      RemoteProjectionPolicy.replacePackage(surfacePackages, tabId, pkg) { stale -> releasePackage(stale) }
+  private fun resetRenderer() {
+    renderer = null
+    callback = null
+    endpoint = null
+    bindLatch.countDown()
+    for (id in projections.keys.toList()) forgetProjection(id)
+  }
+
+  private fun newCallback() = object : IBrowserRendererCallback.Stub() {
+    override fun onSurfacePackage(tabId: String?, pkg: SurfaceControlViewHost.SurfacePackage?) {
+      if (pkg == null) return
       main.post {
-        if (displayedTab == tabId) showTab(tabId)
+        val projection = if (callback === this) projections[tabId] else null
+        if (projection == null || projection.installed || projection.pendingPackage != null) {
+          pkg.release()
+        } else {
+          projection.pendingPackage = pkg
+          listener.onRendererEvent(tabId!!, JSONObject().put("type", "projectionReady"))
+        }
+      }
+    }
+
+    override fun onEvent(tabId: String?, eventJson: String?) {
+      if (tabId == null || eventJson == null) return
+      main.post {
+        if (callback === this && projections.containsKey(tabId)) listener.onRendererEvent(tabId, JSONObject(eventJson))
+      }
+    }
+
+    override fun onJsResult(tabId: String?, seq: Int, resultJson: String?) {
+      if (tabId == null || seq == 0 || resultJson == null) return
+      main.post {
+        if (callback === this) listener.onRendererJsResult(tabId, seq, JSONObject(resultJson))
       }
     }
   }
 
-  /** 单个包的退役。API 33+ 才有显式 release；更低版本上不假装释放过（保持旧行为）。 */
-  private fun releasePackage(pkg: SurfaceControlViewHost.SurfacePackage) {
-    if (Build.VERSION.SDK_INT >= 33) runCatching { pkg.release() }
+  fun expectProjection(tabId: String) {
+    check(projections.put(tabId, Projection()) == null)
   }
 
-  override fun onEvent(tabId: String?, eventJson: String?) {
-    if (tabId != null && eventJson != null) listener.onRendererEvent(tabId, JSONObject(eventJson))
+  fun forgetProjection(tabId: String) {
+    if (displayedTab == tabId) hideSurface()
+    val projection = projections.remove(tabId)
+    projection?.pendingPackage?.release()
+    val surface = projection?.view
+    (surface?.parent as? ViewGroup)?.removeView(surface)
+    projectionSizes.remove(tabId)
   }
 
-  override fun onJsResult(tabId: String?, seq: Int, resultJson: String?) {
-    if (tabId != null && seq != 0 && resultJson != null) {
-      listener.onRendererJsResult(tabId, seq, JSONObject(resultJson))
+  fun hasProjection(tabId: String): Boolean =
+    projections[tabId]?.let { it.installed || it.pendingPackage != null } == true
+
+  /** Each remote page keeps one SurfaceView so Android 11/12 never replaces an installed child. */
+  fun layoutTab(tabId: String, root: ViewGroup, chrome: View, bounds: FrameLayout.LayoutParams) {
+    val projection = projections[tabId] ?: return
+    if (!hasProjection(tabId)) return
+    val existing = projection.view
+    if (existing != null) {
+      val old = existing.layoutParams as FrameLayout.LayoutParams
+      if (old.width != bounds.width || old.height != bounds.height ||
+        old.leftMargin != bounds.leftMargin || old.topMargin != bounds.topMargin
+      ) existing.layoutParams = bounds
+      return
     }
-  }
-
-  // ── 宿主面 ──────────────────────────────────────────────────────────
-
-  /** 在主 WebView 的舞台矩形打洞，并保留其上的原生覆盖层。 */
-  fun attachHostSurface(root: ViewGroup, chrome: View) {
-    if (hostSurface?.parent === root) return
-    detachHostSurface()
-    // SurfaceView 用普通 View 绘制顺序打洞。放在主 WebView 之下会被其不透明背景盖住。
     val surface = SurfaceView(appContext).apply {
       visibility = View.INVISIBLE
-      setOnTouchListener { _, event -> forwardMotionOfActiveTab(this, event) }
+      setOnTouchListener { _, event -> forwardMotion(tabId, this, event) }
     }
-    hostSurface = surface
+    projection.view = surface
     surface.holder.addCallback(object : SurfaceHolder.Callback {
-      override fun surfaceCreated(holder: SurfaceHolder) = attachDisplayedPackage(surface)
-      override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
-        attachDisplayedPackage(surface)
-
-      override fun surfaceDestroyed(holder: SurfaceHolder) {
-        if (hostSurface === surface) displayedPackage = null
+      override fun surfaceCreated(holder: SurfaceHolder) {
+        attachPackage(tabId, projection, surface)
       }
+      override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        attachPackage(tabId, projection, surface)
+      }
+      override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
     })
-    root.addView(
-      surface, root.indexOfChild(chrome) + 1,
-      FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-    )
+    root.addView(surface, root.indexOfChild(chrome) + 1, bounds)
   }
 
-  fun detachHostSurface() {
-    val surface = hostSurface
-    hostSurface = null
-    displayedTab = null
-    displayedPackage = null
-    (surface?.parent as? ViewGroup)?.removeView(surface)
-  }
-
-  /** 显示指定 tab 的投影（换包 + SurfaceView 可见）。 */
   fun showTab(tabId: String) {
+    if (displayedTab != tabId) hideSurface()
     displayedTab = tabId
-    hostSurface?.let { surface ->
-      surface.visibility = if (surfacePackages.containsKey(tabId)) View.VISIBLE else View.INVISIBLE
-      attachDisplayedPackage(surface)
+    val projection = projections[tabId] ?: return
+    projection.view?.let { surface ->
+      surface.visibility = View.VISIBLE
+      attachPackage(tabId, projection, surface)
     }
   }
 
-  /** Android 11 needs the parent surface before it can reparent a child package. */
-  private fun attachDisplayedPackage(surface: SurfaceView) {
-    if (surface !== hostSurface || surface.visibility != View.VISIBLE || !surface.holder.surface.isValid) return
-    val pkg = displayedTab?.let(surfacePackages::get) ?: return
-    if (displayedPackage === pkg) return
+  private fun attachPackage(tabId: String, projection: Projection, surface: SurfaceView) {
+    if (displayedTab != tabId || projection.view !== surface || !surface.holder.surface.isValid) return
+    val pkg = projection.pendingPackage ?: return
     surface.setChildSurfacePackage(pkg)
-    displayedPackage = pkg
+    // The framework now owns this package, including reparenting on holder recreation.
+    projection.pendingPackage = null
+    projection.installed = true
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} host.package.attached $tabId")
   }
 
   fun hideSurface() {
+    displayedTab?.let { projections[it]?.view?.visibility = View.INVISIBLE }
     displayedTab = null
-    // setChildSurfacePackage(null) 编译面不接受 null、clearChildSurfacePackage 仅 API 31+；
-    // 用可见性开关隐藏（SurfaceView 不可见即不打洞不显示子面），全 API 适用。
-    hostSurface?.setVisibility(View.INVISIBLE)
   }
 
-  /** 记录该 tab 的投影几何（ensureTab/relayout 后由 BrowserHost 同步），供输入换算。 */
   fun setProjectionSize(tabId: String, widthPx: Int, heightPx: Int) {
     projectionSizes[tabId] = widthPx to heightPx
   }
 
   // ── 输入转发 ────────────────────────────────────────────────────────
 
-  /** 宿主 SurfaceView 收到的触摸 → 换算到「当前投影 tab」的视图坐标 → 远端重放。 */
-  private var activeInputTab: String? = null
-
-  fun setActiveInputTab(tabId: String?) {
-    activeInputTab = tabId
-  }
-
-  private fun forwardMotionOfActiveTab(surface: SurfaceView, event: MotionEvent): Boolean {
-    val tabId = activeInputTab ?: return false
+  private fun forwardMotion(tabId: String, surface: SurfaceView, event: MotionEvent): Boolean {
+    if (displayedTab != tabId || projections[tabId]?.installed != true) return false
     val api = renderer ?: return false
-    // 没有投影尺寸就无法换算坐标，这类事件只能留给上层（返回 false 表示未消费）。
     val size = projectionSizes[tabId] ?: return false
-    val rect = visibleRect(surface)
-    if (rect.isEmpty || rect.width() <= 0 || rect.height() <= 0) return false
-    val mapped = MotionEvent.obtain(event)
-    try {
-      mapped.offsetLocation(-rect.left.toFloat(), -rect.top.toFloat())
-      val scaleX = size.first.toFloat() / rect.width()
-      val scaleY = size.second.toFloat() / rect.height()
-      mapped.setLocation(mapped.x * scaleX, mapped.y * scaleY)
-      // oneway：投递即返回，没有返回值可读（Binder 已死才可能抛异常，异常也只吞掉）。
-      runCatching {
-        api.forwardMotion(
-          tabId, mapped.actionMasked, mapped.downTime, mapped.eventTime,
-          mapped.x, mapped.y, mapped.pressure, mapped.size, mapped.metaState,
-        )
-      }
-    } finally {
-      mapped.recycle()
+    if (surface.width <= 0 || surface.height <= 0) return false
+    // Android's ViewGroup has already transformed the event into the child's coordinates.
+    val x = event.x * size.first / surface.width
+    val y = event.y * size.second / surface.height
+    runCatching {
+      api.forwardMotion(tabId, event.actionMasked, event.downTime, event.eventTime,
+        x, y, event.pressure, event.size, event.metaState)
     }
-    // 有 tabId 且拿到投影尺寸就按「已消费」返回：一次 MOVE 若回 false，系统会认为
-    // 本次手势被放弃，后续 MOVE 直接不再派发——手势就断在半路。
     return true
-  }
-
-  private fun visibleRect(surface: View): Rect {
-    val rect = Rect()
-    val location = IntArray(2)
-    surface.getLocationInWindow(location)
-    rect.set(location[0], location[1], location[0] + surface.width, location[1] + surface.height)
-    return rect
   }
 
   // ── 原语透传（BrowserHost 在主线程调用）──────────────────────────────

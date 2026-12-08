@@ -24,8 +24,7 @@ interface IBrowserRenderer {
   String reload(String tabId);
   String goBack(String tabId);
   String goForward(String tabId);
-  // 舞台几何变化：重建 SCVH（WebView 保留）。spike 实锤：页面 innerWidth 可能不跟随，
-  // 主进程在大幅变化时用 destroyTab+ensureTab+loadUrl 走 recycle 语义。
+  // Resize the existing SCVH. Its SurfacePackage and the WebView stay in place.
   String relayout(String tabId, int widthPx, int heightPx);
   // 视图原语（主进程跑 ref 解析脚本，坐标已换算成远端视图坐标）。
   boolean evaluateJs(String tabId, String script, int seq);
@@ -52,4 +51,7 @@ interface IBrowserRenderer {
   // 数据面（进程级单例，作用于后缀档案）。
   String flushCookies();
   String clearBrowsingData();
+  // UI first open completes via uiOpenResult after the matching SurfacePackage.
+  oneway void openTab(String tabId, in IBinder hostToken, String configJson);
+  oneway void retireTab(String tabId);
 }
