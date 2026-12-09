@@ -3,9 +3,9 @@ package com.dsharnessmobile.shell;
 import android.view.SurfaceControlViewHost.SurfacePackage;
 
 interface IBrowserRendererCallback {
-  // tab 的投影句柄。每次 ensureTab/relayout 重建 SCVH 后各发一次；主进程只挂当前
-  // 活动 tab 的包（挂载即可见性）。
+  // One projection package per renderer tab instance. Layout updates keep that package.
   oneway void onSurfacePackage(String tabId, in SurfacePackage pkg);
+  // uiOpenResult acknowledges the async first open. Page events carry type and tab state.
   // 页面事件（JSON：type=pageStarted|pageFinished|title|loadError|sslError|renderGone|scroll,
   // 附 url/title/reason/generation/pageWidth/pageHeight/y/direction 等按 type 取舍）。
   oneway void onEvent(String tabId, String eventJson);

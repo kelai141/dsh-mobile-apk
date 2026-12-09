@@ -13,7 +13,8 @@ interface IBrowserRenderer {
   String start(IBrowserRendererCallback cb, String configJson);
   // 建/复用一个 tab 的远端 WebView + SCVH。hostToken=宿主窗口 token（spike 实锤：
   // 不传则 setView 撞 INTERNAL_SYSTEM_WINDOW）。configJson: {widthPx,heightPx,
-  // identityId,ua,viewportCssWidth,allowAnonymousEngineAccess}。回 JSON {ok|reason}；
+  // identityId,ua,viewportCssWidth,initialUrl?}。首次 URL 在创建投影后由同一次主线程任务发起。
+  // 回 JSON {ok|reason}；
   // SurfacePackage 经回调 onSurfacePackage 异步交付。
   String ensureTab(String tabId, in IBinder hostToken, String configJson);
   String destroyTab(String tabId);
@@ -23,9 +24,9 @@ interface IBrowserRenderer {
   String reload(String tabId);
   String goBack(String tabId);
   String goForward(String tabId);
-  // 舞台几何变化：重建 SCVH（WebView 保留）。spike 实锤：页面 innerWidth 可能不跟随，
-  // 主进程在大幅变化时用 destroyTab+ensureTab+loadUrl 走 recycle 语义。
-  String relayout(String tabId, int widthPx, int heightPx);
+  // Resize the existing SCVH on its main thread, keeping the WebView and SurfacePackage.
+  // The host can show its SurfaceView while the resize is queued. Completion arrives via onEvent.
+  oneway void relayout(String tabId, int widthPx, int heightPx);
   // 视图原语（主进程跑 ref 解析脚本，坐标已换算成远端视图坐标）。
   boolean evaluateJs(String tabId, String script, int seq);
   boolean dispatchTap(String tabId, float x, float y);
@@ -51,4 +52,7 @@ interface IBrowserRenderer {
   // 数据面（进程级单例，作用于后缀档案）。
   String flushCookies();
   String clearBrowsingData();
+  // UI first open completes via uiOpenResult after the matching SurfacePackage.
+  oneway void openTab(String tabId, in IBinder hostToken, String configJson);
+  oneway void retireTab(String tabId);
 }

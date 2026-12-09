@@ -44,24 +44,40 @@ class BrowserHostCommandWiringTest {
   }
 
   @Test
+  fun legacyProjectionWaitsForTheStartedServiceAndAValidHostSurface() {
+    val file = "RemoteRendererHost.kt"
+    val connected = body(file, "override fun onServiceConnected(")
+    assertBefore(connected, "it.start(", "bindLatch.countDown()")
+    val attachHost = body(file, "fun layoutTab(")
+    assertBefore(attachHost, "surface.holder.addCallback(", "root.addView(")
+    assertTrue(attachHost.contains("root.indexOfChild(chrome) + 1"))
+    val attachPackage = body(file, "private fun attachPackage(")
+    assertBefore(attachPackage, "surface.holder.surface.isValid", "surface.setChildSurfacePackage(pkg)")
+    assertBefore(attachPackage, "projection.pendingPackage", "surface.setChildSurfacePackage(pkg)")
+  }
+
+  @Test
   fun commandsValidateSizeVocabularySessionAndOccurrenceBeforeWorkspaceMutation() {
     val command = body("BrowserHost.kt", "fun command(")
     assertBefore(command, "raw.length > 20_480", "JSONObject(raw)")
-    assertBefore(command, "validUiId(session, 2048)", "workspaceFor(session)")
-    assertBefore(command, "browser-tab-id-invalid", "workspaceFor(session)")
+    assertBefore(command, "validUiId(session, 2048)", "commandOnMain(args, session, action)")
+    assertBefore(command, "browser-tab-id-invalid", "commandOnMain(args, session, action)")
+    assertBefore(command, "validPageAddress(", "commandOnMain(")
     assertTrue(command.contains("""setOf("open", "back", "forward", "reload", "select", "close", "status", "tabs")"""))
     assertTrue(command.contains("browser-command-invalid") && command.contains("browser-command-unknown"))
-    assertBefore(command, "browser-ui-tab-conflict", "currentWorkspace = workspace")
-    assertBefore(command, "browser-ui-tab-mismatch", "currentWorkspace = workspace")
-    assertTrue(command.contains("tab.uiTabId != uiId && action != \"select\""))
+    val dispatch = body("BrowserHost.kt", "private fun commandOnMain(")
+    assertBefore(dispatch, "workspaceFor(session)", "currentWorkspace = workspace")
+    assertBefore(dispatch, "browser-ui-tab-conflict", "currentWorkspace = workspace")
+    assertBefore(dispatch, "browser-ui-tab-mismatch", "currentWorkspace = workspace")
+    assertTrue(dispatch.contains("tab.uiTabId != uiId && action != \"select\""))
     assertFalse("UI 命令不是任意 JS 或 shell 派发器", command.contains("evaluateJavascript(") || command.contains("runShell("))
   }
 
   @Test
   fun statusAndTabPollingDoNotCreateViewsOrClaimTheForegroundStage() {
-    val command = body("BrowserHost.kt", "fun command(")
+    val command = body("BrowserHost.kt", "private fun commandOnMain(")
     assertBefore(command, """if (action == "tabs" || action == "status")""", "val previous = currentWorkspace")
-    assertBefore(command, "return@onMain nativeReply(workspace, tab).toString()", "ensureSurface(target)")
+    assertBefore(command, "return@onMain nativeReply(workspace, tab).toString()", "navigateSurface(target, address)")
     assertTrue(command.contains("finally {") && command.contains("currentWorkspace = previous"))
     assertBefore(command, "currentWorkspace = previous", "applyStageBounds()")
     assertBefore(command, "currentWorkspace = previous", "applyVisibility()")
@@ -89,9 +105,11 @@ class BrowserHostCommandWiringTest {
 
   @Test
   fun openingAndPageRequestsUseTheVerifiedOwningProfileBeforeLoading() {
-    val command = body("BrowserHost.kt", "fun command(")
-    assertBefore(command, "ensureSurface(target)", "normalizeForWorkspace(workspace, address)")
-    assertBefore(command, "normalizeForWorkspace(workspace, address)", "loadInto(target, normalized)")
+    val command = body("BrowserHost.kt", "private fun commandOnMain(")
+    assertTrue(command.contains("navigateSurface(target, address)"))
+    val navigate = body("BrowserHost.kt", "private fun navigateSurface(")
+    assertBefore(navigate, "!needsRemoteTab && ensureSurface(tab)", "normalizeForWorkspace(workspace, raw)")
+    assertBefore(navigate, "normalizeForWorkspace(workspace, raw)", "if (!needsRemoteTab) loadInto(tab, normalized)")
     val create = body("BrowserHost.kt", "private fun ensureViewFor(")
     assertBefore(create, "sessionProfile.attach(created)", "created.apply {")
     assertBefore(create, "sessionProfile.attach(created)", "settings.apply {")
@@ -113,6 +131,27 @@ class BrowserHostCommandWiringTest {
   }
 
   @Test
+  fun coldRemoteOpenValidatesAndLoadsInTheProjectionCreationTask() {
+    val navigate = body("BrowserHost.kt", "private fun navigateSurface(")
+    assertTrue(navigate.contains("remote != null && !tab.remoteCreated"))
+    assertBefore(navigate, "normalizeForWorkspace(workspace, raw)", "needsRemoteTab && ensureSurface(tab, normalized)")
+    assertBefore(navigate, "needsRemoteTab && ensureSurface(tab, normalized)", "recordNavigation(normalized)")
+    assertTrue(navigate.contains("if (!needsRemoteTab) loadInto(tab, normalized)"))
+    val host = body("BrowserHost.kt", "private fun ensureViewFor(")
+    assertTrue(host.contains("rh.renderer?.ensureTab(id, root.windowToken, remoteConfig(tab, size, initialRemoteUrl))"))
+    val uiOpen = body("BrowserHost.kt", "private fun dispatchUiOpen(")
+    assertTrue(uiOpen.contains("api.openTab(id, token, remoteConfig(tab, size, url))"))
+    val ipc = body("BrowserProcessService.kt", "override fun openTab(").substringBefore("override fun retireTab(")
+    assertBefore(ipc, "main.post {", "ensureTabOnMain(")
+    val renderer = body("BrowserProcessService.kt", "private fun ensureTabOnMain(")
+    assertBefore(renderer, """normalizeNavigationTarget(config.optString("initialUrl"))""", "RemoteTab(id, token,")
+    assertBefore(renderer, "RemoteTab(id, token,", "tab.view.loadUrl(initialUrl)")
+    assertBefore(renderer, "tab.view.loadUrl(initialUrl)", """.put("reused", existing != null)""")
+    val load = body("BrowserProcessService.kt", "override fun loadUrl(").substringBefore("override fun reload(")
+    assertBefore(load, "normalizeNavigationTarget(url)", "tab.view.loadUrl(target)")
+  }
+
+  @Test
   fun staleNativeUiDetachOnlyHidesItsCapturedActiveOccurrence() {
     val bounds = body("BrowserHost.kt", "fun setStageBounds(")
     assertBefore(bounds, "workspaces[session]", "if (!visible)")
@@ -126,7 +165,7 @@ class BrowserHostCommandWiringTest {
     assertBefore(detach, "if (workspace.activeTabId == tabId)", "workspace.requestedVisible = false")
     assertTrue(detach.contains("return@onMain nativeReply(workspace, tab)"))
     assertFalse("清理 A 的 UI 不应全局隐藏/关闭 B", detach.contains("hide()") || detach.contains("close()") || detach.contains("switchTo("))
-    val command = body("BrowserHost.kt", "fun command(")
+    val command = body("BrowserHost.kt", "private fun commandOnMain(")
     assertTrue(command.contains("""closeTabOp(JSONObject().put("tabId", target.id))"""))
     assertTrue(command.contains(""".put("closedTabId", target.id)"""))
   }
@@ -162,14 +201,16 @@ class BrowserHostCommandWiringTest {
   fun atomicOpenValidatesOptionsAndRebuildsOnlyTargetWithoutReplayingOldUrl() {
     val control = body("BrowserHost.kt", "fun controlOp(")
     assertBefore(control, "openConfigProblem(args)", "workspaceFor(session)")
-    val open = body("BrowserHost.kt", "private fun navigateOp(")
-    assertBefore(open, "openConfigProblem(args)", "controlOnMain(captured)")
+    val navigate = body("BrowserHost.kt", "private fun navigateOp(")
+    assertBefore(navigate, "openConfigProblem(args)", "withRendererRequest(true,")
+    assertBefore(navigate, "withRendererRequest(true,", "openControlPage(args, raw, captured)")
+    val open = body("BrowserHost.kt", "private fun openControlPage(")
+    assertBefore(open, "controlOnMain(captured)", "navigateSurface(tab, raw)")
     assertBefore(open, "navigationTarget = ControlTarget(workspace, tab)", "tab.requestedViewport = nextViewport")
-    assertBefore(open, "tab.requestedViewport = nextViewport", "ensureSurface(tab)")
-    assertBefore(open, "tab.identityId = nextIdentity", "ensureSurface(tab)")
-    assertBefore(open, "recycleView(reloadPreviousUrl = false)", "loadInto(tab, normalized)")
-    assertBefore(open, "ensureSurface(tab)", "normalizeForWorkspace(workspace, raw)")
-    assertBefore(open, "normalizeForWorkspace(workspace, raw)", "loadInto(tab, normalized)")
+    assertBefore(open, "tab.requestedViewport = nextViewport", "navigateSurface(tab, raw)")
+    assertBefore(open, "tab.identityId = nextIdentity", "navigateSurface(tab, raw)")
+    assertBefore(open, "recycleView(reloadPreviousUrl = false)", "navigateSurface(tab, raw)")
+    assertBefore(open, "navigateSurface(tab, raw)", "before = tab.generation.get()")
     assertBefore(open, "awaitNavigation(tab,", "return controlOnMain(target) { status() }")
     assertFalse(open.contains("identityApply(") || open.contains("viewportOp(") || open.contains("tabOrNull("))
     val recycle = body("BrowserHost.kt", "private fun recycleView(")
