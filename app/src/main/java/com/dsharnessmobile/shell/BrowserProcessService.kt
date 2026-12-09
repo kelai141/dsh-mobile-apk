@@ -77,6 +77,8 @@ class BrowserProcessService : Service() {
   companion object {
     const val SUFFIX = "dsh-browser-v1"
     private const val MAIN_TIMEOUT_S = 10L
+    private const val VIEWPORT_JS =
+      "(function(){return JSON.stringify({w:window.innerWidth||0,h:window.innerHeight||0,dpr:window.devicePixelRatio||0})})()"
     private const val BLOCKED_REQUEST_LOG_LIMIT = 8
     /** 单 tab 待发触摸上限（见 [MotionCoalescer.DEFAULT_CAPACITY]）。 */
     private const val MOTION_QUEUE_CAPACITY = MotionCoalescer.DEFAULT_CAPACITY
@@ -230,14 +232,19 @@ class BrowserProcessService : Service() {
       JSONObject().put("ok", true).toString()
     }
 
-    override fun relayout(tabId: String?, widthPx: Int, heightPx: Int): String {
-      trace("service.relayout.queued", tabId.orEmpty())
-      return onMain {
-        val tab = tabs[tabId] ?: return@onMain fail("tab-not-found")
+    override fun relayout(tabId: String?, widthPx: Int, heightPx: Int) {
+      trace("service.relayout.queued", tabId.orEmpty(), "${widthPx}x$heightPx")
+      main.post {
+        if (!isCurrent()) return@post
+        val tab = liveTab(tabId) ?: return@post
+        val width = widthPx.coerceAtLeast(1)
+        val height = heightPx.coerceAtLeast(1)
         trace("service.relayout.main", tab.id, tab.viewTraceId())
-        tab.relayout(widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1))
-        trace("service.relayout.end", tab.id, tab.viewTraceId())
-        JSONObject().put("ok", true).put("widthPx", tab.view.width).put("heightPx", tab.view.height).toString()
+        val resized = runCatching { tab.relayout(width, height) }.isSuccess
+        trace("service.relayout.end", tab.id, "ok=$resized")
+        emit(tab.id, JSONObject().put("type", "projectionResized").put("ok", resized)
+          .put("width", width).put("height", height))
+        if (resized) tab.measureResizedViewport()
       }
     }
 
@@ -500,6 +507,7 @@ class BrowserProcessService : Service() {
     private val docStartHandlers = mutableListOf<androidx.webkit.ScriptHandler>()
     private var identityScriptHandler: androidx.webkit.ScriptHandler? = null
     private var scvh: SurfaceControlViewHost? = null
+    private var viewportMeasurement: Runnable? = null
     lateinit var view: WebView
       private set
 
@@ -626,10 +634,10 @@ class BrowserProcessService : Service() {
           // 同口径），不是宿主视图的物理像素——分辨率预设下两者相差 factor 倍，宿主侧 status 与
           // verify 脚本的「host 报的必须等于页面实测」断言据此判定。
           view.evaluateJavascript(
-            "(function(){return JSON.stringify({w:window.innerWidth||0,h:window.innerHeight||0,dpr:window.devicePixelRatio||0})})()",
+            VIEWPORT_JS,
           ) { raw ->
             if (!alive || this@RemoteTab.view !== view || finishedGeneration != generation.get()) return@evaluateJavascript
-            val measured = decodeJsonString(raw)
+            val measured = decodeViewport(raw)
             emit(id, JSONObject().put("type", "pageFinished")
               .put("url", finishedUrl).put("title", title).put("generation", finishedGeneration)
               .put("pageWidth", measured?.optInt("w") ?: view.width)
@@ -638,14 +646,6 @@ class BrowserProcessService : Service() {
               .put("canGoBack", view.canGoBack()).put("canGoForward", view.canGoForward()))
           }
         }
-
-        /** evaluateJavascript 回执是 JSON 编码字符串（带引号转义）；解出对象，失败给 null。 */
-        private fun decodeJsonString(raw: String?): JSONObject? = try {
-          val text = raw?.trim()?.takeIf { it.startsWith("\"") }?.let {
-            it.removePrefix("\"").removeSuffix("\"").replace("\\\"", "\"").replace("\\\\", "\\")
-          } ?: raw?.trim()
-          if (text.isNullOrEmpty()) null else JSONObject(text)
-        } catch (_: Throwable) { null }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
           if (this@RemoteTab.view !== view || !request.isForMainFrame) return
@@ -716,7 +716,44 @@ class BrowserProcessService : Service() {
       view.layout(0, 0, widthPx, heightPx)
     }
 
+    /** Chromium can update its CSS viewport after the native geometry is already applied. */
+    fun measureResizedViewport() {
+      viewportMeasurement?.let(main::removeCallbacks)
+      val expectedGeneration = generation.get()
+      val measure = object : Runnable {
+        private var remainingChecks = 2
+
+        override fun run() {
+          if (!alive || generation.get() != expectedGeneration || viewportMeasurement !== this) return
+          view.evaluateJavascript(VIEWPORT_JS) { raw ->
+            if (!alive || generation.get() != expectedGeneration || viewportMeasurement !== this) return@evaluateJavascript
+            decodeViewport(raw)?.let { measured ->
+              emit(id, JSONObject().put("type", "viewportMeasured")
+                .put("pageWidth", measured.optInt("w", view.width))
+                .put("pageHeight", measured.optInt("h", view.height))
+                .put("pageDevicePixelRatio", measured.optDouble("dpr", 0.0)))
+            }
+            if (remainingChecks-- > 0) main.postDelayed(this, 600)
+            else viewportMeasurement = null
+          }
+        }
+      }
+      viewportMeasurement = measure
+      measure.run()
+    }
+
+    private fun decodeViewport(raw: String?): JSONObject? = runCatching {
+      val value = org.json.JSONTokener(raw ?: return@runCatching null).nextValue()
+      when (value) {
+        is JSONObject -> value
+        is String -> JSONObject(value)
+        else -> null
+      }
+    }.getOrNull()
+
     private fun destroyProjection() {
+      viewportMeasurement?.let(main::removeCallbacks)
+      viewportMeasurement = null
       try {
         scvh?.release()
       } catch (_: Throwable) {

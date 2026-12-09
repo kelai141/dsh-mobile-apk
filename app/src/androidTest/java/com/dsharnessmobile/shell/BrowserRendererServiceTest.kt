@@ -322,7 +322,13 @@ class BrowserRendererServiceTest {
         // relayout：视图尺寸跟随（spike 实锤：页面 innerWidth 可能滞后，仅断言视图尺寸）。
         // A resize must leave the installed child package in place.
         collector.expectSurface("t1")
-        assertTrue(JSONObject(api.relayout("t1", 1200, 820)).optBoolean("ok"))
+        api.relayout("t1", 1200, 820)
+        assertTrue("resize was not applied", poll(15_000) {
+          collector.events.any { (id, event) ->
+            id == "t1" && event.optString("type") == "projectionResized" && event.optBoolean("ok") &&
+              event.optInt("width") == 1200 && event.optInt("height") == 820
+          }
+        })
         val resized = poll(10_000) {
           val s = JSONObject(api.tabState("t1"))
           s.optInt("width") == 1200 && s.optInt("height") == 820

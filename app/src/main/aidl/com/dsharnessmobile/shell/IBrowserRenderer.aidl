@@ -24,8 +24,9 @@ interface IBrowserRenderer {
   String reload(String tabId);
   String goBack(String tabId);
   String goForward(String tabId);
-  // Resize the existing SCVH. Its SurfacePackage and the WebView stay in place.
-  String relayout(String tabId, int widthPx, int heightPx);
+  // Resize the existing SCVH on its main thread, keeping the WebView and SurfacePackage.
+  // The host can show its SurfaceView while the resize is queued. Completion arrives via onEvent.
+  oneway void relayout(String tabId, int widthPx, int heightPx);
   // 视图原语（主进程跑 ref 解析脚本，坐标已换算成远端视图坐标）。
   boolean evaluateJs(String tabId, String script, int seq);
   boolean dispatchTap(String tabId, float x, float y);

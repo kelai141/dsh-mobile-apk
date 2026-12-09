@@ -438,6 +438,22 @@ internal class BrowserHost(
         remote?.hasProjection(remoteId) != true -> "browser-projection-unavailable"
         else -> ""
       })
+      "projectionResized" -> {
+        traceOpen("host.relayout.reply", "$remoteId ok=${event.optBoolean("ok")}")
+        val width = event.optInt("width")
+        val height = event.optInt("height")
+        if (event.optBoolean("ok")) {
+          remote?.setProjectionSize(remoteId, width, height)
+        } else if (tab.remoteSize == (width to height)) {
+          // The last requested size was not applied. Accept the next genuine geometry update.
+          tab.remoteSize = null
+        }
+      }
+      "viewportMeasured" -> {
+        if (event.has("pageWidth")) tab.pageWidth = event.optInt("pageWidth")
+        if (event.has("pageHeight")) tab.pageHeight = event.optInt("pageHeight")
+        if (event.has("pageDevicePixelRatio")) tab.pageDevicePixelRatio = event.optDouble("pageDevicePixelRatio")
+      }
       "pageStarted" -> {
         tab.generation.set(maxOf(event.optLong("generation", 0L), tab.generation.get() + 1))
         synchronized(tab.refs) { tab.refs.clear() }
@@ -1576,8 +1592,8 @@ internal class BrowserHost(
   /**
    * tier-2 页面视口实测：与 [measurePage] 同口径（innerWidth/innerHeight/dpr），经远端
    * evaluateJs 回执。远端 onPageFinished 事件里那次实测可能与视口脚本的重排竞争（读到
-   * 旧布局，2026-10-24 实测 1043x420 vs 390x845），故事件落账后再补测一次；relayout 后
-   * 同样补测。只回填仍登记在册的同一个 tab，重建/关闭后的迟到回执作废。
+   * 旧布局，2026-10-24 实测 1043x420 vs 390x845），故事件落账后再补测。重布局的视口补测
+   * 在渲染进程内执行。只回填仍登记在册的同一个 tab，重建/关闭后的迟到回执作废。
    */
   private fun measureRemotePage(tab: Tab, settleChase: Int = 2) {
     if (tab.view != null) return
@@ -1740,13 +1756,10 @@ internal class BrowserHost(
     val id = tab.remoteId ?: return
     if (!tab.remoteCreated || tab.remoteSize == (width to height)) return
     val renderer = remote ?: return
-    traceOpen("host.relayout.begin", "$id ${width}x$height")
-    val resized = remoteCallOk { renderer.renderer?.relayout(id, width, height) }
-    traceOpen("host.relayout.end", "$id ok=$resized")
-    if (resized) {
+    val api = renderer.renderer ?: return
+    if (runCatching { api.relayout(id, width, height) }.isSuccess) {
       tab.remoteSize = width to height
-      renderer.setProjectionSize(id, width, height)
-      measureRemotePage(tab)
+      traceOpen("host.relayout.sent", "$id ${width}x$height")
     }
   }
 

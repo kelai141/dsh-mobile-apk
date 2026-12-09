@@ -97,7 +97,7 @@ internal class RemoteRendererHost(
 
   fun connect() {
     if (connection != null) return
-    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} bind.begin")
+    trace("bind.begin")
     bindLatch = CountDownLatch(1)
     val conn = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
