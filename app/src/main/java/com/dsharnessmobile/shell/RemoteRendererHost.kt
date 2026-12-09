@@ -100,6 +100,8 @@ internal class RemoteRendererHost(
     trace("bind.begin")
     bindLatch = CountDownLatch(1)
     val conn = object : ServiceConnection {
+      private var connected = false
+
       override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
         if (connection !== this) return
         trace("host.bind.connected", "connection=${System.identityHashCode(this)}")
@@ -116,19 +118,22 @@ internal class RemoteRendererHost(
           }
         }.getOrNull()
         bindLatch.countDown()
-        if (ready) listener.onRendererEvent("", JSONObject().put("type", "rendererConnected"))
-        else loseConnection(this)
+        if (ready) {
+          connected = true
+          listener.onRendererEvent("", JSONObject().put("type", "rendererConnected"))
+        } else loseConnection(this, connected)
       }
 
       override fun onServiceDisconnected(name: ComponentName?) {
         if (connection !== this) return
+        val recoverable = ready
         resetRenderer()
-        // Android will reconnect this binding. It has a new handshake and callback identity.
+        // Give Android the chance to reconnect the current binding first.
         bindLatch = CountDownLatch(1)
-        listener.onRendererEvent("", JSONObject().put("type", "rendererDisconnected"))
+        reportDisconnect(recoverable)
       }
 
-      override fun onBindingDied(name: ComponentName?) = loseConnection(this)
+      override fun onBindingDied(name: ComponentName?) = loseConnection(this, connected)
       override fun onNullBinding(name: ComponentName?) = loseConnection(this)
     }
     connection = conn
@@ -138,10 +143,25 @@ internal class RemoteRendererHost(
     if (!ok) loseConnection(conn)
   }
 
-  private fun loseConnection(conn: ServiceConnection) {
+  private fun loseConnection(conn: ServiceConnection, recoverable: Boolean = false) {
     if (connection !== conn) return
     disconnect()
-    listener.onRendererEvent("", JSONObject().put("type", "rendererDisconnected"))
+    reportDisconnect(recoverable)
+  }
+
+  private fun reportDisconnect(recoverable: Boolean) {
+    listener.onRendererEvent("", JSONObject().put("type", "rendererDisconnected").put("recoverable", recoverable))
+  }
+
+  fun scheduleReconnect(hasWork: () -> Boolean) {
+    val lostConnection = connection
+    val lostLatch = bindLatch
+    main.postDelayed({
+      if (connection === lostConnection && bindLatch === lostLatch && !ready && hasWork()) {
+        disconnect()
+        connect()
+      }
+    }, 5_000L)
   }
 
   /** Send endpoint changes only. The initial handshake already publishes this configuration. */

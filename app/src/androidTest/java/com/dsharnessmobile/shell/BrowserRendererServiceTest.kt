@@ -2,6 +2,7 @@ package com.dsharnessmobile.shell
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Build
@@ -78,6 +79,65 @@ class BrowserRendererServiceTest {
         jsResults[seq] = JSONObject(resultJson)
         jsLatches[seq]?.countDown()
       }
+    }
+  }
+
+  @Test
+  fun rendererReconnectRetiresTheOldBindingAndStopsWhenIdle() {
+    assumeTrue("requires a compatible Android release", Build.VERSION.SDK_INT >= 30)
+    val inst = InstrumentationRegistry.getInstrumentation()
+    val events = ConcurrentLinkedQueue<String>()
+    val firstReady = CountDownLatch(1)
+    val secondReady = CountDownLatch(1)
+    var hasWork = true
+    var binding: ServiceConnection? = null
+    val context = object : ContextWrapper(inst.targetContext.applicationContext) {
+      override fun getApplicationContext(): Context = this
+
+      override fun bindService(intent: Intent, connection: ServiceConnection, flags: Int): Boolean {
+        check(binding == null)
+        binding = connection
+        events.add("bind")
+        return super.bindService(intent, connection, flags)
+      }
+
+      override fun unbindService(connection: ServiceConnection) {
+        check(binding === connection)
+        binding = null
+        events.add("unbind")
+        super.unbindService(connection)
+      }
+    }
+    lateinit var host: RemoteRendererHost
+    val listener = object : RemoteRendererHost.Listener {
+      override fun onRendererEvent(tabId: String, event: JSONObject) {
+        when (event.optString("type")) {
+          "rendererConnected" -> if (firstReady.count > 0L) firstReady.countDown() else secondReady.countDown()
+          "rendererDisconnected" -> if (event.optBoolean("recoverable")) host.scheduleReconnect { hasWork }
+        }
+      }
+
+      override fun onRendererJsResult(tabId: String, seq: Int, result: JSONObject) = Unit
+    }
+    try {
+      inst.runOnMainSync {
+        host = RemoteRendererHost(context, false, listener)
+        host.connect()
+      }
+      assertTrue("initial renderer handshake", firstReady.await(15, TimeUnit.SECONDS))
+      val service = ComponentName(context, BrowserProcessService::class.java)
+      // Deliver a disconnect without the system's follow-up callback to exercise the fallback.
+      inst.runOnMainSync { checkNotNull(binding).onServiceDisconnected(service) }
+      assertTrue("fallback must handshake on a new binding", secondReady.await(15, TimeUnit.SECONDS))
+      assertEquals(listOf("bind", "unbind", "bind"), events.toList())
+      inst.runOnMainSync {
+        checkNotNull(binding).onServiceDisconnected(service)
+        hasWork = false
+      }
+      SystemClock.sleep(5_500)
+      assertEquals(listOf("bind", "unbind", "bind"), events.toList())
+    } finally {
+      inst.runOnMainSync { host.disconnect() }
     }
   }
 

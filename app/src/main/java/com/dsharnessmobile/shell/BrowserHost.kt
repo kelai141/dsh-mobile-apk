@@ -423,6 +423,9 @@ internal class BrowserHost(
         }
         drainPendingJs("renderer-disconnected")
         lastError = "browser-renderer-unavailable"
+        if (event.optBoolean("recoverable")) {
+          remote?.scheduleReconnect { !destroyed && hasRendererWork() }
+        }
       }
       applyStageBounds()
       return
