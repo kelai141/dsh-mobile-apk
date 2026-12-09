@@ -74,6 +74,7 @@ internal class RemoteRendererHost(
     var pendingPackage: SurfaceControlViewHost.SurfacePackage? = null
     var view: SurfaceView? = null
     var installed = false
+    var holderGeneration = 0
   }
   private val projections = HashMap<String, Projection>()
   private var callback: IBrowserRendererCallback? = null
@@ -88,6 +89,10 @@ internal class RemoteRendererHost(
 
   val ready: Boolean get() = renderer != null
 
+  private fun trace(stage: String, id: String = "") {
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${android.os.SystemClock.elapsedRealtimeNanos()} $stage $id")
+  }
+
   // ── 绑定与握手 ────────────────────────────────────────────────────────
 
   fun connect() {
@@ -97,13 +102,16 @@ internal class RemoteRendererHost(
     val conn = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
         if (connection !== this) return
+        trace("host.bind.connected", "connection=${System.identityHashCode(this)}")
         val api = IBrowserRenderer.Stub.asInterface(service)
         val receiver = newCallback()
         callback = receiver
         val config = startConfig()
         renderer = runCatching {
           api?.also {
-            check(JSONObject(it.start(receiver, config)).optBoolean("suffixApplied"))
+            val result = JSONObject(it.start(receiver, config))
+            trace("host.handshake.reply", "connection=${System.identityHashCode(this)} service=${result.optInt("measureService")}")
+            check(result.optBoolean("suffixApplied"))
             endpoint = config
           }
         }.getOrNull()
@@ -157,7 +165,10 @@ internal class RemoteRendererHost(
     val old = connection
     connection = null
     resetRenderer()
-    old?.let { runCatching { appContext.unbindService(it) } }
+    old?.let {
+      trace("host.bind.retired", "connection=${System.identityHashCode(it)}")
+      runCatching { appContext.unbindService(it) }
+    }
   }
 
   fun isShowing(tabId: String?): Boolean =
@@ -174,9 +185,11 @@ internal class RemoteRendererHost(
   private fun newCallback() = object : IBrowserRendererCallback.Stub() {
     override fun onSurfacePackage(tabId: String?, pkg: SurfaceControlViewHost.SurfacePackage?) {
       if (pkg == null) return
+      trace("host.package.binder", "$tabId callback=${System.identityHashCode(this)}")
       main.post {
         val projection = if (callback === this) projections[tabId] else null
         if (projection == null || projection.installed || projection.pendingPackage != null) {
+          trace("host.package.discarded", "$tabId current=${callback === this}")
           pkg.release()
         } else {
           projection.pendingPackage = pkg
@@ -233,20 +246,26 @@ internal class RemoteRendererHost(
       setOnTouchListener { _, event -> forwardMotion(tabId, this, event) }
     }
     projection.view = surface
+    trace("host.surface.request", "$tabId surface=${System.identityHashCode(surface)} ${bounds.width}x${bounds.height}")
     surface.holder.addCallback(object : SurfaceHolder.Callback {
       override fun surfaceCreated(holder: SurfaceHolder) {
+        projection.holderGeneration++
+        trace("host.holder.created", "$tabId surface=${System.identityHashCode(surface)} generation=${projection.holderGeneration}")
         attachPackage(tabId, projection, surface)
       }
       override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         attachPackage(tabId, projection, surface)
       }
-      override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+      override fun surfaceDestroyed(holder: SurfaceHolder) {
+        trace("host.holder.destroyed", "$tabId surface=${System.identityHashCode(surface)} generation=${projection.holderGeneration}")
+      }
     })
     root.addView(surface, root.indexOfChild(chrome) + 1, bounds)
   }
 
   fun showTab(tabId: String) {
     if (displayedTab != tabId) hideSurface()
+    if (displayedTab != tabId) trace("host.surface.show", tabId)
     displayedTab = tabId
     val projection = projections[tabId] ?: return
     projection.view?.let { surface ->
@@ -262,11 +281,14 @@ internal class RemoteRendererHost(
     // The framework now owns this package, including reparenting on holder recreation.
     projection.pendingPackage = null
     projection.installed = true
-    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} host.package.attached $tabId")
+    trace("host.package.attached", "$tabId surface=${System.identityHashCode(surface)} generation=${projection.holderGeneration}")
   }
 
   fun hideSurface() {
-    displayedTab?.let { projections[it]?.view?.visibility = View.INVISIBLE }
+    displayedTab?.let {
+      trace("host.surface.hide", it)
+      projections[it]?.view?.visibility = View.INVISIBLE
+    }
     displayedTab = null
   }
 

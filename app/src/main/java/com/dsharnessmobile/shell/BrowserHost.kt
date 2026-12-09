@@ -261,13 +261,14 @@ internal class BrowserHost(
     tab.pendingUiUrl = null
     tab.remoteRetained = false
     val id = forgetRemoteTab(tab) ?: return
+    traceOpen("host.tab.retired", id)
     runCatching { remote?.renderer?.retireTab(id) }
   }
 
   private fun tabByRemoteId(remoteId: String): Tab? = remoteTabs[remoteId]
 
   private fun traceOpen(stage: String, id: String) {
-    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} $stage $id")
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${android.os.SystemClock.elapsedRealtimeNanos()} $stage $id")
   }
 
   private fun queueUiOpen(tab: Tab, url: String) {
@@ -278,7 +279,7 @@ internal class BrowserHost(
     pendingBackTab = tab
     invalidateNavigation(tab)
     tab.url = url
-    traceOpen("ui.open.accepted", "${tab.owner.sessionKey}/${tab.id}")
+    traceOpen("ui.open.accepted", "${tab.owner.sessionKey}/${tab.id} ui=${tab.uiTabId}")
     val renderer = checkNotNull(remote)
     if (renderer.ready) dispatchUiOpen(tab) else {
       renderer.connect()
@@ -429,6 +430,7 @@ internal class BrowserHost(
     val tab = tabByRemoteId(remoteId) ?: return
     when (type) {
       "projectionReady" -> {
+        traceOpen("host.projection.registered", remoteId)
         if (tab.remoteCreated && currentWorkspace === tab.owner) applyStageBounds()
       }
       "uiOpenResult" -> finishUiOpen(tab, when {
@@ -492,6 +494,7 @@ internal class BrowserHost(
    */
   private inner class Tab(val id: String, val owner: Workspace) {
     var uiTabId: String? = null
+    var loggedBounds: StageBounds? = null
     var reason = ""
     var requestedViewport: RequestedViewport? = null
     var appliedViewport: RequestedViewport? = null
@@ -768,10 +771,12 @@ internal class BrowserHost(
     if (action == "open" && !validPageAddress(args.opt("url") as? String)) {
       return commandUnavailable(session, "unsupported-url")
     }
+    if (action == "open") traceOpen("ui.bridge.received", "$session/${args.optString("uiTabId")}")
     return commandOnMain(args, session, action)
   }
 
   private fun commandOnMain(args: JSONObject, session: String, action: String): String = onMain {
+    if (action == "open") traceOpen("ui.bridge.main", "$session/${args.optString("uiTabId")}")
     if (destroyed) return@onMain commandUnavailable(session, "browser-host-destroyed")
     val workspace = workspaceFor(session)
     val requestedId = args.optString("tabId", "").takeIf { it.isNotEmpty() }
@@ -821,6 +826,7 @@ internal class BrowserHost(
           queueUiOpen(target, normalized)
           return@onMain nativeReply(workspace, target).toString()
         }
+        traceOpen("ui.warm.navigate", target.remoteId.orEmpty())
         val problem = navigateSurface(target, address) { normalized ->
           invalidateNavigation(target)
           target.url = normalized
@@ -1002,7 +1008,13 @@ internal class BrowserHost(
         viewportWidth = value.optDouble("viewportWidth", 0.0), viewportHeight = value.optDouble("viewportHeight", 0.0),
         visible = visible,
       )
-      currentWorkspace?.boundsAt = SystemClock.uptimeMillis()
+      val workspace = currentWorkspace
+      val target = tabId?.let { workspace?.tabs?.get(it) }
+      if (BuildConfig.DEBUG && target != null && target.loggedBounds != stageBounds) {
+        target.loggedBounds = stageBounds
+        traceOpen("host.stage.bounds", "$session/$tabId visible=$visible bounds=$stageBounds")
+      }
+      workspace?.boundsAt = SystemClock.uptimeMillis()
       if (lastError == "invalid-stage-bounds") lastError = ""
       restoreSelectedRemoteTab()
       applyStageBounds()
@@ -1569,6 +1581,7 @@ internal class BrowserHost(
    */
   private fun measureRemotePage(tab: Tab, settleChase: Int = 2) {
     if (tab.view != null) return
+    traceOpen("host.measure.begin", tab.remoteId.orEmpty())
     evaluateOnTab(tab, "(function(){return JSON.stringify({w:window.innerWidth||0,h:window.innerHeight||0,dpr:window.devicePixelRatio||0})})()") { raw ->
       if (workspaces[tab.owner.sessionKey] !== tab.owner || tab.owner.tabs[tab.id] !== tab) return@evaluateOnTab
       val value = decodeJsObject(raw)
@@ -1582,6 +1595,7 @@ internal class BrowserHost(
         if (tabOrNull(tab.id) === tab && tab.view == null) measureRemotePage(tab, settleChase - 1)
       }, 600)
     }
+    traceOpen("host.measure.posted", tab.remoteId.orEmpty())
   }
 
   /** 读取页面自报视口（诊断 + 设备断言）；失败保留上一次值。 */
@@ -1726,7 +1740,10 @@ internal class BrowserHost(
     val id = tab.remoteId ?: return
     if (!tab.remoteCreated || tab.remoteSize == (width to height)) return
     val renderer = remote ?: return
-    if (remoteCallOk { renderer.renderer?.relayout(id, width, height) }) {
+    traceOpen("host.relayout.begin", "$id ${width}x$height")
+    val resized = remoteCallOk { renderer.renderer?.relayout(id, width, height) }
+    traceOpen("host.relayout.end", "$id ok=$resized")
+    if (resized) {
       tab.remoteSize = width to height
       renderer.setProjectionSize(id, width, height)
       measureRemotePage(tab)

@@ -115,11 +115,14 @@ class BrowserProcessService : Service() {
 
   override fun onCreate() {
     super.onCreate()
+    trace("service.create.begin", "-")
     // Register the data directory before any other WebView call in this process.
     processSuffixSetup.onFailure { android.util.Log.w("dsh-browser", "Cannot initialize browser data directory", it) }
+    trace("service.create.end", "-")
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
+    trace("service.unbind.begin", "-")
     bindingGeneration.incrementAndGet()
     queuedOpens.values.forEach { it.set(true) }
     motionQueues.clear()
@@ -127,21 +130,31 @@ class BrowserProcessService : Service() {
     tabs.clear()
     callback = null
     if (usedWebView) runCatching { android.webkit.CookieManager.getInstance().flush() }
+    trace("service.unbind.end", "-")
     return super.onUnbind(intent)
   }
 
+  override fun onDestroy() {
+    trace("service.destroy", "-")
+    super.onDestroy()
+  }
+
   override fun onBind(intent: Intent?): IBinder = object : IBrowserRenderer.Stub() {
-    private val generation = bindingGeneration.incrementAndGet()
+    private val generation = bindingGeneration.incrementAndGet().also { trace("service.bind", "-", "generation=$it") }
     private fun isCurrent(): Boolean = bindingGeneration.get() == generation
 
-    override fun start(cb: IBrowserRendererCallback?, configJson: String?): String = onMain {
-      if (cb != null) callback = cb
-      val config = runCatching { JSONObject(configJson ?: "{}") }.getOrNull() ?: JSONObject()
-      allowAnonymousEngineAccess = config.optBoolean("allowAnonymousEngineAccess", false)
-      // 受保护引擎源的动态端口由主进程下发（本进程不验证引擎日志，只采用已确认值）。
-      EngineEndpoint.init(this@BrowserProcessService)
-      EngineEndpoint.adoptConfirmedPort(config.optInt("enginePort", 0))
-      infoJson().toString()
+    override fun start(cb: IBrowserRendererCallback?, configJson: String?): String {
+      trace("service.handshake.binder", "-")
+      return onMain {
+        trace("service.handshake.main", "-")
+        if (cb != null) callback = cb
+        val config = runCatching { JSONObject(configJson ?: "{}") }.getOrNull() ?: JSONObject()
+        allowAnonymousEngineAccess = config.optBoolean("allowAnonymousEngineAccess", false)
+        // 受保护引擎源的动态端口由主进程下发（本进程不验证引擎日志，只采用已确认值）。
+        EngineEndpoint.init(this@BrowserProcessService)
+        EngineEndpoint.adoptConfirmedPort(config.optInt("enginePort", 0))
+        infoJson().apply { if (BuildConfig.DEBUG) put("measureService", System.identityHashCode(this@BrowserProcessService)) }.toString().also { trace("service.handshake.end", "-") }
+      }
     }
 
     override fun ensureTab(tabId: String?, hostToken: IBinder?, configJson: String?): String = onMain {
@@ -152,11 +165,16 @@ class BrowserProcessService : Service() {
       val id = tabId ?: return
       val cancelled = AtomicBoolean(false)
       if (queuedOpens.putIfAbsent(id, cancelled) != null) return
+      trace("service.open.queued", id)
       main.post {
+        trace("service.open.main", id)
         try {
           if (!isCurrent() || cancelled.get()) return@post
           val result = JSONObject(ensureTabOnMain(id, hostToken, configJson) { !isCurrent() || cancelled.get() })
-          if (isCurrent() && !cancelled.get()) emit(id, result.put("type", "uiOpenResult"))
+          if (isCurrent() && !cancelled.get()) {
+            trace("service.open.result", id, "ok=${result.optBoolean("ok")}")
+            emit(id, result.put("type", "uiOpenResult"))
+          }
         } finally {
           queuedOpens.remove(id, cancelled)
         }
@@ -165,6 +183,7 @@ class BrowserProcessService : Service() {
 
     override fun retireTab(tabId: String?) {
       val id = tabId ?: return
+      trace("service.tab.retire.queued", id)
       queuedOpens[id]?.set(true)
       main.post { removeTab(id) }
     }
@@ -186,6 +205,7 @@ class BrowserProcessService : Service() {
       val tab = liveTab(tabId) ?: return@onMain fail("tab-not-found")
       // 主进程已规范化；这里仍过一遍策略——纵深防御，两端策略代码同源。
       val target = normalizeNavigationTarget(url) ?: return@onMain fail("unsupported-url")
+      trace("navigation.warm.begin", tab.id, tab.viewTraceId())
       tab.view.loadUrl(target)
       JSONObject().put("ok", true).put("url", target).toString()
     }
@@ -210,10 +230,15 @@ class BrowserProcessService : Service() {
       JSONObject().put("ok", true).toString()
     }
 
-    override fun relayout(tabId: String?, widthPx: Int, heightPx: Int): String = onMain {
-      val tab = tabs[tabId] ?: return@onMain fail("tab-not-found")
-      tab.relayout(widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1))
-      JSONObject().put("ok", true).put("widthPx", tab.view.width).put("heightPx", tab.view.height).toString()
+    override fun relayout(tabId: String?, widthPx: Int, heightPx: Int): String {
+      trace("service.relayout.queued", tabId.orEmpty())
+      return onMain {
+        val tab = tabs[tabId] ?: return@onMain fail("tab-not-found")
+        trace("service.relayout.main", tab.id, tab.viewTraceId())
+        tab.relayout(widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1))
+        trace("service.relayout.end", tab.id, tab.viewTraceId())
+        JSONObject().put("ok", true).put("widthPx", tab.view.width).put("heightPx", tab.view.height).toString()
+      }
     }
 
     override fun evaluateJs(tabId: String?, script: String?, seq: Int): Boolean = onMain {
@@ -311,7 +336,9 @@ class BrowserProcessService : Service() {
   private fun removeTab(id: String?): Boolean {
     id?.let { motionQueues.forget(it) }
     val removed = tabs.remove(id) ?: return false
+    trace("service.tab.destroy.begin", removed.id, removed.viewTraceId())
     removed.destroy()
+    trace("service.tab.destroy.end", removed.id)
     return true
   }
 
@@ -352,8 +379,9 @@ class BrowserProcessService : Service() {
       if (!tab.alive) return fail("tab-not-found")
       try {
         // Schedule navigation before yielding to the initial projection traversal.
-        trace("navigation.begin", id)
+        trace("navigation.begin", id, tab.viewTraceId())
         tab.view.loadUrl(initialUrl)
+        trace("navigation.returned", id, tab.viewTraceId())
       } catch (failure: Exception) {
         if (existing == null) {
           tabs.remove(id)
@@ -366,8 +394,8 @@ class BrowserProcessService : Service() {
     return JSONObject().put("ok", true).put("tabId", id).put("reused", existing != null).toString()
   }
 
-  private fun trace(stage: String, tabId: String) {
-    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${System.nanoTime()} $stage $tabId")
+  private fun trace(stage: String, tabId: String, detail: String = "") {
+    if (BuildConfig.DEBUG) android.util.Log.i("BrowserOpenMeasure", "${android.os.SystemClock.elapsedRealtimeNanos()} $stage $tabId service=${System.identityHashCode(this)} $detail")
   }
 
   private fun fail(reason: String): String = JSONObject().put("ok", false).put("reason", reason).toString()
@@ -475,7 +503,10 @@ class BrowserProcessService : Service() {
     lateinit var view: WebView
       private set
 
+    fun viewTraceId(): String = "webview=${System.identityHashCode(view)} scvh=${System.identityHashCode(scvh)}"
+
     init {
+      trace("service.tab.create.begin", id)
       val display: Display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         ?: throw IllegalStateException("default display lookup null")
       // Android 11 registers an application window token for createWindowContext(TYPE_APPLICATION).
@@ -485,7 +516,9 @@ class BrowserProcessService : Service() {
       } else {
         baseContext.createDisplayContext(display)
       }
+      trace("service.webview.begin", id)
       view = createWebView(windowContext)
+      trace("service.webview.end", id, viewTraceId())
       usedWebView = true
       try {
         applyIdentityConfig(identityConfig)
@@ -501,7 +534,7 @@ class BrowserProcessService : Service() {
         val pkg = checkNotNull(host.surfacePackage)
         try {
           recipient.onSurfacePackage(id, pkg)
-          trace("projection.created", id)
+          trace("projection.created", id, viewTraceId())
         } finally {
           pkg.release()
         }
@@ -563,11 +596,11 @@ class BrowserProcessService : Service() {
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
-          if (alive) trace("content.commit.visible", id)
+          if (alive) trace("content.commit.visible", id, "${viewTraceId()} generation=${generation.get()}")
         }
 
         override fun onPageStarted(view: WebView, startedUrl: String, favicon: android.graphics.Bitmap?) {
-          if (alive) trace("navigation.started", id)
+          if (alive) trace("navigation.started", id, viewTraceId())
           if (this@RemoteTab.view !== view) return
           // 内置错误页守卫（与 BrowserHost 同判据）：错误页/data 事件不得覆盖真实状态。
           if (errorPageUrl != null && !startedUrl.startsWith("http")) return
