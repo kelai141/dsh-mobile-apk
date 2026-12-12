@@ -25,6 +25,7 @@ import { PI_STREAMING_FILES, planPiStreaming } from './pi-upstream-streaming-020
 import { MIMO_PI_FILE, planMimoThinking } from './mimo-thinking-toggle-056.mjs'
 import { REASONING_FILES, planReasoning } from './data/reasoning-envelope-1304.mjs'
 import { TYPERT_SCAN_MARKER, planTypertRegistryScan } from './data/registry-scan-c4.mjs'
+import { hasPluginPnpmPlatform, patchPluginPnpmPlatform } from './data/plugin-pnpm-platform.mjs'
 import { CLIENT_INDEX_LOADER_BARRIER_MARKER, planClientIndexLoaderBarrier } from './data/client-index-loader-barrier.mjs'
 import { FRONTEND_INDEX_NO_STORE_MARKER, hasFrontendIndexNoStore, patchFrontendIndexNoStore } from './data/frontend-index-no-store.mjs'
 import { hasAppbootScopeFastpath, patchAppbootScopeFastpath } from './data/appboot-scope-fastpath-S1.mjs'
@@ -3521,6 +3522,12 @@ const MAP_OLD = [
     scope: 'engine',
     check: (s) => hasAppbootScopeFastpath(s),
     apply: patchAppbootScopeFastpath,
+  },
+  'plugin-pnpm-platform': {
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-plugin-manager/lib/index.js',
+    scope: 'engine',
+    check: hasPluginPnpmPlatform,
+    apply: patchPluginPnpmPlatform,
   },
   'typert-registry-scan-C4': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-typert-loader/lib/index.js',
