@@ -1360,6 +1360,7 @@ class MainActivity : ComponentActivity() {
           applyBackDecision(view, BackGate.decide(view.canGoBack(), "\"unavailable\""))
           return
         }
+        if (::browserHost.isInitialized) browserHost.cancelPendingUiOpen()
         // Keep one in-flight press per document. Repeated key events during the same
         // renderer turn cannot close a second surface or dispatch two history steps.
         val request = beginBackRequest(view)

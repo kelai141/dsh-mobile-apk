@@ -99,6 +99,11 @@ const COLLECT_ENTRY_REPLACEMENT = 'function collectInstallationScopePackages(ins
   + '\tconst dshMobileScan = { realDirectories: /* @__PURE__ */ new Map(), requires: /* @__PURE__ */ new Map(), packageManifests: /* @__PURE__ */ new Map() };\n'
   + '\tconst canonicalAnchor = join(realModuleDirectory(dirname(installAnchor), dshMobileScan), basename(installAnchor));'
 
+// The APK startup attribution probe can be applied after S1 to the same function.
+const COLLECT_ENTRY_WITH_ATTRIBUTION = COLLECT_ENTRY_REPLACEMENT.replace('{\n', '{\n'
+  + '\t/* dsh-mobile boot attribution */\n'
+  + '\tglobalThis.__dshMobileBootAttribution?.mark("installation-scan-start");\n')
+
 const CLOSURE_ENTRY_ANCHOR = 'function dependencyClosure(anchors, reserved, declarers, versions) {\n'
   + '\tconst links = /* @__PURE__ */ new Map();\n'
   + '\tconst visited = new Set(reserved);'
@@ -121,7 +126,7 @@ export function hasAppbootScopeFastpath(source) {
     && source.includes('function dshMobileRealDirectory(path, scan) {')
     && source.includes(REAL_MODULE_DIRECTORY_REPLACEMENT)
     && source.includes(PACKAGE_DIR_REPLACEMENT)
-    && source.includes(COLLECT_ENTRY_REPLACEMENT)
+    && (source.includes(COLLECT_ENTRY_REPLACEMENT) || source.includes(COLLECT_ENTRY_WITH_ATTRIBUTION))
     && source.includes(CLOSURE_ENTRY_REPLACEMENT)
     && source.split(BFS_PACKAGE_DIR_CALL_REPLACEMENT).length - 1 === 2
     && source.split(BFS_REAL_DIRECTORY_CALL_REPLACEMENT).length - 1 === 2

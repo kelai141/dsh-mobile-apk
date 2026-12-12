@@ -43,6 +43,7 @@ MuMu 竖屏设备为 `127.0.0.1:16416`，横屏设备为 `127.0.0.1:16384`。发
 | 模块位置与架构 | `docs/AGENTS/modules.md`、`docs/AGENTS/ARCHITECTURE.md` |
 | 桥方法与无障碍 API | `docs/AGENTS/BRIDGE-API.md`、`docs/AGENTS/ACCESSIBILITY-API.md` |
 | 构建、门禁与 WSL | `docs/AGENTS/build-and-env.md` |
+| 发布签名与换证迁移 | `docs/AGENTS/release-signing.md` |
 | 补丁与依赖 | `docs/AGENTS/RUNTIME-PATCHES.md`、`docs/AGENTS/DEPENDENCIES.md` |
 | 已知缺口、执行路径、持久化 | `docs/AGENTS/known-gaps.md`、`docs/AGENTS/EXECUTION-MAP.md`、`docs/AGENTS/PERSISTENT-DATA.md` |
 | 设备验收、完整版本记录 | `docs/AGENTS/emulator-test-protocol.md`、`docs/AGENTS/changelog-archive.md` |

@@ -64,9 +64,20 @@ class AuditLedgerSourceTest {
   fun `13-渲染断线重连有出路`() {
     val host = source("RemoteRendererHost.kt")
     assertTrue("重连时必须播报 rendererConnected", host.contains("rendererConnected"))
-    assertTrue("重连前必须先解绑旧连接（防 double-bind 泄漏）", host.contains("unbindService(stale)"))
+    val reconnect = host.substringAfter("fun scheduleReconnect(").substringBefore("fun refreshEndpoint(")
+    assertTrue("兜底重绑须等系统自动恢复，并核对连接与闸门归属",
+      reconnect.contains("main.postDelayed") &&
+        reconnect.contains("connection === lostConnection && bindLatch === lostLatch && !ready && hasWork()"))
+    assertTrue("新绑定前必须解绑旧连接（防 double-bind 泄漏）",
+      Regex("""disconnect\(\)\s+connect\(\)""").containsMatchIn(reconnect))
+    val disconnect = host.substringAfter("fun disconnect()").substringBefore("fun isShowing(")
+    assertTrue("退役连接须解绑其原 ServiceConnection", disconnect.contains("appContext.unbindService(it)"))
     val browser = source("BrowserHost.kt")
-    assertTrue("宿主必须消费 rendererConnected 清降级标记", browser.contains("rendererConnected"))
-    assertTrue("断线时必须有兜底重绑（OEM 不自动重启的场景）", browser.contains("postDelayed"))
+    val events = browser.substringAfter("private fun applyRendererEvent(").substringBefore("val tab = tabByRemoteId")
+    assertTrue("宿主必须消费 rendererConnected 清降级标记",
+      events.contains("rendererConnected") && events.contains("workspace.profileError = \"\""))
+    assertTrue("仅已连接过且仍有工作时才安排兜底重绑",
+      events.contains("if (event.optBoolean(\"recoverable\"))") &&
+        events.contains("scheduleReconnect { !destroyed && hasRendererWork() }"))
   }
 }
