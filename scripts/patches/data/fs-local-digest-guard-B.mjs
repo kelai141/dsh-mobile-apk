@@ -142,3 +142,13 @@ export function patchDelegatedDigestGuard(source) {
   const withHash = replaceOnce(source, CRYPTO, HASH, 'B digest import')
   return replaceOnce(withHash, DRIVER, GUARDED, 'B local file operations') + '\n' + GUARD + '\n'
 }
+
+// Select both operations by provider shape. Each implementation owns its
+// structural checks and may evolve without changing the other's anchors.
+export function withDelegatedDigestGuard(inline) {
+  return {
+    ...inline,
+    check: source => usesDelegatedTextOperations(source) ? hasDelegatedDigestGuard(source) : inline.check(source),
+    apply: source => usesDelegatedTextOperations(source) ? patchDelegatedDigestGuard(source) : inline.apply(source),
+  }
+}

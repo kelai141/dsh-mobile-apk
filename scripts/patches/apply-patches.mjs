@@ -46,7 +46,7 @@ import { replaceAtMostOnce, replaceAtMostOnceRe, replaceOnce, replaceOnceRe } fr
 import { hasCustomEndpointDiscovery, patchCustomEndpointDiscovery } from './data/custom-endpoint-discovery-960.mjs'
 import { hasCustomFirstModelRow, patchCustomFirstModelRow } from './data/custom-first-model-row-960.mjs'
 import { hasCustomProviderAvailability, patchCustomProviderAvailability } from './data/custom-provider-availability-1899.mjs'
-import { hasDelegatedDigestGuard, patchDelegatedDigestGuard, usesDelegatedTextOperations } from './data/fs-local-digest-guard-B.mjs'
+import { withDelegatedDigestGuard } from './data/fs-local-digest-guard-B.mjs'
 import { hasModelCatalogSectionLabels, patchModelCatalogSectionLabels } from './data/model-catalog-section-labels-960.mjs'
 /* issue #1582：移除类补丁的**肯定式**判据（marker 在场 = 真的删过），见该模块头注释。 */
 import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
@@ -2836,11 +2836,10 @@ const IMPLS = {
   'fs-local-digest-guard-B': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js',
     scope: 'engine',
-    check: (s) => usesDelegatedTextOperations(s) ? hasDelegatedDigestGuard(s) :
-      s.includes('dsh-mobile digest CAS fallback (B)') && s.includes('dshMobileDigestOf(')
-        && (s.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2,
+    check: (s) => s.includes('dsh-mobile digest CAS fallback (B)')
+      && s.includes('dshMobileDigestOf(')
+      && (s.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2,
     apply: (s) => {
-      if (usesDelegatedTextOperations(s)) return patchDelegatedDigestGuard(s)
       if (s.includes('dsh-mobile digest CAS fallback (B)')
         && s.includes('dshMobileDigestOf(')
         && (s.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2) return s
@@ -3670,6 +3669,10 @@ const MAP_OLD = [
     },
   },
 }
+
+// Both provider shapes share the same registry entry and target file.
+const digestGuardId = 'fs-local-digest-guard-B'
+IMPLS[digestGuardId] = withDelegatedDigestGuard(IMPLS[digestGuardId])
 
 // ── 登记表 ↔ 实现 交叉校验（漂移即拒）──
 const regIds = registry.patches.map((p) => p.id)

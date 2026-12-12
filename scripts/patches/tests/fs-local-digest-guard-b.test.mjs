@@ -180,6 +180,8 @@ try {
   // 反证：未打补丁的 fixture 上 check() 必须为假（否则本补丁是 no-op）。
   check('未打补丁的 fixture 不含 marker', !FIRST.includes('dsh-mobile digest CAS fallback (B)'))
 
+  // ① 标记与站点接线
+  check('摘要函数带 B 标记', patched.includes('dsh-mobile digest CAS fallback (B)'))
   await testDelegatedGuard(patched, scratch)
   if (!usesDelegatedTextOperations(patched)) await testInlineGuard(patched)
 } finally {
@@ -187,8 +189,6 @@ try {
 }
 
 async function testInlineGuard(patched) {
-  // ① 标记与站点接线
-  check('摘要函数带 B 标记', patched.includes('dsh-mobile digest CAS fallback (B)'))
   check('摘要表有界（上限常量在场）', patched.includes('DSH_MOBILE_DIGEST_LIMIT'))
   check('两个 stale 站点都改为「先比摘要」', (patched.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2)
   check('editText 站点接线', patched.includes('if (expected && existing.version !== expected.version\n\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {'))
