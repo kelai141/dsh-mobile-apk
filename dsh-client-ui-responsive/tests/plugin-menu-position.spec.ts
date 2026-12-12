@@ -46,6 +46,57 @@ describe('Android plugin select positioning', () => {
     document.body.replaceChildren()
   })
 
+  function settingsMenu(width: number) {
+    trigger.removeAttribute('id')
+    trigger.parentElement!.setAttribute('data-shortcut-modal', 'settings')
+    menu.removeAttribute('data-match-anchor-width')
+    menu.dataset.anchorAlign = 'end'
+    Object.defineProperty(menu, 'offsetWidth', {
+      get: () => menu.hasAttribute('data-dsh-plugin-select-menu')
+        ? parseFloat(menu.style.getPropertyValue('--dsh-select-width')) || 80
+        : width,
+    })
+  }
+
+  it('places the account menu above More at its natural width', async () => {
+    trigger.removeAttribute('id')
+    trigger.dataset.signedOut = 'true'
+    menu.removeAttribute('data-match-anchor-width')
+    menu.dataset.anchorSide = 'top'
+    menu.dataset.anchorAlign = 'start'
+    Object.defineProperty(menu, 'offsetWidth', { value: 124 })
+    vi.mocked(trigger.getBoundingClientRect).mockReturnValue(rect(8, 320, 264, 32))
+    dispose = installPluginMenuPosition()
+    await open()
+    expect(menu.style.getPropertyValue('--dsh-select-left')).toBe('12px')
+    expect(menu.style.getPropertyValue('--dsh-select-bottom')).toBe('324px')
+    expect(menu.style.getPropertyValue('--dsh-select-width')).toBe('124px')
+  })
+
+  it.each([[82, 144], [166, 152]])('aligns the settings or preset menu to the end of a %ipx button', async (buttonWidth, width) => {
+    settingsMenu(width)
+    vi.mocked(trigger.getBoundingClientRect).mockReturnValue(rect(366 - buttonWidth, 100, buttonWidth, 36))
+    dispose = installPluginMenuPosition()
+    await open()
+    expect(menu.style.getPropertyValue('--dsh-select-left')).toBe((366 - width) + 'px')
+    expect(menu.style.getPropertyValue('--dsh-select-top')).toBe('140px')
+    expect(menu.style.getPropertyValue('--dsh-select-width')).toBe(width + 'px')
+    vi.mocked(trigger.getBoundingClientRect).mockReturnValue(rect(210, 540, buttonWidth, 36))
+    window.dispatchEvent(new Event('scroll'))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    expect(menu.style.getPropertyValue('--dsh-select-bottom')).toBe('104px')
+    expect(menu.style.getPropertyValue('--dsh-select-top')).toBe('auto')
+  })
+
+  it('leaves native anchor placement and material untouched for settings', async () => {
+    vi.stubGlobal('CSS', { supports: () => true })
+    settingsMenu(144)
+    dispose = installPluginMenuPosition()
+    await open()
+    expect(menu.hasAttribute('data-dsh-plugin-select-menu')).toBe(false)
+    expect(menu.style.length).toBe(0)
+  })
+
   it('places only the menu opened by the form trigger under the field', async () => {
     dispose = installPluginMenuPosition()
     await open()
