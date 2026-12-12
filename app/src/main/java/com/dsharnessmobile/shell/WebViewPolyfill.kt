@@ -36,8 +36,8 @@ internal object WebViewPolyfill {
   /**
    * document-start 垫片脚本。
    *
-   * `URL.parse` 与 `URL.canParse` 是同一批进 Chrome 的（canParse 119、parse 126 前后），
-   * 缺失往往成对出现，所以一起补：只补 canParse 时页面换个调用点又崩。
+   * 两个静态方法的支持范围不同，逐项检查。没有 document-start 时，
+   * dsh-host-web-compat 在入口 HTML 的首个客户端脚本前提供同样的补位。
    *
    * 语义严格对齐规范：
    * - `canParse(input, base)` 只在**能构造**时返回 true，构造抛错即 false，不吞其它异常；
