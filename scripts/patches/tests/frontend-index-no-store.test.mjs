@@ -48,17 +48,19 @@ test('index response emits no-store while non-index assets keep ETag and no-cach
     writeFileSync(index, '<html><head></head><body>ok</body></html>')
     writeFileSync(join(dist, 'bundle.js'), 'console.log(1)')
 
-    let handler
+    let fallback
     apply({
       webServer: {
-        registerFallback(spec) { handler = spec.resource },
+        registerFallback(spec) { fallback = spec },
         renderIndex(html) { return html },
       },
       connection: { browserPeer: undefined, authorizeIndex() { return true } },
       effect(fn) { fn() },
     }, { distIndex: index })
 
-    const rootRes = await handler(new Request('http://127.0.0.1/'))
+    const handler = fallback.resource
+    const peer = fallback.auth ? { signal: new AbortController().signal } : undefined
+    const rootRes = await handler(new Request('http://127.0.0.1/'), peer)
     assert.equal(rootRes.status, 200)
     assert.equal(rootRes.headers.get('cache-control'), 'no-store, no-cache, must-revalidate')
     assert.equal(rootRes.headers.get('pragma'), 'no-cache')

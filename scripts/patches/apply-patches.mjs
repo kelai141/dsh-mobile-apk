@@ -26,7 +26,7 @@ import { MIMO_PI_FILE, planMimoThinking } from './mimo-thinking-toggle-056.mjs'
 import { REASONING_FILES, planReasoning } from './data/reasoning-envelope-1304.mjs'
 import { TYPERT_SCAN_MARKER, planTypertRegistryScan } from './data/registry-scan-c4.mjs'
 import { hasPluginPnpmPlatform, patchPluginPnpmPlatform } from './data/plugin-pnpm-platform.mjs'
-import { CLIENT_INDEX_LOADER_BARRIER_MARKER, planClientIndexLoaderBarrier } from './data/client-index-loader-barrier.mjs'
+import { hasClientIndexLoaderBarrier, planClientIndexLoaderBarrier } from './data/client-index-loader-barrier.mjs'
 import { FRONTEND_INDEX_NO_STORE_MARKER, hasFrontendIndexNoStore, patchFrontendIndexNoStore } from './data/frontend-index-no-store.mjs'
 import { hasAppbootScopeFastpath, patchAppbootScopeFastpath } from './data/appboot-scope-fastpath-S1.mjs'
 import { resolveEnginePatchFile } from './resolve-engine-patch-target.mjs'
@@ -3508,7 +3508,7 @@ const MAP_OLD = [
   'client-index-loader-barrier-G2': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-frontend-static/lib/index.js',
     scope: 'engine',
-    check: (s) => s.includes(CLIENT_INDEX_LOADER_BARRIER_MARKER),
+    check: hasClientIndexLoaderBarrier,
     apply: planClientIndexLoaderBarrier,
   },
   'frontend-index-no-store-C1': {
