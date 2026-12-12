@@ -14,6 +14,7 @@ import { mkdirSync, existsSync, writeFileSync, readFileSync, readdirSync, rmSync
 import { join, dirname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { patchPnpmPreviousGraph } from './patches/data/plugin-pnpm-platform.mjs'
 import { wslPath, sh as wsl, shStatus, XZ_THREADS, wslNodeCommand } from './lib/shell.mjs'
 import { sanitizeSymlinks } from './lib/symlink-sanitize.mjs'
 import { assertOverlayDigest } from './lib/overlay-integrity.mjs'
@@ -948,6 +949,8 @@ try {
     log(`  pnpm ${PNPM_VERSION} downloaded from ${mirror} (${(buf.length / 1024 / 1024).toFixed(1)} MB)`)
   }
   wsl(`mkdir -p "${wslPath(join(U, 'lib/node_modules/pnpm'))}" && tar -xzf "${wslPath(pnpmTgz)}" -C "${wslPath(join(U, 'lib/node_modules/pnpm'))}" --strip-components=1 && chmod -R a+rX "${wslPath(join(U, 'lib/node_modules/pnpm'))}"`)
+  const pnpmBundle = join(U, 'lib/node_modules/pnpm/dist/pnpm.cjs')
+  writeFileSync(pnpmBundle, patchPnpmPreviousGraph(readFileSync(pnpmBundle, 'utf8')))
   const pnpmShimText = selfLocatingShim('pnpm standalone', 'pnpm', 'pnpm.cjs')
   writeShim('bin/pnpm', pnpmShimText)
   log('  pnpm shim 就位: usr/bin/pnpm -> lib/node_modules/pnpm/bin/pnpm.cjs（前缀运行时自定位）')
