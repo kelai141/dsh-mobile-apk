@@ -65,31 +65,33 @@ internal object ChooserAllowlist {
    *    `.git-credentials` / `.pypirc`）及应用内部存储状态（`shared_prefs` / `databases` / `.engine-*`）。
    */
   fun isHardDenied(canonicalPath: String, filesDir: String?, externalRoots: List<String>): Boolean {
-    if (canonicalPath.isEmpty()) return true
+    // 统一分隔符：Android 恒为 /，JVM 单测在 Windows 上为 \。判定边界不变。
+    val path = canonicalPath.replace('\\', '/')
+    if (path.isEmpty()) return true
     for (rawExt in externalRoots) {
-      val extRoot = normalizeRoot(rawExt) ?: continue
-      if (canonicalPath == extRoot) return true
+      val extRoot = normalizeRoot(rawExt.replace('\\', '/')) ?: continue
+      if (path == extRoot) return true
       for (blocked in listOf("Android/data", "Android/obb", "Android/sandbox", "Android/obj")) {
-        if (isSameOrChild(canonicalPath, "$extRoot/$blocked")) return true
+        if (isSameOrChild(path, "$extRoot/$blocked")) return true
       }
     }
-    val appFiles = normalizeRoot(filesDir)
+    val appFiles = normalizeRoot(filesDir?.replace('\\', '/'))
     if (appFiles != null) {
       val dshPrivate = "$appFiles/home/.dsh"
       val workspaces = "$dshPrivate/workspaces"
-      if (isSameOrChild(canonicalPath, dshPrivate) && !isSameOrChild(canonicalPath, workspaces)) {
+      if (isSameOrChild(path, dshPrivate) && !isSameOrChild(path, workspaces)) {
         return true
       }
       for (secretDir in listOf("home/.ssh", "home/.gnupg", "home/.aws", "home/.config/gh")) {
-        if (isSameOrChild(canonicalPath, "$appFiles/$secretDir")) return true
+        if (isSameOrChild(path, "$appFiles/$secretDir")) return true
       }
       for (secretFile in listOf("home/.netrc", "home/.npmrc", "home/.git-credentials", "home/.pypirc")) {
-        if (canonicalPath == "$appFiles/$secretFile") return true
+        if (path == "$appFiles/$secretFile") return true
       }
       for (internalDir in listOf("shared_prefs", "databases", "no_backup", "code_cache")) {
-        if (isSameOrChild(canonicalPath, "$appFiles/$internalDir")) return true
+        if (isSameOrChild(path, "$appFiles/$internalDir")) return true
       }
-      if (canonicalPath.startsWith("$appFiles/.engine-")) return true
+      if (path.startsWith("$appFiles/.engine-")) return true
     }
     return false
   }
@@ -115,9 +117,13 @@ internal object ChooserAllowlist {
   }
 
   private fun isSameOrChild(canonicalPath: String, root: String): Boolean {
-    if (canonicalPath == root) return true
-    val prefix = if (root == "/") "/" else "$root/"
-    return canonicalPath.startsWith(prefix)
+    // Android 的 canonicalPath 恒用斜杠；JVM 单测在 Windows 上是反斜杠。先统一成斜杠再比前缀，
+    // 判据仍是「根 + 分隔符」的边界，不放宽任何允许面。
+    val path = canonicalPath.replace('\\', '/')
+    val base = root.replace('\\', '/')
+    if (path == base) return true
+    val prefix = if (base == "/") "/" else "$base/"
+    return path.startsWith(prefix)
   }
 
   /**
