@@ -35,6 +35,7 @@ import {
   computeBottomInset,
   nudgeTerminalRefit,
 } from './layout.ts'
+import { attachTerminalScroll } from './scroll.ts'
 
 /** xterm 的隐藏输入面（合成 keydown 的目标）。 */
 const XTERM_TEXTAREA = '.xterm-helper-textarea'
@@ -265,6 +266,7 @@ export function mountKeybar(host: KeybarHost): KeybarHandle {
   const doc = host.root.ownerDocument
   const now = host.now ?? (() => Date.now())
   const disposeStyle = ensureStyle(doc)
+  const disposeScroll = attachTerminalScroll(host.root)
 
   let state: LatchState = INITIAL_LATCH
   let notice: string | undefined
@@ -456,6 +458,7 @@ export function mountKeybar(host: KeybarHost): KeybarHandle {
       if (insetHost !== null) { insetHost.style.removeProperty(KEYBAR_INSET_VAR); insetHost = null }
       // 重置「上次写入值」：同一根上重建的键条必须重新通知一次重排（否则首帧留白变化被吞）。
       lastInset = null
+      disposeScroll()
       disposeStyle()
     },
     latch: () => state,
