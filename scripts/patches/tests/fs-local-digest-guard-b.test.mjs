@@ -72,91 +72,103 @@ try {
   writeFileSync(target, readFileSync(FIXTURE, 'utf8').replace(/\r\n/g, '\n'))
   const FIRST = readFileSync(target, 'utf8')
 
-  const applied = spawnSync(NODE, [join(repoRoot, 'scripts', 'patches', 'apply-patches.mjs'), scratch, '--apply', '--scope', 'engine', '--only', 'fs-local-digest-guard-B'], { encoding: 'utf8' })
+  const ids = process.argv.includes('--asset') ? 'fs-local-link-F8,fs-local-digest-guard-B' : 'fs-local-digest-guard-B'
+  const applied = spawnSync(NODE, [join(repoRoot, 'scripts', 'patches', 'apply-patches.mjs'), scratch, '--apply', '--scope', 'engine', '--only', ids], { encoding: 'utf8' })
   check('apply-patches exits 0', applied.status === 0, (applied.stderr || '').trim().split('\n').slice(-2).join(' '))
   patched = readFileSync(target, 'utf8')
 
   // 幂等：再施加一次必须零改动（apply-patches 对已应用补丁走 [skip] 分支）。
-  const again = spawnSync(NODE, [join(repoRoot, 'scripts', 'patches', 'apply-patches.mjs'), scratch, '--apply', '--scope', 'engine', '--only', 'fs-local-digest-guard-B'], { encoding: 'utf8' })
+  const again = spawnSync(NODE, [join(repoRoot, 'scripts', 'patches', 'apply-patches.mjs'), scratch, '--apply', '--scope', 'engine', '--only', ids], { encoding: 'utf8' })
   check('重复 apply 幂等（第二次不改字节）', again.status === 0 && readFileSync(target, 'utf8') === patched)
 
   // 反证：未打补丁的 fixture 上 check() 必须为假（否则本补丁是 no-op）。
   check('未打补丁的 fixture 不含 marker', !FIRST.includes('dsh-mobile digest CAS fallback (B)'))
 
-  // ① 标记与站点接线
+  const assetIndex = process.argv.indexOf('--asset')
+  if (assetIndex >= 0) {
+    const asset = readFileSync(process.argv[assetIndex + 1], 'utf8').replace(/\r\n/g, '\n')
+    check('packaged provider matches both applied patches', asset === patched)
+    patched = asset
+  }
+
   check('摘要函数带 B 标记', patched.includes('dsh-mobile digest CAS fallback (B)'))
   check('摘要表有界（上限常量在场）', patched.includes('DSH_MOBILE_DIGEST_LIMIT'))
-  check('两个 stale 站点都改为「先比摘要」', (patched.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2)
-  check('editText 站点接线', patched.includes('if (expected && existing.version !== expected.version\n\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {'))
-  check('writeText 站点接线（replaceIfVersion 同病同治）', patched.includes('if (existing.version !== expected.version\n\t\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {'))
-  check('readText 记录摘要', patched.includes('this.rememberReadDigest(target.targetKey, dshMobileDigestOf(raw));'))
-  check('写成功后刷新摘要（edit 与 write 各一处）', (patched.match(/this\.rememberReadDigest\(target\.targetKey, dshMobileDigestOf\(Buffer\.from\(content, "utf8"\)\)\);/g) || []).length === 2)
-  check('摘要对原始字节计算（避开 CRLF 口径差）', patched.includes('dshMobileDigestOf(raw)') && patched.includes('dshMobileDigestOf(current) === remembered'))
-  check('无摘要记录即拒绝（安全回落，不是默认放行）', patched.includes('if (remembered === void 0) return false;'))
+  const comparison = 'this.dshMobileContentUnchanged(target.targetKey, expected.version, existing.version)'
+  check('both version guards use the requested and observed tokens', patched.split(comparison).length === 3)
+  check('edit checks the expected version', patched.includes('if (expected && existing.version !== expected.version\n\t\t\t\t&& !(await ' + comparison + ')) {'))
+  check('replacement checks the expected version', patched.includes('if (existing.version !== expected.version\n\t\t\t\t\t&& !(await ' + comparison + ')) {'))
+  check('read binds stable metadata to raw bytes', patched.includes('before.version === after?.version')
+    && patched.includes('this.rememberReadDigest(target.targetKey, before.version, dshMobileDigestOf(raw));'))
+  check('both writes remember the post-publication token', patched.split('this.rememberReadDigest(target.targetKey, after?.version, dshMobileDigestOf(Buffer.from(content, "utf8")));').length === 3)
+  check('raw bytes determine equality', patched.includes('dshMobileDigestOf(current) === remembered.digest'))
+  check('missing or unrelated versions refuse the fallback', patched.includes('remembered === void 0 || remembered.version !== expectedVersion'))
 
-  // ② 行为：抽出补丁实际写进产物的判据代码，配桩件跑六条路径。
+  // Execute the emitted methods. Keep only file I/O and the metadata clock
+  // outside the artifact, so a change in either guard changes these outcomes.
   const digestFn = extractFunction(patched, 'function dshMobileDigestOf(')
-  const rememberFn = patched.slice(patched.indexOf('\trememberReadDigest(targetKey, digest) {'), patched.indexOf('\t}', patched.indexOf('\trememberReadDigest(targetKey, digest) {')))
+  const rememberFn = extractFunction(patched, 'rememberReadDigest(targetKey, version, digest) {')
   const unchangedFn = extractFunction(patched, 'async dshMobileContentUnchanged(')
+  const readFn = extractFunction(patched, 'async readText(target, signal) {')
   const LIMIT = Number(/const DSH_MOBILE_DIGEST_LIMIT = (\d+);/.exec(patched)[1])
-
-  /** Build a bare receiver carrying the patched methods, the patched read-files stub seam, and the
-   *  patched bound. `files` maps absolutePath -> current bytes, mirroring what the fs would return. */
-  const makeReceiver = (files) => {
-    const receiver = {
-      readDigests: new Map(),
-      async dshMobileContentUnchanged(absolutePath, targetKey) {
-        const remembered = this.readDigests.get(targetKey)
-        if (remembered === void 0) return false
-        let current
-        try { current = readFileSync(absolutePath) } catch { return false }
-        return dshMobileDigestOf(current) === remembered
-      },
-    }
-    return receiver
-  }
-  // The two helpers are pure enough to rebuild from the artifact text.
-  const buildHelpers = new Function('createHash', 'readFile', 'DSH_MOBILE_DIGEST_LIMIT', [
+  const buildHelpers = new Function('createHash', 'readFileAbortable', 'probe', 'DSH_MOBILE_DIGEST_LIMIT', [
     digestFn,
-    'function rememberReadDigest(self, targetKey, digest) {',
-    '\tself.readDigests.delete(targetKey);',
-    '\tself.readDigests.set(targetKey, digest);',
-    '\twhile (self.readDigests.size > DSH_MOBILE_DIGEST_LIMIT) {',
-    '\t\tconst oldest = self.readDigests.keys().next().value;',
-    '\t\tself.readDigests.delete(oldest);',
-    '\t}',
-    '}',
-    'return { dshMobileDigestOf, rememberReadDigest };',
+    'const BINARY_SAMPLE_BYTES = 8192',
+    'const throwIfAborted = signal => signal?.throwIfAborted()',
+    'const decodeUtf8 = raw => new TextDecoder("utf8", { fatal: true }).decode(raw)',
+    'return () => ({ readDigests: new Map(),',
+    [rememberFn, unchangedFn, readFn].join(',\n'),
+    '})',
   ].join('\n'))
 
-  const stage = mkdtempSync(join(tmpdir(), 'fx2-b-io-'))
+  const stage = join(scratch, 'io')
+  mkdirSync(stage)
   const file = join(stage, 'note.txt')
   const BASE = 'x = 1\ny = 2\n'
   const write = (text) => writeFileSync(file, text)
   write(BASE)
-  const { dshMobileDigestOf, rememberReadDigest } = buildHelpers(createHash, readFileSync, LIMIT)
+  let observed = 'v0'
+  let duringRead
+  const makeReceiver = buildHelpers(createHash, async path => {
+    const bytes = readFileSync(path)
+    duringRead?.()
+    return bytes
+  }, async () => ({ type: 'file', version: observed }), LIMIT)
   const receiver = makeReceiver()
-  const seed = () => { rememberReadDigest(receiver, file, dshMobileDigestOf(readFileSync(file))) }
-
-  /** Reproduce the patched guard exactly: refuse only when the versions differ AND content changed. */
-  const guard = async (versionChanged, expectedVersion, existingVersion) => {
-    if (!(versionChanged && existingVersion !== expectedVersion)) return 'ALLOWED'
-    return (await receiver.dshMobileContentUnchanged(file, file)) ? 'ALLOWED' : 'FS_STALE_VERSION'
+  const seed = async (version = 'v0') => {
+    observed = version
+    await receiver.readText({ targetKey: file }, undefined)
   }
 
+  const guard = async (versionChanged, expectedVersion, existingVersion) => {
+    if (!(versionChanged && existingVersion !== expectedVersion)) return 'ALLOWED'
+    observed = existingVersion
+    return (await receiver.dshMobileContentUnchanged(file, expectedVersion, existingVersion)) ? 'ALLOWED' : 'FS_STALE_VERSION'
+  }
+
+  await seed()
+  write('x = 4\ny = 2\n')
+  await seed('v1')
+  check('an intervening read cannot authorize an older writer', await guard(true, 'v0', 'v1') === 'FS_STALE_VERSION')
+  check('the new reader can still save after a touch', await guard(true, 'v1', 'v2') === 'ALLOWED')
+  duringRead = () => { observed = 'concurrent' }
+  check('version drift during revalidation refuses the write', await guard(true, 'v1', 'v2') === 'FS_STALE_VERSION')
+  await seed()
+  check('version drift during the original read cannot seed evidence', !receiver.readDigests.has(file))
+  duringRead = undefined
+  write(BASE)
   // ②-a 正证：元数据噪声（版本变、内容不变）必须放行
-  seed()
+  await seed()
   check('正证1 第三方 touch（字节不变）放行', await guard(true, 'v0', 'v1') === 'ALLOWED')
-  seed()
+  await seed()
   check('正证2 第三方 chmod（字节不变）放行', await guard(true, 'v0', 'v1') === 'ALLOWED')
-  seed()
+  await seed()
   check('正证3 同字节 temp+rename 放行', await guard(true, 'v0', 'v1') === 'ALLOWED')
 
   // ②-b 反证：真实改动必须仍判 stale（CAS 语义不许被削弱）
-  seed()
+  await seed()
   write('x = 7\ny = 2\n')
   check('反证1 真实改内容仍判 FS_STALE_VERSION', await guard(true, 'v0', 'v1') === 'FS_STALE_VERSION')
-  seed()
+  await seed()
   write('x = 5\ny = 2\n')
   check('反证2 同尺寸改一字节仍判 FS_STALE_VERSION', await guard(true, 'v0', 'v1') === 'FS_STALE_VERSION')
 
@@ -165,16 +177,16 @@ try {
   check('反证3 无摘要记录仍判 FS_STALE_VERSION（安全回落）', await guard(true, 'v0', 'v1') === 'FS_STALE_VERSION')
 
   // ②-d 快路径：版本相同根本不进摘要分支（零额外 IO）
-  seed()
+  await seed()
   write('x = 9\ny = 2\n')
   check('快路径 版本相同直接放行且不读内容', await guard(false, 'v0', 'v0') === 'ALLOWED')
 
   // ②-e 有界性：超过上限后最旧的记录被淘汰，且表大小不超上限
   const bounded = makeReceiver()
-  for (let i = 0; i < LIMIT + 50; i += 1) rememberReadDigest(bounded, 'k' + i, 'd' + i)
+  for (let i = 0; i < LIMIT + 50; i += 1) bounded.rememberReadDigest('k' + i, 'v' + i, 'd' + i)
   check('有界 LRU 不超上限', bounded.readDigests.size === LIMIT, 'size=' + bounded.readDigests.size)
   check('有界 LRU 淘汰最旧', !bounded.readDigests.has('k0') && bounded.readDigests.has('k' + (LIMIT + 49)))
-  rememberReadDigest(bounded, 'k' + LIMIT, 'dx')
+  bounded.rememberReadDigest('k' + LIMIT, 'v3', 'dx')
   check('命中即刷新访问序（重插到尾部）', bounded.readDigests.keys().next().value !== 'k' + LIMIT)
 
   rmSync(stage, { recursive: true, force: true })

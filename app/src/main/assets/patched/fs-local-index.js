@@ -846,7 +846,7 @@ var LocalFileSystem = class extends FileSystem {
 	* window can't interleave, making concurrent writes/edits deterministically
 	* ordered (one wins, the rest see the new version and reject as stale). */
 	locks = /* @__PURE__ */ new Map();
-	/* dsh-mobile digest CAS fallback (B): targetKey -> digest of the bytes read, bounded and
+	/* dsh-mobile digest CAS fallback (B): targetKey -> observed version and digest, bounded and
 	 * LRU-ordered so a long session cannot grow it without limit. A missing entry means the
 	 * target was not read by this provider instance, which keeps the safe stale refusal after a
 	 * restart. */
@@ -924,24 +924,32 @@ var LocalFileSystem = class extends FileSystem {
 		};
 	}
 	async readText(target, signal) {
+		const before = await probe(target.targetKey).catch(() => null);
 		const raw = await readFileAbortable(target.targetKey, "read", signal);
 		throwIfAborted(signal, "read");
 		if (raw.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) throw new FsError(`cannot read "${target.displayPath}": binary file`, "FS_NOT_TEXT");
 		const content = decodeUtf8(raw, "read", target.displayPath);
-		/* dsh-mobile digest CAS fallback (B): remember what was read, digesting the raw
-		 * bytes so the edit path (which reads the same raw bytes) cannot disagree. */
-		this.rememberReadDigest(target.targetKey, dshMobileDigestOf(raw));
+		const after = await probe(target.targetKey).catch(() => null);
+		throwIfAborted(signal, "read");
+		/* Bind the raw bytes only when one stable version spans the read. */
+		if (before?.type === "file" && before.version === after?.version) {
+			this.rememberReadDigest(target.targetKey, before.version, dshMobileDigestOf(raw));
+		} else {
+			this.readDigests.delete(target.targetKey);
+		}
 		return content;
 	}
 	/**
 	 * Record the digest of the bytes just read, evicting the least recently used entry past
 	 * the bound. Re-inserting keeps the map in access order.
 	 * @param targetKey - the resolved target the read observed.
+	 * @param version - file version corresponding to these bytes.
 	 * @param digest - SHA-256 of the raw bytes handed to the caller.
 	 */
-	rememberReadDigest(targetKey, digest) {
+	rememberReadDigest(targetKey, version, digest) {
 		this.readDigests.delete(targetKey);
-		this.readDigests.set(targetKey, digest);
+		if (version === void 0) return;
+		this.readDigests.set(targetKey, { version, digest });
 		while (this.readDigests.size > DSH_MOBILE_DIGEST_LIMIT) {
 			const oldest = this.readDigests.keys().next().value;
 			this.readDigests.delete(oldest);
@@ -988,9 +996,8 @@ var LocalFileSystem = class extends FileSystem {
 				displayPath: target.displayPath,
 				createIfAbsent: expected?.kind === "createIfAbsent"
 			});
-			/* dsh-mobile digest CAS fallback (B): remember the bytes now on disk. */
-			this.rememberReadDigest(target.targetKey, dshMobileDigestOf(Buffer.from(content, "utf8")));
 			const after = await probe(target.targetKey);
+			this.rememberReadDigest(target.targetKey, after?.version, dshMobileDigestOf(Buffer.from(content, "utf8")));
 			return {
 				operation: existing ? "update" : "create",
 				version: this.versionAfterWrite(after, target),
@@ -1005,7 +1012,7 @@ var LocalFileSystem = class extends FileSystem {
 			if (!existing) throw new FsError(`cannot edit "${target.displayPath}": file changed since it was read`, "FS_STALE_VERSION");
 			if (existing.type !== "file") throw new FsError(`cannot edit "${target.displayPath}": not a regular file`, "FS_NOT_REGULAR_FILE");
 			if (expected && existing.version !== expected.version
-				&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {
+				&& !(await this.dshMobileContentUnchanged(target.targetKey, expected.version, existing.version))) {
 				/* dsh-mobile digest CAS fallback (B): the version token moved but the bytes did
 				 * not (a third party touched the shared directory) - proceed. Different bytes still
 				 * throw. */
@@ -1015,9 +1022,8 @@ var LocalFileSystem = class extends FileSystem {
 			const edited = applyLiteralEdit(original.content, edit.oldString, edit.newString, edit.replaceAll, target.displayPath);
 			const content = restoreLineEndings(edited.content, original.lineEndings);
 			await writeFileAtomic(target.targetKey, content, existing.mode, signal, this.internals, { displayPath: target.displayPath });
-			/* dsh-mobile digest CAS fallback (B): the target now holds the bytes just written. */
-			this.rememberReadDigest(target.targetKey, dshMobileDigestOf(Buffer.from(content, "utf8")));
 			const after = await probe(target.targetKey);
+			this.rememberReadDigest(target.targetKey, after?.version, dshMobileDigestOf(Buffer.from(content, "utf8")));
 			return {
 				version: this.versionAfterWrite(after, target),
 				before: original.content,
@@ -1098,7 +1104,7 @@ var LocalFileSystem = class extends FileSystem {
 		if (expected?.kind === "replaceIfVersion") {
 			if (!existing) throw new FsError(`cannot write "${target.displayPath}": file no longer exists`, "FS_STALE_VERSION");
 				if (existing.version !== expected.version
-					&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {
+					&& !(await this.dshMobileContentUnchanged(target.targetKey, expected.version, existing.version))) {
 					/* dsh-mobile digest CAS fallback (B): same metadata-noise case as editText. */
 					throw new FsError(`cannot write "${target.displayPath}": file changed since it was read`, "FS_STALE_VERSION");
 				}
@@ -1128,23 +1134,23 @@ var LocalFileSystem = class extends FileSystem {
 	 * The file is re-read only after the versions already disagreed, so the common unchanged
 	 * path pays nothing. A missing digest, an unreadable file, or different bytes all answer
 	 * false, which keeps the caller's FS_STALE_VERSION refusal.
-	 * @param absolutePath - the resolved target key to re-read.
 	 * @param targetKey - the key the digest was remembered under.
+	 * @param expectedVersion - the version held by the caller.
+	 * @param existingVersion - the version observed before checking the digest.
 	 * @returns true when the current bytes hash to the digest recorded at read time.
 	 */
-	async dshMobileContentUnchanged(absolutePath, targetKey) {
+	async dshMobileContentUnchanged(targetKey, expectedVersion, existingVersion) {
 		const remembered = this.readDigests.get(targetKey);
-		/* No record (never read by this instance, or evicted, or after a restart): the
-		 * safe answer is the stale refusal. Never default to allowing the write. */
-		if (remembered === void 0) return false;
-		let current;
+		/* Another reader may have observed different bytes at this path. */
+		if (remembered === void 0 || remembered.version !== expectedVersion) return false;
 		try {
-			current = await readFileAbortable(absolutePath, "edit", void 0);
+			const current = await readFileAbortable(targetKey, "edit", void 0);
+			const after = await probe(targetKey);
+			return after?.version === existingVersion && dshMobileDigestOf(current) === remembered.digest;
 		} catch {
 			/* Unreadable now (removed, permissions, I/O): refuse. */
 			return false;
 		}
-		return dshMobileDigestOf(current) === remembered;
 	}
 };
 //#endregion
