@@ -188,6 +188,8 @@ export function checkOcclusion(rects: OcclusionInput, epsilon = 0.5): readonly O
  * 内容盒（.screen 是 flex:1，随之变矮），不改变根节点自身占位 —— rule 1/2/3 三条同时成立。
  */
 export const KEYBAR_CSS: string = [
+  // Keep Chromium from taking the gesture before the terminal sees touchmove.
+  TERMINAL_ROOT_SELECTOR, ' .xterm,', TERMINAL_ROOT_SELECTOR, ' .xterm *{touch-action:none!important}',
   // 让开 IME / 手势条：由**终端根节点**承担（它无背景，故露出页面底色而非键条底色）。
   TERMINAL_ROOT_SELECTOR, '{padding-bottom:var(', KEYBAR_INSET_VAR, ',0px)}',
   '[', KEYBAR_ATTR, ']{display:flex;flex:none;flex-direction:row;align-items:stretch;gap:4px;',
