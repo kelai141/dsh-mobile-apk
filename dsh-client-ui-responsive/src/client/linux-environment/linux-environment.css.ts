@@ -174,7 +174,7 @@ export const LINUX_ENVIRONMENT_CSS: string = `
 .dsh-resource-ring-track { stroke: var(--dsw-alias-border-l3); }
 .dsh-resource-ring-progress { stroke: currentColor; stroke-linecap: round; }
 .dsh-resource-ring[data-state='paused'] { color: var(--dsw-alias-label-secondary); }
-.dsh-resource-ring[data-state='failed'] { color: var(--dsw-alias-label-error, #b0252b); }
+.dsh-resource-ring[data-state='failed'] { color: var(--dsw-alias-state-error-primary, #b0252b); }
 
 @media (prefers-reduced-motion: no-preference) {
   .dsh-resource-ring-progress[data-moving='true'] {
