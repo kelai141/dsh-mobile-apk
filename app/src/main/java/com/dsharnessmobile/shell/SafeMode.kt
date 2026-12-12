@@ -206,6 +206,33 @@ internal object SafeMode {
    * @param autoDir 快照/急救共用目录（`<home>/.dsh/undo-snapshots/auto`，平铺）。
    * @param id 本次入档 id（生产传时间戳；测试传固定值以便逐字节比对）。
    */
+  /**
+   * Returns a user-readable failure when the live profile or the recovery root is
+   * not writable by this app. The check deliberately runs before any write so a
+   * denied target leaves the live tree untouched.
+   */
+  private fun permissionFailure(patch: File, homePatch: File, autoDir: File): String? {
+    val profileDir = patch.parentFile
+    if (profileDir != null && profileDir.exists() && !profileDir.canWrite()) {
+      return "安全模式未生效：profile 目录不可写（" + profileDir.absolutePath +
+        "）。该目录可能被其他应用或 root/Shizuku 改写；请先修复属主或清除应用数据。"
+    }
+    if (patch.isFile && !patch.canRead()) {
+      return "安全模式未生效：profile 清单不可读（" + patch.absolutePath +
+        "）。请先修复文件权限或清除应用数据。"
+    }
+    if (homePatch.isFile && !homePatch.canRead()) {
+      return "安全模式未生效：home 级清单不可读（" + homePatch.absolutePath + "）。"
+    }
+    val target = generateSequence(autoDir.parentFile) { it.parentFile }
+      .firstOrNull { it.exists() } ?: return null
+    if (!target.canWrite()) {
+      return "安全模式未生效：恢复目录不可写（" + target.absolutePath +
+        "）。请检查文件属主，或在文件管理器中删除该目录后重试。"
+    }
+    return null
+  }
+
   @Synchronized
   internal fun enter(
     patch: File,
@@ -252,6 +279,11 @@ internal object SafeMode {
         return Result(false, "安全模式状态文件损坏（" + t.javaClass.simpleName + "），已拒绝覆盖；请先恢复状态文件。")
       }
     }
+    // A profile written by another uid (for example an AI/plugin action through
+    // Shizuku or root) makes the backup and every later step fail with a bare
+    // EACCES. Report the exact tree before touching anything so the user is not
+    // left with "dsh safe failed" and no next step.
+    permissionFailure(patch, homePatch, selectedAutoDir)?.let { return Result(false, it) }
     if (!selectedAutoDir.exists() && !selectedAutoDir.mkdirs()) return Result(false, "无法创建安全模式目录：" + selectedAutoDir.absolutePath)
     // issue #982：`phase=writing` 重入时，live patch 可能**已经是上一轮 ⑤ 写进去的过滤结果**。
     // 现象：用户看到「进入失败」会再点一次按钮，而每次点击都传新 id（GuidePageRenderer 的 newId()）。
