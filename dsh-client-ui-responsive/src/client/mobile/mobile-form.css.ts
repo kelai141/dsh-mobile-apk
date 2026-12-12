@@ -19,6 +19,27 @@
 export const MOBILE_FORM_CSS: string = `
 :root {
   --dsh-mobile-top-inset: max(env(safe-area-inset-top, 0px), var(--dsh-android-system-top, 0px));
+  --dsh-mobile-left-inset: max(env(safe-area-inset-left, 0px), var(--dsh-android-system-left, 0px));
+  --dsh-mobile-right-inset: max(env(safe-area-inset-right, 0px), var(--dsh-android-system-right, 0px));
+}
+
+/* In opt-in mode the native values contain visible bars only. Do not add
+   WebView's physical cutout back via env(). */
+:root[data-dsh-full-screen-display] {
+  --dsh-mobile-top-inset: var(--dsh-android-system-top, 0px);
+  --dsh-mobile-left-inset: var(--dsh-android-system-left, 0px);
+  --dsh-mobile-right-inset: var(--dsh-android-system-right, 0px);
+}
+
+[data-dsh-frame] {
+  padding-left: var(--dsh-mobile-left-inset);
+  padding-right: var(--dsh-mobile-right-inset);
+}
+
+/* The absolute right panel is anchored inside the padded frame, but upstream
+   gives it inline width:100vw. A fixed drawer also escapes the frame padding. */
+[data-sidebar-right-panel='fullscreen'] {
+  max-width: calc(100vw - var(--dsh-mobile-left-inset) - var(--dsh-mobile-right-inset));
 }
 
 /* APK #340: the wide frame also occupies Android's edge-to-edge viewport.
@@ -30,6 +51,9 @@ export const MOBILE_FORM_CSS: string = `
     box-sizing: border-box;
     padding-top: var(--dsh-mobile-top-inset, 0px);
     grid-template-rows: minmax(0, 1fr);
+  }
+  [data-dsh-frame] > [class*='sidebarCol'] {
+    box-shadow: 0 calc(-1 * var(--dsh-mobile-top-inset)) var(--dsw-specific-sidebar-fill);
   }
 }
 
@@ -71,7 +95,7 @@ export const MOBILE_FORM_CSS: string = `
     position: fixed;
     top: 0;
     bottom: 0;
-    left: 0;
+    left: var(--dsh-mobile-left-inset);
     width: min(288px, 82vw);
     z-index: 30;
     background: var(--dsw-specific-sidebar-fill);

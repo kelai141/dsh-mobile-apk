@@ -47,6 +47,8 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; margin: 0; }
   body {
+    padding-left: var(--inset-left, 0px);
+    padding-right: var(--inset-right, 0px);
     height: calc(100% - var(--ime-occlusion));
     background: var(--ds-bg);
     color: var(--ds-text-primary);
@@ -390,7 +392,9 @@
     // compact 判据同样按 CSS px：`innerHeight - imeCss > 0` 时不得进入 compact。
     root.toggleAttribute('data-console-compact', window.innerHeight - Math.max(consoleBottomInset, imeCss) < 320);
   }
-  window.__consoleInsets = function (top, bottom, ime) {
+  window.__consoleInsets = function (top, bottom, ime, left, right) {
+    document.documentElement.style.setProperty('--inset-left', Math.max(0, left || 0) + 'px');
+    document.documentElement.style.setProperty('--inset-right', Math.max(0, right || 0) + 'px');
     consoleBottomInset = Math.max(0, bottom || 0);
     consoleImeOverlap = Math.max(0, ime || 0);
     document.documentElement.style.setProperty('--inset-top', (top || 0) + 'px');

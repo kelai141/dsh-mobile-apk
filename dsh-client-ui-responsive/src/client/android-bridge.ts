@@ -65,6 +65,8 @@ export interface AndroidShellBridge {
   /** ST-10: current immersive state from the shell truth source (ShellState.ImmersiveMode).
    *  Prefer this over any page-side copy; absent on desktop / older shells (storage fallback applies). */
   getImmersiveMode?: () => boolean
+  getFullScreenDisplay?: () => boolean
+  setFullScreenDisplay?: (enabled: boolean) => boolean
   /** UI language preference from the shell: system, zh, or en. */
   getUiLanguage?: () => string
   /** Store a UI language in the shell and sync it to dsh; returns the stored mode. */

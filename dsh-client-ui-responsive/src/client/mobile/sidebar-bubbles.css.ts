@@ -12,6 +12,12 @@ html:not([data-dsh-device-form='desktop-landscape']) [data-dsh-bubble-panel] .ds
   background: var(--dsw-specific-sidebar-fill); color: var(--dsw-alias-label-primary);
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
+/* The same header hosts files, terminals, the browser and other work panels.
+   Paint its safe strip with the header itself so theme and slide stay in sync. */
+html:not([data-dsh-device-form='desktop-landscape']) [data-dsh-bubble-panel] .dsh-bubble-header::before {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 100%;
+  height: var(--dsh-mobile-top-inset, 0px); background: inherit; pointer-events: none;
+}
 html:not([data-dsh-device-form='desktop-landscape']) [data-dsh-bubble-panel] > [data-dsh-bubble-nav].dsh-bubble-header {
   transform: translateX(var(--dsh-sidebar-width));
   visibility: hidden;

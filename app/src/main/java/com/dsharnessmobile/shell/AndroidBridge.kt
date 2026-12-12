@@ -37,6 +37,8 @@ class AndroidBridge(
    *  默认实现直接读壳侧单一真源（ShellAppContext 由 EngineAuth.initContext 绑定），
    *  因此 MainActivity 无需传参即可返回真实值。 */
   private val onGetImmersiveMode: () -> Boolean = { ImmersiveMode.current() },
+  private val onGetFullScreenDisplay: () -> Boolean = { false },
+  private val onSetFullScreenDisplay: (Boolean) -> Boolean = { false },
   private val onCopyTextRequest: (text: String) -> Boolean = { false },
   private val pickToken: String? = null,
   private val onRestartEngine: () -> Boolean = { false },
@@ -327,6 +329,12 @@ class AndroidBridge(
    */
   @JavascriptInterface
   fun getImmersiveMode(): Boolean = trusted { onGetImmersiveMode() }
+
+  @JavascriptInterface
+  fun getFullScreenDisplay(): Boolean = trusted { onGetFullScreenDisplay() }
+
+  @JavascriptInterface
+  fun setFullScreenDisplay(enable: Boolean): Boolean = trusted { onSetFullScreenDisplay(enable) }
 
   /** Current UI language mode (system / zh / en); the shell preference is the truth source. */
   @JavascriptInterface

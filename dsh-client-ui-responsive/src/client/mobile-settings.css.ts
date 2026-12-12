@@ -79,6 +79,9 @@ export const MOBILE_SETTINGS_CSS: string = `
     height: 100vh;
     max-height: none;
     padding-top: var(--dsh-mobile-top-inset, 0px);
+    padding-left: var(--dsh-mobile-left-inset, 0px);
+    padding-right: var(--dsh-mobile-right-inset, 0px);
+    background: var(--dsw-alias-bg-layer-2);
     border-radius: 0;
     display: flex;
     flex-direction: column;

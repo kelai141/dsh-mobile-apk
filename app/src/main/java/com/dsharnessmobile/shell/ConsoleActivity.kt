@@ -47,6 +47,8 @@ class ConsoleActivity : ComponentActivity() {
   private val startGuard = ConsoleSessionStartGuard()
   private var pageReady = false
   private var pendingTopInset = 0f
+  private var pendingLeftInset = 0f
+  private var pendingRightInset = 0f
   private var pendingBottomInset = 0f
   private var pendingImeInset = 0f
 
@@ -96,7 +98,7 @@ class ConsoleActivity : ComponentActivity() {
 
   private fun pushInsets() {
     if (!pageReady || !::webView.isInitialized) return
-    evalPage("window.__consoleInsets && window.__consoleInsets($pendingTopInset,$pendingBottomInset,$pendingImeInset)")
+    evalPage("window.__consoleInsets && window.__consoleInsets($pendingTopInset,$pendingBottomInset,$pendingImeInset,$pendingLeftInset,$pendingRightInset)")
   }
 
   /** Forward only the IME overlap still inside the WebView after native resizing. */
@@ -110,7 +112,11 @@ class ConsoleActivity : ComponentActivity() {
     window.decorView.getWindowVisibleDisplayFrame(visible)
     val location = IntArray(2)
     webView.getLocationOnScreen(location)
-    pendingTopInset = bars.top / density
+    val camera = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+    val full = FullScreenDisplay.enabled(this)
+    pendingTopInset = FullScreenDisplay.edge(bars.top, camera.top, full) / density
+    pendingLeftInset = FullScreenDisplay.edge(bars.left, camera.left, full) / density
+    pendingRightInset = FullScreenDisplay.edge(bars.right, camera.right, full) / density
     pendingBottomInset = bars.bottom / density
     pendingImeInset = consoleImeOverlap(location[1] + webView.height, visible.bottom, ime.bottom) / density
     pushInsets()

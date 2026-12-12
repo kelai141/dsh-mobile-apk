@@ -51,6 +51,20 @@ afterEach(() => {
 })
 
 describe('APK #340 / #135 system top inset ownership', () => {
+  it('consumes both physical edges and never adds the cutout back in full-screen mode', () => {
+    expect(declarations(915, '[data-dsh-frame]', 'padding-left')).toEqual(['var(--dsh-mobile-left-inset)'])
+    expect(declarations(915, '[data-dsh-frame]', 'padding-right')).toEqual(['var(--dsh-mobile-right-inset)'])
+    document.documentElement.toggleAttribute('data-dsh-full-screen-display', true)
+    try {
+      for (const edge of ['left', 'right', 'top']) {
+        expect(declarations(915, ':root', `--dsh-mobile-${edge}-inset`).at(-1))
+          .toBe(`var(--dsh-android-system-${edge}, 0px)`)
+      }
+    } finally {
+      document.documentElement.removeAttribute('data-dsh-full-screen-display')
+    }
+  })
+
   it.each([768, 1024, 1600])('wide %ipx clears all columns once at the frame', width => {
     expect(declarations(width, '[data-dsh-frame]', 'padding-top'))
       .toEqual(['var(--dsh-mobile-top-inset, 0px)'])

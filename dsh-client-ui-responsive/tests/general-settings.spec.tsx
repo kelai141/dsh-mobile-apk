@@ -44,6 +44,21 @@ async function render(bridge?: Record<string, unknown>): Promise<void> {
   })
 }
 
+it('reserves the camera by default and changes only the cutout preference', async () => {
+  let full = false
+  await render({
+    getFullScreenDisplay: () => full,
+    setFullScreenDisplay: (next: boolean) => { full = next; return full },
+    getImmersiveMode: () => false,
+  })
+  const toggle = host!.querySelector<HTMLButtonElement>('[data-dsh-full-screen-setting] [role="switch"]')!
+  expect(checked(toggle)).toBe(false)
+  await act(async () => { toggle.click() })
+  expect(full).toBe(true)
+  expect(checked(toggle)).toBe(true)
+  expect(checked(immersiveSwitch())).toBe(false)
+})
+
 beforeEach(() => {
   try { localStorage.clear() } catch { /* jsdom storage always present; guard for parity */ }
   delete window.androidBridge
@@ -171,14 +186,14 @@ describe('GeneralSettings 行骨架与上游通用设置一致（2026-10-23）',
   it('不再渲染浏览器原生勾选框（开关一律走上游 Switch 的 role=switch）', async () => {
     await render()
     expect(host!.querySelector('input[type=checkbox]')).toBeNull()
-    expect(host!.querySelectorAll('[role="switch"]')).toHaveLength(3)
+    expect(host!.querySelectorAll('[role="switch"]')).toHaveLength(4)
   })
 
   it('每个设置项是一行：标题 + 说明 + 右侧控件', async () => {
     await render()
     const rows = [...host!.querySelectorAll('[data-plugin="android-general"] > .dsh-gs-row')]
     // 三行开关（沉浸式、左侧栏滑动、右侧栏滑动）+ 一行动作（意见反馈，右侧是按钮不是开关）。
-    expect(rows).toHaveLength(4)
+    expect(rows).toHaveLength(5)
     for (const row of rows) {
       expect(row.querySelector('.dsh-gs-title')?.textContent).toBeTruthy()
       const control = row.querySelector('[role="switch"], .dsh-gs-control button')
