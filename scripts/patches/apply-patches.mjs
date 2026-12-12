@@ -37,6 +37,7 @@ import { hasTerminalShellCandidates, patchTerminalShellCandidates } from './data
 import { hasZshFpath, patchZshFpath } from './data/subprocess-zsh-fpath-A1.mjs'
 import { hasManagedPortBind, patchManagedPortBind } from './data/managed-port-bind-EP1.mjs'
 import { BOOT_ATTRIBUTION_FILE, BOOT_ATTRIBUTION_ADDITIONAL, patchBootAttribution } from './data/boot-attribution.mjs'
+import { INITIAL_GRAPH_HELPER, hasInitialClientGraph, installInitialClientGraph, upgradeInitialClientGraph } from './data/initial-client-graph.mjs'
 import { hasWebserverLazyCompression, patchWebserverLazyCompression } from './data/webserver-lazy-compression.mjs'
 import { hasAppbootCompileResolution, patchAppbootCompileResolution } from './data/appboot-compile-resolution-S2.mjs'
 import { IMAGE_HISTORY_CORE, planImageHistory } from './image-history-batch-offload-I1.mjs'
@@ -3179,7 +3180,7 @@ const MAP_OLD = [
     check: (s) => s.includes('dsh-mobile combo probe (P1)')
       && s.includes('dshMobileComboProbeEmit')
       && s.includes('dshMobileComboProbeStartupFlush')
-      && s.includes('dshMobileComboProbeEmptyGraph')
+      && hasInitialClientGraph(s)
       && s.includes('clearInterval(dshMobileComboProbeLoopTimer)')
       && s.includes('dshMobileBootAttribution?.mark("p1-wait-start", started)')
       && s.includes('dshMobileBootAttribution?.mark("p1-settled", started + duration)')
@@ -3207,22 +3208,11 @@ const MAP_OLD = [
         return source
       }
       if (s.includes('dsh-mobile combo probe (P1)') && s.includes('dshMobileComboProbeEmit')
-        && s.includes('dshMobileComboProbeStartupFlush') && s.includes('dshMobileComboProbeEmptyGraph')) return extendProbe(s)
+        && s.includes('dshMobileComboProbeStartupFlush') && s.includes('dshMobileComboProbeEmptyGraph')) {
+        return extendProbe(upgradeInitialClientGraph(s))
+      }
       const upgradingProbe = s.includes('dsh-mobile combo probe (P1)') && s.includes('dshMobileComboProbeEmit')
-      const CONSTRUCTOR_ANCHOR = [
-        '\t\tfor (const entry of ctx.loader.entries()) this.dirty.add(entry.options.name);',
-        '\t\tthis.composed = this.compose();',
-        '\t\tconst failures = [];',
-        '\t\tthis.flush((err) => failures.push(err));',
-      ].join('\n')
-      const CONSTRUCTOR_REPLACEMENT = [
-        '\t\tfor (const entry of ctx.loader.entries()) this.dirty.add(entry.options.name);',
-        '\t\tthis.composed = dshMobileComboProbeEmptyGraph();',
-        '\t\tconst failures = [];',
-        '\t\tthis.flush((err) => failures.push(err));',
-      ].join('\n')
-      if (!s.includes(CONSTRUCTOR_ANCHOR)) throw new Error('combo-probe C3 锚点未命中：空图初始化（请核对 dsh-client-modules 构造器）')
-      s = replaceOnce(s, CONSTRUCTOR_ANCHOR, CONSTRUCTOR_REPLACEMENT)
+      s = installInitialClientGraph(s)
       // ① import：锚点选 node:crypto 行——combo 家族里 A3/A5/C3 撤销后，这行只剩探针自己会碰。
       const IMPORT_ANCHOR = 'import { createHash } from "node:crypto";'
       const IMPORTS = [
@@ -3249,11 +3239,7 @@ const MAP_OLD = [
         'const dshMobileComboProbePhaseState = { loaderSettledAt: null, firstPostSettleComposeAt: null };',
         'const dshMobileComboProbeT0 = performance.now();',
         '/* C3: preserve the exact empty graph shape/hash without composing an empty table. */',
-        'function dshMobileComboProbeEmptyGraph() {',
-        '\tconst entries = [];',
-        '\tconst batches = [];',
-        '\treturn { rev: shortHash(JSON.stringify({ entries, batches })), entries, batches };',
-        '}',
+        INITIAL_GRAPH_HELPER,
         '/**',
         ' * C4 event-loop sampler. The perf_hooks event-loop-delay monitor cannot see a synchronous',
         ' * block that begins in the same tick as enable(): its histogram measures only its own timer',

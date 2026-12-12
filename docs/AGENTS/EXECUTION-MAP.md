@@ -2037,6 +2037,7 @@ scripts/patches/data/inspector-worker-expose-internals-472.mjs
 scripts/patches/data/profile-link-skip-PL1.mjs
 scripts/patches/data/appboot-compile-resolution-S2.mjs
 scripts/patches/data/boot-attribution.mjs
+scripts/patches/data/initial-client-graph.mjs
 scripts/patches/data/webserver-lazy-compression.mjs
 scripts/patches/data/terminal-shell-candidates-T1.mjs
 scripts/patches/data/subprocess-zsh-fpath-A1.mjs
