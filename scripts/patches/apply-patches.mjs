@@ -43,6 +43,7 @@ import { IMAGE_HISTORY_CORE, planImageHistory } from './image-history-batch-offl
 import { PREVIEW_LOCAL, PREVIEW_PI, PREVIEW_DEEPSEEK, planRequestPreview } from './image-request-preview-P1.mjs'
 import { planImageExpiry } from './image-expiry-E1.mjs'
 import { replaceAtMostOnce, replaceAtMostOnceRe, replaceOnce, replaceOnceRe } from './lib/replace-once.mjs'
+import { hasDelegatedLinkFallback, patchDelegatedLinkFallback, usesSharedFileOperations } from './data/fs-local-link-F8.mjs'
 import { hasCustomEndpointDiscovery, patchCustomEndpointDiscovery } from './data/custom-endpoint-discovery-960.mjs'
 import { hasCustomFirstModelRow, patchCustomFirstModelRow } from './data/custom-first-model-row-960.mjs'
 import { hasCustomProviderAvailability, patchCustomProviderAvailability } from './data/custom-provider-availability-1899.mjs'
@@ -1710,6 +1711,7 @@ const IMPLS = {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js',
     scope: 'engine',
     check: (s) => {
+      if (usesSharedFileOperations(s)) return hasDelegatedLinkFallback(s)
       const markerAt = s.indexOf('dsh-mobile link->rename fallback (F8)');
       const conditionAt = markerAt < 0 ? -1 : s.indexOf('if (!(error instanceof Error', markerAt);
       const conditionLine = conditionAt < 0 ? '' : s.slice(conditionAt, s.indexOf('\n', conditionAt));
@@ -1719,6 +1721,7 @@ const IMPLS = {
         && conditionLine.includes('error.code === \"EACCES\" || error.code === \"EPERM\" || error.code === \"ENOTSUP\" || error.code === \"ENOSYS\"');
     },
     apply: (s) => {
+      if (usesSharedFileOperations(s)) return patchDelegatedLinkFallback(s)
       // Android private dirs reject hard links with EACCES; shared-storage/FUSE may return ENOSYS.
       // Upgrade only the predicate in the F8 site's catch line; unrelated ENOSYS text is irrelevant.
       const markerAt = s.indexOf('dsh-mobile link->rename fallback (F8)');

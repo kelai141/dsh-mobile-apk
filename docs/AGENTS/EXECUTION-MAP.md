@@ -2034,6 +2034,7 @@ scripts/patches/tests/custom-provider-form-960.test.mjs
 dsh-client-ui-responsive/tests/custom-provider-form-960.spec.tsx
 glob:scripts/patches/tests/fixtures/dsh-client-ui-settings-models-0.2.1-rc.3/**
 scripts/patches/data/inspector-worker-expose-internals-472.mjs
+scripts/patches/data/fs-local-link-F8.mjs
 scripts/patches/data/profile-link-skip-PL1.mjs
 scripts/patches/data/appboot-compile-resolution-S2.mjs
 scripts/patches/data/boot-attribution.mjs
