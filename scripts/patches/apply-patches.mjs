@@ -28,6 +28,7 @@ import { TYPERT_SCAN_MARKER, planTypertRegistryScan } from './data/registry-scan
 import { hasPluginPnpmPlatform, patchPluginPnpmPlatform } from './data/plugin-pnpm-platform.mjs'
 import { CLIENT_INDEX_LOADER_BARRIER_MARKER, planClientIndexLoaderBarrier } from './data/client-index-loader-barrier.mjs'
 import { FRONTEND_INDEX_NO_STORE_MARKER, hasFrontendIndexNoStore, patchFrontendIndexNoStore } from './data/frontend-index-no-store.mjs'
+import { hasSessionClientTimeZone, patchSessionClientTimeZone } from './data/session-client-time-zone.mjs'
 import { hasAppbootScopeFastpath, patchAppbootScopeFastpath } from './data/appboot-scope-fastpath-S1.mjs'
 import { resolveEnginePatchFile } from './resolve-engine-patch-target.mjs'
 import { hasSidebarReorder, patchSidebarReorder } from './data/sidebar-bubble-reorder.mjs'
@@ -3505,6 +3506,12 @@ const MAP_OLD = [
   // 不改变任何命令的退出语义。flush 是同步调用，失败按 Node 契约静默忽略。
   // client-registry-scan-C4 已退役：0.2.2-rc.1 上游 flush 自己先建 entriesByName 表再逐项 processOne(entryName, entries)，
   // 「一批只扫一次 loader」由上游提供。退役契约见 tests/client-registry-scan-C4-retired.test.mjs。
+  'session-client-time-zone-1950': {
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js',
+    scope: 'engine',
+    check: hasSessionClientTimeZone,
+    apply: patchSessionClientTimeZone,
+  },
   'client-index-loader-barrier-G2': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-frontend-static/lib/index.js',
     scope: 'engine',

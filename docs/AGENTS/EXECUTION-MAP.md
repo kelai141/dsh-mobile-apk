@@ -1489,6 +1489,7 @@ FileProvider XML path regression coverage: `scripts/check-manifest-hardening.tes
   - `scripts/build-apk-013.ps1:433#expect=python%20(Join-Path%20%24Root%20%22scripts%5Cinject-all.py%22)%20%24snap%20(Join-Path%20%24work%20%22snap-final2.tar.xz%22)%20(Join-Path%20%24Root%20%22scripts%5Cprofile-web.cordis.patch.yml%22)%20--dsh-android%20%40pluginDirs%20%40externArgs%20--all-profiles%202%3E%261`（inject-all.py 单 pass 注入调用）
   - `scripts/build-apk-013.ps1:622#expect=(Join-Path%20%24Root%20%22scripts%5Cbuild-apk-engine.mjs%22)%2C%20%22assemble%22%2C`（`$engineArgs` 把出包交给共享终端引擎；ps1 自己不直接调 gradle，出包唯一一步是引擎里的 `:app:assembleRelease`）
   - `scripts/build-apk-engine.mjs:116#expect=export%20function%20assembleApk(options%2C%20runner%20%3D%20spawnSync)%20%7B` / `:144#expect=export%20function%20verifyApks(%7B%20directories%20%3D%20%5B%5D%2C%20files%20%3D%20%5B%5D%2C%20signatureGate`（共用 assemble 与签名验证入口；`assembleApk` 的 `buildType` 缺省 release、可选 debug，单点派生 Gradle 任务与产物目录）；调用测试锁住本地、云端、发布三路汇合：`scripts/build-apk-engine.test.mjs:51#expect=assert.deepEqual(args%2C%20%5B'%3Aapp%3AassembleRelease'`
+  - `scripts/patches/data/session-client-time-zone.mjs:30#expect=export%20function%20patchSessionClientTimeZone(source)%20%7B` (Maps fixed WebView offsets to exact time zone names for session and subagent prompts.)
   - `scripts/patches/data/registry-scan-c4.mjs:10#expect=export%20function%20planClientRegistryScan(source)%20%7B`（同步 flush 的 Loader 临时索引与 manifest 复用；详细设备计时/预算见 RUNTIME-PATCHES §7.6；原文指向的「自动补给的异步 checkpoint」已随 dsh-model-capability 在 0.14.8 退役失效，仅存档）
   - `scripts/patches/data/client-index-loader-barrier.mjs:17#expect=export%20function%20planClientIndexLoaderBarrier(source)%20%7B`（G2：首页HTML在快照插件图前等待同一host Loader收敛；静态资源不参与等待）
   - `scripts/patches/data/undo-safe-transaction-snippet.mjs:1`（Safe Mode 事务代码模板；由 `apply-patches.mjs:663#expect=el('p'%2C%20'%7BclassName%3A%22dshm-summary%22%7D'%2C%20'k(o%2Ca)')%2C` 注入 vendor 快照代码）
@@ -2087,6 +2088,7 @@ scripts/patches/data/registry-scan-c4.mjs
 scripts/patches/data/client-index-loader-barrier.mjs
 scripts/patches/data/appboot-scope-fastpath-S1.mjs
 scripts/patches/data/frontend-index-no-store.mjs
+scripts/patches/data/session-client-time-zone.mjs
 scripts/patches/upstream/pi-ai-1.1.0.patch
 glob:dsh-client-ui-responsive/src/client/mobile/upstream-browser/**
 app/src/main/java/com/dsharnessmobile/shell/MainActivity.kt

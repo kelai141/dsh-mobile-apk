@@ -375,6 +375,15 @@
       "test": "scripts/patches/tests/combo-probe-p1.test.mjs"
     },
     {
+      "id": "session-client-time-zone-1950",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js",
+      "scope": "engine",
+      "summary": "Normalize WebView fixed offsets for session and subagent prompts without changing the server's time zone validation.",
+      "provenance": "APK #1950. Android WebView reported +00:00 and the session controller rejected the prompt before creating a turn.",
+      "marker": "dsh-mobile session client time zone (#1950)",
+      "test": "scripts/patches/tests/session-client-time-zone.test.mjs"
+    },
+    {
       "id": "client-index-loader-barrier-G2",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-frontend-static/lib/index.js",
       "scope": "engine",
