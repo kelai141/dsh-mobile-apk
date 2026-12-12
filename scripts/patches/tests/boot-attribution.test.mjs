@@ -68,15 +68,89 @@ test('real patch anchors are strict, compatible with neighboring patches, and id
 
 const fixture = name => readFileSync(versionedFixture(name, 'lib', name === 'dsh-root' ? 'bin.js' : 'index.js'), 'utf8')
 
+test('the multi-entry handoff marks a printed web URL once and leaves its value out of the report', async () => {
+  const file = target('dsh-web-app')
+  const print = '\t\t\tif (config.printUrl) for (const entry of entries) console.log(`${entry.label}: ${entry.url}`);'
+  const audit = '\t\t\tawait auditStartupEntries(ctx[Context.root], "dsh web", () => {});'
+  const source = [audit, print].join('\n')
+  const patched = patchBootAttribution(file, source)
+  assert.equal(patchBootAttribution(file, patched), patched)
+  assert.throws(() => patchBootAttribution(file, source + '\n' + print), /anchor mismatch/)
+  assert.throws(() => patchBootAttribution(file, patched.replace('web-audit-complete', 'missing')), /partial patch/)
+
+  const web = { label: 'dsh web', url: 'web-endpoint' }
+  const secondary = { label: 'secondary', url: 'secondary-endpoint' }
+  for (const [printUrl, entries, expected] of [
+    [false, [web], false],
+    [true, [], false],
+    [true, [secondary], false],
+    [true, [secondary, web, web], true],
+  ]) {
+    const marks = []
+    const lines = []
+    const root = {}
+    await runInNewContext(`(async () => { ${patched} })()`, {
+      entries, config: { printUrl }, Context: { root: 'root' }, ctx: { root },
+      auditStartupEntries: async (value, label) => {
+        assert.equal(value, root)
+        assert.equal(label, 'dsh web')
+      },
+      console: { log: line => lines.push(line) },
+      __dshMobileBootAttribution: { mark: (...args) => marks.push(args) },
+    })
+    assert.deepEqual(lines, printUrl ? entries.map(e => `${e.label}: ${e.url}`) : [])
+    assert.deepEqual(marks, expected ? [['web-audit-complete'], ['url-announced']] : [['web-audit-complete']])
+  }
+})
+
+test('the loader attributes failed imports before invoking the native reporter', async () => {
+  const file = target('cordis-plugin-loader')
+  const source = [
+    '\tasync _init() {',
+    '\t\tlet moduleNamespace;',
+    '\t\ttry {',
+    '\t\t\tmoduleNamespace = await this.load();',
+    '\t\t} catch (error) {',
+    '\t\t\tthis._reportImport(error);',
+    '\t\t\treturn;',
+    '\t\t}',
+    '\t\tconst plugin = this.loader.unwrapExports(moduleNamespace);',
+    '\t}',
+    '\tfinish() {',
+    '\t\t\tthis._initTask = void 0;',
+    '\t}',
+  ].join('\n')
+  const patched = patchBootAttribution(file, source)
+  assert.equal(patchBootAttribution(file, patched), patched)
+  const events = []
+  const row = {}
+  const failure = new Error('native failure')
+  const entry = runInNewContext(`new class { ${patched} }`, {
+    __dshMobileBootAttribution: {
+      begin: () => row,
+      imported: value => events.push(value),
+      endInit: () => events.push('end'),
+    },
+  })
+  entry.load = async () => { throw failure }
+  entry._reportImport = error => events.push(error)
+  await entry._init()
+  entry.finish()
+  assert.deepEqual(events, [row, failure, 'end'])
+})
+
 test('production entry and inertia hooks attribute the P1 window and emit one bounded ranked report', async () => {
   const installed = name => patchBootAttribution(target(name), fixture(name))
-  const entryCode = installed('cordis-plugin-loader').match(/^var Entry = class Entry \{[\s\S]*?^\};/m)[0]
+  const loaderCode = installed('cordis-plugin-loader')
+  const importError = loaderCode.match(/^var ModuleNotFoundError = class extends Error \{[\s\S]*?^\};/m)?.[0] ?? ''
+  const entryCode = loaderCode.match(/^var Entry = class Entry \{[\s\S]*?^\};/m)[0]
   const inertiaCode = installed('cordis').match(/^\tasync _reload\(\) \{[\s\S]*?^\t\}/m)[0]
   const reportCode = installed('dsh-root').match(/^function createBootAttribution\(entryAt\) \{[\s\S]*?^\}/m)[0]
   let now = 0
   const logs = []
   const { Entry, reload, report, context } = runInNewContext(`
     ${reportCode}
+    ${importError}
     ${entryCode}
     globalThis.__dshMobileBootAttribution = createBootAttribution(3);
     ({ Entry, reload: ({ ${inertiaCode} })._reload, report: globalThis.__dshMobileBootAttribution, context: globalThis })
