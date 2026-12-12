@@ -28,6 +28,8 @@ class ConsoleThemeSourceTest {
       assertTrue("console control #$id must remain", html.contains("id=\"$id\""))
     }
     assertTrue(html.contains("window.__consoleInsets = function (top, bottom, ime, left, right)"))
+    assertTrue(html.contains("input.hidden = !ready || directInput"))
+    assertTrue(html.contains("controls.hidden = !ready || !directInput"))
     assertTrue(html.contains("window.consoleBridge.submit(text)"))
   }
 

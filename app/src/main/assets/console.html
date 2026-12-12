@@ -79,6 +79,10 @@
   .ghost:active { color: var(--ds-text-primary); }
   .ghost[disabled] { color: var(--ds-text-tertiary); }
   #output { flex: 1; overflow-y: auto; padding: 14px 16px 20px; white-space: pre-wrap; word-break: break-all; line-height: 1.65; scrollbar-width: thin; scrollbar-color: var(--ds-text-tertiary) transparent; }
+  /* FitAddon measures the holder. Only the xterm viewport may scroll in VT mode. */
+  #output.vt { min-height: 0; overflow: hidden; white-space: normal; word-break: normal; line-height: normal; }
+  #output.vt #term { overflow: hidden; }
+  #term .xterm { touch-action: none; }
   #output::-webkit-scrollbar { width: 6px; }
   #output::-webkit-scrollbar-thumb { background: var(--ds-text-tertiary); border-radius: var(--ds-radius); }
   #output::-webkit-scrollbar-track { background: transparent; }
@@ -91,6 +95,8 @@
   .chip { flex: none; background: var(--ds-chip); color: var(--ds-text-secondary); padding: 7px 9px; font-size: 11px; }
   .chip:active { color: var(--ds-text-primary); }
   #inputrow { display: flex; gap: 8px; align-items: stretch; }
+  #inputrow[hidden], #ctlrow[hidden] { display: none !important; }
+  #jump { bottom: 8px; z-index: 5; }
   #cmdwrap { flex: 1; min-width: 0; background: var(--ds-input); border: 1px solid var(--ds-border); border-radius: var(--ds-radius); display: flex; align-items: center; transition: border-color 180ms var(--ds-ease), box-shadow 180ms var(--ds-ease); }
   #cmdwrap.focus { border-color: var(--ds-text-secondary); box-shadow: 0 0 0 2px var(--ds-border); }
   #cmd { flex: 1; min-width: 0; background: transparent; color: var(--ds-text-primary); border: 0; padding: 12px 14px; font-family: inherit; font-size: 14px; outline: none; }
@@ -112,7 +118,7 @@
   :root[data-console-compact] #close,
   :root[data-console-compact] .ghost { min-width: 44px; min-height: 44px; }
   :root[data-console-compact] #dock { display: flex; align-items: stretch; gap: 8px; padding: 4px 12px calc(4px + var(--inset-bottom)); }
-  :root[data-console-compact] #ctlrow { width: 220px; max-width: 40vw; padding: 0; gap: 4px; }
+  :root[data-console-compact] #ctlrow { flex: 1; min-width: 0; padding: 0; gap: 4px; }
   :root[data-console-compact] #ctlrow .ctl { min-height: 44px; }
   :root[data-console-compact] #inputrow { flex: 1; min-width: 0; }
   :root[data-console-compact] #cmd { padding: 10px 12px; min-height: 44px; }
@@ -145,6 +151,12 @@
       <button class="chip" type="button" data-cmd="ps">ps</button>
       <button class="chip" type="button" data-cmd="df -h">df</button>
       <button class="chip" type="button" data-cmd="echo $HOME && pwd">pwd</button>
+      <button class="chip" type="button" id="safeMenu" aria-expanded="false" aria-controls="safeActions">dsh safe</button>
+    </div>
+    <div id="safeActions" hidden>
+      <button class="chip" type="button" data-safe="status">查看状态</button>
+      <button class="chip" type="button" data-safe="on">开启安全模式</button>
+      <button class="chip" type="button" data-safe="off">关闭安全模式</button>
     </div>
     <style>
       /* 按键条：真 PTY 下这些控制字符才有意义（无 PTY 时壳侧仍会收到，但 bash 不响应）。 */
@@ -156,8 +168,10 @@
       }
       #ctlrow .ctl:active { background: rgba(255,255,255,0.2); }
     </style>
-    <div id="ctlrow">
+    <div id="ctlrow" hidden>
+      <button class="ctl" type="button" data-send="\r" title="回车">Enter</button>
       <button class="ctl" type="button" data-send="\t" title="补全">Tab</button>
+      <button class="ctl" type="button" data-send="\e" title="退出键">Esc</button>
       <button class="ctl" type="button" data-send="\x03" title="中断当前程序">Ctrl-C</button>
       <button class="ctl" type="button" data-send="\x04" title="结束输入">Ctrl-D</button>
       <button class="ctl" type="button" data-send="\e[A" title="上一条">↑</button>
@@ -165,7 +179,7 @@
       <button class="ctl" type="button" data-send="\e[C" title="右移">→</button>
       <button class="ctl" type="button" data-send="\e[D" title="左移">←</button>
     </div>
-    <div id="inputrow">
+    <div id="inputrow" hidden>
       <div id="cmdwrap">
         <input id="cmd" type="text" placeholder="输入命令，回车执行" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
       </div>
@@ -204,6 +218,40 @@
    */
   var term = null;
   var fitAddon = null;
+  function terminalTheme() {
+    var colors = getComputedStyle(document.documentElement);
+    var ink = colors.getPropertyValue('--ds-text-primary').trim();
+    return { background: colors.getPropertyValue('--ds-bg').trim(), foreground: ink, cursor: ink };
+  }
+
+  // xterm redraws the row under the finger on the first scroll. Subsequent
+  // touchmoves can then target a detached span. Capture on the stable holder.
+  function bindScroll(holder) {
+    var drag = null;
+    holder.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'touch' || !e.isPrimary || term.modes.mouseTrackingMode !== 'none') {
+        drag = null;
+        return;
+      }
+      drag = { id: e.pointerId, y: e.clientY, line: term.buffer.active.viewportY,
+        height: holder.querySelector('.xterm-screen').getBoundingClientRect().height / term.rows };
+    });
+    holder.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id || !drag.height) return;
+      var offset = Math.round((drag.y - e.clientY) / drag.height);
+      if (!offset && !holder.hasPointerCapture(e.pointerId)) return;
+      holder.setPointerCapture(e.pointerId);
+      term.scrollToLine(Math.max(0, Math.min(term.buffer.active.baseY, drag.line + offset)));
+    });
+    holder.addEventListener('touchmove', function (e) {
+      if (!drag) return;
+      e.preventDefault();
+      e.stopPropagation();
+    }, { capture: true, passive: false });
+    function stop() { drag = null; }
+    holder.addEventListener('pointerup', stop);
+    holder.addEventListener('pointercancel', stop);
+  }
   try {
     if (typeof window.Terminal === 'function') {
       output.textContent = '';
@@ -219,16 +267,23 @@
         scrollback: 5000,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         fontSize: 13,
-        theme: { background: '#00000000', foreground: '#e6e6e6', cursor: '#e6e6e6' },
+        theme: terminalTheme(),
       });
       if (window.FitAddon && window.FitAddon.FitAddon) {
         fitAddon = new window.FitAddon.FitAddon();
         term.loadAddon(fitAddon);
       }
+      output.classList.add('vt');
       term.open(holder);
+      bindScroll(holder);
+      window.matchMedia('(prefers-color-scheme: dark)').addListener(function () {
+        if (term) term.options.theme = terminalTheme();
+      });
+      term.onScroll(syncScroll);
       // TUI 交互键：xterm 的原始字节经编码后送进 PTY（writeKeys 走 ConsoleKeyCodec 解码）。
       if (term.onData && window.consoleBridge && window.consoleBridge.writeKeys) {
         term.onData(function (data) {
+          if (!directInput || !ready) return;
           try { window.consoleBridge.writeKeys(encodeKeys(data)); } catch (e) {}
         });
       }
@@ -237,6 +292,8 @@
       if (fitAddon) { try { fitAddon.fit(); } catch (e) {} }
     }
   } catch (e) {
+    output.classList.remove('vt');
+    output.textContent = '';
     term = null;
     fitAddon = null;
   }
@@ -274,24 +331,28 @@
   }
 
   function atBottom() {
+    if (term) return term.buffer.active.viewportY >= term.buffer.active.baseY;
     return output.scrollHeight - output.scrollTop - output.clientHeight < 48;
   }
   function scrollBottom() {
-    output.scrollTop = output.scrollHeight;
+    if (term) term.scrollToBottom();
+    else output.scrollTop = output.scrollHeight;
     stickBottom = true;
     jump.style.display = 'none';
   }
 
-  output.addEventListener('scroll', function () {
+  function syncScroll() {
     stickBottom = atBottom();
     jump.style.display = stickBottom ? 'none' : 'block';
-  });
+  }
+  output.addEventListener('scroll', syncScroll);
   jump.addEventListener('click', scrollBottom);
 
   window.__consoleAppend = function (text) {
     if (!text) return;
     if (term) {
-      term.write(text);
+      // xterm follows new output only when already at the bottom.
+      term.write(text, syncScroll);
       return;
     }
     var node = document.createElement('span');
@@ -318,6 +379,7 @@
     missingState = (state === 'missing');
     cmd.disabled = !ready;
     send.disabled = !ready;
+    syncCtlAvailability();
     bashDot.className = 'dot ' + (ready ? 'ok pulse' : 'err');
     if (text) consoleStatus.textContent = text;
     restartBtn.textContent = missingState ? '返回应用' : '重连';
@@ -437,6 +499,7 @@
   }
 
   function submit() {
+    if (directInput) return;
     var text = cmd.value;
     if (!text.trim() || !ready) return;
     cmd.value = '';
@@ -445,22 +508,26 @@
     historyIndex = -1;
     draft = '';
     persistHistory();
-    var node = document.createElement('span');
-    node.textContent = '\n';
-    output.appendChild(node);
-    // 真 PTY 下 bash 自己会回显输入（还带行编辑、历史替换），页面再画一遍就成了两份。
-    // 所以这里只画换行分隔，命令本身由 PTY 的回显给出。
-    // 无 PTY 时没有回显，才需要页面补上——判据取壳侧报的 hasPty，不靠猜。
-    if (!pageHasPty) {
-      var prompt = document.createElement('span');
-      prompt.className = 'prompt';
-      prompt.textContent = '$ ';
-      output.appendChild(prompt);
-      var echo = document.createElement('span');
-      echo.textContent = text + '\n';
-      output.appendChild(echo);
+    if (term) {
+      if (!pageHasPty) term.write('$ ' + text + '\r\n');
+    } else {
+      var node = document.createElement('span');
+      node.textContent = '\n';
+      output.appendChild(node);
+      // 真 PTY 下 bash 自己会回显输入（还带行编辑、历史替换），页面再画一遍就成了两份。
+      // 所以这里只画换行分隔，命令本身由 PTY 的回显给出。
+      // 无 PTY 时没有回显，才需要页面补上——判据取壳侧报的 hasPty，不靠猜。
+      if (!pageHasPty) {
+        var prompt = document.createElement('span');
+        prompt.className = 'prompt';
+        prompt.textContent = '$ ';
+        output.appendChild(prompt);
+        var echo = document.createElement('span');
+        echo.textContent = text + '\n';
+        output.appendChild(echo);
+      }
+      trimOutput();
     }
-    trimOutput();
     scrollBottom();
     try { window.consoleBridge.submit(text); } catch (e) {}
   }
@@ -471,6 +538,7 @@
   // 宽屏设备上表现为右侧大片空白、窄屏上表现为折行错乱。
   // 壳侧报的"有没有真 PTY"。决定两件事：要不要自己画命令回显、按键条能不能用。
   var pageHasPty = false;
+  var directInput = false;
   var lastCols = 0, lastRows = 0;
   function pushSize() {
     if (!window.consoleBridge || !window.consoleBridge.resize) return;
@@ -515,13 +583,17 @@
     var hasPty = false;
     try { hasPty = !!(window.consoleBridge && window.consoleBridge.hasPty && window.consoleBridge.hasPty()); } catch (e) {}
     pageHasPty = hasPty;
+    directInput = !!(hasPty && term && window.consoleBridge.writeKeys);
+    var input = document.getElementById('inputrow');
+    var controls = document.getElementById('ctlrow');
+    input.hidden = !ready || directInput;
+    controls.hidden = !ready || !directInput;
+    if (term) term.options.disableStdin = !ready || !directInput;
+    document.querySelectorAll('.chip').forEach(function (chip) { chip.disabled = !ready; });
     var btns = document.querySelectorAll('#ctlrow .ctl');
     for (var i = 0; i < btns.length; i++) {
-      btns[i].disabled = !hasPty;
-      btns[i].title = hasPty ? btns[i].getAttribute('data-title') || btns[i].title : '当前会话没有真 PTY，按键不生效';
+      btns[i].disabled = !ready || !directInput;
     }
-    var row = document.getElementById('ctlrow');
-    if (row) row.style.opacity = hasPty ? '1' : '0.45';
     return hasPty;
   }
   // 就绪之后再问一次：会话是异步拉起的，页面脚本比 session.start() 早执行。
@@ -546,6 +618,7 @@
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', function () { setTimeout(pushSize, 60); });
   }
+  if (window.ResizeObserver) new ResizeObserver(pushSize).observe(output);
   setTimeout(pushSize, 0);
 
   // 按键条：直接把控制字符写进 PTY（不经 submit，不追加换行）。
@@ -557,8 +630,7 @@
       // 必须走 writeKeys（编码串）：WebView 的桥在字符串参数含 \n/\r 时整次调用静默消失，
       // 而按键里全是这类控制字符。编码规则见 ConsoleActivity.decodeKeySequence。
       try { window.consoleBridge.writeKeys(seq); } catch (err) {}
-      // 把焦点还给输入框，否则连续按键要反复点。
-      if (!cmd.disabled) cmd.focus();
+      if (directInput) term.focus();
     });
   }
 
@@ -615,10 +687,34 @@
   });
   // S1-17：引擎栏可点 = 立即重试探活（离线时不再只是「报个状态」，而是给一个动作）。
   document.getElementById('enginePill').addEventListener('click', function () { refreshEngine(); });
-  document.querySelectorAll('.chip').forEach(function (el) {
+  // dsh safe is handled by the shell, not bash. Keep it available without
+  // intercepting or guessing lines typed into a PTY editor.
+  var safeMenu = document.getElementById('safeMenu');
+  var safeActions = document.getElementById('safeActions');
+  safeMenu.addEventListener('click', function () {
+    safeActions.hidden = !safeActions.hidden;
+    safeMenu.setAttribute('aria-expanded', String(!safeActions.hidden));
+  });
+  safeActions.querySelectorAll('[data-safe]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      if (!ready) return;
+      window.consoleBridge.submit('dsh safe ' + button.dataset.safe);
+      safeActions.hidden = true;
+      safeMenu.setAttribute('aria-expanded', 'false');
+      scrollBottom();
+    });
+  });
+  document.querySelectorAll('.chip[data-cmd]').forEach(function (el) {
     el.addEventListener('click', function () {
-      cmd.value = el.getAttribute('data-cmd') || '';
-      cmd.focus();
+      var text = el.getAttribute('data-cmd') || '';
+      if (!ready) return;
+      if (directInput) {
+        term.focus();
+        term.paste(text); // insert at the cursor, never append a newline
+      } else {
+        cmd.value = text;
+        cmd.focus();
+      }
     });
   });
 
@@ -641,6 +737,13 @@
     '清空': 'Clear',
     '重连': 'Reconnect',
     '补全': 'Complete',
+    '回车': 'Enter',
+    '退出键': 'Escape',
+    '回到底部': 'Back to bottom',
+    '发送': 'Send',
+    '查看状态': 'Check status',
+    '开启安全模式': 'Enable safe mode',
+    '关闭安全模式': 'Disable safe mode',
     '上一条': 'Previous',
     '下一条': 'Next',
     '中断当前程序': 'Interrupt',
