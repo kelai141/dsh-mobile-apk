@@ -44,6 +44,11 @@ export type GeneralSettingsProps = PropsRuntime<'settings.general.item'>
 
 const IMMERSIVE_KEY = 'dsh.android.immersive'
 
+function readFullScreenDisplay(): boolean {
+  try { return window.androidBridge?.getFullScreenDisplay?.() === true }
+  catch { return false }
+}
+
 /**
  * Immersive initial value (ST-10): the shell bridge is the sole truth source
  * (ShellState.ImmersiveMode); the localStorage mirror is only the fallback for
@@ -91,6 +96,7 @@ function openFeedback(): void {
 export function GeneralSettings(_props: GeneralSettingsProps) {
   // ST-09：设置页这一处也走 useShellState（挂载 + 可见/回前台重读）；ST-10：真源是壳桥。
   const [immersive, refreshImmersive] = useShellState<boolean>(readImmersive)
+  const [fullScreen, refreshFullScreen] = useShellState<boolean>(readFullScreenDisplay)
   /** 写失败回执（S3-17：本项是设置页里唯一**没有**失败反馈路径的开关）。 */
   const [notice, setNotice] = useState<string | null>(null)
   const [leftSwipe, setLeftSwipe] = useState(() => sidebarSwipeEnabled('left'))
@@ -154,6 +160,25 @@ export function GeneralSettings(_props: GeneralSettingsProps) {
           checked={immersive}
           label={tr('沉浸式状态栏', 'Immersive status bar')}
           onChange={toggleImmersive}
+        />
+      </div>
+
+      <div className="dsh-gs-row" data-dsh-full-screen-setting="">
+        <div className="dsh-gs-text">
+          <div className="dsh-gs-title">{tr('真全面屏模式', 'True full screen')}</div>
+          <div className="dsh-gs-desc">
+            {tr('适合无挖孔屏幕。开启后不再为摄像头留空，部分内容可能被遮挡。',
+              'For screens without a cutout. Content may be obscured by the camera when enabled.')}
+          </div>
+        </div>
+        <Switch checked={fullScreen} label={tr('真全面屏模式', 'True full screen')}
+          onChange={(next) => {
+            let saved = false
+            try { saved = window.androidBridge?.setFullScreenDisplay?.(next) === next }
+            catch { /* unavailable on older shells */ }
+            refreshFullScreen()
+            setNotice(saved ? null : tr('未能更改屏幕避让设置。', 'Could not update the cutout setting.'))
+          }}
         />
       </div>
 

@@ -123,3 +123,20 @@ internal object DevLogControl {
     if (enabled) LogCollector.start(context) else LogCollector.stop()
   }
 }
+
+/** Only the camera reservation is optional. Visible system bars and the IME always win. */
+internal object FullScreenDisplay {
+  private const val KEY = "true_full_screen"
+
+  fun enabled(context: Context): Boolean =
+    context.getSharedPreferences(ImmersiveMode.PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
+
+  fun set(activity: Activity, enabled: Boolean): Boolean {
+    activity.getSharedPreferences(ImmersiveMode.PREFS, Context.MODE_PRIVATE)
+      .edit().putBoolean(KEY, enabled).apply()
+    activity.runOnUiThread { activity.window.decorView.requestApplyInsets() }
+    return FullScreenDisplay.enabled(activity)
+  }
+
+  fun edge(bar: Int, cutout: Int, full: Boolean): Int = if (full) bar else maxOf(bar, cutout)
+}

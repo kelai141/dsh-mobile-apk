@@ -27,7 +27,7 @@ class ConsoleThemeSourceTest {
     for (id in listOf("close", "enginePill", "copyBtn", "clearBtn", "restartBtn", "output", "chips", "cmd", "send")) {
       assertTrue("console control #$id must remain", html.contains("id=\"$id\""))
     }
-    assertTrue(html.contains("window.__consoleInsets = function (top, bottom, ime)"))
+    assertTrue(html.contains("window.__consoleInsets = function (top, bottom, ime, left, right)"))
     assertTrue(html.contains("window.consoleBridge.submit(text)"))
   }
 

@@ -1,5 +1,12 @@
 # BRIDGE-API.md — 当前桥与通道说明
 
+## 屏幕避让
+
+主页面通过 `androidBridge.getFullScreenDisplay(): boolean` 读取真全面屏模式，默认关闭。
+`setFullScreenDisplay(enable: boolean): boolean` 返回保存后的值，通知窗口重新分发安全区。
+开启时只忽略挖孔预留，仍避让可见系统栏和输入法。沉浸式状态栏开关独立控制状态栏显隐。
+控制台沿用此偏好，通过 `__consoleInsets(top, bottom, ime, left, right)` 更新布局。
+
 ## fx2 插件特权服务边界
 
 公共 `execAdbShell`、`execAdbLine`、`controlExec` 已被删除，旧插件特权面不复存在。现行特权通道只有 phone-control 的 `shExec`、`rootExec` 与 `termuxExec`：Rust `shell_policy.rs` 先做词法准入（`shExec` 只放行只读查询，写命令、重定向与命令替换一律 `shell-command-denied`），Kotlin `NativePrivilegeExecution` 再紧邻调用前复查 `authorize`。`rootExec` 与 `shExec` 各走独立授权，不存在一次授权复用两条通道。

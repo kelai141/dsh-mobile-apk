@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
   private var webImeTransitionMs = 0L
   /** apk #182-2：横屏 + 侧边挖孔（short edge = 左右）时页面需要左右 inset 才能避让。 */
   private var webSystemLeftInset = 0
+  private var fullScreenDisplay = false
   private var webSystemRightInset = 0
   /** Coalesces inset updates queued on the same UI turn. */
   private var webInsetsPushScheduled = false
@@ -782,15 +783,14 @@ class MainActivity : ComponentActivity() {
       val mandatoryGestures = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       val density = resources.displayMetrics.density
-      // Edge-to-edge (setDecorFitsSystemWindows(false)) means the page owns the
-      // status-bar strip; with the immersive toggle off the bar is visible and
-      // would cover the mobile top bar / settings header (issue #135). bars.top
-      // is 0 while the bar is hidden, so this tracks the toggle for free.
-      webSystemTopInset = pxToCssPx(maxOf(bars.top, cutout.top), density)
+      fullScreenDisplay = FullScreenDisplay.enabled(this)
+      fun edge(bar: Int, camera: Int) =
+        pxToCssPx(FullScreenDisplay.edge(bar, camera, fullScreenDisplay), density)
+      webSystemTopInset = edge(bars.top, cutout.top)
       applyBottomInset(bars.bottom, mandatoryGestures, density)
       // #182-2：左右同样取系统栏与挖孔的较大者（横屏且侧边挖孔时 cutout.left/right > 0）。
-      webSystemLeftInset = pxToCssPx(maxOf(bars.left, cutout.left), density)
-      webSystemRightInset = pxToCssPx(maxOf(bars.right, cutout.right), density)
+      webSystemLeftInset = edge(bars.left, cutout.left)
+      webSystemRightInset = edge(bars.right, cutout.right)
       // onApply receives the destination before the first animation frame.
       // Send that destination once so Chromium can interpolate even when IME samples arrive late.
       updateWebImeTarget(ime, imeAnimations.lastOrNull()?.durationMillis ?: 0)
@@ -1862,6 +1862,8 @@ class MainActivity : ComponentActivity() {
           }
         },
         onSetImmersiveRequest = { enable -> ImmersiveMode.setEnabled(this, enable) },
+        onGetFullScreenDisplay = { FullScreenDisplay.enabled(this) },
+        onSetFullScreenDisplay = { enable -> FullScreenDisplay.set(this, enable) },
         // UI language: the shell preference is the truth source; the setter also
         // mirrors it into the dsh profile patch so the engine UI follows.
         onGetUiLanguage = { AppLanguage.mode(this) },
@@ -2300,6 +2302,7 @@ class MainActivity : ComponentActivity() {
           "set('--dsh-android-system-top',top);set('--dsh-android-system-bottom',system);" +
           "set('--dsh-android-navbar-bottom',navbar);set('--dsh-android-ime-bottom',ime);" +
           "set('--dsh-android-system-left',left);set('--dsh-android-system-right',right);" +
+          "root.toggleAttribute('data-dsh-full-screen-display'," + fullScreenDisplay + ");" +
           "root.toggleAttribute('data-dsh-ime',parseFloat(ime)>0);" +
           "var changed=style.getPropertyValue('--dsh-android-page-ime-overlap')!==overlap;" +
           "set('--dsh-android-page-ime-overlap',overlap);" +
