@@ -66,3 +66,32 @@ test('negative native insets cannot create negative padding', () => {
   assert.equal(state.properties.get('--inset-left'), '0px')
   assert.equal(state.properties.get('--inset-right'), '49px')
 })
+
+test('PTY and line mode never offer competing inputs, including reconnect and failed xterm', () => {
+  const inputrow = {}, ctlrow = {}, term = { options: {} }
+  let pty = false
+  const context = {
+    document: { getElementById: id => ({ inputrow, ctlrow })[id], querySelectorAll: () => [] },
+    window: { consoleBridge: { hasPty: () => pty, writeKeys() {} } },
+    term, ready: false, directInput: false, pageHasPty: false,
+  }
+  const from = html.indexOf('  function syncCtlAvailability()')
+  const to = html.indexOf('  var ptyPoll =', from)
+  vm.runInNewContext(html.slice(from, to), context)
+  function check(line, direct) {
+    context.syncCtlAvailability()
+    assert.equal(inputrow.hidden, !line)
+    assert.equal(ctlrow.hidden, !direct)
+    if (context.term) assert.equal(term.options.disableStdin, !direct)
+  }
+  check(false, false)
+  context.ready = true
+  check(true, false)
+  pty = true
+  check(false, true)
+  context.ready = false
+  check(false, false)
+  context.ready = true
+  context.term = null
+  check(true, false)
+})
