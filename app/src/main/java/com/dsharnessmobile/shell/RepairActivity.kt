@@ -463,6 +463,7 @@ class RepairActivity : Activity() {
         }
         if (diagnosticsFailure != null) addSystemMessage(diagnosticsFailure, s("诊断", "Diagnostics"))
         val emptyHistory = synchronized(sessionLock) { history.length() == 0 }
+        if (emptyHistory && !hadRepairSessions && importedArchive == 0) offerArchiveImport()
         if (emptyHistory) {
           if (diagnosticsReady && connections.isNotEmpty() && defaultModelAvailable) beginAutomaticRepair()
           else addSystemMessage(
@@ -743,6 +744,24 @@ class RepairActivity : Activity() {
     setTextColor(getColor(R.color.ds_text_secondary))
     setPadding(space(10), space(8), space(10), space(8))
     setOnClickListener { action() }
+  }
+
+  /**
+   * A fresh installation with no previous chat and no auto-imported archive still
+   * needs a visible way back to a user-kept zip. The drawer keeps the action; this
+   * one-time prompt makes it discoverable on the first repair run.
+   */
+  private fun offerArchiveImport() {
+    if (isFinishing || isDestroyed) return
+    AlertDialog.Builder(this)
+      .setTitle(s("导入聊天记录", "Import repair chat"))
+      .setMessage(s(
+        "没有找到上次导出的聊天记录。如果保留了压缩包，可以现在导入；也可以直接开始新的修复。",
+        "No previous repair archive was found. If you kept the zip, import it now; otherwise start a new repair.",
+      ))
+      .setPositiveButton(s("选择压缩包", "Choose archive")) { _, _ -> pickArchive() }
+      .setNegativeButton(s("开始新修复", "Start new repair"), null)
+      .show()
   }
 
   private fun pickArchive() {
