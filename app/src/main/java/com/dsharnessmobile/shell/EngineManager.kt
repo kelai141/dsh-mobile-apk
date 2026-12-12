@@ -3053,6 +3053,14 @@ class EngineManager(private val context: Context, private val pickToken: String?
    * TERMUX_* injected explicitly — the snapshot is self-sufficient, no Termux app needed). Idempotent:
    * safe to call repeatedly (ensurePrivateDshData and the TMPDIR mkdirs are both idempotent).
    */
+  private val pinnedLinuxManifest by lazy {
+    try {
+      context.assets.open("linux-release.json").bufferedReader().use { it.readText() }
+    } catch (_: java.io.FileNotFoundException) {
+      ""
+    }
+  }
+
   fun shellEnv(): Map<String, String> {
     val preload = File(usrDir, "lib/libtermux-exec-ld-preload.so")
     // Cert paths hardcoded at Termux package build time (/data/data/com.termux/...) break after the
@@ -3108,6 +3116,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       // Absent (empty) when the package carries no native libraries; the
       // runtime then keeps its rootfs fallback instead of failing.
       "DSH_NATIVE_LIB_DIR" to (context.applicationInfo.nativeLibraryDir ?: ""),
+      "DSH_LINUX_PINNED_MANIFEST" to pinnedLinuxManifest,
       // os.tmpdir() falls back to the baked-in Termux tmp on Android
       // (unwritable from the app domain); keep spill inside filesDir.
       "TMPDIR" to File(homeDir, "tmp").apply { mkdirs() }.absolutePath,

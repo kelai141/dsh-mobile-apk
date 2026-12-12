@@ -48,7 +48,7 @@ const MANIFEST = {
 }
 
 /** A bootstrap whose manifest fetch fails the way a rate-limited GitHub does. */
-async function fixture({ managerInstallThrows = false, requireStagedBundle = false } = {}) {
+async function fixture({ managerInstallThrows = false, requireStagedBundle = false, pinnedReleaseManifest, requirePinnedManifest = false } = {}) {
   // Mutable on purpose: the real sequence is "check succeeds (rate limit still
   // available), then the limit is exhausted and install hits 403".
   const net = { fails: false, manifest: MANIFEST, calls: 0 }
@@ -69,6 +69,8 @@ async function fixture({ managerInstallThrows = false, requireStagedBundle = fal
   const bootstrap = createMobileBootstrap({
     dataDir,
     requireStagedBundle,
+    pinnedReleaseManifest,
+    requirePinnedManifest,
     releaseUrl: 'https://api.github.com/repos/o/r/releases/latest',
     pluginHost,
     linuxAssetIO: {
@@ -123,6 +125,23 @@ async function fixture({ managerInstallThrows = false, requireStagedBundle = fal
   })
   return { dataDir, bootstrap, net }
 }
+
+test('正式 APK 检查和首装都使用内嵌清单，不访问线上 latest', async (t) => {
+  const f = await fixture({ pinnedReleaseManifest: MANIFEST, requirePinnedManifest: true })
+  t.after(() => rm(f.dataDir, { recursive: true, force: true }))
+  f.net.manifest = JSON.parse(JSON.stringify(MANIFEST).replaceAll('0.10.0', '0.10.1'))
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  const installed = await f.bootstrap.install({ confirmed: true, activate: true })
+  assert.equal(installed.version, MANIFEST.version)
+  assert.equal(f.net.calls, 0)
+})
+
+test('正式 APK 缺内嵌清单时拒绝准备安装，不回退到 latest', async (t) => {
+  const f = await fixture({ requirePinnedManifest: true })
+  t.after(() => rm(f.dataDir, { recursive: true, force: true }))
+  await assert.rejects(f.bootstrap.install({ confirmed: true, activate: true }), /no verified Bionilux release manifest/)
+  assert.equal(f.net.calls, 0)
+})
 
 test('安装不再强依赖实时 manifest：403 时用上次 check 落下的 availableManifest 完成安装', async (t) => {
   const f = await fixture()

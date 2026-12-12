@@ -8,6 +8,12 @@ plugins {
   id("org.jetbrains.kotlin.android")
 }
 
+// The release workflow supplies the validated Bionilux manifest as an APK asset.
+providers.environmentVariable("DSH_LINUX_PINNED_MANIFEST_DIR").orNull?.let { manifestDir ->
+  require(file("$manifestDir/linux-release.json").isFile) { "Missing pinned Bionilux release manifest" }
+  android.sourceSets.getByName("main").assets.srcDir(file(manifestDir))
+}
+
 // 仅原生库合并任务依赖 Rust；不挂 preBuild，Kotlin/JVM 单测保持独立。
 val nativeControlConfigFile = rootProject.file("native/phone-control-core/build-config.json")
 val nativeControlConfig = groovy.json.JsonSlurper().parse(nativeControlConfigFile) as Map<*, *>
