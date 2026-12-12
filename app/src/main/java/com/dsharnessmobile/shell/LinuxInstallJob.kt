@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
@@ -12,6 +13,7 @@ import java.util.concurrent.Executors
 /** Persists the manifest asset queue before downloading and resumes it when the engine service returns. */
 internal object LinuxInstallJob {
   private class NodeStageRequired : Exception("The shared Node asset needs preparation")
+  private class EngineUnavailable(cause: IOException? = null) : Exception("DSH engine is unavailable", cause)
 
   private const val NAME = "install-job.json"
   private val lock = Any()
@@ -89,7 +91,10 @@ internal object LinuxInstallJob {
             .put("assets", assets).toString())
           return@runCatching
         }
-      }.onFailure { android.util.Log.w("dsh-linux-install", "Automatic Linux update check failed", it) }
+      }.onFailure {
+        if (it is EngineUnavailable) synchronized(lock) { automaticScheduled = false }
+        android.util.Log.w("dsh-linux-install", "Automatic Linux update check failed", it)
+      }
     }
   }
 
@@ -134,21 +139,27 @@ internal object LinuxInstallJob {
   }
 
   fun resumePending(context: Context): Unit = synchronized(lock) {
+    if (running || !EngineEndpoint.confirmed) return@synchronized
     val app = context.applicationContext
     val path = path(app)
     val job = read(path) ?: return@synchronized
-    if (running || job.optString("state") !in listOf("queued", "installing")) return@synchronized
+    if (job.optString("state") !in listOf("queued", "installing")) return@synchronized
     running = true
     worker.execute {
+      var needsEngine = false
       try {
         perform(app, path, job)
+      } catch (unavailable: EngineUnavailable) {
+        // The next healthy probe resumes this persisted checkpoint.
+        needsEngine = true
+        android.util.Log.i("dsh-linux-install", "Waiting for the engine to resume Linux installation", unavailable)
       } catch (error: Exception) {
         synchronized(lock) { save(path, job, "failed", error.message ?: error.javaClass.simpleName) }
       } finally {
         synchronized(lock) {
           running = false
           LinuxDownloadNotification.show(null, 0, 0)
-          resumePending(app)
+          if (!needsEngine) resumePending(app)
         }
       }
     }
@@ -158,21 +169,29 @@ internal object LinuxInstallJob {
     val assets = job.getJSONArray("assets")
     val version = job.getString("version")
     val runtimeId = job.getString("runtimeId")
-    fun installed(status: JSONObject): Boolean =
-      status.optBoolean("installed") && status.optString("version") == version && status.optString("runtimeId") == runtimeId
+    val checkpoint = job.getInt("index").coerceIn(0, assets.length())
+    if ((checkpoint == assets.length() || job.optString("state") == "installing") &&
+      healthyInstall(statusFromEngine(app, "status"), version, runtimeId)) {
+      synchronized(lock) { save(path, job, "done") }
+      return
+    }
 
-    val rootfsIndex = (0 until assets.length()).firstOrNull { assets.getJSONObject(it).optBoolean("rootfsCandidate") }
-    var index = job.getInt("index")
-    if (rootfsIndex != null && index > rootfsIndex) {
-      // Activation may have committed or consumed the one-use directory before the last checkpoint.
-      if (installed(statusFromEngine(app, "status"))) {
-        synchronized(lock) { save(path, job, "done") }
-        return
+    var index = checkpoint
+    for (i in 0 until checkpoint) {
+      val asset = assets.getJSONObject(i)
+      val ready = if (asset.optBoolean("rootfsCandidate")) {
+        LinuxAssetPrepare.hasCandidate(app.filesDir, job.optString("rootfsCandidate")).also {
+          if (!it) job.remove("rootfsCandidate")
+        }
+      } else {
+        LinuxAssetPrepare.hasStagedAsset(app.filesDir, asset.getString("sha256"), asset.getLong("size"))
       }
-      val id = job.optString("rootfsCandidate")
-      if (!LinuxAssetPrepare.hasCandidate(app.filesDir, id)) {
-        index = rootfsIndex
-        job.remove("rootfsCandidate")
+      if (!ready) index = minOf(index, i)
+    }
+    if (index != checkpoint) {
+      synchronized(lock) {
+        job.put("index", index)
+        save(path, job, "queued")
       }
     }
     var deferredNode: Int? = null
@@ -214,11 +233,13 @@ internal object LinuxInstallJob {
     }
     synchronized(lock) { save(path, job, "installing") }
     LinuxDownloadNotification.show("installing", 0, 0)
-    if (!installed(statusFromEngine(app, "status"))) {
+    if (!healthyInstall(statusFromEngine(app, "status"), version, runtimeId)) {
       val install = JSONObject().put("confirmed", true).put("runtimeId", runtimeId).put("expectedVersion", version)
       if (job.has("rootfsCandidate")) install.put("rootfsCandidate", job.getString("rootfsCandidate"))
       try {
-        check(installed(statusFromEngine(app, "install", install))) { "Linux did not install the selected runtime and release" }
+        check(healthyInstall(statusFromEngine(app, "install", install), version, runtimeId)) {
+          "Linux did not activate a healthy runtime for the selected release"
+        }
       } catch (miss: NodeStageRequired) {
         if (deferredNode == null) throw miss
         synchronized(lock) {
@@ -229,6 +250,13 @@ internal object LinuxInstallJob {
       }
     }
     synchronized(lock) { save(path, job, "done") }
+  }
+
+  internal fun healthyInstall(status: JSONObject, version: String, runtimeId: String): Boolean {
+    val runtime = status.optJSONObject("runtime") ?: return false
+    return status.optBoolean("installed") && status.optBoolean("enabled") && status.optBoolean("injectionActivated") &&
+      status.optString("version") == version && status.optString("runtimeId") == runtimeId &&
+      runtime.optBoolean("healthy") && runtime.optString("version") == version && runtime.optString("runtimeId") == runtimeId
   }
 
   private fun statusFromEngine(app: Context, action: String, payload: JSONObject? = null): JSONObject {
@@ -257,12 +285,14 @@ internal object LinuxInstallJob {
           throw NodeStageRequired()
         }
         if (code != 503 && code != 401) error(detail.ifEmpty { "Linux installation returned HTTP $code" })
+      } catch (error: IOException) {
+        throw EngineUnavailable(error)
       } finally {
         connection.disconnect()
       }
       Thread.sleep(500)
     }
-    error("DSH engine is unavailable")
+    throw EngineUnavailable()
   }
 
   private fun path(context: Context) = File(File(context.filesDir, LinuxAssetIO.ENV_DIR), NAME)

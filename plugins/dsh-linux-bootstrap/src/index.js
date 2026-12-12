@@ -64,6 +64,7 @@ function initialState(autoUpdate) {
     lastError: null,
     lastCheckError: null,
     runtime: null,
+    pendingInstall: null,
   }
 }
 
@@ -349,6 +350,63 @@ export function createMobileBootstrap(options = {}) {
     }
   }
 
+  const matchesHealthyRuntime = (runtime, manifest, runtimeId) => runtime?.healthy === true &&
+    runtime.version === manifest.version && runtime.runtimeId === runtimeId && typeof runtime.instanceId === 'string'
+
+  const stageRuntimePlugin = (asset, deferCommit) => installVerifiedPluginBundle({
+    asset, destinationRoot: pluginRoot, hostStagingRoot, requireStagedBundle,
+    downloadAsset, extractArchive, fetchImpl, kind: 'plugin',
+    packageName: RUNTIME_PACKAGE_NAME, entry: RUNTIME_ENTRY, deferCommit,
+  })
+
+  const recordInstall = (manifest, runtimeId, directory, runtime, installedMobileVersion) => {
+    Object.assign(state, {
+      installedLinuxVersion: manifest.version, runtimeId, pluginDirectory: directory,
+      enabled: true, injectionActivated: true, lastError: null, lastCheckError: null,
+      installedSystemMobileVersion: installedMobileVersion, pinnedManifest: publicManifest(manifest),
+      availableManifest: publicManifest(manifest), latestReleaseVersion: manifest.version,
+      updateAvailable: false, updateBlocked: false, runtime,
+    })
+  }
+
+  async function recoverInstall() {
+    const pending = state.pendingInstall
+    if (!pending) return
+    const manifest = validateManifestShape(pending.manifest)
+    selectRuntimeForArch(manifest, pending.runtimeId, hostArch)
+    const directory = path.join(pluginRoot, manifest.plugins.runtime.sha256)
+    if (pending.directory !== directory) {
+      throw new Error('The pending Linux runtime plugin does not match its manifest')
+    }
+    if (!await entryIsPresent(directory)) await stageRuntimePlugin(manifest.plugins.runtime, false)
+    const config = pluginConfig(manifest, pending.runtimeId)
+    const hostResult = await pluginHost.install({ directory, entry: RUNTIME_ENTRY, config, enable: true })
+    const candidate = await resolveManager({ hostResult, directory, config })
+    const runtime = await candidate.verify()
+    const pendingActive = runtime?.pendingInstallId === pending.id
+    const saved = state.pluginDirectory === directory && state.runtime?.instanceId === runtime?.instanceId
+    const recovered = (pendingActive || saved) && matchesHealthyRuntime(runtime, manifest, pending.runtimeId)
+    if (recovered) {
+      recordInstall(manifest, pending.runtimeId, directory, runtime, pending.mobileVersion)
+      await save()
+      if (pendingActive) {
+        await candidate.finalizeInstall(pending.id)
+        state.runtime = { ...runtime, pendingInstallId: undefined }
+      }
+      restoredThisLoad = true
+      installedPlugin = true
+    } else {
+      if (pendingActive) await candidate.rollbackInstall(pending.id)
+      await hostResult.rollback()
+      manager = null
+      Object.assign(state, pending.previous)
+      state.injectionActivated = false
+    }
+    state.pendingInstall = null
+    await save()
+    return recovered ? pending : null
+  }
+
   /**
    * Re-activate an installation the user already confirmed.
    *
@@ -401,11 +459,25 @@ export function createMobileBootstrap(options = {}) {
           keepShas.add(sha)
         }
       }
-      await pruneOldHostStaging(hostStagingRoot, {
-        keepShas,
-        pruneUnpackedForKeepShas: true,
-        keepPartShas: true,
-      })
+      const pendingShas = new Set()
+      let canPrune = true
+      try {
+        const job = JSON.parse(await readFile(path.join(root, 'install-job.json'), 'utf8'))
+        if (job.state !== 'done') {
+          for (const asset of job.assets) pendingShas.add(asset.sha256)
+        }
+      } catch (error) {
+        // An unreadable checkpoint cannot tell us which staging trees are still in use.
+        canPrune = error?.code === 'ENOENT'
+      }
+      if (canPrune) {
+        await pruneOldHostStaging(hostStagingRoot, {
+          keepShas,
+          pendingShas,
+          pruneUnpackedForKeepShas: true,
+          keepPartShas: true,
+        })
+      }
     } catch (error) {
       // Activation failure leaves the record installed but inactive: no download,
       // no silent revival, and the reason stays visible in status().
@@ -432,6 +504,14 @@ export function createMobileBootstrap(options = {}) {
     }
     const runtime = selectRuntimeForArch(manifest, runtimeId, hostArch)
     runtimeId = runtime.id
+    if (state.pendingInstall) {
+      const recovered = await recoverInstall()
+      if (!manager && state.installedLinuxVersion) await restoreActivation(true)
+      if (!reinstall && recovered?.runtimeId === runtimeId &&
+        JSON.stringify(publicManifest(manifest)) === JSON.stringify(recovered.manifest)) {
+        return emit()
+      }
+    }
     if (state.installedLinuxVersion) {
       const comparison = compareVersions(manifest.version, state.installedLinuxVersion)
       if (comparison < 0) throw new Error(`Refusing to downgrade Linux runtime ${state.installedLinuxVersion} to ${manifest.version}`)
@@ -451,21 +531,11 @@ export function createMobileBootstrap(options = {}) {
     let resolvedManager = manager
     let managerBeforeActivation = manager
     let stateBeforeActivation = null
+    let pendingId
+    let committed = false
     const config = pluginConfig(manifest, runtimeId)
     try {
-      result = await installVerifiedPluginBundle({
-        asset: manifest.plugins.runtime,
-        destinationRoot: pluginRoot,
-        hostStagingRoot,
-        requireStagedBundle,
-        downloadAsset,
-        extractArchive,
-        fetchImpl,
-        kind: 'plugin',
-        packageName: RUNTIME_PACKAGE_NAME,
-        entry: RUNTIME_ENTRY,
-        deferCommit: true,
-      })
+      result = await stageRuntimePlugin(manifest.plugins.runtime, true)
       assetHandle = result.assetHandle ?? null
       const enable = automatic ? state.enabled && state.injectionActivated : activate === true
       if (automatic) {
@@ -497,29 +567,34 @@ export function createMobileBootstrap(options = {}) {
       hostInstalled = true
       installedPlugin = true
       resolvedManager = await resolveManager({ hostResult, directory: result.path, config })
+      if (typeof resolvedManager.finalizeInstall === 'function' && typeof resolvedManager.rollbackInstall === 'function') {
+        pendingId = randomUUID()
+        state.pendingInstall = { id: pendingId, manifest: publicManifest(manifest), runtimeId,
+          directory: result.path, mobileVersion, previous: { ...stateBeforeActivation, pendingInstall: null } }
+        await save()
+      }
       const finishPreparation = options.prepareRuntimeInstallation?.(resolvedManager, publicManifest(manifest), runtimeId)
+      const installOptions = pendingId === undefined ? {} : { pendingInstallId: pendingId }
       try {
-        if (reinstall && typeof resolvedManager.reinstall === 'function') await resolvedManager.reinstall(publicManifest(manifest), runtimeId, { preserveGuestHome: true })
-        else await resolvedManager.install(publicManifest(manifest), runtimeId)
+        if (reinstall && typeof resolvedManager.reinstall === 'function') await resolvedManager.reinstall(publicManifest(manifest), runtimeId, { ...installOptions, preserveGuestHome: true })
+        else await resolvedManager.install(publicManifest(manifest), runtimeId, installOptions)
       } finally {
         finishPreparation?.()
       }
-      state.installedLinuxVersion = manifest.version
-      state.runtimeId = runtimeId
-      state.pluginDirectory = result.path
-      state.enabled = true
-      state.injectionActivated = true
-      state.lastError = null
-      state.installedSystemMobileVersion = mobileVersion
-      state.pinnedManifest = publicManifest(manifest)
-      state.availableManifest = publicManifest(manifest)
-      state.latestReleaseVersion = manifest.version
-      state.updateAvailable = false
-      state.updateBlocked = false
-      state.lastError = null
-      state.lastCheckError = null
-      state.runtime = typeof resolvedManager.status === 'function' ? await resolvedManager.status() : { id: runtime.id, label: runtime.label, architecture: runtime.architecture, backend: runtime.backend }
+      const installed = typeof resolvedManager.status === 'function' ? await resolvedManager.status() :
+        { id: runtime.id, label: runtime.label, architecture: runtime.architecture, backend: runtime.backend }
+      if (pendingId && (installed?.pendingInstallId !== pendingId || !matchesHealthyRuntime(installed, manifest, runtimeId))) {
+        throw new Error('The selected Linux runtime did not complete its health probe')
+      }
+      recordInstall(manifest, runtimeId, result.path, installed, mobileVersion)
       await save()
+      committed = true
+      if (pendingId) {
+        await resolvedManager.finalizeInstall(pendingId)
+        state.runtime = { ...installed, pendingInstallId: undefined }
+        state.pendingInstall = null
+        await save()
+      }
       // issue #1374：全部成功才丢弃旧包备份——提交点必须在激活/manifest 落库之后。
       if (typeof assetHandle?.commit === 'function') await assetHandle.commit()
       // Post-commit cleanup: only runs after activation, state save, and commit succeed,
@@ -534,6 +609,19 @@ export function createMobileBootstrap(options = {}) {
       await pruneOldHostStaging(hostStagingRoot, { keepShas, pruneUnpackedForKeepShas: true })
       return emit()
     } catch (error) {
+      if (committed) {
+        console.warn('[dsh-linux-bootstrap] committed Linux install cleanup failed: ' + safeError(error))
+        return emit()
+      }
+      if (pendingId) {
+        try {
+          await resolvedManager.rollbackInstall(pendingId)
+        } catch (rollbackError) {
+          // Leave the journal and both plugin slots intact so startup can retry recovery.
+          error.rollbackError = safeError(rollbackError)
+          throw error
+        }
+      }
       // 顺序：**先回滚资产、再回滚 host scope**（issue #1374）。
       // 反过来会出现「host 已回滚、磁盘仍是新包」——正是本 issue 的半态。
       if (typeof assetHandle?.rollback === 'function') {
@@ -556,7 +644,12 @@ export function createMobileBootstrap(options = {}) {
       }
       if (stateBeforeActivation) {
         Object.assign(state, stateBeforeActivation)
-        manager = managerBeforeActivation
+        manager = null
+        if (state.enabled && state.injectionActivated) {
+          try { await restoreActivation(true) }
+          catch (restoreError) { error.rollbackError = safeError(restoreError) }
+        }
+        else if (!state.installedLinuxVersion) manager = managerBeforeActivation
       }
       state.lastError = safeError(error)
       // Persist before rethrowing: the route surfaces the message once, then the
@@ -642,7 +735,8 @@ export function createMobileBootstrap(options = {}) {
     }
     // Restore before the host view is reconciled (see restoreActivation).
     state.injectionActivated = false
-    await restoreActivation()
+    await recoverInstall()
+    if (!restoredThisLoad) await restoreActivation()
     await synchronizeInjectionState()
   }
 

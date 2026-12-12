@@ -55,10 +55,6 @@ class EngineService : Service() {
     engineManager = EngineManager(this, EngineManager.ensurePickToken())
     serviceEpoch.set(ServiceEpoch())
     instance = this
-    if (!userShutdown) {
-      LinuxInstallJob.resumePending(this)
-      LinuxInstallJob.scheduleAutomaticUpdate(this)
-    }
     // 0.14.0-preview §6.2/§6.3：通知信道消费点 + 通知应答流（两者都是进程级幂等单例）。
     // 落在这里而不是 OverlayService：通知必须**独立于悬浮球开关**生存（§6.0 风险 2）。
     NotifyStore.start(this)
@@ -369,6 +365,10 @@ class EngineService : Service() {
       val state = WatchdogV2.assessProbe(this) { isEpochCurrent(epoch) }
       tickState = state
       if (!isEpochCurrent(epoch)) return
+      if (state == WatchdogV2.ProbeState.HEALTHY) {
+        LinuxInstallJob.resumePending(this)
+        LinuxInstallJob.scheduleAutomaticUpdate(this)
+      }
       // UndoGate 的历史健康记录在 0.14.8 起不再更新：插件已退役，壳侧不再运行自动 undo。
       // 急救 CLI 与已有快照仍保留给用户手动恢复。
       if (!isEpochCurrent(epoch)) return

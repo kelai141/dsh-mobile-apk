@@ -420,6 +420,29 @@ describe('LinuxEnvironmentSection', () => {
     expect(element.querySelector('[data-linux-action="back"]')).toBeNull()
   }, 20000)
 
+  it('passes the prepared pinned rootfs candidate through reinstall', async () => {
+    const runtime = { ...MANIFEST.runtimes[0], rootfsCandidateHandoff: true }
+    const { calls, impl } = makeFetch({
+      '/api/android/linux-environment/status': { body: STATUS_INSTALLED },
+      '/api/android/linux-environment/check': { body: STATUS_INSTALLED },
+      '/api/android/linux-environment/manifest': { body: { manifest: { ...MANIFEST, runtimes: [runtime] } } },
+      '/api/android/linux-environment/reinstall': { body: STATUS_INSTALLED },
+    })
+    vi.stubGlobal('fetch', impl)
+    const candidateId = '12345678-1234-4123-8123-123456781234'
+    const { prepared, bridge } = makeBridge(candidateId)
+    Object.defineProperty(window, 'androidBridge', { value: bridge, configurable: true, writable: true })
+
+    const element = await render()
+    await act(async () => { (element.querySelector('[data-linux-action="settings"]') as HTMLButtonElement).click() })
+    await act(async () => { (element.querySelector('[data-linux-action="reinstall"]') as HTMLButtonElement).click() })
+
+    expect(prepared.filter(item => item.rootfsCandidate === true).map(item => item.sha256)).toEqual([SHA_C])
+    expect(calls.find(call => call.url.endsWith('/reinstall'))?.body).toEqual({
+      confirmed: true, activate: true, rootfsCandidate: candidateId,
+    })
+  })
+
   it('shows release status when current and keeps reinstall available under Linux settings', async () => {
     // 宿主状态可变：首轮自动 check 时已是最新（updateAvailable=false），之后上游才发 1.3.0。
     let upstreamReleased = false

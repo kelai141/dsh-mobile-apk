@@ -464,6 +464,7 @@ export async function pruneOldPluginSlots(pluginRoot, { keepDirectory = null, re
  */
 export async function pruneOldHostStaging(hostStagingRoot, {
   keepShas = null,
+  pendingShas = new Set(),
   pruneAll = false,
   pruneUnpackedForKeepShas = false,
   keepPartShas = false,
@@ -518,6 +519,7 @@ export async function pruneOldHostStaging(hostStagingRoot, {
       if (!isPathWithin(dir, target)) continue
       const isShaDir = pruneShaSlots && SHA256_DIR.test(entry.name)
       if (isShaDir) {
+        if (pendingShas.has(entry.name)) continue
         if (pruneAll || !keepSet.has(entry.name)) {
           await removeTarget(target)
           continue
