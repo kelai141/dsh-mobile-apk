@@ -145,6 +145,11 @@ const FILE_PROVIDER_CALLER_ALLOWLIST = new Map([
     references: 1,
     reason: '安装器出口；APK 落在 Documents/dshdata 的更窄映射内',
   }],
+  ['java/com/dsharnessmobile/shell/RepairChatArchive.kt', {
+    references: 1,
+    reason: '修复助手聊天记录归档分享；文件只由本对象在 Documents/dshdata/repair-assistant 或 cacheDir/repair-share 生成，'
+      + '不接受页面传路径，且用户先点导出/转发才会签发',
+  }],
   ['java/com/dsharnessmobile/shell/PhotoCapture.kt', {
     references: 1,
     reason: '原生拍照出口；落点是 cacheDir/attachments 的更窄映射（cache-path name=photo_attachments），'
