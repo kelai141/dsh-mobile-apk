@@ -48,12 +48,36 @@ try {
   }
   mod.apply(ctx)
   check('plugin exports name/inject/apply', mod.name === 'host-web-compat' && Array.isArray(mod.inject) && typeof mod.apply === 'function')
-  // 接线契约是**两条** transform：① polyfill+主题桥+picker（共用 pick-token 幂等判据）；
+  // 四个独立入口：polyfill + 主题桥 + picker、静态失败占位、slot 守卫和 URL 补位。
   // ② 静态失败占位（自带哨兵，刻意不共用判据，见 lib/index.js 的 tapIndex 注释）。
   // 此前这里断言「恰好一条」并只跑 transforms[0] —— 于是块C 新增的静态占位脚本
   // **从未被本门禁解析检查过**：一道看不见自己盲区的防线（0.14.1 白闪缺陷 D4 的旁证）。
   // 现在先断言条数契约（新增注入面必须显式更新本行 → 强制其进入下方逐段解析），再逐条应用。
-  check('registers the polyfill + static-fallback + slot-guard index transforms', transforms.length === 3, String(transforms.length))
+  check('registers the polyfill + static-fallback + slot-guard + URL transforms', transforms.length === 4, String(transforms.length))
+  const legacy = transforms.reduce((page, transform) => transform(page),
+    '<html><head lang="en"><script>window.__ModuleLoader__={}</script></head><body>x-dsh-pick-token</body></html>')
+  const match = legacy.match(/<script data-dsh-url-statics>([\s\S]*?)<\/script>/)
+  check('URL fallback precedes the loader even with a picker token', match && match.index < legacy.indexOf('__ModuleLoader__'))
+  check('URL fallback is idempotent', transforms[3](legacy) === legacy)
+  if (match) {
+    const install = new Function('window', match[1])
+    for (const native of [[], ['canParse'], ['parse'], ['canParse', 'parse']]) {
+      class LegacyURL extends URL {}
+      for (const name of ['canParse', 'parse']) {
+        if (!native.includes(name)) Object.defineProperty(LegacyURL, name, { value: undefined, configurable: true })
+      }
+      const label = 'URL with native ' + (native.join(',') || 'neither')
+      install({ URL: LegacyURL })
+      const { canParse, parse } = LegacyURL
+      install({ URL: LegacyURL })
+      check(label + ' preserves native and installed functions',
+        native.every(name => LegacyURL[name] === URL[name]) && canParse === LegacyURL.canParse && parse === LegacyURL.parse)
+      check(label + ' accepts links and resolves images against a base',
+        canParse('https://example.org/') && !canParse('assets/icon.png') &&
+        parse('assets/icon.png', 'https://example.org/').href === 'https://example.org/assets/icon.png')
+      check(label + ' rejects invalid URLs without crashing', !canParse('https://[') && parse('https://[') === null)
+    }
+  }
 
   // 逐条应用（而不是只看 transforms[0]）：每一条注入的脚本体都要过下面的解析与标记检查。
   const html = transforms.reduce((acc, fn) => fn(acc), '<html><head><title>t</title></head><body></body></html>')

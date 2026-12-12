@@ -13,6 +13,23 @@ import { Service } from '@deepseek-ai/cordis'
 import { createLegacyWorkspace, legacyWorkspaceError } from './legacy-workspace.js'
 import { legacyWorkspaceStyle, openLegacyWorkspacePicker } from './legacy-workspace-page.js'
 
+// #1923: markdown calls URL.canParse during render. Some WebViews cannot run
+// Android's document-start shim. Run before the first client script even when
+// the picker has already been injected, and leave native implementations alone.
+const URL_STATICS = `<script data-dsh-url-statics>(function(U){
+  if(typeof U!=='function')return;
+  function install(name, fn) {
+    if(typeof U[name]==='function')return;
+    try{Object.defineProperty(U,name,{configurable:true,writable:true,value:fn})}catch(e){}
+  }
+  install('canParse',function canParse(input,base){
+    try{new U(input,base);return true}catch(e){return false}
+  });
+  install('parse',function parse(input,base){
+    try{return new U(input,base)}catch(e){return null}
+  });
+})(window.URL);</script>`
+
 /** Polyfill snippet per missing API (idempotent: skipped when already present). */
 const POLYFILLS = [
   // Older WebViews have AbortSignal but lack this method. Preserve cancellation
@@ -1673,13 +1690,15 @@ export function apply(ctx) {
   // （自带 `dsh-static-fallback` 哨兵幂等）。
   ctx.webServer.tapIndex((html) => injectStaticFallback(html));
 
-  // Slot-guard must be the earliest-evaluated injection *in the page* (see SLOT_GUARD_SCRIPT header):
-  // it traps the upstream __ModuleLoader__ assignment performed by the queue script at the very top of
-  // <head>, before any bundle registers. The tapIndex registration order below is deliberately LAST —
+  // Slot-guard must run before the upstream queue assigns __ModuleLoader__.
+  // The independent URL shim prepended below touches only URL, never the loader.
   // smoke-injections.mjs pins transforms[0]=polyfill (pick-token guard) and transforms[1]=static
   // fallback; this one is transforms[2] with its own `__dshSlotGuard` sentinel and a `<head>` open-tag
   // injection point. A page without a <head> tag passes through untouched.
   ctx.webServer.tapIndex((html) => injectSlotGuard(html));
+  ctx.webServer.tapIndex((html) =>
+    html.includes('data-dsh-url-statics') ? html : html.replace(/<head\b[^>]*>/i, (head) => head + URL_STATICS)
+  );
 
   // Android directory-picker backend: registered as ctx.directoryPicker.
   // Endpoint auth: the shell APK generates DSH_PICK_TOKEN on every start (engine env); the page JS

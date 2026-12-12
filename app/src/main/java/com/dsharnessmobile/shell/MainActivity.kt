@@ -38,6 +38,7 @@ import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.File
 import kotlin.math.ceil
 
@@ -1429,14 +1430,17 @@ class MainActivity : ComponentActivity() {
    * 与 locale bootstrap 同一机制（document-start），但**必须排在它之前**：
    * 垫片是页面能不能跑起来的前提，其它注入都建立在「页面活着」之上。
    *
-   * 内核不支持 DOCUMENT_START_SCRIPT 时发可见告警而不是静默跳过 —— 那种情况下
-   * 页面会在模块求值期直接崩，得让人能立刻把「引擎离线」指回内核版本。
+   * 不支持 document-start 的内核由 host-web-compat 在页面入口补 URL 静态方法。
    */
   private fun installWebViewPolyfills() {
     try {
+      if (!WebViewShim.supports(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        Log.i(WebViewPolyfill.TAG, "No document-start support; using index URL fallback")
+        return
+      }
       WebViewCompat.addDocumentStartJavaScript(webView, WebViewPolyfill.SCRIPT, setOf("*"))
     } catch (t: Throwable) {
-      Log.w(WebViewPolyfill.TAG, "WARNING: WebView polyfills NOT installed; page may crash on missing URL.canParse: " + t.message)
+      Log.w(WebViewPolyfill.TAG, "Document-start failed; using index URL fallback: " + t.message)
     }
   }
 
