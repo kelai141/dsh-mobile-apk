@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -19,6 +20,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -69,6 +71,8 @@ internal data class RepairAssistantCopy(
   val current: String,
   val modelSheetTitle: String,
   val close: String,
+  val importArchive: String,
+  val exportArchive: String,
 ) {
   /** 逐字段快照（测试用来遍历「每个字段都双语」）。 */
   fun snapshot(): Map<String, String> = linkedMapOf(
@@ -87,6 +91,8 @@ internal data class RepairAssistantCopy(
     "current" to current,
     "modelSheetTitle" to modelSheetTitle,
     "close" to close,
+    "importArchive" to importArchive,
+    "exportArchive" to exportArchive,
   )
 }
 
@@ -107,6 +113,8 @@ internal fun repairAssistantCopy(english: Boolean): RepairAssistantCopy = Repair
   current = UiText.t(english, "当前", "Current"),
   modelSheetTitle = UiText.t(english, "模型与推理", "Model and reasoning"),
   close = UiText.t(english, "关闭", "Close"),
+  importArchive = UiText.t(english, "导入聊天记录", "Import chat"),
+  exportArchive = UiText.t(english, "导出聊天记录", "Export chat"),
 )
 
 /**
@@ -256,6 +264,7 @@ internal class RepairBatchProgressTracker {
  * WebView, plugins, or the extracted snapshot.
  */
 class RepairActivity : Activity() {
+  private lateinit var engineManager: EngineManager
   private lateinit var conversation: LinearLayout
   private lateinit var scroll: ScrollView
   private lateinit var input: EditText
@@ -301,6 +310,7 @@ class RepairActivity : Activity() {
   @Volatile private var report: File? = null
   private var pendingActivity: View? = null
   private var activeConnection: RepairModelConnection? = null
+  private val importArchiveRequest = 0x5241
   private var modelNotice: LinearLayout? = null
   private var modelNoticeText: TextView? = null
   private var reloadModels: Button? = null
@@ -374,6 +384,7 @@ class RepairActivity : Activity() {
     // silently creating a fresh repair conversation.
     val restored = savedInstanceState
     val engine = EngineManager(applicationContext, EngineManager.ensurePickToken())
+    engineManager = engine
     tools = RepairTools(applicationContext, engine)
     root = LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
@@ -405,9 +416,16 @@ class RepairActivity : Activity() {
     applyInsets()
     applyResponsiveLayout()
 
+    val hadRepairSessions = RepairConversationStore.list(filesDir).isNotEmpty()
     openOrCreateSession(restored?.getString(STATE_SESSION_ID))
     restored?.getString(STATE_INPUT)?.let { input.setText(it) }
     worker = Thread {
+      // A fresh install may still have the archive the user kept from the previous
+      // installation. Import it before the first automatic repair turn so those
+      // records are visible in the history drawer.
+      val importedArchive = runCatching {
+        RepairChatArchive.autoImport(applicationContext, filesDir, engine.dshDataDir, allowExisting = !hadRepairSessions)
+      }.getOrDefault(0)
       // Diagnostics and model configuration are independent failures. Load models first so
       // repair-model-source.json reflects this run before mirrorDiagnosticsToShared copies it.
       val modelFailure = try {
@@ -436,6 +454,13 @@ class RepairActivity : Activity() {
         if (!alive) return@runOnUiThread
         restoreSelection()
         applyModelState(modelFailure)
+        if (importedArchive > 0) {
+          addSystemMessage(
+            s("已自动导入 " + importedArchive + " 个上次导出的修复会话，点左上角历史会话查看。",
+              "Imported " + importedArchive + " repair conversations from the previous archive; open the history drawer to view them."),
+            s("聊天记录", "Repair chat"),
+          )
+        }
         if (diagnosticsFailure != null) addSystemMessage(diagnosticsFailure, s("诊断", "Diagnostics"))
         val emptyHistory = synchronized(sessionLock) { history.length() == 0 }
         if (emptyHistory) {
@@ -691,6 +716,10 @@ class RepairActivity : Activity() {
       )
       setOnClickListener { createNewConversation() }
     }, LinearLayout.LayoutParams(-1, -2))
+    panel.addView(drawerAction(copy.importArchive) { pickArchive() })
+    panel.addView(drawerAction(copy.exportArchive) {
+      RepairChatArchiveUi.promptExport(this, engineManager)
+    })
     panel.addView(TextView(this).apply {
       text = copy.recent
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -706,6 +735,51 @@ class RepairActivity : Activity() {
     shellHost.addView(drawer, FrameLayout.LayoutParams(width, -1).apply { gravity = Gravity.START })
     drawerScrim?.bringToFront()
     drawer?.bringToFront()
+  }
+
+  private fun drawerAction(label: String, action: () -> Unit): TextView = TextView(this).apply {
+    text = label
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+    setTextColor(getColor(R.color.ds_text_secondary))
+    setPadding(space(10), space(8), space(10), space(8))
+    setOnClickListener { action() }
+  }
+
+  private fun pickArchive() {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "application/zip"
+      putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/octet-stream"))
+    }
+    runCatching { startActivityForResult(intent, importArchiveRequest) }.onFailure {
+      Toast.makeText(this, s("无法打开文件选择器", "Could not open the file picker"), Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode != importArchiveRequest || resultCode != RESULT_OK) return
+    val uri = data?.data ?: return
+    importArchive(uri)
+  }
+
+  private fun importArchive(uri: Uri) {
+    Thread {
+      val imported = runCatching {
+        RepairChatArchive.importUri(applicationContext, filesDir, uri)
+      }.getOrNull()
+      runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        if (imported == null || imported <= 0) {
+          Toast.makeText(this, s("导入失败：压缩包无效或没有修复会话", "Import failed: invalid archive or no repair conversations"), Toast.LENGTH_LONG).show()
+          return@runOnUiThread
+        }
+        addSystemMessage(s("已导入 " + imported + " 个修复会话，点左上角历史会话查看。",
+          "Imported " + imported + " repair conversations; open the history drawer to view them."),
+          s("聊天记录", "Repair chat"))
+        openConversationDrawer()
+      }
+    }.apply { name = "dsh-repair-archive-import"; isDaemon = true }.start()
   }
 
   private fun openConversationDrawer() {
