@@ -3,8 +3,7 @@
 # 目标（用户口径）：workflow_dispatch 输入 version + notes -> CI 自动完成
 #   【构建快照（arm64 + x86_64）-> 打包 APK（双 ABI）-> 跑门禁 -> 上传待发布 artifact -> 独立 job 建 draft Release】
 #
-# 当前结构（2026-10-05）：snapshot 与 APK 构建/验证 job 只读并上传 artifact；publish job 下载同一 artifact，
-#   仅负责创建 draft Release 与上传资产。完整 GitHub runner 发布尚未在本轮触发验证。
+# snapshot 和 release 生成签名前的输入。受保护的 sign 作业签名并生成交付清单，publish 使用同一份交付产物。
 #   - **测试包不走这里**：测试包在本地构建（-Fast / -Suffix 等），理由与影响见
 #     docs/0.14.2-fx-2-DEFECTS-AND-PLAN.md 的 G.2。
 #
@@ -208,6 +207,13 @@ jobs:
           [ -n "$CODE" ] || { echo "::error::无法读取 versionCode 默认值"; exit 1; }
           echo "ver=$VER" >> "$GITHUB_ENV"
           echo "code=$CODE" >> "$GITHUB_ENV"
+      - name: 核对发布 tag 指向本次构建提交
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/check-release-tag.sh --self-test
+          bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$ver" "$GITHUB_SHA"
       - name: 准备 Android SDK build-tools（apksigner 供产出侧签名断言）
         run: |
           yes | sudo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" >/dev/null 2>&1 || true
@@ -336,15 +342,6 @@ jobs:
           done
           count=$(find plugins -maxdepth 1 -name '*.tgz' | wc -l)
           [ "$count" -eq 3 ] || { echo "::error::子仓 tgz 必须恰好 3 件"; exit 1; }
-      - name: 准备固定签名 keystore（与历史发布同一把）
-        # 注意：这一步**不是**隔离措施。签名密钥是仓库文件 `keystore/debug.keystore`，
-        # 从 checkout 那一刻起任何脚本都能读到（Gradle 在 app/build.gradle.kts:50 直接 pin 它）。
-        # 这里只是按 issue #735 的 B 方案，把这次**多余拷贝**推到构建与依赖安装之后，
-        # 减少一份密钥材料在盘上的存活时间；完整隔离需要 A（受保护 Environment + 独立签名作业）。
-        run: |
-          mkdir -p "$ANDROID_USER_HOME/.android"
-          cp keystore/debug.keystore "$ANDROID_USER_HOME/.android/debug.keystore"
-          ls -l "$ANDROID_USER_HOME/.android/debug.keystore"
       - name: 归集发布资产（APK + 注入后快照 + 子仓 tgz）
         shell: bash
         run: |
@@ -388,30 +385,85 @@ jobs:
           node scripts/check-apk-form.mjs --dir "$OUT/apk" --require
           snap_count=$(find "$OUT/snapshot" -name 'snapshot-*.tar.xz' | wc -l)
           [ "$snap_count" -ge 2 ] || { echo "::error::注入后快照少于 2 件"; exit 1; }
-      - name: MANIFEST.txt + notes.md
+          printf '{"commit":"%s","tag":"v%s"}\n' "$(git rev-parse HEAD)" "$ver" > "$OUT/provenance/apk-source.json"
+      - name: 生成发布说明
         shell: bash
         env:
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           set -e
           OUT="release/v${ver}"
-          ( cd "$OUT" && find . -type f ! -name MANIFEST.txt ! -name notes.md | sort | while read -r f; do
-              rel=${f#./}
-              echo "$(sha256sum "$f" | awk '{print $1}')  ${rel}  $(stat -c%s "$f")"
-            done > MANIFEST.txt )
           # 用 env 传多行 notes（避免把表达式直接嵌进 heredoc——YAML 缩进与多行内容都会出问题）
           printf '%s\n' "$RELEASE_NOTES" > "$OUT/notes.md"
           [ -s "$OUT/notes.md" ] || printf '# v%s 发布说明\n\n## 改动\n- \n' "${ver}" > "$OUT/notes.md"
-          cat "$OUT/MANIFEST.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-signing-input-v${{ inputs.version }}
+          path: release/v${{ inputs.version }}/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: [release]
+    runs-on: ubuntu-latest
+    environment: apk-release-signing
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-signing-input-v${{ inputs.version }}
+          path: release/v${{ inputs.version }}
+      - name: 核对签名前的构建身份和 SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$INPUT_VERSION" "$GITHUB_SHA"
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "v$INPUT_VERSION" \
+            '.commit == $sha and .tag == $tag' "release/v$INPUT_VERSION/provenance/apk-source.json"
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+      - name: 签名并核对发布证书
+        shell: bash
+        env:
+          APK_RELEASE_KEYSTORE_BASE64: ${{ secrets.APK_RELEASE_KEYSTORE_BASE64 }}
+          APK_RELEASE_STORE_PASSWORD: ${{ secrets.APK_RELEASE_STORE_PASSWORD }}
+          APK_RELEASE_KEY_ALIAS: ${{ secrets.APK_RELEASE_KEY_ALIAS }}
+          APK_RELEASE_KEY_PASSWORD: ${{ secrets.APK_RELEASE_KEY_PASSWORD }}
+          APK_RELEASE_CERT_SHA256: ${{ vars.APK_RELEASE_CERT_SHA256 }}
+        run: bash scripts/sign-release-apks.sh "release/v$INPUT_VERSION/apk" "$INPUT_VERSION" "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+      - name: 记录最终签名 APK 摘要和已配置信任锚
+        shell: bash
+        env:
+          APK_RELEASE_CERT_SHA256: ${{ vars.APK_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          cd "release/v$INPUT_VERSION"
+          printf '%s\n' "$APK_RELEASE_CERT_SHA256" > provenance/apk-signing-certificate.sha256
+          find apk snapshot plugins provenance -type f | sort | while IFS= read -r f; do
+            echo "$(sha256sum "$f" | awk '{print $1}')  $f  $(stat -c%s "$f")"
+          done > MANIFEST.txt
       - uses: actions/upload-artifact@v4
         with:
           name: release-v${{ inputs.version }}
           path: release/v${{ inputs.version }}/
+          if-no-files-found: error
           retention-days: 30
 
   publish:
-    needs: [release]
-    if: ${{ needs.release.result == 'success' }}
+    needs: [sign]
     runs-on: ubuntu-latest
     # 实测：publish job 历史约 49 秒，取 20 分钟。上传大资产受网络影响，不宜贴着实测值定。
     timeout-minutes: 20
@@ -419,6 +471,9 @@ jobs:
       contents: write
       actions: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: release-v${{ inputs.version }}
@@ -434,8 +489,10 @@ jobs:
           test -s "$DIR/notes.md"
           test -s "$DIR/MANIFEST.txt"
           apk_count=$(find "$DIR/apk" -maxdepth 1 -type f -name '*.apk' | wc -l)
-          [ "$apk_count" -ge 2 ] || { echo "::error::下载的 Release artifact 缺少双 ABI APK"; exit 1; }
-          # MANIFEST is made after signature verification in the build job. Matching every downloaded APK
+          [ "$apk_count" -eq 2 ] || { echo "::error::Release artifact 必须恰好包含双 ABI APK"; exit 1; }
+          jq -e --arg sha "$GITHUB_SHA" --arg tag "v$VER" \
+            '.commit == $sha and .tag == $tag' "$DIR/provenance/apk-source.json"
+          # MANIFEST is made after signature verification in the signing job. Matching every downloaded APK
           # to its manifest digest proves publish is handling the exact verified bytes, without rebuilding or re-signing.
           while IFS= read -r apk; do
             rel="${apk#${DIR}/}"
@@ -456,6 +513,7 @@ jobs:
           set -euo pipefail
           VER="$INPUT_VERSION"
           TAG="v${VER}"
+          bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$TAG" "$GITHUB_SHA"
           # 幂等：**仅对 draft** 复用，避免重跑 422（issue #1579）。
           #
           # 旧实现用 `gh release view "$TAG"` 判存在性，而它对**已转正**的 Release 同样返回 0，
@@ -477,10 +535,10 @@ jobs:
             fi
             echo "release $TAG 已存在且为 draft，复用（同一轮未发布产物，重跑覆盖是预期行为）"
           else
-            gh release create "$TAG" --repo "${{ github.repository }}" --draft --target "$GITHUB_SHA" \
+            gh release create "$TAG" --repo "${{ github.repository }}" --draft --verify-tag --target "$GITHUB_SHA" \
               --title "dsh-mobile $TAG" --notes-file "release/v${VER}/notes.md"
           fi
-          for f in release/v${VER}/apk/*.apk release/v${VER}/snapshot/*.tar.xz release/v${VER}/plugins/*.tgz release/v${VER}/provenance/*.json release/v${VER}/provenance/bionilux-loader-sha256.txt release/v${VER}/MANIFEST.txt release/v${VER}/notes.md; do
+          for f in release/v${VER}/apk/*.apk release/v${VER}/snapshot/*.tar.xz release/v${VER}/plugins/*.tgz release/v${VER}/provenance/*.json release/v${VER}/provenance/*.sha256 release/v${VER}/provenance/bionilux-loader-sha256.txt release/v${VER}/MANIFEST.txt release/v${VER}/notes.md; do
             [ -f "$f" ] || continue
             gh release upload "$TAG" "$f" --repo "${{ github.repository }}" --clobber
           done
