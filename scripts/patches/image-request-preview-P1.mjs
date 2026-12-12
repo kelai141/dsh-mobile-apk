@@ -1,5 +1,5 @@
 /** Keep originals local; model requests use deterministic, compressed previews. */
-import { ENGINE_BASELINE, PINNED_PI_AI, assertEngineBaseline } from './engine-versions.mjs'
+import { ENGINE_BASELINE, assertEngineBaseline } from './engine-versions.mjs'
 export const PREVIEW_MARKER = 'dsh-mobile compressed request preview (P1)'
 const ROOT = 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/'
 export const PREVIEW_LOCAL = ROOT + 'dsh-attachment-local/lib/index.js'
@@ -17,14 +17,38 @@ function replaceOnce(source, before, after) {
 
 export function patchRequestPreview(source, kind) {
   if (kind === 'local') {
-    source = replaceOnce(source, 'const REQUEST_IMAGE_TRANSFORM_VERSION = "request-image-v6";',
-      `const REQUEST_IMAGE_TRANSFORM_VERSION = "request-image-android-p1"; // ${PREVIEW_MARKER}`)
-    return replaceOnce(source, `\tif (target.width >= attachment.ref.width && target.height >= attachment.ref.height && attachment.data.byteLength <= target.maxBytes) return {
+    const splitBudget = source.includes('function createRequestImage(attachment, target, hasAlpha, policy, signal)')
+    const transform = splitBudget ? 'request-image-v7' : 'request-image-v6'
+    const variant = splitBudget ? 'request-image-android-p1-v7' : 'request-image-android-p1'
+    const threshold = splitBudget ? 'imageTargetBytes' : 'maxBytes'
+    source = replaceOnce(source, `const REQUEST_IMAGE_TRANSFORM_VERSION = "${transform}";`,
+      `const REQUEST_IMAGE_TRANSFORM_VERSION = "${variant}"; // ${PREVIEW_MARKER}`)
+    return replaceOnce(source, `\tif (target.width >= attachment.ref.width && target.height >= attachment.ref.height && attachment.data.byteLength <= target.${threshold}) return {
 \t\tdata: attachment.data,
 \t\tmediaType: attachment.ref.mediaType,
 \t\twidth: attachment.ref.width,
 \t\theight: attachment.ref.height
 \t};`, `\t// ${PREVIEW_MARKER}: never forward source bytes, including small screenshots.`)
+  }
+  if (kind === 'pi' && source.includes('budget.maxWidth')) {
+    // Apply the mobile limit inside the route's own aspect-ratio calculation.
+    return replaceOnce(source, `function requestImageTarget(ref, budget) {
+\treturn {
+\t\t...requestImageDimensions(ref.width, ref.height, budget.maxPixels, budget.maxWidth, budget.maxHeight),
+\t\tmaxImageBytes: budget.maxImageBytes,
+\t\timageTargetBytes: budget.maxImageBytes
+\t};
+}`, `function requestImageTarget(ref, budget) {
+\t// ${PREVIEW_MARKER}
+\tconst maxWidth = Math.min(budget.maxWidth ?? Infinity, 1600);
+\tconst maxHeight = Math.min(budget.maxHeight ?? Infinity, 1600);
+\tconst maxImageBytes = Math.min(budget.maxImageBytes, 1024 * 1024);
+\treturn {
+\t\t...requestImageDimensions(ref.width, ref.height, budget.maxPixels, maxWidth, maxHeight),
+\t\tmaxImageBytes,
+\t\timageTargetBytes: maxImageBytes
+\t};
+}`)
   }
   if (kind === 'pi') return replaceOnce(source, `function requestImageTarget(ref, budget) {
 \treturn {
@@ -47,6 +71,12 @@ export function patchRequestPreview(source, kind) {
       `const REQUEST_IMAGE_MAX_DIMENSION = 1600; // ${PREVIEW_MARKER}`)
     source = replaceOnce(source, 'Math.max(projected.width, projected.height) > 4096 ?',
       'Math.max(projected.width, projected.height) > 1600 ?')
+    if (source.includes('function resolveRequestImageTargetBytes(model)')) {
+      // The preferred encoding size can be lower than the hard admission cap.
+      return replaceOnce(source,
+        '\t\tmaxImageBytes: MAX_IMAGE_BYTES,\n\t\timageTargetBytes: resolveRequestImageTargetBytes(model)',
+        '\t\tmaxImageBytes: Math.min(MAX_IMAGE_BYTES, 1024 * 1024),\n\t\timageTargetBytes: Math.min(resolveRequestImageTargetBytes(model), MAX_IMAGE_BYTES, 1024 * 1024)')
+    }
     return replaceOnce(source, 'maxBytes: resolveRequestImageMaxBytes(model)',
       'maxBytes: Math.min(resolveRequestImageMaxBytes(model), 1024 * 1024)')
   }

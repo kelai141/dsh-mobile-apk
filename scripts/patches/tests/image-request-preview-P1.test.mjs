@@ -18,15 +18,20 @@ for (const [file] of targets) {
   files[file] = readFileSync(versionedFixture(name, 'lib/index.js'), 'utf8')
   files[file.replace(/lib\/index\.js$/, 'package.json')] = readFileSync(versionedFixture(name, 'package.json'), 'utf8')
 }
+const geometry = readFileSync(versionedFixture('dsh-attachment', 'lib/index.js'), 'utf8')
+const splitBudget = files[PREVIEW_LOCAL].includes('imageTargetBytes')
+const policy = { minShrinkFactor: 1.5, byteHeadroom: 0.9 }
+const limits = bytes => splitBudget ? { maxImageBytes: bytes, imageTargetBytes: bytes } : { maxBytes: bytes }
+const route = (maxPixels, bytes) => splitBudget ? { maxPixels, maxImageBytes: bytes } : { maxPixels, maxBytes: bytes }
+
 test('未修改的几何配套按实际函数签名登记，不要求不存在的P1注入标记', () => {
   const registry = JSON.parse(readFileSync(join(repository, 'scripts/patches/registry.json'), 'utf8'))
   const patch = registry.patches.find(item => item.id === 'image-request-preview-P1')
-  const geometry = PREVIEW_LOCAL.replace('dsh-attachment-local', 'dsh-attachment')
-  assert.ok(patch.additionalTargets.includes(geometry))
-  const published = readFileSync(versionedFixture('dsh-attachment', 'lib/index.js'), 'utf8')
-  assert.ok(!published.includes(patch.marker), 'geometry is an unchanged upstream companion')
-  assert.equal(patch.targetMarkers[geometry], 'function requestImageDimensions(')
-  assert.ok(published.includes(patch.targetMarkers[geometry]))
+  const geometryPath = PREVIEW_LOCAL.replace('dsh-attachment-local', 'dsh-attachment')
+  assert.ok(patch.additionalTargets.includes(geometryPath))
+  assert.ok(!geometry.includes(patch.marker), 'geometry is an unchanged upstream companion')
+  assert.equal(patch.targetMarkers[geometryPath], 'function requestImageDimensions(')
+  assert.ok(geometry.includes(patch.targetMarkers[geometryPath]))
 })
 function extract(source, name, injected = {}) {
   const start = source.indexOf(`function ${name}(`)
@@ -54,16 +59,21 @@ test('真实固定版本三包预检、幂等与语法检查；任一版本漂�
 
 test('Pi 竖屏横屏及小图：等比1600上限，不放大，不放宽路由像素/字节限制', () => {
   // Published geometry used by the real provider artifact, not a reimplementation.
-  const attachment = readFileSync(versionedFixture('dsh-attachment', 'lib/index.js'), 'utf8')
-  const requestImageDimensions = extract(attachment, 'requestImageDimensions')
+  const requestImageDimensions = extract(geometry, 'requestImageDimensions')
   const project = extract(patchRequestPreview(files[PREVIEW_PI], 'pi'), 'requestImageTarget', { requestImageDimensions })
-  const normal = { maxPixels: 2048 * 2048, maxBytes: 1024 * 1024 }
-  assert.deepEqual(project({ width: 1260, height: 2800 }, normal), { width: 720, height: 1600, maxBytes: 1048576 })
-  assert.deepEqual(project({ width: 3200, height: 1440 }, normal), { width: 1600, height: 720, maxBytes: 1048576 })
-  assert.deepEqual(project({ width: 480, height: 800 }, normal), { width: 480, height: 800, maxBytes: 1048576 })
-  const strict = project({ width: 1260, height: 2800 }, { maxPixels: 640000, maxBytes: 250000 })
-  assert.ok(strict.width * strict.height <= 640000)
-  assert.equal(strict.maxBytes, 250000)
+  const normal = route(2048 * 2048, 2097152)
+  assert.deepEqual(project({ width: 1260, height: 2800 }, normal), { width: 720, height: 1600, ...limits(1048576) })
+  assert.deepEqual(project({ width: 3200, height: 1440 }, normal), { width: 1600, height: 720, ...limits(1048576) })
+  assert.deepEqual(project({ width: 480, height: 800 }, normal), { width: 480, height: 800, ...limits(1048576) })
+  const { width, height, ...bytes } = project({ width: 1260, height: 2800 }, route(640000, 250000))
+  assert.ok(width * height <= 640000)
+  assert.deepEqual(bytes, limits(250000))
+  if (splitBudget) {
+    assert.deepEqual(project({ width: 2400, height: 1800 }, { ...normal, maxHeight: 600 }),
+      { width: 800, height: 600, ...limits(1048576) })
+    assert.deepEqual(project({ width: 1800, height: 2400 }, { ...normal, maxWidth: 600 }),
+      { width: 600, height: 800, ...limits(1048576) })
+  }
 })
 
 test('DeepSeek的编译产物中内联4096阈值也降至1600，文件上传不绕过预览', () => {
@@ -72,23 +82,33 @@ test('DeepSeek的编译产物中内联4096阈值也降至1600，文件上传不�
     DEFAULT_LOW_DETAIL_IMAGE_PIXEL_BUDGET: 262144,
     REQUEST_IMAGE_MAX_DIMENSION: 1600,
     deepSeekRequestImageDimensions: (width, height) => ({ width, height }),
-    longEdgeDimensions: (w, h, edge) => ({ width: Math.round(w * edge / Math.max(w, h)), height: Math.round(h * edge / Math.max(w, h)) }),
+    longEdgeDimensions: extract(geometry, 'longEdgeDimensions'),
+    requestImageDimensions: extract(geometry, 'requestImageDimensions'),
+    MAX_IMAGE_BYTES: 20 * 1024 * 1024,
+    ...(splitBudget && { resolveRequestImageTargetBytes: extract(patched, 'resolveRequestImageTargetBytes') }),
     resolveRequestImageMaxBytes: () => 2097152,
   })
-  assert.deepEqual(project({}, { width: 1260, height: 2800 }), { width: 720, height: 1600, maxBytes: 1048576 })
+  assert.deepEqual(project({}, { width: 1260, height: 2800 }), { width: 720, height: 1600, ...limits(1048576) })
+  if (splitBudget) {
+    const low = project({ imageTargetBytes: 32000, imagePixelBudget: 'low' }, { width: 1800, height: 2400 })
+    assert.ok(low.width * low.height <= 262144)
+    assert.equal(low.imageTargetBytes, 32000)
+    assert.equal(low.maxImageBytes, 1048576)
+  }
 })
 
 test('小于预算的源图也进入真实压缩调用，绝不返回源字节', async () => {
   const calls = []
   const encoded = { data: new Uint8Array([5, 6]), mediaType: 'image/jpeg', width: 400, height: 800 }
   const create = extract(patchRequestPreview(files[PREVIEW_LOCAL], 'local'), 'createRequestImage', {
+    longEdgeDimensions: extract(geometry, 'longEdgeDimensions'),
     pipeline: (ref, target) => { calls.push({ ref, target }); return 'pipeline' },
     encodingLadder: (pipe, alpha) => { assert.equal(pipe, 'pipeline'); assert.equal(alpha, false); return [] },
     encodeFirstWithinLimit: async () => encoded,
     isExhaustedEncoding: () => false,
   })
   const source = { ref: { width: 400, height: 800, mediaType: 'image/png' }, data: new Uint8Array([1, 2]) }
-  const result = await create(source, { width: 400, height: 800, maxBytes: 1048576 }, false)
+  const result = await create(source, { width: 400, height: 800, ...limits(1048576) }, false, policy)
   assert.equal(result, encoded)
   assert.notEqual(result.data, source.data)
   assert.equal(calls.length, 1)
@@ -101,10 +121,14 @@ test('新变换版本不复用旧透传缓存；相同策略不随请求次数�
   }
   const before = getDescriptor(files[PREVIEW_LOCAL])
   const after = getDescriptor(patchRequestPreview(files[PREVIEW_LOCAL], 'local'))
-  const source = { attachmentId: 'sha256:' + 'a'.repeat(64) }, target = { width: 720, height: 1600, maxBytes: 1048576 }
+  const source = { attachmentId: 'sha256:' + 'a'.repeat(64) }, target = { width: 720, height: 1600, ...limits(1048576) }
   const hash = value => createHash('sha256').update(value).digest('hex')
-  assert.notEqual(hash(before(source, target)), hash(after(source, target)))
-  assert.equal(after(source, target), after(source, target))
+  assert.notEqual(hash(before(source, target, policy)), hash(after(source, target, policy)))
+  assert.equal(after(source, target, policy), after(source, target, policy))
+  if (splitBudget) {
+    assert.notEqual(after(source, target, policy), after(source, { ...target, imageTargetBytes: 64000 }, policy))
+    assert.notEqual(after(source, target, policy), after(source, target, { ...policy, byteHeadroom: 0.8 }))
+  }
 })
 
 test('真实补丁CLI完整预检、写回、重复应用与负控，不只验证辅助函数', () => {
@@ -124,16 +148,22 @@ test('真实补丁CLI完整预检、写回、重复应用与负控，不只验�
   const again = run('--apply')
   assert.equal(again.status, 0, again.stdout + again.stderr)
   assert.match(again.stdout, /changed=0/)
-  writeFileSync(join(stage, PREVIEW_PI), readFileSync(join(stage, PREVIEW_PI), 'utf8').replace('1600 / Math.max(ref.width, ref.height)', '3200 / Math.max(ref.width, ref.height)'))
+  const preview = readFileSync(join(stage, PREVIEW_PI), 'utf8')
+  const anchor = splitBudget ? 'budget.maxHeight ?? Infinity, 1600' : '1600 / Math.max(ref.width, ref.height)'
+  assert.equal(preview.split(anchor).length, 2)
+  writeFileSync(join(stage, PREVIEW_PI), preview.replace(anchor, anchor.replace('1600', '3200')))
   assert.notEqual(run('--check').status, 0)
 })
 
 test('启动覆盖资产也必须压缩小图并声明清理兼容，旧资产负控必须失败', { skip: assetPath === undefined ? 'APK startup asset is absent in this source-only checkout' : false }, async () => {
   async function probe(source) {
     const encoded = { data: new Uint8Array([7]), mediaType: 'image/jpeg', width: 400, height: 800 }
-    const create = extract(source, 'createRequestImage', { pipeline: () => ({}), encodingLadder: () => [], encodeFirstWithinLimit: async () => encoded, isExhaustedEncoding: () => false })
+    const create = extract(source, 'createRequestImage', {
+      longEdgeDimensions: extract(geometry, 'longEdgeDimensions'),
+      pipeline: () => ({}), encodingLadder: () => [], encodeFirstWithinLimit: async () => encoded, isExhaustedEncoding: () => false,
+    })
     const original = new Uint8Array([1, 2])
-    const result = await create({ ref: { width: 400, height: 800, mediaType: 'image/png' }, data: original }, { width: 400, height: 800, maxBytes: 1048576 }, false)
+    const result = await create({ ref: { width: 400, height: 800, mediaType: 'image/png' }, data: original }, { width: 400, height: 800, ...limits(1048576) }, false, policy)
     assert.equal(result, encoded)
     const getter = source.match(/get imageExpirySupported\(\) \{ return true; \}/)?.[0]
     assert.ok(getter, 'startup override must not silently disable manual image reclamation')
