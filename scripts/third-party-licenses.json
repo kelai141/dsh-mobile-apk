@@ -46,6 +46,7 @@
     "liblz4": "BSD-2-Clause",
     "liblzma": "PD + LGPL-2.1+ + GPL-2.0+",
     "libmd": "BSD-2-Clause",
+    "libpixman": "MIT",
     "libmpfr": "LGPL-3.0+",
     "libnghttp2": "MIT",
     "libnghttp3": "MIT",
