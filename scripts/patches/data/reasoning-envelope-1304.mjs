@@ -15,6 +15,14 @@ function replace(source, before, after) {
   return source.replace(before, after)
 }
 
+function uniqueLayout(source, label, layouts) {
+  const matches = layouts.filter(anchor => source.includes(anchor))
+  if (matches.length !== 1 || source.indexOf(matches[0]) !== source.lastIndexOf(matches[0])) {
+    throw new Error(`reasoning-1304: upstream contract drift: expected one ${label} layout`)
+  }
+  return matches[0]
+}
+
 /** Strict Responses replay shape. Opaque strings are never normalized or trimmed. */
 export function replayReasoningItem(value) {
   if (!value || value.type !== 'reasoning') throw new Error('reasoning-1304: invalid reasoning item type')
@@ -278,11 +286,24 @@ export function patchReasoningModels(source) {
   out = replace(out, 'const credential = await raceWithAbortSignal(loginOperation, signal);',
     `const granted = await raceWithAbortSignal(loginOperation, signal);
         const credential = granted.type === "oauth" ? { ...granted, dshReasoningIdentity: dshReasoningUUID() } : granted;`)
-  out = replace(out, 'const requestOptions = { ...providerOptions, apiKey, headers, env };',
+  // pi-ai now merges client metadata into identity. It must travel unchanged
+  // alongside the independent login generation used for replay isolation.
+  const request = uniqueLayout(out, 'provider request', [
+    'const requestOptions = { ...providerOptions, apiKey, headers, env };',
+    `const requestOptions = {
+            ...providerOptions,
+            apiKey,
+            headers,
+            env,
+            ...(identity === undefined ? {} : { identity }),
+        };`,
+  ])
+  const scoped = request.replace('...providerOptions,',
+    '...providerOptions,\n            dshReasoningIdentity: explicitAuth ? undefined : resolution.dshReasoningIdentity,')
+  out = replace(out, request,
     `const explicitAuth = options?.apiKey !== undefined || Object.keys({ ...model.headers, ...options?.headers })
             .some(name => /authorization|api-key|cookie/i.test(name));
-        const requestOptions = { ...providerOptions, apiKey, headers, env,
-            dshReasoningIdentity: explicitAuth ? undefined : resolution.dshReasoningIdentity };`)
+        ${scoped}`)
   for (const method of ['stream', 'streamSimple']) {
     out = replace(out, `return provider.${method}(requestModel, transcript, requestOptions);`,
       `const scope = reasoningScope(requestModel, requestOptions, value => dshReasoningHash("sha256").update(value).digest("hex"));
@@ -364,17 +385,53 @@ export function patchReasoningAnthropic(source) {
   return out
 }
 
+const INLINE_FIELDS = 'const OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"];'
+const INLINE_SCAN = 'const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];'
+const IMPORTED_FIELDS = 'OPENAI_COMPLETIONS_REASONING_FIELDS, parseOpenAIReasoningDetail, } from "./openai-completions-reasoning.js";'
+const SUMMARY_FIELDS = 'const dshReasoningFields = [...OPENAI_COMPLETIONS_REASONING_FIELDS, "reasoning_summary"];'
+const SUMMARY_SCAN = 'for (const field of dshReasoningFields) {'
+const KEEP_SEGMENT = 'if (block.dshSealed !== undefined) return;'
+const REPLAY_SUMMARY = 'block.thinkingSignature === "reasoning_summary"'
+
+function withSummary(declaration) {
+  return declaration.replace('];', ', "reasoning_summary"];')
+}
+
+function completionFieldsInstalled(source) {
+  const expected = source.includes(IMPORTED_FIELDS)
+    ? [SUMMARY_FIELDS, SUMMARY_SCAN, REPLAY_SUMMARY, KEEP_SEGMENT]
+    : [withSummary(INLINE_FIELDS), withSummary(INLINE_SCAN)]
+  return expected.every(token => source.includes(token))
+}
+
+function patchCompletionFields(source) {
+  const layout = uniqueLayout(source, 'completion reasoning fields', [INLINE_FIELDS, IMPORTED_FIELDS])
+  if (layout === INLINE_FIELDS) {
+    const out = replace(source, INLINE_FIELDS, withSummary(INLINE_FIELDS))
+    return replace(out, INLINE_SCAN, withSummary(INLINE_SCAN))
+  }
+
+  // Keep the upstream decoder and field order intact. Only the extra mobile
+  // field needs a local replay case when the codec lives in a separate module.
+  let out = replace(source, IMPORTED_FIELDS, IMPORTED_FIELDS + '\n' + SUMMARY_FIELDS)
+  out = replace(out, 'for (const field of OPENAI_COMPLETIONS_REASONING_FIELDS) {', SUMMARY_SCAN)
+  out = replace(out, 'const signatures = thinkingBlocks.map((block) => decodeThinkingSignature(block.thinkingSignature));',
+    `const signatures = thinkingBlocks.map((block) => ${REPLAY_SUMMARY}
+        ? { kind: "field", field: "reasoning_summary" }
+        : decodeThinkingSignature(block.thinkingSignature));`)
+  // The provider finalizes every block with the last opaque value. A mobile
+  // seal already holds the exact value issued for this particular segment.
+  return replace(out, 'const applyStreamedReplayData = (block) => {',
+    'const applyStreamedReplayData = (block) => {\n            ' + KEEP_SEGMENT)
+}
+
 export function patchReasoningCompletions(source) {
   // Copilot also routes Claude and Responses models; never infer one wire from the provider name.
   // CAPI reasoning_opaque/reasoning_text are defined by Microsoft's Copilot client:
   // src/platform/thinking/common/thinking.ts and endpoint/node/copilotChatEndpoint.ts.
   // The field inventory probe remains test-only; no claim of a real-account probe.
-  let out = [readCopilotSeal, copilotAssistantParts, copilotToolRuns].map(fn => fn.toString()).join('\n') + '\n' + source
-  out = replace(out,
-    'const OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"];',
-    'const OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text", "reasoning_summary"];')
-  out = replace(out, 'const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];',
-    'const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text", "reasoning_summary"];')
+  let out = [readCopilotSeal, copilotAssistantParts, copilotToolRuns].map(fn => fn.toString()).join('\n')
+    + '\n' + patchCompletionFields(source)
   // 0.2.2/pi-ai 1.3.0 结构变化：原锚点用「if (choice.delta) {」+ 下一行「if (choice.delta.content !== null」，
   // 但 1.3.0 在两者之间插入了 reasoning_fields 处理块，两行组合恒 0 命中。
   // 「if (choice.delta) {」在新树里仍全局唯一（实测 occurrences=1），改成单行锚点，插入位置语义不变
@@ -405,7 +462,7 @@ export function patchReasoningCompletions(source) {
   out = replace(out, 'params.push(assistantMsg);',
     'params.push(...(model.provider === "github-copilot" ? copilotAssistantParts(msg.content, assistantMsg) : [assistantMsg]));')
   out = replace(out, 'if (!hasContent && !assistantMsg.tool_calls) {',
-    'if (!hasContent && !assistantMsg.tool_calls && !thinkingBlocks.some(block => block.dshSealed !== undefined) && !preservedReasoningDetails?.length) {')
+    'if (!hasContent && !assistantMsg.tool_calls && !thinkingBlocks.some(block => block.dshSealed !== undefined) && !assistantMsg.reasoning_details?.length && !assistantMsg.reasoning_opaque) {')
   out = replace(out, 'lastRole = msg.role;\n    }\n    return params;',
     'lastRole = msg.role;\n    }\n    return model.provider === "github-copilot" ? copilotToolRuns(params) : params;')
   return out
@@ -525,11 +582,12 @@ const CONTRACTS = [
     '{ dshSealed: replay.dshSealed }', 'onReasoningDegrade: onReplayDegrade'],
   ['scopeReasoningHistory(transcript, scope, requestModel, report)',
     'scopedReasoningStream(provider.streamSimple', 'scopedReasoningStream(provider.stream(',
-    'reasoningCredentialStore(options?.credentials', 'reasoningAuthStore(this.credentials)', 'dshReasoningUUID()'],
+    'reasoningCredentialStore(options?.credentials', 'reasoningAuthStore(this.credentials)', 'dshReasoningUUID()',
+    'dshReasoningIdentity: explicitAuth ? undefined : resolution.dshReasoningIdentity'],
   ['readReasoningSignature(block.thinkingSignature)', 'terminal reasoning slot mismatch',
     'JSON.stringify(replayReasoningItem(item))', 'messages.push(...reasonFirst(output));'],
   ['dshSealed: JSON.stringify(event.content_block)', 'blocks.push(sealed)', 'JSON.parse(block.dshSealed)'],
-  ['"reasoning_text", "reasoning_summary"', 'unsupported opaque Chat Completions field', 'assistantMsg.reasoning_content = " "',
+  ['unsupported opaque Chat Completions field', 'assistantMsg.reasoning_content = " "',
     'copilotAssistantParts(msg.content, assistantMsg)', 'copilotToolRuns(params)', 'sealedBlock.dshSealed = JSON.stringify'],
   // transform-messages：pi-ai 1.3.0 上游已自行丢弃跨模型可读思考，本补丁不再注入，故无契约 token。
   [],
@@ -550,7 +608,8 @@ export function planReasoning(read) {
       // 契约 token 允许是数组：同一语义在不同 bundle 形态（pretty / compact）里字节不同，
       // 数组内**任一**在场即算该语义在场；字符串元素仍是「必须逐字符在场」。
       const present = token => Array.isArray(token) ? token.some(one => before.includes(one)) : before.includes(token)
-      if (!CONTRACTS[index].every(present))
+      if (!CONTRACTS[index].every(present) ||
+          (PATCHERS[index] === patchReasoningCompletions && !completionFieldsInstalled(before)))
         throw new Error('reasoning-1304: incomplete installed patch: ' + file)
       return { file, before, after: before }
     }

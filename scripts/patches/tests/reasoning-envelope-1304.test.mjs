@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { planReasoning, REASONING_FILES, reasoningScope, scopeReasoningHistory, replayReasoningItem,
-  patchReasoningAdapter, patchReasoningUi, reasonFirst, readClaudeSeal, readReasoningSignature,
+  patchReasoningAdapter, patchReasoningUi, patchReasoningModels, patchReasoningCompletions,
+  reasonFirst, readClaudeSeal, readReasoningSignature,
   readCopilotSeal, copilotAssistantParts, copilotToolRuns } from '../data/reasoning-envelope-1304.mjs'
 import { versionedFixture } from './lib/fixture.mjs'
-import { CIPHER, SIG, assertReplay, fieldInventory } from './lib/reasoning-mock.mjs'
+import { CIPHER, CIPHER_MARKER, SIG, assertReplay, fieldInventory } from './lib/reasoning-mock.mjs'
 
 const read = file => readFileSync(file.includes('/dsh-llm-pi-ai/')
   ? versionedFixture('dsh-llm-pi-ai', 'lib', 'index.js')
@@ -29,6 +30,54 @@ test('upgrade gate: real current artifacts, syntax, idempotency, exact anchors a
     ? read(file).replace('kind: "pi-ai",', 'kind: "new-adapter",') : read(file)), /contract drift/)
   assert.throws(() => planReasoning(file => file === REASONING_FILES[0]
     ? installed[file].replace('onReasoningDegrade: onReplayDegrade', 'missing: true') : installed[file]), /incomplete installed patch/)
+})
+
+test('merged client identity and login scope travel independently on both provider request layouts', () => {
+  const compact = 'const requestOptions = { ...providerOptions, apiKey, headers, env };'
+  const merged = `const requestOptions = {
+            ...providerOptions,
+            apiKey,
+            headers,
+            env,
+            ...(identity === undefined ? {} : { identity }),
+        };`
+  const source = read(REASONING_FILES[1])
+  const original = source.includes(compact) ? compact : merged
+  for (const shape of [compact, merged]) {
+    const patched = patchReasoningModels(source.replace(original, shape))
+    const start = patched.indexOf('const explicitAuth =')
+    const end = patched.indexOf('return { requestModel, requestOptions };', start)
+    assert.ok(start > 0 && end > start)
+    const request = new Function('model', 'options', 'resolution', 'providerOptions', 'apiKey', 'headers', 'env', 'identity',
+      patched.slice(start, end) + 'return requestOptions;')
+    const identity = { version: 'client' }
+    for (const options of [{}, { apiKey: 'explicit' }, { headers: { Authorization: 'explicit' } }]) {
+      const result = request({}, options, { dshReasoningIdentity: 'login' }, { dshReasoningIdentity: 'stale' },
+        'resolved', {}, {}, identity)
+      assert.equal(result.identity, shape === merged ? identity : undefined)
+      assert.equal(result.dshReasoningIdentity, Object.keys(options).length ? undefined : 'login')
+      assert.equal(result.apiKey, 'resolved')
+    }
+  }
+  for (const invalid of ['', merged + compact, original + original]) {
+    assert.throws(() => patchReasoningModels(source.replace(original, invalid)), /contract drift/)
+  }
+})
+
+test('mixed completion layouts and partial replay installations are refused', () => {
+  const extra = read(REASONING_FILES[4]).includes('from "./openai-completions-reasoning.js"')
+    ? 'const OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"];'
+    : 'OPENAI_COMPLETIONS_REASONING_FIELDS, parseOpenAIReasoningDetail, } from "./openai-completions-reasoning.js";'
+  assert.throws(() => patchReasoningCompletions(read(REASONING_FILES[4]) + extra), /contract drift/)
+  const installed = new Map(planReasoning(read).map(item => [item.file, item.after]))
+  const broken = [
+    [REASONING_FILES[1], 'dshReasoningIdentity: explicitAuth'],
+    [REASONING_FILES[4], '"reasoning_summary"'],
+  ]
+  for (const [file, token] of broken) {
+    assert.throws(() => planReasoning(path => path === file ? installed.get(path).replaceAll(token, 'missing') : installed.get(path)),
+      /incomplete installed patch/)
+  }
 })
 
 test('Responses shape: exact opaque bytes, empty summary, omit null content and output-only fields', () => {
@@ -123,7 +172,7 @@ test('account/model/endpoint isolation after auth refresh, safe diagnostics, no 
     const result = scopeReasoningHistory({ messages: [message] }, reasoningScope(target, options, hash), target, code => diagnostics.push(code))
     assert.deepEqual(diagnostics, ['REASONING_SCOPE_MISMATCH'])
     assert.deepEqual(result.messages[0].content, [{ type: 'toolCall', id: 'x', name: 'inspect' }])
-    assert.ok(!JSON.stringify(result).includes(CIPHER))
+    assert.ok(!JSON.stringify(result).includes(CIPHER_MARKER))
   }
 })
 

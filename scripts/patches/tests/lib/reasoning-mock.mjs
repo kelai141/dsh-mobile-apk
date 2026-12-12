@@ -2,7 +2,9 @@
 import { createServer } from 'node:http'
 import { zstdDecompressSync } from 'node:zlib'
 
-export const CIPHER = 'opaque+/_凭证==\r\n  no-trimming  '
+// A marker without control characters also matches JSON-escaped replay data.
+export const CIPHER_MARKER = 'opaque+/_凭证=='
+export const CIPHER = CIPHER_MARKER + '\r\n  no-trimming  '
 export const SIG = 'sig+/==\r\n unchanged '
 export const DISPLAY = 'I will inspect the workspace before answering.'
 export const tool = { name: 'inspect', description: 'Inspect the workspace', parameters: { type: 'object', properties: {} } }
@@ -113,7 +115,7 @@ export async function reasoningMock(assert, { wire, terminalOnly = false, summar
       } else {
         for (let index = 0; index < (second ? 1 : copilotSegments); index++) {
           const delta = second ? { content: 'Workspace checked.' } : {
-            reasoning_text: blankChat ? '' : DISPLAY,
+            [summary ? 'reasoning_summary' : 'reasoning_text']: blankChat ? '' : DISPLAY,
             reasoning_opaque: CIPHER + (index ? '#' + index : ''),
             ...(copilotSegments > 1 ? { content: 'segment ' + index } : {}),
             ...(opaqueChat ? { encrypted_content: CIPHER } : {}),
