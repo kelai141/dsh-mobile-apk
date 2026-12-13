@@ -1,0 +1,38 @@
+{
+  "bootstrap": "https://github.com/termux/termux-packages/releases/download/bootstrap-2026.09.20-r1%2Bapt.android-7/bootstrap-aarch64.zip",
+  "bootstrapSha256": "65ba578133ea2f4e5cc07234568815397cf9e1236b5da8c06ce6753cf036cc69",
+  "fingerprint": "CC72CF8BA7DBFA0182877D045A897D96E57CF20C",
+  "packages": {
+    "nodejs-lts": {
+      "version": "24.23.0",
+      "arm64": "28e23c835d723a70b75cfd3d530b4e4231c0e53c6d2ffa6426f77d0d9cb19b64",
+      "x86_64": "687e8adbd4090962a932a6471d74c6ab584c5241b7834078d59649b640f25878"
+    },
+    "libicu": {
+      "version": "79.1",
+      "arm64": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
+      "x86_64": "541410d7b425ebde5d4027c86218081925b15dc1e5cffaa45449bdc4b2256251"
+    },
+    "libc++": {
+      "version": "30",
+      "arm64": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca",
+      "x86_64": "c9bcd9a8067a19c9c0e4893a72d314a2e37d6b67ce8dd05c67b9bbacad044b4f"
+    }
+  },
+  "runtime": {
+    "arm64": {
+      "usr/bin/node": "0ee5a7de042678718c23ff755266584b0e297f097a7698d92696e2de6a0e9171",
+      "usr/lib/libicudata.so.79": "2d400e6194396f33fef36e7e6f284b4b9cb70fbd87c027273415862bbb6bb2fe",
+      "usr/lib/libicui18n.so.79": "1fa0fa1585efd24270bb45acf6a21978c985c43cd240279df47ad869f636b0c7",
+      "usr/lib/libicuuc.so.79": "95c9532a159c1e1736ed84d7c075aa6edc447a39c231465c2d3c68fe83f1b10e",
+      "usr/lib/libc++_shared.so": "05bef9d3901910c3ff8ab450b03bc8b28383d363a2290f2f7b9aed7331ea6ff7"
+    },
+    "x86_64": {
+      "usr/bin/node": "c9ede39a59817f1ab3d1f5371be8ce5c3f863b8b5767f344b9ee89c9e25104dc",
+      "usr/lib/libicudata.so.79": "310567b1ab4995e54c90d1b7d01f6ca434d77ecee64667f67d43cffe0513d03f",
+      "usr/lib/libicui18n.so.79": "f20b68214156e22cbcbb934146613ba949aa3b37326f4156d2b7860bc773061e",
+      "usr/lib/libicuuc.so.79": "2dc8ff09eeb70ef51dd1506f40850cf95ee65637a7a6e1f20607eb1bd0ff9235",
+      "usr/lib/libc++_shared.so": "39faf2d59346e65a18980f207794fab2f1faff8a8de3f087b8319a181fa16fbd"
+    }
+  }
+}
