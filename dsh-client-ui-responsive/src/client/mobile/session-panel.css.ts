@@ -129,6 +129,25 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
 }
 /* The upstream sticky slot tracks the scrollport. Keep its query containers
    intact and cover the entire transcript, including short conversations. */
+@supports not (inset: 0) {
+  [data-dsh-panel-owner] [data-conversation-scroll] [data-chat-aside] {
+    position: sticky;
+    top: 0;
+    height: 0;
+  }
+  [data-dsh-panel-shield]::before {
+    top: 0;
+    right: 0;
+    bottom: var(--dsh-shield-bottom, 0px);
+    left: 0;
+  }
+  aside[data-session-panel="overlay"][data-dsh-phone-panel] {
+    top: var(--dsh-panel-top, auto);
+    right: auto;
+    bottom: var(--dsh-panel-bottom, auto);
+    left: var(--dsh-panel-left);
+  }
+}
 [data-dsh-panel-shield="scroll"]::before,
 [data-dsh-panel-shield="scroll"] aside[data-session-panel="overlay"][data-dsh-phone-panel] {
   position: absolute;

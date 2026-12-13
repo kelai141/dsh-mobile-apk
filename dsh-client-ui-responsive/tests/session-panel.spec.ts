@@ -3,6 +3,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { TopBarFold } from '../src/client/mobile/top-bar-fold.ts'
 import { BackStackSignal } from '../src/client/mobile/back-stack.ts'
 import { panelPlacement } from '../src/client/mobile/session-panel.ts'
+import { SESSION_PANEL_CSS } from '../src/client/mobile/session-panel.css.ts'
+
+it('keeps the overlay anchored after scrolling a long transcript on WebView 83', () => {
+  const legacy = SESSION_PANEL_CSS.split('@supports not (inset: 0)')[1]
+  expect(legacy).toMatch(/\[data-conversation-scroll\] \[data-chat-aside\]\s*\{\s*position: sticky;\s*top: 0;\s*height: 0;/)
+  expect(legacy).toContain('bottom: var(--dsh-shield-bottom, 0px)')
+  expect(legacy).toContain('top: var(--dsh-panel-top, auto)')
+  expect(legacy).toContain('bottom: var(--dsh-panel-bottom, auto)')
+  expect(legacy).toContain('left: var(--dsh-panel-left)')
+})
 
 const fold = new TopBarFold()
 const back = new BackStackSignal({ toggleSidebar: vi.fn(), activePanelId: () => null, leaveMainPanel: vi.fn() })
