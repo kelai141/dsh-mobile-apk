@@ -11,7 +11,7 @@
 //     字符串/模板/注释载荷（词法阶段即区分），并给出 行:列 + 字节偏移 定位。
 //   判据 2（真实降级差分）：对同一份原始字节跑两个 arm：--target=esnext（A）与 --target=chrome87（B）。
 //     A != B ⇒ 该产物携带「esbuild 的 chrome87 口径需要降级、但当前构建未降级」的语法。
-//   清单（两条判据共用，防口径分裂）：dsh-web-frontend/dist/**/*.js 的全部 + 每一个 lib/client.js
+//   清单（两条判据共用，防口径分裂）：dsh-web-frontend/dist/**/*.js 的全部 + lib/client.js + 浏览器分片 lib/client.<name>.js
 //     （含 home/.dsh/profiles/** 下的镜像副本），不是只有入口 chunk，也不是只有 dsh-client-ui-* 前缀。
 //
 // 严格禁止（详档 §2.2 / §5.2，已实测证伪）：
@@ -392,10 +392,13 @@ notes.push('工具: typescript@' + TS.version + ' (' + TS.rel + ') ; esbuild@' +
 if (!has('json')) console.log(notes[notes.length - 1])
 
 // ── 清单口径（两条判据共用，防口径分裂）────────────────────────────────────
-// dist/**/*.js 全部 + 每一个 lib/client.js（含 home/.dsh/profiles/** 镜像副本）。
+// 前端 dist、Client 入口与浏览器分片（含 home/.dsh/profiles/** 镜像副本）。
 const classify = (rel) => {
   if (/(^|\/)dsh-web-frontend\/dist\/.*\.js$/.test(rel)) return 'frontend-dist'
   if (/(^|\/)lib\/client\.js$/.test(rel)) return 'client-bundle'
+  // 对齐 @deepseek-ai/dsh-client-modules 的 CLIENT_CHUNK_FILE 与 Host 路由：
+  // 排除 client.node.js / client.node.*，但 client.nodejs-*.js 仍是合法浏览器分片。
+  if (/(^|\/)lib\/client\.(?!node\.)[A-Za-z0-9][A-Za-z0-9._-]*\.js$/.test(rel)) return 'client-chunk'
   return null
 }
 const walkDir = (base, rel, out) => {
@@ -487,7 +490,7 @@ const runScan = async (root, rels, { stopAfterFirst = false } = {}) => {
   let bytesA = 0
   let bytesB = 0
   let privatesTotal = 0
-  const kinds = { 'frontend-dist': 0, 'client-bundle': 0 }
+  const kinds = { 'frontend-dist': 0, 'client-bundle': 0, 'client-chunk': 0 }
   const scopes = { usr: 0, home: 0, other: 0 }
   const concurrency = 4
   let cursor = 0
@@ -533,7 +536,7 @@ const report = (r, out = console.log) => {
   const fails = decide(r)
   out('BROWSER-SYNTAX-FLOOR ' + (fails.length === 0 ? 'PASS' : 'FAIL'))
   out('  清单: ' + r.total + ' 个文件（dist/**/*.js = ' + r.kinds['frontend-dist'] + '，lib/client.js = ' + r.kinds['client-bundle']
-    + '；usr/ = ' + r.scopes.usr + '，home/ = ' + r.scopes.home + '，其他 = ' + r.scopes.other + '）')
+    + '，浏览器分片 = ' + r.kinds['client-chunk'] + '；usr/ = ' + r.scopes.usr + '，home/ = ' + r.scopes.home + '，其他 = ' + r.scopes.other + '）')
   out('  判据1 AST: ClassStaticBlockDeclaration 违规文件 ' + r.astBad + ' 个（共 ' + r.staticTotal + ' 处）；'
     + '解析诊断>0 的文件 ' + r.diagBad + ' 个；PrivateIdentifier 共 ' + r.privatesTotal + ' 处（Chromium 74+，不作判据）')
   out('  判据2 差分: ' + r.diffHits + '/' + r.total + ' 个文件 ' + TARGET_HIGH + ' != ' + TARGET_LOW
@@ -833,6 +836,28 @@ if (has('self-test')) {
     'exit=' + reverse.status + '（期望 1）')
   check('③ 正向对照：同一棵树 --degrade 到 ' + TARGET_LOW + ' 后必须全绿（判据1 0 违规 + 判据2 差分归零）', forwardOk,
     'degrade exit=' + degraded.status + ' scan exit=' + forward.status + '（期望 0/0）')
+  // 入口已通过，违规只在分片里。目录与归档都要拦截，降级时不得碰 Node 侧文件。
+  {
+    const chunks = [CB + '/client.terminal.js', HOME_CB + '/client.pdf.js',
+      CB + '/client.browser.js', CB + '/client.nodejs-extra.js']
+    const excluded = [CB + '/client.node.js', HOME_CB + '/client.node.worker.js',
+      CB + '/client.pdf.js.map', CB + '/other.client.js']
+    for (const rel of [...chunks, ...excluded]) writeFileSync(absOf(root, rel), realCode)
+    const archive = join(tmp, 'chunks.tar')
+    execFileSync(TAR, ['-cf', archive, '-C', root, 'usr', 'home'])
+    const rejectsChunks = (scan) => scan.status === 1
+      && chunks.every((rel) => scan.stdout.includes('VIOLATION-STATIC ' + rel + ' '))
+      && excluded.every((rel) => !scan.stdout.includes(rel))
+    const stageRed = rejectsChunks(spawnSelf(['--scan', root]))
+    const archiveRed = rejectsChunks(spawnSelf(['--scan', archive]))
+    const fixed = spawnSelf(['--degrade', '--stage', root])
+    const scan = spawnSelf(['--scan', root])
+    const untouched = excluded.every((rel) => readFileSync(absOf(root, rel), 'utf8') === realCode)
+    check('③b 浏览器分片：目录与归档都报错，降级后通过且不改 Node 和无关文件',
+      stageRed && archiveRed && fixed.status === 0 && scan.status === 0 && untouched,
+      'stageRed=' + stageRed + ' archiveRed=' + archiveRed + ' degrade=' + fixed.status
+      + ' scan=' + scan.status + ' untouched=' + untouched)
+  }
   check('④ 载荷对照：字符串/模板串/注释内同类文本不得触发（AST 3 用例 + 双 arm 差分 3 用例）', payloadClean && diffDiscriminates,
     'ast real=' + astReal.staticBlocks + ' payload=' + astPayload.staticBlocks
     + '；esbuild real differs=' + (dHighReal.code !== dLowReal.code) + ' payload differs=' + (dHighPay.code !== dLowPay.code))
