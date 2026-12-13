@@ -63,21 +63,34 @@ function inventory(contract, version) {
 }
 
 async function published(name, version, mirrors) {
+  // Only npm can establish absence. Even then, check every remaining mirror
+  // for an exact positive before moving a package to keepUnpublished.
+  let absentAtNpm = false
   for (const mirror of mirrors) {
     try {
       const url = mirror.replace(/\/$/, '') + '/' + encodeURIComponent(name)
+      const authoritative = new URL(url).origin === 'https://registry.npmjs.org'
       const response = await fetch(url, {
+        redirect: 'error',
         headers: { accept: 'application/vnd.npm.install-v1+json' }, signal: AbortSignal.timeout(15000),
       })
-      if (response.status === 404) { await response.body?.cancel(); return false }
-      if (!response.ok) { await response.body?.cancel(); continue }
+      if (!response.ok) {
+        await response.body?.cancel()
+        if (response.status === 404 && authoritative) absentAtNpm = true
+        continue
+      }
       const meta = await response.json()
       if (meta.name !== name || !meta.versions || typeof meta.versions !== 'object' || Array.isArray(meta.versions)) continue
-      if (!Object.hasOwn(meta.versions, version)) return false
+      if (!Object.hasOwn(meta.versions, version)) {
+        if (authoritative) absentAtNpm = true
+        continue
+      }
       const record = meta.versions[version]
-      if (record.version === version && typeof record.dist?.tarball === 'string' && record.dist.tarball) return true
+      if (record.version === version && (!record.name || record.name === name) &&
+          new URL(record.dist.tarball).protocol === 'https:') return true
     } catch { /* Try the next registry. An unavailable registry does not mean unpublished. */ }
   }
+  if (absentAtNpm) return false
   throw Error('无法核实 npm 发布信息：' + name + '@' + version)
 }
 

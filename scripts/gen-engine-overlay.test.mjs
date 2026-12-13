@@ -123,3 +123,41 @@ test('network errors and invalid metadata are not evidence of a missing release'
     assert.equal(read(), original)
   }
 })
+
+for (const [name, mirrors, replies, expected] of [
+  ['stale mirror 404, then npm', ['mirror', 'npm'], ['404', 'found'], true],
+  ['mirror lacks version, then npm', ['mirror', 'npm'], ['missing', 'found'], true],
+  ['npm lacks version, then mirror', ['npm', 'mirror'], ['missing', 'found'], true],
+  ['unavailable npm and stale mirror', ['npm', 'mirror'], ['offline', '404'], null],
+  ['missing version on a mirror only', ['mirror'], ['missing'], null],
+  ['confirmed npm 404', ['npm', 'mirror'], ['404', 'offline'], false],
+  ['invalid version identity', ['npm', 'mirror'], ['wrong', '404'], null],
+]) {
+  test('registry evidence: ' + name, t => {
+    const { cwd, save, read } = fixture(t)
+    const original = read()
+    const npmMirrors = mirrors.map(id => id === 'npm' ? 'https://registry.npmjs.org' : 'https://mirror.invalid')
+    save('scripts/snapshot-config/preinstall.json', { npmMirrors })
+    writeFileSync(join(cwd, 'registry.mjs'), `
+      const replies = ${JSON.stringify(replies)}
+      const pkg = ${JSON.stringify(pkg)}, version = ${JSON.stringify(engine)}
+      globalThis.fetch = async () => {
+        const reply = replies.shift()
+        if (reply === 'offline') throw Error('offline')
+        if (reply === '404') return new Response(null, { status: 404 })
+        const record = { version: reply === 'wrong' ? '2.0.0' : version, dist: { tarball: 'https://test.invalid/pkg.tgz' } }
+        return Response.json({ name: pkg, versions: reply === 'missing' ? {} : { [version]: record } })
+      }
+    `)
+    const result = spawnSync(process.execPath, ['--import', './registry.mjs', script, '--engine', engine, '--write'],
+      { cwd, encoding: 'utf8' })
+    if (expected === null) {
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /无法核实 npm 发布信息/)
+      assert.equal(read(), original)
+    } else {
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(JSON.parse(read()).packages[pkg], expected ? engine : undefined)
+    }
+  })
+}

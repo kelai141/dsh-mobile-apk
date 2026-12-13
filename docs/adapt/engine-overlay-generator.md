@@ -11,7 +11,7 @@
    git diff -- scripts/snapshot-config/engine-overlay.json
    ```
 
-   首条命令按预装配置中的 npm 源核实每个上游候选包，只有全部查完才保存本地缓存 `.deploy-tmp/engine-overlay-versions.json`。第二条回放刚刚检查过的结果，缺少任一精确版本记录时失败，不访问网络。缓存不随仓发布，不要把旧缓存当作新发布的证据。省略 `--write` 永不改登记表。
+   首条命令按预装配置中的 npm 源核实每个上游候选包，精确版本的有效发布记录优先。只有 npm 官方明确回复不存在或缺少该版本、且所有镜像均没有有效发布记录时才认定未发布。官方不可用且镜像仅报缺失时整次失败。只有全部查完才保存本地缓存 `.deploy-tmp/engine-overlay-versions.json`。第二条回放刚刚检查过的结果，缺少任一精确版本记录时失败，不访问网络。缓存不随仓发布，不要把旧缓存当作新发布的证据。省略 `--write` 永不改登记表。
 
 3. 生成器只负责 `engineVersion`、`rootPackage`、`packages`、`keepUnpublished` 和 `generatedBy`。它排除六个测试包以及未被运行时引用的私有 SSH helper，按合同设置 Cordis 和 Schemastery，按引擎版本设置 web-frontend。旧的 DSH 包若已在上游移除但仍有运行时引用，会中止写入。新出现的未发布包必须核对基座是否确实持有可保留的版本。不能通过放宽校验或新增豁免来解决缺包。
 4. 人工复核第三方版本、上游补丁、嵌套依赖、装配清单与来源说明，参考 [rc.3 对账记录](022rc3-overlay.md)。历史对账记录中的生成器散列只描述当时的生成工具；本仓入口不改历史来源。跑专项回归：
