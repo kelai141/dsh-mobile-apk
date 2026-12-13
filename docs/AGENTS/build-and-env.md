@@ -481,7 +481,11 @@ done
    `<filename> <sha256>\n` 再取 SHA-256）。核对实际发布包身份、base/web-app 与官方行面逐字节一致、
    第一方传递闭包、前端与共享 React 资产。清单、上游源码、签名源或归档改变时，必须重审来源，
    不能凭一次下载结果重写锁。准备完成只写 `.deploy-tmp/rc1-inputs.json`，不是 APK 成功证明。
-4. 继续原 Kotlin、插件、快照、合同、引擎与签名门禁。Koffi 做静态核验。最终从 APK 读取版本、
+4. 从正式 Bionilux v0.10.13 取双 ABI loader 与清单。按候选锁中的提交和五份资产摘要验源；
+   通过 DSH_NATIVE_LINUX_LOADER_DIR 和 DSH_LINUX_PINNED_MANIFEST_DIR 注入，仅打入目标 ABI。
+   最终 APK 必须有同架构的手机控制、XZ、rootfs 校验和 Bionilux loader 四库。复核 loader、清单
+   与锁逐字节一致，四库及清单的摘要记入 rc1-proof.json 的 native。缺件、重复或混 ABI 不上传。
+5. 继续原 Kotlin、插件、快照、合同、引擎与签名门禁。Koffi 做静态核验。最终从 APK 读取版本、
    Node 与库摘要、引擎身份、React 和前端实际资产；`engine` 为最终快照证据，
    `upstreamAssets` 为语法降级前的 npm 资产，二者不可混用。设备验证单列：至少确认旧 WebView
    是否能画出正文、插件是否实际启用、SQLite 与附件操作能否执行。编译通过不代表设备通过。

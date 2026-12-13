@@ -125,6 +125,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test scripts/source-build/prepare-harness-rc1.test.mjs
+          python3 scripts/source-build/test_verify_rc1_apk.py
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           folder=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-XXXXXXXX")
           git clone --single-branch --depth=1 --branch dsh-v0.3.0-rc.1 \
@@ -256,6 +257,45 @@ jobs:
           node scripts/source-build/check-koffi-candidate.cjs \
             --usr ".deploy-tmp/snapshot-013/$ABI/stage/root/usr" --abi "$ABI" --api 28 --cache .deploy-tmp/engine-overlay
 
+      - name: RC1 使用正式 Bionilux 清单与双 ABI loader（不改变常规构建）
+        if: ${{ inputs.harness_rc1 }}
+        working-directory: ${{ steps.rc1.outputs.tree }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=kelai141/dsh-bionilux
+          lock=scripts/source-build/harness-rc1.json
+          tag=$(jq -er '.bionilux.tag' "$lock")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')" = true
+          source_sha=$(gh api "repos/$repo/commits/$tag" --jq .sha)
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          test "$source_sha" = "$(jq -er '.bionilux.source' "$lock")"
+          loader_dir=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-loaders.XXXXXX")
+          gh release download "$tag" --repo "$repo" --dir "$loader_dir" \
+            --pattern 'bionilux-loader-aarch64.so' --pattern 'bionilux-loader-x86_64.so' \
+            --pattern 'SHA256SUMS' --pattern 'BUILD_INFO.json' --pattern 'linux-release.json'
+          for asset in BUILD_INFO.json linux-release.json SHA256SUMS bionilux-loader-{aarch64,x86_64}.so; do
+            sha=$(jq -er --arg name "$asset" '.bionilux.sha256[$name]' "$lock")
+            printf '%s  %s\n' "$sha" "$asset" | (cd "$loader_dir" && sha256sum --check --strict -)
+            if [[ "$asset" == *.so ]]; then
+              test "$sha" = "$(awk -v file="$asset" '$2 == file { print $1 }' "$loader_dir/SHA256SUMS")"
+            fi
+          done
+          jq -e --arg version "${tag#v}" \
+            '.version == $version and ([.runtimes[].architecture] | unique) == ["arm64","x64"]' "$loader_dir/linux-release.json"
+          jq -e --arg tag "$tag" --arg source "$source_sha" \
+            '.tag == $tag and .source_sha == $source and .mode == "release"' "$loader_dir/BUILD_INFO.json"
+          for abi in arm64 x86_64; do
+            node scripts/check-native-linux-loader.mjs --source "$loader_dir" --abi "$abi"
+          done
+          manifest_dir=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-manifest.XXXXXX")
+          cp "$loader_dir/linux-release.json" "$manifest_dir/"
+          echo "DSH_NATIVE_LINUX_LOADER_DIR=$loader_dir" >> "$GITHUB_ENV"
+          echo "DSH_LINUX_PINNED_MANIFEST_DIR=$manifest_dir" >> "$GITHUB_ENV"
+
       - name: 构建 APK ${abi}（注入插件 + 门禁 + gradle + 产物）
         working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
         shell: bash
@@ -316,6 +356,7 @@ jobs:
           if [ "$ABI" = arm64 ]; then bdir=arm64-base; else bdir=x64-base; fi
           python3 scripts/source-build/android_node_candidate.py "$ABI" ".deploy-tmp/$bdir/node-candidate.json" \
             --check-apk "${apks[0]}"
+          node scripts/check-native-linux-loader.mjs --apk "${apks[0]}" --abi "$ABI" --require
           python3 scripts/source-build/verify-rc1-apk.py "${apks[0]}" "$ABI" "$GITHUB_SHA" "$GITHUB_WORKSPACE/rc1-upload"
       - name: 上传完整 DSH 测试包和核对记录
         if: ${{ inputs.harness_rc1 }}
