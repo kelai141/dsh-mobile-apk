@@ -2100,6 +2100,7 @@ scripts/patches/data/registry-scan-c4.mjs
 scripts/patches/data/client-index-loader-barrier.mjs
 scripts/patches/data/appboot-scope-fastpath-S1.mjs
 scripts/patches/data/frontend-index-no-store.mjs
+scripts/patches/data/chat-tail-metrics.mjs
 scripts/patches/data/session-client-time-zone.mjs
 scripts/patches/upstream/pi-ai-1.1.0.patch
 glob:dsh-client-ui-responsive/src/client/mobile/upstream-browser/**
