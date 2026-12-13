@@ -181,6 +181,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: 引擎追版登记与补丁锚点离线回归
+        run: node --test scripts/gen-engine-overlay.test.mjs scripts/check-engine-overlay.test.mjs scripts/probe-engine-anchors.test.mjs
       - name: 从当前夹具读取协议客户端版本
         shell: bash
         run: |
