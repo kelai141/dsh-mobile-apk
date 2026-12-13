@@ -244,6 +244,17 @@ function assembledManifestFromStage(vendorRoot) {
 // 该串是坏形态的唯一特征（v2 正确形态只在模块级 helper 内出现一次，且变量名是 targetPath）。
 const F7_LEGACY_INLINE = 'const claim = await open(currentPath, "wx");'
 
+function hasVersionedReadDigests(source) {
+  return source.includes('dsh-mobile digest CAS fallback (B)')
+    && source.includes('this.readDigests.set(targetKey, { version, digest });')
+    && source.includes('remembered.version !== expectedVersion')
+    && source.includes('dshMobileDigestOf(current) === remembered.digest')
+    && source.includes('this.rememberReadDigest(target.targetKey, before.version, dshMobileDigestOf(raw));')
+    && source.includes('before.version === after?.version')
+    && (source.match(/this\.rememberReadDigest\(target\.targetKey, after\?\.version, dshMobileDigestOf\(/g) || []).length === 2
+    && (source.match(/this\.dshMobileContentUnchanged\(target\.targetKey, expected\.version, existing\.version\)/g) || []).length === 2
+}
+
 const IMPLS = {
 
   'managed-port-bind-EP1': {
@@ -2850,13 +2861,10 @@ const IMPLS = {
   'fs-local-digest-guard-B': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js',
     scope: 'engine',
-    check: (s) => s.includes('dsh-mobile digest CAS fallback (B)')
-      && s.includes('dshMobileDigestOf(')
-      && (s.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2,
+    check: hasVersionedReadDigests,
     apply: (s) => {
-      if (s.includes('dsh-mobile digest CAS fallback (B)')
-        && s.includes('dshMobileDigestOf(')
-        && (s.match(/this\.dshMobileContentUnchanged\(/g) || []).length === 2) return s
+      if (hasVersionedReadDigests(s)) return s
+      if (s.includes('dsh-mobile digest CAS fallback (B)')) throw new Error('Rebuild the unversioned digest guard from a clean provider')
 
       // ① 摘要工具：node:crypto 已在文件顶部 import randomUUID，同模块补 createHash。
       const IMPORT_OLD = 'import { randomUUID } from "node:crypto";'
@@ -2893,7 +2901,7 @@ const IMPLS = {
       const FIELD_OLD = '\tlocks = /* @__PURE__ */ new Map();'
       const FIELD_NEW = [
         FIELD_OLD,
-        '\t/* dsh-mobile digest CAS fallback (B): targetKey -> digest of the bytes read, bounded and',
+        '\t/* dsh-mobile digest CAS fallback (B): targetKey -> observed version and digest, bounded and',
         '\t * LRU-ordered so a long session cannot grow it without limit. A missing entry means the',
         '\t * target was not read by this provider instance, which keeps the safe stale refusal after a',
         '\t * restart. */',
@@ -2915,24 +2923,32 @@ const IMPLS = {
       ].join('\n')
       const READ_NEW = [
         '\tasync readText(target, signal) {',
+        '\t\tconst before = await probe(target.targetKey).catch(() => null);',
         '\t\tconst raw = await readFileAbortable(target.targetKey, "read", signal);',
         '\t\tthrowIfAborted(signal, "read");',
         '\t\tif (raw.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) throw new FsError(\`cannot read "${target.displayPath}": binary file\`, "FS_NOT_TEXT");',
         '\t\tconst content = decodeUtf8(raw, "read", target.displayPath);',
-        '\t\t/* dsh-mobile digest CAS fallback (B): remember what was read, digesting the raw',
-        '\t\t * bytes so the edit path (which reads the same raw bytes) cannot disagree. */',
-        '\t\tthis.rememberReadDigest(target.targetKey, dshMobileDigestOf(raw));',
+        '\t\tconst after = await probe(target.targetKey).catch(() => null);',
+        '\t\tthrowIfAborted(signal, "read");',
+        '\t\t/* Bind the raw bytes only when one stable version spans the read. */',
+        '\t\tif (before?.type === "file" && before.version === after?.version) {',
+        '\t\t\tthis.rememberReadDigest(target.targetKey, before.version, dshMobileDigestOf(raw));',
+        '\t\t} else {',
+        '\t\t\tthis.readDigests.delete(target.targetKey);',
+        '\t\t}',
         '\t\treturn content;',
         '\t}',
         '\t/**',
         '\t * Record the digest of the bytes just read, evicting the least recently used entry past',
         '\t * the bound. Re-inserting keeps the map in access order.',
         '\t * @param targetKey - the resolved target the read observed.',
+        '\t * @param version - file version corresponding to these bytes.',
         '\t * @param digest - SHA-256 of the raw bytes handed to the caller.',
         '\t */',
-        '\trememberReadDigest(targetKey, digest) {',
+        '\trememberReadDigest(targetKey, version, digest) {',
         '\t\tthis.readDigests.delete(targetKey);',
-        '\t\tthis.readDigests.set(targetKey, digest);',
+        '\t\tif (version === void 0) return;',
+        '\t\tthis.readDigests.set(targetKey, { version, digest });',
         '\t\twhile (this.readDigests.size > DSH_MOBILE_DIGEST_LIMIT) {',
         '\t\t\tconst oldest = this.readDigests.keys().next().value;',
         '\t\t\tthis.readDigests.delete(oldest);',
@@ -2956,23 +2972,23 @@ const IMPLS = {
         '\t * The file is re-read only after the versions already disagreed, so the common unchanged',
         '\t * path pays nothing. A missing digest, an unreadable file, or different bytes all answer',
         '\t * false, which keeps the caller\'s FS_STALE_VERSION refusal.',
-        '\t * @param absolutePath - the resolved target key to re-read.',
         '\t * @param targetKey - the key the digest was remembered under.',
+        '\t * @param expectedVersion - the version held by the caller.',
+        '\t * @param existingVersion - the version observed before checking the digest.',
         '\t * @returns true when the current bytes hash to the digest recorded at read time.',
         '\t */',
-        '\tasync dshMobileContentUnchanged(absolutePath, targetKey) {',
+        '\tasync dshMobileContentUnchanged(targetKey, expectedVersion, existingVersion) {',
         '\t\tconst remembered = this.readDigests.get(targetKey);',
-        '\t\t/* No record (never read by this instance, or evicted, or after a restart): the',
-        '\t\t * safe answer is the stale refusal. Never default to allowing the write. */',
-        '\t\tif (remembered === void 0) return false;',
-        '\t\tlet current;',
+        '\t\t/* Another reader may have observed different bytes at this path. */',
+        '\t\tif (remembered === void 0 || remembered.version !== expectedVersion) return false;',
         '\t\ttry {',
-        '\t\t\tcurrent = await readFileAbortable(absolutePath, "edit", void 0);',
+        '\t\t\tconst current = await readFileAbortable(targetKey, "edit", void 0);',
+        '\t\t\tconst after = await probe(targetKey);',
+        '\t\t\treturn after?.version === existingVersion && dshMobileDigestOf(current) === remembered.digest;',
         '\t\t} catch {',
         '\t\t\t/* Unreadable now (removed, permissions, I/O): refuse. */',
         '\t\t\treturn false;',
         '\t\t}',
-        '\t\treturn dshMobileDigestOf(current) === remembered;',
         '\t}',
       ].join('\n')
       if (!s.includes(VAW_OLD)) throw new Error('fs-local-digest-guard 锚点未命中：versionAfterWrite')
@@ -2982,7 +2998,7 @@ const IMPLS = {
       const ET_OLD = '\t\t\tif (expected && existing.version !== expected.version) throw new FsError(`cannot edit "${target.displayPath}": file changed since it was read`, "FS_STALE_VERSION");'
       const ET_NEW = [
         '\t\t\tif (expected && existing.version !== expected.version',
-        '\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {',
+        '\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, expected.version, existing.version))) {',
         '\t\t\t\t/* dsh-mobile digest CAS fallback (B): the version token moved but the bytes did',
         '\t\t\t\t * not (a third party touched the shared directory) - proceed. Different bytes still',
         '\t\t\t\t * throw. */',
@@ -2996,7 +3012,7 @@ const IMPLS = {
       const WT_OLD = '\t\t\tif (existing.version !== expected.version) throw new FsError(`cannot write "${target.displayPath}": file changed since it was read`, "FS_STALE_VERSION");'
       const WT_NEW = [
         '\t\t\t\tif (existing.version !== expected.version',
-        '\t\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, target.targetKey))) {',
+        '\t\t\t\t\t&& !(await this.dshMobileContentUnchanged(target.targetKey, expected.version, existing.version))) {',
         '\t\t\t\t\t/* dsh-mobile digest CAS fallback (B): same metadata-noise case as editText. */',
         '\t\t\t\t\tthrow new FsError(`cannot write "${target.displayPath}": file changed since it was read`, "FS_STALE_VERSION");',
         '\t\t\t\t}',
@@ -3006,27 +3022,14 @@ const IMPLS = {
 
       // ⑧ 写成功后刷新摘要（edit 与 write 都经 writeFileAtomic 落盘）。
       const ET_TAIL_OLD = '\t\t\tawait writeFileAtomic(target.targetKey, content, existing.mode, signal, this.internals, { displayPath: target.displayPath });'
-      const ET_TAIL_NEW = [
-        ET_TAIL_OLD,
-        '\t\t\t/* dsh-mobile digest CAS fallback (B): the target now holds the bytes just written. */',
-        '\t\t\tthis.rememberReadDigest(target.targetKey, dshMobileDigestOf(Buffer.from(content, "utf8")));',
-      ].join('\n')
-      if (!s.includes(ET_TAIL_OLD)) throw new Error('fs-local-digest-guard 锚点未命中：editText 落盘行')
-      s = replaceOnce(s, ET_TAIL_OLD, ET_TAIL_NEW)
-
       const WT_TAIL_OLD = '			await writeFileAtomic(target.targetKey, content, existing?.mode, signal, this.internals, {\n				displayPath: target.displayPath,\n				createIfAbsent: expected?.kind === "createIfAbsent"\n			});'
-      const WT_TAIL_NEW = [
-        WT_TAIL_OLD,
-        '\t\t\t/* dsh-mobile digest CAS fallback (B): remember the bytes now on disk. */',
-        '\t\t\tthis.rememberReadDigest(target.targetKey, dshMobileDigestOf(Buffer.from(content, "utf8")));',
-      ].join('\n')
-      if (!s.includes(WT_TAIL_OLD)) throw new Error('fs-local-digest-guard 锚点未命中：writeText 落盘行')
-      s = replaceOnce(s, WT_TAIL_OLD, WT_TAIL_NEW)
+      for (const publication of [ET_TAIL_OLD, WT_TAIL_OLD]) {
+        const observed = publication + '\n\t\t\tconst after = await probe(target.targetKey);'
+        const remember = '\t\t\tthis.rememberReadDigest(target.targetKey, after?.version, dshMobileDigestOf(Buffer.from(content, "utf8")));'
+        s = replaceOnce(s, observed, observed + '\n' + remember, 'B post-publication version')
+      }
 
-      if (!s.includes('dsh-mobile digest CAS fallback (B)')
-        || (s.match(/this\.dshMobileContentUnchanged\(/g) || []).length !== 2
-        || !s.includes('dshMobileDigestOf(')
-        || !s.includes('DSH_MOBILE_DIGEST_LIMIT')) {
+      if (!hasVersionedReadDigests(s) || !s.includes('DSH_MOBILE_DIGEST_LIMIT')) {
         throw new Error('fs-local-digest-guard 复核失败——不写回')
       }
       return s
