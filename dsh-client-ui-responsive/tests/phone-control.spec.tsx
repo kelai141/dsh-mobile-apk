@@ -528,7 +528,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
 
   // ── 无障碍：受限设置解锁入口（0.14.1 把无调用点的能力接上）────
 
-  it('Android 13+ 未开启且受限设置生效时，出现「解锁受限设置」并显示结果', async () => {
+  it('旧桥只说明受限设置可能适用时，仍出现「解锁受限设置」并显示结果', async () => {
     const a11yStatus = vi.fn(() => JSON.stringify({
       enabled: false,
       label: 'DSH 设备控制',
@@ -537,12 +537,31 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     }))
     const unlockRestrictedSettings = vi.fn(() => JSON.stringify({ ok: true, message: '已解锁受限设置（Shizuku 特权 shell）' }))
     const el = await renderA11y({ a11yStatus, unlockRestrictedSettings })
-    expect(el.textContent).toContain('需解锁受限设置')
+    expect(el.textContent).toContain('仅当系统明确提示')
     expect(el.textContent).toContain('受限设置')
     const unlock = buttonByText(el, '解锁受限设置')
     await act(async () => { unlock.click() })
     expect(unlockRestrictedSettings).toHaveBeenCalledTimes(1)
     expect(el.textContent).toContain('已解锁受限设置')
+  })
+
+  it('系统已允许但服务未连接时，不引导用户解锁受限设置', async () => {
+    const state = { enabled: false, systemEnabled: true, restrictedSettingsApplies: true }
+    const el = await render({ a11yStatus: () => JSON.stringify(state) })
+    expect(el.textContent).toContain('已允许，未连接')
+    await enter(el, '无障碍通道')
+    expect(el.textContent).toContain('已允许，未连接')
+    expect(el.textContent).toContain('重新连接')
+    expect(el.textContent).not.toContain('受限设置')
+    expect(el.textContent).not.toContain('语义读取、点击与输入已可用')
+  })
+
+  it('读不到系统开关时不推断限制或提示特权操作', async () => {
+    const el = await renderA11y({
+      a11yStatus: () => JSON.stringify({ enabled: false, systemEnabled: null, restrictedSettingsApplies: true }),
+    })
+    expect(el.textContent).toContain('无法读取系统开关')
+    expect(el.textContent).not.toContain('受限设置')
   })
 
   it('无障碍已开启时不显示解锁按钮（不给用户一个不必要的特权动作）', async () => {

@@ -49,8 +49,13 @@ interface VdisplayStatus {
 interface A11yStatus {
   /** 状态是否真的读到了（false = 桥缺席/解析失败，界面不得冒充「未开启」）。 */
   readable: boolean
+  /** The legacy enabled flag reflects the live Android service binding. */
   enabled: boolean
+  /** Independent system switch. Old bridges omit this; a failed query is null. */
+  systemEnabled: boolean | null | undefined
+  /** Localized connection guidance from the shell or this view. */
   hint: string
+  /** Eligibility for guidance, never proof that Android blocked this app. */
   restrictedSettingsApplies: boolean
 }
 interface ShizukuStatus {
@@ -176,12 +181,6 @@ function scopeSentence(scope: ScreenScope): string {
   }
 }
 
-function a11yRowState(status: A11yStatus): string {
-  if (!status.readable) return tr('状态不可读', 'Unreadable')
-  if (status.enabled) return tr('已开启', 'On')
-  return status.restrictedSettingsApplies ? tr('需解锁受限设置', 'Restricted settings') : tr('未开启', 'Off')
-}
-
 function rootRowState(status: RootGrantStatus, access: RootAccessStatus): string {
   if (!status.readable) return tr('状态不可读', 'Unreadable')
   if (status.granted) return tr('已开启', 'On')
@@ -228,6 +227,7 @@ function shizukuPrimary(status: ShizukuStatus): 'download' | 'open' | 'request' 
 const A11Y_UNREADABLE: A11yStatus = {
   readable: false,
   enabled: false,
+  systemEnabled: undefined,
   hint: '',
   restrictedSettingsApplies: false,
 }
@@ -767,17 +767,38 @@ export function rootGrantChannelHint(status: RootGrantStatus): { text: string; k
   }
 }
 
+function a11yRowState(status: A11yStatus): string {
+  if (!status.readable) return tr('状态不可读', 'Unreadable')
+  if (status.enabled) return tr('已开启', 'On')
+  if (status.systemEnabled === true) return tr('已允许，未连接', 'Allowed, disconnected')
+  return status.systemEnabled === false ? tr('未开启', 'Off') : tr('未连接', 'Disconnected')
+}
+
 /** 无障碍通道状态；读不到时如实报不可读，不冒充「未开启」（0.14.1 UI 审查 P1）。 */
 export function readA11y(): A11yStatus {
   try {
     const raw = window.androidBridge?.a11yStatus?.()
     if (typeof raw === 'string' && raw.startsWith('{')) {
       const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (typeof parsed.enabled !== 'boolean') return A11Y_UNREADABLE
+      const systemEnabled = typeof parsed.systemEnabled === 'boolean'
+        ? parsed.systemEnabled : ('systemEnabled' in parsed ? null : undefined)
+      let hint = typeof parsed.hint === 'string' ? parsed.hint : ''
+      if (!parsed.enabled && systemEnabled === true) {
+        hint = tr(
+          '系统开关已打开，服务尚未连接。请稍等片刻；若仍未恢复，可到系统无障碍设置中关闭再开启本服务，让系统重新连接。',
+          'The system switch is on, but the service is not connected. Wait a moment. If needed, turn the service off and on again in Accessibility settings to reconnect.',
+        )
+      } else if (!parsed.enabled && systemEnabled === null) {
+        hint = tr('服务未连接，无法读取系统开关。请到系统无障碍设置中查看。', 'Service disconnected. Check the switch in Accessibility settings; its state could not be read.')
+      }
       return {
         readable: true,
-        enabled: parsed.enabled === true,
-        hint: typeof parsed.hint === 'string' ? parsed.hint : '',
-        restrictedSettingsApplies: parsed.restrictedSettingsApplies === true,
+        enabled: parsed.enabled,
+        systemEnabled,
+        hint,
+        restrictedSettingsApplies: parsed.restrictedSettingsApplies === true
+          && (systemEnabled === false || systemEnabled === undefined),
       }
     }
   } catch {
@@ -1380,12 +1401,12 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
           </p>
           {a11y.readable && !a11y.enabled && a11y.restrictedSettingsApplies ? (
             <p className="dsh-dev-hint">{tr(
-              'Android 13 及以上对侧载应用默认开启「受限设置」，系统页里本应用的开关是灰的：先点「解锁受限设置」（经 Shizuku 特权通道，只影响本应用这一项），再回去开启。',
-              'Android 13 and later restrict sideloaded apps, so this app switch is greyed out. Tap Unlock restricted settings (Shizuku, affects only this app), then turn it on again.',
+              '仅当系统明确提示「受限设置」时，才需要解锁。下方按钮会通过 Shizuku 修改本应用的受限设置。',
+              'Only unlock restricted settings if Android explicitly says they are blocking this app. The button below uses Shizuku to change this setting for this app.',
             )}</p>
           ) : null}
           <div className="dsh-dev-row dsh-pc-actions">
-            <button type="button" className="dsh-dev-btn" onClick={openA11y}>{tr('去开启无障碍服务', 'Open accessibility settings')}</button>
+            <button type="button" className="dsh-dev-btn" onClick={openA11y}>{tr('打开无障碍设置', 'Open accessibility settings')}</button>
             {a11y.readable && !a11y.enabled && a11y.restrictedSettingsApplies ? (
               <button type="button" className="dsh-dev-btn" onClick={unlockA11y}>{tr('解锁受限设置', 'Unlock restricted settings')}</button>
             ) : null}

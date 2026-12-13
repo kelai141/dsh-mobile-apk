@@ -1,13 +1,12 @@
 package com.dsharnessmobile.shell.nativecontrol
 
-import android.content.ComponentName
 import android.content.Context
 import android.graphics.Point
 import android.hardware.display.DisplayManager
-import android.provider.Settings
 import android.view.Display
 import android.view.Surface
 import com.dsharnessmobile.shell.DeviceControlService
+import com.dsharnessmobile.shell.systemAccessibilityEnabled
 import com.dsharnessmobile.shell.VdisplayController
 import com.dsharnessmobile.shell.RootGrant
 import org.json.JSONArray
@@ -57,11 +56,11 @@ internal class NativePlatformFacts(
     for ((alias, display, allocationId) in allocations) {
       publishDisplay(alias, display, allocationId)
     }
-    val enabled = try {
-      val expected = ComponentName(context, DeviceControlService::class.java)
-      val services = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-      if (services.orEmpty().split(':').any { ComponentName.unflattenFromString(it) == expected }) "yes" else "no"
-    } catch (_: Exception) { "unknown" }
+    val enabled = when (systemAccessibilityEnabled(context)) {
+      true -> "yes"
+      false -> "no"
+      null -> "unknown"
+    }
     val online = if (DeviceControlService.nativePlatformService() != null) "yes" else "no"
     val shizukuFacts = shizuku.snapshot()
     // per-display 事实只对「本应用此刻仍注册」的屏成立：真实屏恰好是 display 0，
