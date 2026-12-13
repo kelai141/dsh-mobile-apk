@@ -316,7 +316,11 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
         render: (args: unknown, v: Record<string, unknown>) => {
           if (v !== null && typeof v === 'object' && v.ok === false) {
             const error = typeof v.error === 'string' && v.error !== '' ? v.error : 'tool-failed'
-            const guidance = typeof v.guidance === 'string' && v.guidance !== '' ? '（' + v.guidance + '）' : ''
+            const hint = typeof v.guidance === 'string' && v.guidance !== '' ? v.guidance
+              : error === 'stale-page-generation'
+                ? '页面已变化，旧引用已失效。请先用 browser_snapshot 重新读取页面并确认目标。Page changed. Run browser_snapshot and verify the target before acting.'
+                : ''
+            const guidance = hint ? '（' + hint + '）' : ''
             // 失败回执必须带上**已声明且值确实存在**的判别字段（G2a-4 / issue #232 同族）：
             // browser_wait 超时返回 `{ok:false, waited, reason:'stable-timeout'}` 却无 `error`，
             // 通用兜底只印「失败：tool-failed」——把壳侧给的真实原因（超时类型）吞掉了，
