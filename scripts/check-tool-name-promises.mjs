@@ -310,6 +310,13 @@ export function validDocEntry(entry, declaredNames = []) {
   return true
 }
 
+// 构建说明里 python3 的脚本参数不是模型工具。只排除这一条命令位置的
+// 文件名，行内后续参数、普通文字、其他路径和插件源码仍逐字检查。
+function docMentionsOf(text, into = new Set()) {
+  const command = /^([ \t]*python3[ \t]+)scripts\/source-build\/android_node_candidate\.py(?=[ \t]|$)/gm
+  return mentionsOf(text.replace(command, '$1'), into)
+}
+
 /** docs 面：提及但未声明的名字 − 合规的 DOC_NON_PROMISES 登记。 */
 export function findDocPromises(registry, docMentions, entries = DOC_NON_PROMISES) {
   const declared = [...registry]
@@ -440,6 +447,15 @@ function selfTest() {
     }
   }
   // #1037 复现③：docs 面的提及必须能报出来（且登记过的非承诺不算漏）。
+  const script = '  python3 scripts/source-build/android_node_candidate.py'
+  const commandOnly = docMentionsOf(script + ' "$abi" android_missing')
+  if (commandOnly.has('android_node_candidate') || !commandOnly.has('android_missing') ||
+      !docMentionsOf(script + '\n调用 android_node_candidate').has('android_node_candidate') ||
+      !docMentionsOf('python3 scripts/source-build/android_missing.py').has('android_missing') ||
+      !mentionsOf(script).has('android_node_candidate')) {
+    failed += 1
+    console.error('SELF-TEST FAIL（构建脚本路径不能掩盖工具名承诺）')
+  }
   const docRegistry = new Set(['android_ui_dump'])
   const docMentions = new Set(['android_ui_dump', 'android_ghost_doc'])
   const docMissed = findDocPromises(docRegistry, docMentions, [])
@@ -466,7 +482,7 @@ function selfTest() {
     console.error('CHECK-TOOL-NAME-PROMISES SELF-TEST FAILED（' + failed + ' 例）')
     process.exit(1)
   }
-  console.log('CHECK-TOOL-NAME-PROMISES SELF-TEST PASSED（' + (cases.length + 4) + ' 项：注释 / 拼接 / 模板 / 引号 / 元组表 / docs 六族双向用例）')
+  console.log('CHECK-TOOL-NAME-PROMISES SELF-TEST PASSED（' + (cases.length + 5) + ' 项：注释 / 拼接 / 模板 / 引号 / 元组表 / docs 六族双向用例）')
 }
 
 function main() {
@@ -482,7 +498,7 @@ function main() {
 
   const { docsDir, files: docs } = docFiles(APK_ROOT)
   const docMentions = new Set()
-  for (const f of docs) mentionsOf(readFileSync(f, 'utf8'), docMentions)
+  for (const f of docs) docMentionsOf(readFileSync(f, 'utf8'), docMentions)
   const docMissing = findDocPromises(registry, docMentions)
   const staleDocs = staleDocEntries(DOC_NON_PROMISES, registry, docMentions)
   const badEntries = DOC_NON_PROMISES.filter((e) => !validDocEntry(e, [...registry])).map((e) => e.name)
@@ -501,7 +517,7 @@ function main() {
   if (docMissing.length > 0) {
     console.error('CHECK-TOOL-NAME-PROMISES FAILED[doc-promise]：docs 指引里承诺了、但全仓没有声明位——')
     for (const name of docMissing) {
-      const where = docs.filter((f) => readFileSync(f, 'utf8').includes(name)).slice(0, 3).map((f) => relative(APK_ROOT, f))
+      const where = docs.filter((f) => docMentionsOf(readFileSync(f, 'utf8')).has(name)).slice(0, 3).map((f) => relative(APK_ROOT, f))
       console.error('  ' + name + '  <- 出现在：' + where.join(' , '))
     }
     console.error('  修法二选一：① 补实现；② 改文档文案。若该提及本就不是承诺（外部 MCP 封装名/史实记述），')
