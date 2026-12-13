@@ -88,4 +88,24 @@ class EngineProbeCounterProofTest {
       EngineAuth.mintedMaxAgeMs(null),
     )
   }
+
+  @Test fun modelCatalogUsesTheLegacyRouteOnlyAfterNotFound() {
+    val success = org.json.JSONObject("""{"result":{"ok":true,"value":{"default":{"provider":"fixture","model":"local"},"routableProviders":[],"groups":[],"failures":[]}}}""")
+    val calls = mutableListOf<String>()
+    assertEquals(success, EngineProbe.modelCatalogForHealth { calls.add(it); 200 to success })
+    assertEquals(listOf("models/catalog"), calls)
+    calls.clear()
+    assertEquals(success, EngineProbe.modelCatalogForHealth {
+      calls.add(it)
+      if (it == "models/catalog") 404 to null else 200 to success
+    })
+    assertEquals(listOf("models/catalog", "session/modelCatalog"), calls)
+    val failed = org.json.JSONObject("""{"result":{"ok":false,"error":{"code":"gateway/internal"}}}""")
+    for (reply in listOf(null, 401 to null, 403 to null, 503 to null, 200 to null, 200 to failed, 200 to org.json.JSONObject())) {
+      calls.clear()
+      assertEquals(null, EngineProbe.modelCatalogForHealth { calls.add(it); reply })
+      assertEquals(listOf("models/catalog"), calls)
+      assertEquals(null, EngineProbe.modelCatalogForHealth { if (it == "models/catalog") 404 to null else reply })
+    }
+  }
 }
