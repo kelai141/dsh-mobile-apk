@@ -296,3 +296,84 @@ it('opens above when the composer occupies most of the lower side', async () => 
   await frame()
   expect(button.dataset.dshPanelSide).toBe('down')
 })
+
+function openEnvironment() {
+  const { button } = header()
+  button.setAttribute('aria-controls', 'panel')
+  button.setAttribute('aria-expanded', 'true')
+  document.body.insertAdjacentHTML('beforeend', `
+    <aside id="panel" data-session-panel="overlay">
+      <section data-session-panel-section="environment">
+        <button data-context-menu-trigger aria-expanded="true" aria-haspopup="menu" aria-controls="env"></button>
+      </section>
+    </aside>
+    <div role="menu" data-context-menu id="other"></div>
+    <div role="menu" data-context-menu id="env" style="bottom:12px"></div>`)
+  const menu = document.getElementById('env')!
+  const trigger = document.querySelector<HTMLElement>('aside button')!
+  trigger.getBoundingClientRect = () => new DOMRect(490, 228.5, 24, 24)
+  Object.defineProperty(menu, 'offsetWidth', { value: 144 })
+  Object.defineProperty(menu, 'scrollHeight', { value: 76 })
+  return { menu, trigger, read: (name: string) => menu.style.getPropertyValue('--dsh-env-' + name) }
+}
+
+it('follows only the open Environment button, flips above the composer and releases the portal', async () => {
+  const { menu, trigger, read } = openEnvironment()
+  await frame()
+  expect(read('left')).toBe('370px')
+  expect(read('top')).toBe('256.5px')
+  expect(document.getElementById('other')!.hasAttribute('data-dsh-env-menu')).toBe(false)
+  const seat = document.createElement('div')
+  seat.setAttribute('data-composer-seat', '')
+  seat.getBoundingClientRect = () => new DOMRect(0, 295, 540, 150)
+  document.querySelector('[data-phase]')!.append(seat)
+  await frame()
+  expect(read('top')).toBe('')
+  expect(read('bottom')).toBe((innerHeight - 224.5) + 'px')
+  trigger.getBoundingClientRect = () => new DOMRect(50, 160, 24, 24)
+  trigger.closest('aside')!.dispatchEvent(new Event('scroll'))
+  await frame()
+  expect(read('left')).toBe('8px')
+  expect(read('top')).toBe('188px')
+  trigger.setAttribute('aria-expanded', 'false')
+  await frame()
+  expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+  expect(read('left')).toBe('')
+  trigger.setAttribute('aria-expanded', 'true')
+  await frame()
+  expect(menu.hasAttribute('data-dsh-env-menu')).toBe(true)
+  fold.detach()
+  expect(read('top')).toBe('')
+  expect(menu.style.bottom).toBe('12px')
+})
+
+it('leaves anchor-aware browsers and unrelated context menus alone', async () => {
+  vi.stubGlobal('CSS', { supports: () => true })
+  try {
+    const { menu, trigger } = openEnvironment()
+    await frame()
+    expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+    trigger.closest('section')!.dataset.sessionPanelSection = 'context'
+    vi.stubGlobal('CSS', { supports: () => false })
+    window.dispatchEvent(new Event('resize'))
+    await frame()
+    expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('respects the side inset and releases a still-mounted menu on leaving phone layout', async () => {
+  const { menu, trigger, read } = openEnvironment()
+  trigger.getBoundingClientRect = () => new DOMRect(innerWidth - 32, 100, 24, 24)
+  const root = document.documentElement
+  root.style.setProperty('--dsh-android-system-right', '36px')
+  try {
+    await frame()
+    expect(read('left')).toBe(innerWidth - 36 - 8 - 144 + 'px')
+    root.removeAttribute('data-dsh-mobile-form')
+    root.setAttribute('data-dsh-device-form', 'desktop-landscape')
+    await frame()
+    expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+    expect(read('left')).toBe('')
+    expect(menu.style.bottom).toBe('12px')
+  } finally { root.style.removeProperty('--dsh-android-system-right') }
+})

@@ -134,6 +134,16 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
   position: absolute;
 }
 
+/* Legacy WebView: retain the upstream card, its actions and scroll container. */
+body > [role="menu"][data-context-menu][data-dsh-env-menu] {
+  inset: var(--dsh-env-top, auto) auto var(--dsh-env-bottom, auto) var(--dsh-env-left);
+  min-width: min(144px, var(--dsh-env-max-width));
+  max-width: min(360px, var(--dsh-env-max-width));
+  max-height: var(--dsh-env-height);
+  align-self: auto;
+  justify-self: auto;
+}
+body > [data-dsh-env-paused],
 aside[data-dsh-panel-paused] { visibility: hidden; pointer-events: none; }
 
 /* A desktop row is 28px tall. Leave more room between adjacent touch targets.

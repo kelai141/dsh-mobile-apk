@@ -1,3 +1,4 @@
+import { sessionHeaderMenu } from './header-popups.ts'
 import { visibleViewport } from '../composer-popup-guard.ts'
 
 /**
@@ -6,6 +7,7 @@ import { visibleViewport } from '../composer-popup-guard.ts'
  * Never reparent React nodes or maintain a second copy of the Session state.
  */
 const TOGGLE = '[data-slot="conversation.session.header.utilities"] button[data-session-panel-toggle]'
+const ENVIRONMENT = '[data-session-panel-section="environment"] button[data-context-menu-trigger][aria-expanded="true"]'
 const SEAT = '[data-composer-seat]'
 const LAYOUT_PARTS = '[data-chat-aside], [data-composer-seat], [data-composer-card]'
 const TABS = '[data-conversation-tabs]'
@@ -27,12 +29,13 @@ function px(node: HTMLElement, name: string, value: number): void {
 export function panelPlacement(
   button: Pick<DOMRect, 'top' | 'right' | 'bottom'>,
   bounds: Pick<DOMRect, 'top' | 'right' | 'bottom' | 'left'>,
+  desiredHeight = 280,
 ) {
   const width = Math.max(0, Math.min(360, Math.min(button.right, bounds.right) - bounds.left))
   const left = Math.max(bounds.left, Math.min(button.right, bounds.right) - width)
   const above = Math.max(0, Math.min(button.top - GAP, bounds.bottom) - bounds.top)
   const below = Math.max(0, bounds.bottom - Math.max(button.bottom + GAP, bounds.top))
-  const up = below < 280 && above > below
+  const up = below < desiredHeight && above > below
   return {
     up, width, left, height: up ? above : below,
     edge: up ? bounds.top + above : bounds.bottom - below,
@@ -89,6 +92,8 @@ export class MobileSessionPanel {
   private shield: HTMLElement | null = null
   private card: HTMLElement | null = null
   private composer: HTMLElement | null = null
+  private environmentMenu: HTMLElement | null = null
+  private menuChanges?: MutationObserver
   private pendingRow: HTMLElement | null = null
   private resize?: ResizeObserver
   private changes?: MutationObserver
@@ -170,6 +175,10 @@ export class MobileSessionPanel {
         attr(panel, 'data-dsh-phone-panel', '')
         panel.addEventListener('click', this.onPanelClick, true)
         panel.addEventListener('scroll', this.cancelReveal)
+        if (!globalThis.CSS?.supports?.('top', 'anchor(bottom)')) {
+          this.menuChanges = new MutationObserver(this.schedule)
+          this.menuChanges.observe(panel, { subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-controls'] })
+        }
         this.shield = panel.closest('[data-chat-aside]')
       }
       // No usable row fits while the keyboard and attachments fill the view.
@@ -202,8 +211,44 @@ export class MobileSessionPanel {
       panel.style.removeProperty('--dsh-panel-' + (placement.up ? 'top' : 'bottom'))
       px(panel, '--dsh-panel-' + vertical, placement.up ? origin.bottom - placement.edge : placement.edge - origin.top)
       if (!paused && this.pendingRow) this.revealDetail(panel, this.pendingRow)
-    } else if (this.card && !this.card.isConnected) this.releaseCard()
+      if (this.menuChanges) this.positionEnvironmentMenu(panel, viewport, paused)
+    } else if (this.card) this.releaseCard()
     return true
+  }
+
+  /** This portal lives under body, not the panel's sticky positioning context.
+   * Only the expanded Environment button's own aria-controls target may move. */
+  private positionEnvironmentMenu(panel: HTMLElement, viewport: ReturnType<typeof bounds>, paused: boolean): void {
+    const trigger = panel.querySelector<HTMLElement>(ENVIRONMENT)
+    const menu = sessionHeaderMenu(trigger)
+    if (menu !== this.environmentMenu) this.releaseEnvironmentMenu()
+    if (!trigger || !menu || menu.parentElement !== document.body) return
+    if (!this.environmentMenu) {
+      this.environmentMenu = menu
+      this.resize?.observe(menu)
+      attr(menu, 'data-dsh-env-menu', '')
+    }
+    const anchor = trigger.getBoundingClientRect()
+    const placement = panelPlacement(anchor, viewport, menu.scrollHeight)
+    const space = Math.max(0, viewport.right - viewport.left)
+    menu.toggleAttribute('data-dsh-env-paused', paused || !placement.height || !space)
+    const width = Math.min(menu.offsetWidth, space)
+    px(menu, '--dsh-env-max-width', space)
+    px(menu, '--dsh-env-left', Math.max(viewport.left, Math.min(anchor.right, viewport.right) - width))
+    px(menu, '--dsh-env-height', placement.height)
+    menu.style.removeProperty(placement.up ? '--dsh-env-top' : '--dsh-env-bottom')
+    px(menu, placement.up ? '--dsh-env-bottom' : '--dsh-env-top',
+      placement.up ? window.innerHeight - placement.edge : placement.edge)
+  }
+
+  private releaseEnvironmentMenu(): void {
+    const menu = this.environmentMenu
+    if (!menu) return
+    this.resize?.unobserve(menu)
+    menu.removeAttribute('data-dsh-env-menu')
+    menu.removeAttribute('data-dsh-env-paused')
+    for (const name of ['left', 'max-width', 'height', 'top', 'bottom']) menu.style.removeProperty('--dsh-env-' + name)
+    this.environmentMenu = null
   }
 
   private readonly keepFocus = (event: MouseEvent): void => { event.preventDefault() }
@@ -213,7 +258,10 @@ export class MobileSessionPanel {
     this.pendingRow = button?.closest<HTMLElement>('[data-activity-row][data-expanded="false"]') ?? null
   }
 
-  private readonly cancelReveal = (): void => { this.pendingRow = null }
+  private readonly cancelReveal = (): void => {
+    this.pendingRow = null
+    if (this.environmentMenu) this.schedule()
+  }
 
   /** The jobs slot may be empty until its first snapshot arrives. React's
    * insertion already schedules sync; reveal once, never follow later output.
@@ -233,6 +281,9 @@ export class MobileSessionPanel {
   }
 
   private releaseCard(): void {
+    this.menuChanges?.disconnect()
+    this.menuChanges = undefined
+    this.releaseEnvironmentMenu()
     this.cancelReveal()
     this.card?.removeEventListener('click', this.onPanelClick, true)
     this.card?.removeEventListener('scroll', this.cancelReveal)
