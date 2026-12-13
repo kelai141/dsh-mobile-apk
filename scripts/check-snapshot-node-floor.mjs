@@ -16,9 +16,9 @@
 // 的存在与字节数（默认档）/ sha256（--full），防止「换了基座但没人更新取证」。
 //
 // ── 判据 ───────────────────────────────────────────────────────────────────
-//   1. contract.upstream.enginesNode 必须是可解析的 ">=X.Y.Z" 形态（本仓口径）；
-//      区间/并列/星号等其它形态一律 exit 2 —— 不猜。
-//   2. snapshot-runtime.json 的 nodeVersion 必须 >= 该下限（按 semver 数值比较，不按字符串）。
+//   1. Accept >=X.Y.Z and ^X.Y.Z || >=A.B.C (positive caret major only).
+//      Reject unsupported syntax in the entire declaration before testing either branch.
+//   2. Match the recorded release against the allowed versions, including the gap between majors.
 //   3. 每个基座归档必须存在且字节数与记录一致；--full 追加 sha256 流式校验。
 //   4. 任一字段缺失/类型不对 => exit 2（布局不可解析），不静默放过。
 //
@@ -46,18 +46,41 @@ const argv = process.argv.slice(2)
 export const CONTRACT_REL = 'scripts/contract.json'
 export const EVIDENCE_REL = 'scripts/snapshot-config/snapshot-runtime.json'
 
-/** 解析 engines 下限：本仓只接受 ">=X.Y.Z"（其余形态一律不可解析，不猜）。 */
+/** Parse one inclusive lower bound without accepting a partial version. */
 export function parseFloor(range) {
-  const m = /^\s*>=\s*(\d+)\.(\d+)\.(\d+)\s*$/.exec(String(range ?? ''))
-  if (!m) return null
-  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) }
+  if (typeof range !== 'string') return null
+  const match = /^>=\s*([\d.]+)$/.exec(range.trim())
+  return match ? parseVersion(match[1]) : null
 }
 
-/** 解析实测版本 "X.Y.Z"；不接受前缀 v 之外的杂质。 */
+/** Measured releases may carry Node's leading v, but no prerelease suffix. */
 export function parseVersion(v) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v ?? '').trim())
-  if (!m) return null
-  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) }
+  if (typeof v !== 'string') return null
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(v.trim())
+  if (!match) return null
+  const [major, minor, patch] = match.slice(1).map(Number)
+  if (![major, minor, patch].every(Number.isSafeInteger)) return null
+  return { major, minor, patch }
+}
+
+// The snapshot gate runs before dependency installation. Handle only the two
+// upstream forms, failing closed on any additional comparator or alternative.
+function parseEngineRange(range) {
+  if (typeof range !== 'string') return null
+  const parts = range.split('||')
+  const floor = parseFloor(parts.at(-1))
+  if (!floor) return null
+  if (parts.length === 1) return { floor, caret: null }
+  if (parts.length !== 2) return null
+  const match = /^\^([\d.]+)$/.exec(parts[0].trim())
+  const caret = match && parseVersion(match[1])
+  if (!caret || caret.major === 0) return null
+  return { floor, caret }
+}
+
+function satisfiesEngineRange(actual, { floor, caret }) {
+  if (gte(actual, floor)) return true
+  return caret !== null && actual.major === caret.major && gte(actual, caret)
 }
 
 /** 数值比较：a >= b。 */
@@ -89,21 +112,21 @@ export function evaluate(input) {
   // 计数、可见、结尾打印 SKIP=<n>，且 --require 档不接受（见下方 LFS 分支）。
   const skips = []
 
-  const floor = parseFloor(input.enginesNode)
-  if (!floor) {
-    problems.push('contract.upstream.enginesNode 不可解析为 ">=X.Y.Z"：' + JSON.stringify(input.enginesNode))
+  const range = parseEngineRange(input.enginesNode)
+  if (!range) {
+    problems.push('contract.upstream.enginesNode 声明不受支持：' + JSON.stringify(input.enginesNode))
     return { problems, failures, infos, skips }
   }
-  infos.push('声明下限 enginesNode=' + input.enginesNode)
+  infos.push('声明范围 enginesNode=' + input.enginesNode)
 
   const ev = input.evidence || {}
   const actual = parseVersion(ev.nodeVersion)
   if (!actual) {
     problems.push('snapshot-runtime.json 的 nodeVersion 缺失或不可解析：' + JSON.stringify(ev.nodeVersion))
-  } else if (!gte(actual, floor)) {
-    failures.push('快照 node ' + fmt(actual) + ' 低于引擎声明下限 ' + fmt(floor) + '（' + input.enginesNode + '）')
+  } else if (!satisfiesEngineRange(actual, range)) {
+    failures.push('快照 node ' + fmt(actual) + ' 不在引擎声明范围 ' + input.enginesNode + ' 内')
   } else {
-    infos.push('快照 node ' + fmt(actual) + ' >= 下限 ' + fmt(floor) + '（余量 ' + (actual.minor - floor.minor) + ' 个 minor，major 相同）')
+    infos.push('快照 node ' + fmt(actual) + ' 满足引擎声明范围 ' + input.enginesNode)
   }
 
   if (ev.nodeModuleVersion !== undefined && !Number.isInteger(ev.nodeModuleVersion)) {
@@ -193,9 +216,9 @@ function report(root, full) {
   const code = exitCodeOf(result)
   if (code === 2) {
     console.error('CHECK-SNAPSHOT-NODE-FLOOR FAILED（布局/形态不可解析）')
-    console.error('  修法：enginesNode 必须是 ">=X.Y.Z"；snapshot-runtime.json 必须有 nodeVersion/baseTarballs(file,bytes[,sha256])。')
+    console.error('  支持 ">=X.Y.Z" 或 "^X.Y.Z || >=A.B.C"（^ 后的主版本必须大于 0），取证记录需包含 nodeVersion/baseTarballs(file,bytes[,sha256])。')
   } else if (code === 1) {
-    console.error('CHECK-SNAPSHOT-NODE-FLOOR FAILED（快照 node 不满足引擎声明下限）')
+    console.error('CHECK-SNAPSHOT-NODE-FLOOR FAILED（快照 node 或基座归档不符合要求）')
     console.error('  修法：从 base/base-usr-*.tar.xz 取 usr/bin/node 复测版本，按实测更新 snapshot-runtime.json 并在 docs/adapt/ 记录命令；')
     console.error('  不要为了过门写没实测过的数字——这道门判的就是这个数字是不是真的。')
   } else if (result.skips.length > 0) {
@@ -203,7 +226,7 @@ function report(root, full) {
     console.log('CHECK-SNAPSHOT-NODE-FLOOR PASSED（SKIP=' + result.skips.length
       + '：基座归档未拉到，版本下限本轮未判定；发布链 --require 档不接受此状态）')
   } else {
-    console.log('CHECK-SNAPSHOT-NODE-FLOOR PASSED（快照 node 满足引擎下限' + (full ? '，含 sha256' : '') + '）')
+    console.log('CHECK-SNAPSHOT-NODE-FLOOR PASSED（快照 node 满足引擎声明范围' + (full ? '，含 sha256' : '') + '）')
   }
   return code
 }
@@ -232,7 +255,26 @@ function selfTest() {
     t('负控：主版本跨线（23.9.0 < 24.9.0）判红', exitCodeOf(run('>=24.9.0', ev('23.9.0'))) === 1)
     t('负控：下限被调高（>=25.0.0）后原版本判红', exitCodeOf(run('>=25.0.0', ev('24.18.0'))) === 1)
     t('正控：版本带 v 前缀可解析', exitCodeOf(run('>=24.9.0', ev('v24.18.0'))) === 0)
-    t('形态：区间 ">=22.19 || >=24" 不可解析 -> exit 2', exitCodeOf(run('^22.19.0 || >=24.0.0', ev('24.18.0'))) === 2)
+    const range = '^24.22.3 || >=26.13.1'
+    for (const [version, expected] of [
+      ['24.18.0', 1], ['24.22.2', 1], ['24.22.3', 0], ['v24.23.0', 0],
+      ['25.0.0', 1], ['25.99.99', 1], ['26.13.0', 1], ['26.13.1', 0], ['27.0.0', 0],
+    ]) {
+      t(`${version} against ${range} -> exit ${expected}`, exitCodeOf(run(range, ev(version))) === expected)
+    }
+    t('previous two-line declaration is evaluated numerically',
+      exitCodeOf(run('^22.19.0 || >=24.0.0', ev('24.18.0'))) === 0)
+    t('a valid first alternative must not hide an invalid second alternative',
+      exitCodeOf(run('^24.22.3 || >=26', ev('24.22.3'))) === 2)
+    for (const invalid of ['>=22.19 || >=24', '^24.22.3 ||', '>=24.9.0 || *', '^0.1.2 || >=26.13.1',
+      '^24.22.3 || >=26.13.1 || *', '>=024.9.0', '>=9007199254740992.0.0', ['>=24.9.0']]) {
+      t(`unsupported declaration ${JSON.stringify(invalid)} -> exit 2`,
+        exitCodeOf(run(invalid, ev('24.22.3'))) === 2)
+    }
+    for (const invalid of ['24.22.3-rc.1', '24.022.3', '26.13.9007199254740992', ['24.22.3']]) {
+      t(`invalid evidence ${JSON.stringify(invalid)} -> exit 2`,
+        exitCodeOf(run(range, ev(invalid))) === 2)
+    }
     t('形态：nodeVersion 缺失 -> exit 2', exitCodeOf(run('>=24.9.0', ev(undefined))) === 2)
     t('布局：baseTarballs 缺失 -> exit 2', exitCodeOf(run('>=24.9.0', { nodeVersion: '24.18.0' })) === 2)
     t('布局：基座归档缺失 -> exit 2', exitCodeOf(run('>=24.9.0', ev('24.18.0'), { statOf: () => ({ exists: false, bytes: 0 }) })) === 2)
