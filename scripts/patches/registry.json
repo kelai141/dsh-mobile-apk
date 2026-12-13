@@ -661,8 +661,7 @@
       "summary": "摘掉账号菜单里的「意见反馈」项，并把入口暴露为 globalThis.__dshContactUs 供通用设置调用",
       "provenance": "0.15.0 用户定例：入口搬到「设置 → 通用」最下方",
       "marker": "__dshContactUs",
-      "test": null,
-      "reason": "0.15.0 用户定例的入口位置调整（设置 → 通用最下方），判据是渲染后的菜单顺序，需渲染环境。",
+      "test": "scripts/patches/tests/settings-account-feedback-entry.test.mjs",
       "since": "2026-11-04"
     },
     {

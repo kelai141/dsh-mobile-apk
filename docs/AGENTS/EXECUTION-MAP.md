@@ -2032,6 +2032,8 @@ scripts/patches/data/custom-endpoint-discovery-960.mjs
 scripts/patches/data/custom-first-model-row-960.mjs
 scripts/patches/data/model-catalog-section-labels-960.mjs
 scripts/patches/tests/custom-provider-form-960.test.mjs
+scripts/patches/data/settings-account-feedback-entry.mjs
+scripts/patches/tests/settings-account-feedback-entry.test.mjs
 dsh-client-ui-responsive/tests/custom-provider-form-960.spec.tsx
 glob:scripts/patches/tests/fixtures/dsh-client-ui-settings-models-0.2.1-rc.3/**
 scripts/patches/data/inspector-worker-expose-internals-472.mjs
