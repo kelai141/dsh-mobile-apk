@@ -401,5 +401,57 @@ class RepairToolCallParserTest {
     assertEquals("assistant", projected.getJSONObject(1).getString("role"))
     assertEquals("真实推理文本", projected.getJSONObject(1).getString("reasoning_content"))
   }
+
+  @Test
+  fun nativeAnthropicToolUseWithoutResultIsDroppedFromOutboundHistory() {
+    val message = JSONObject().put("role", "assistant").put("content", "reading")
+      .put("_anthropic_blocks", JSONArray()
+        .put(JSONObject().put("type", "text").put("text", "reading"))
+        .put(JSONObject().put("type", "tool_use").put("id", "call-1")
+          .put("name", "read").put("input", JSONObject())))
+
+    val outbound = RepairToolCallParser.outboundHistory(JSONArray().put(message))
+
+    val blocks = outbound.getJSONObject(0).optJSONArray("_anthropic_blocks")
+    assertEquals(1, blocks!!.length())
+    assertEquals("text", blocks.getJSONObject(0).getString("type"))
+  }
+
+  @Test
+  fun nativeResponsesFunctionCallWithoutResultIsDroppedFromOutboundHistory() {
+    val message = JSONObject().put("role", "assistant").put("content", "reading")
+      .put("_responses_items", JSONArray()
+        .put(JSONObject().put("type", "message").put("role", "assistant").put("content", "reading"))
+        .put(JSONObject().put("type", "function_call").put("call_id", "call-1")
+          .put("name", "read").put("arguments", "{}")))
+
+    val outbound = RepairToolCallParser.outboundHistory(JSONArray().put(message))
+
+    val items = outbound.getJSONObject(0).optJSONArray("_responses_items")
+    assertEquals(1, items!!.length())
+    assertEquals("message", items.getJSONObject(0).getString("type"))
+  }
+
+  @Test
+  fun nativeToolUseOutsideCanonicalCallIdsIsDroppedBeforeSending() {
+    val history = JSONArray()
+      .put(JSONObject().put("role", "assistant").put("content", "")
+        .put("tool_calls", JSONArray().put(JSONObject().put("id", "call-1")
+          .put("type", "function")
+          .put("function", JSONObject().put("name", "read").put("arguments", "{}"))))
+        .put("_anthropic_blocks", JSONArray()
+          .put(JSONObject().put("type", "tool_use").put("id", "call-1")
+            .put("name", "read").put("input", JSONObject()))
+          .put(JSONObject().put("type", "tool_use").put("id", "call-2")
+            .put("name", "list").put("input", JSONObject()))))
+      .put(JSONObject().put("role", "tool").put("tool_call_id", "call-1").put("content", "done"))
+
+    val outbound = RepairToolCallParser.outboundHistory(history)
+
+    assertEquals(2, outbound.length())
+    val blocks = outbound.getJSONObject(0).getJSONArray("_anthropic_blocks")
+    assertEquals(1, blocks.length())
+    assertEquals("call-1", blocks.getJSONObject(0).getString("id"))
+  }
 }
 

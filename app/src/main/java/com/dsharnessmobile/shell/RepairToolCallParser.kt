@@ -169,6 +169,7 @@ internal object RepairToolCallParser {
           val calls = message.optJSONArray("tool_calls")
           if (calls == null || calls.length() == 0) {
             message.remove("tool_calls")
+            filterNativeToolCalls(message, emptySet())
             result.put(message)
             continue
           }
@@ -180,9 +181,11 @@ internal object RepairToolCallParser {
           }
           if (ids.size != calls.length()) {
             message.remove("tool_calls")
+            filterNativeToolCalls(message, emptySet())
             result.put(message)
             continue
           }
+          filterNativeToolCalls(message, ids)
           pending = PendingCalls(message, ids)
         }
         "tool" -> {
@@ -204,6 +207,37 @@ internal object RepairToolCallParser {
     }
     flushPending(result, pending)
     return result
+  }
+
+  /**
+   * Provider-native assistant payloads (Anthropic blocks, Responses items) are replayed
+   * verbatim next to the canonical tool_calls. When a batch is dropped or only partly
+   * valid, those native tool_use/function_call items must be dropped with it; otherwise
+   * the provider sees a tool_use with no matching result even though the OpenAI-shaped
+   * tool_calls array was removed.
+   */
+  private fun filterNativeToolCalls(message: JSONObject, allowed: Set<String>) {
+    message.optJSONArray("_anthropic_blocks")?.let { blocks ->
+      val kept = JSONArray()
+      for (index in 0 until blocks.length()) {
+        val block = blocks.optJSONObject(index) ?: continue
+        if (block.optString("type") == "tool_use" && block.optString("id") !in allowed) continue
+        kept.put(block)
+      }
+      if (kept.length() == 0) message.remove("_anthropic_blocks") else message.put("_anthropic_blocks", kept)
+    }
+    message.optJSONArray("_responses_items")?.let { items ->
+      val kept = JSONArray()
+      for (index in 0 until items.length()) {
+        val item = items.optJSONObject(index) ?: continue
+        if (item.optString("type") == "function_call") {
+          val id = item.optString("call_id").ifBlank { item.optString("id") }
+          if (id !in allowed) continue
+        }
+        kept.put(item)
+      }
+      if (kept.length() == 0) message.remove("_responses_items") else message.put("_responses_items", kept)
+    }
   }
 
   private data class PendingCalls(
