@@ -46,9 +46,11 @@ internal class NativeControlDispatcher(
     }
     if (!response.has("protocolVersion")) response.put("protocolVersion", NativeControlFrames.PROTOCOL_VERSION)
     // Browser payloads belong only to the original, authorized socket response.
-    if (response.optBoolean("ok") && response.optString("code") == "browser-result" &&
-      response.optBoolean("replayed") && !response.has("data")) {
-      return response.put("ok", false).put("code", "browser-result-expired")
+    if (response.optBoolean("ok") && response.optBoolean("replayed") && !response.has("data")) {
+      val code = response.optString("code")
+      if (code == "browser-result" || code == "webview-snapshot") {
+        return response.put("ok", false).put("code", "$code-expired")
+      }
     }
     return deliverTree(deliverImage(response))
   }
@@ -166,7 +168,12 @@ internal class NativeControlDispatcher(
       if (!refreshedAfterAction) result = error("post-facts-unavailable", "yes")
         .put("screenId", committedPlan.opt("screenId") ?: JSONObject.NULL)
     }
-    if (committedPlan.optString("backend") != "browserHost") return settle(callId, result)
+    val resultCode = when (committedPlan.optString("backend")) {
+      "browserHost" -> "browser-result"
+      "webViewHost" -> if (committedPlan.optString("operation") == "webSnapshot") "webview-snapshot"
+        else return settle(callId, result)
+      else -> return settle(callId, result)
+    }
 
     // The core journals only execution evidence. DOM text and refs may exceed
     // the journal field limit and must not survive this call or leak on replay.
@@ -178,11 +185,11 @@ internal class NativeControlDispatcher(
     }
     if (body == null || !settled.optBoolean("ok") || settled.optBoolean("replayed") ||
       settled.optString("callId") != callId || settled.optString("executed") != "yes" ||
-      settled.optString("code") != "browser-result") return settled
+      settled.optString("code") != resultCode) return settled
     settled.put("data", body)
     if (settled.toString().toByteArray(Charsets.UTF_8).size > NativeControlFrames.MAX_RESPONSE_BYTES) {
       settled.remove("data")
-      settled.put("ok", false).put("code", "browser-result-too-large")
+      settled.put("ok", false).put("code", "$resultCode-too-large")
     }
     return settled
   }

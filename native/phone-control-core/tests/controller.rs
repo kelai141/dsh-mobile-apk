@@ -1475,3 +1475,25 @@ fn initialize_rejects_a_symlinked_ancestor() {
     assert_eq!(response["code"], "unsafe-state-dir");
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn invalid_platform_receipt_reports_only_the_failed_invariant() {
+    let mut core = controller();
+    for (field, value, expected) in [
+        ("code", json!("private value"), "receipt-code-invalid"),
+        ("executed", json!("private value"), "receipt-schema"),
+        ("executed", json!("unknown"), "receipt-ok-without-executed"),
+        ("screenId", json!(""), "receipt-screen-id-invalid"),
+        ("diagnostic", json!("private".repeat(600)), "receipt-diagnostic-invalid"),
+        ("data", json!({"nodes": "private".repeat(3000)}), "receipt-data-too-large"),
+    ] {
+        let mut receipt = json!({"ok":true, "code":"webview-snapshot", "executed":"yes", "screenId":null});
+        receipt[field] = value;
+        let result = call(&mut core, json!({"protocolVersion":1, "kind":"settle",
+            "callId":"test-shared", "receipt":receipt}));
+        assert_eq!(result["code"], "invalid-receipt");
+        assert_eq!(result["executed"], "unknown");
+        assert_eq!(result["detail"], expected);
+        assert!(!result.to_string().contains("private"));
+    }
+}

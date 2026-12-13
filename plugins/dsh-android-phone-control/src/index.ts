@@ -26,7 +26,7 @@ const output = {
   schema: { type: 'object', additionalProperties: false, properties: {
     ok: { type: 'boolean', required: true }, code: { type: 'string' },
     executed: { type: 'string', enum: ['yes', 'no', 'unknown'] }, screenId: { type: 'json' },
-    tree: { type: 'json' }, data: { type: 'json' }, scope: { type: 'string' }, screens: { type: 'array' },
+    reason: { type: 'string' }, detail: { type: 'string' }, tree: { type: 'json' }, data: { type: 'json' }, scope: { type: 'string' }, screens: { type: 'array' },
     device: { type: 'json' }, channels: { type: 'json' }, operations: { type: 'array' },
   } },
   render: (_args: unknown, result: Reply) => [{ type: 'text' as const, text: JSON.stringify(result) }],
@@ -72,6 +72,7 @@ export function registerPhoneControlTools(ctx: Context, bridge: PhoneControlBrid
       ok: ok === true, code: typeof code === 'string' ? code : 'native-result-unavailable',
       executed: executed === 'yes' || executed === 'no' ? executed : 'unknown',
       screenId: typeof screenId === 'string' ? screenId : null,
+      ...failureReason(result),
       ...(ok === true && includeTree && tree && typeof tree === 'object' ? { tree: tree as JsonValue } : {}),
       ...((ok === true || executed === 'yes') && !includeTree && data && typeof data === 'object' ? { data: data as JsonValue } : {}),
     }
@@ -233,4 +234,33 @@ export function registerPhoneControlTools(ctx: Context, bridge: PhoneControlBrid
         operation === 'vdLaunchApp' && args.screenId === 'real' ? 'launchApp' : operation, args, exec as Exec)),
     }), { when: when(operation) })
   }
+}
+
+// Never expose raw native detail, exception text, DOM selectors or privileged output
+// as diagnostics. Keep the original code/execution status for older consumers.
+const receiptReasons = new Map([
+  ['receipt-schema', '回执格式不正确；检查 ok、code、executed 和可选字段的类型。'],
+  ['receipt-code-invalid', 'code 须为 1–96 字节，以字母或数字开头，仅可含 ASCII 字母、数字及 -_.:。'],
+  ['receipt-ok-without-executed', 'ok=true 需要 executed=yes。'],
+  ['receipt-screen-id-invalid', '共享操作的 screenId 应为 null；屏幕操作需 1–128 字节，不能含空白或控制字符。'],
+  ['receipt-diagnostic-invalid', 'diagnostic 不能含 NUL，且不能超过 4096 字节。'],
+  ['receipt-data-too-large', '回执 data 序列化后不能超过 16384 字节。'],
+])
+const webReasons = new Map([
+  ['webview-unavailable', '没有可访问的应用页面，请先打开 DSH 页面。'],
+  ['webview-not-authorized', '页面操作未获得当前派发许可。'],
+  ['webview-document-unavailable', '页面正文未就绪，请在页面加载完成后再读取。'],
+  ['webview-selector-invalid', 'root 必须是有效的 CSS 选择器。'],
+  ['webview-selector-missing', '当前页面中没有匹配 root 的元素。'],
+  ['webview-snapshot-expired', '旧回执不保存页面内容，请重新读取快照。'],
+  ['webview-result-invalid', '页面返回的数据格式无效或超过 256 KiB。'],
+])
+function failureReason({ ok, code, detail }: Reply): Record<string, string> {
+  if (ok !== false || typeof code !== 'string') return {}
+  if (code === 'invalid-receipt') {
+    const reason = typeof detail === 'string' && receiptReasons.has(detail) ? detail : 'receipt-schema'
+    return { reason, detail: receiptReasons.get(reason)! }
+  }
+  const message = webReasons.get(code)
+  return message ? { reason: code, detail: message } : {}
 }

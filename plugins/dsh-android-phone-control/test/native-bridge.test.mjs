@@ -182,3 +182,16 @@ test('注入客户端与端点二选一，显式端点同样必须是私有绝�
   )
   assert.equal((await invalid.nativeControlCapabilities({ id: 'x' })).code, 'endpoint-invalid')
 })
+
+test('shared operations omit screen and generation on the wire and reject screen aliases', async () => {
+  for (const op of ['webSnapshot', 'webAction', 'shExec']) {
+    const h = harness({ caps: { screens: [] } })
+    assert.equal((await h.bridge.nativeControlExecute(op, 'real', {}, h.session)).code, 'screen-id-invalid')
+    assert.deepEqual(h.calls, [])
+    await h.bridge.nativeControlExecute(op, '', {}, h.session)
+    const request = h.calls[1]
+    assert.equal(request.operation, op)
+    assert.equal(Object.hasOwn(request, 'screenId'), false)
+    assert.equal(Object.hasOwn(request, 'generation'), false)
+  }
+})

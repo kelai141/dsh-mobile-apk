@@ -791,9 +791,9 @@ impl<J: Journal> Controller<J> {
         let Some(receipt_value) = request.get("receipt") else {
             return error_json("invalid-request", "receipt is required", None);
         };
-        let receipt: Receipt = match serde_json::from_value(receipt_value.clone()) {
+        let receipt = match Receipt::from_platform(receipt_value.clone()) {
             Ok(receipt) => receipt,
-            Err(error) => return error_json("invalid-receipt", error.to_string(), None),
+            Err(reason) => return error_json("invalid-receipt", reason, None),
         };
 
         let Some(saved) = self.saved.get(&call_id) else {

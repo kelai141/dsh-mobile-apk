@@ -443,3 +443,20 @@ cargo +stable-x86_64-pc-windows-gnu test --offline --manifest-path native/phone-
 日志写读与恢复、最高序号损坏、半成品、Unix symlink、日志失败阻断 commit、
 重复 call、撤权/旋转拒绝、unknown 禁止 fallback，以及既有 policy 与 lifecycle
 行为测试。
+
+### 应用页面快照与错误诊断
+
+`webSnapshot` / `webAction` 操作应用自有的前台 WebView，不绑定设备屏。
+插件内部以空串表示共享目标；发送到控制套接字时省略 `screenId` 和
+`generation`，原生回执的 `screenId` 为 null。这也适用于 `shExec` 的目标格式，
+但 shell 不依赖页面。未打开应用页面返回 `webview-unavailable`，文档未就绪返回
+`webview-document-unavailable`；选择器无效与无匹配分别返回
+`webview-selector-invalid`、`webview-selector-missing`。
+
+应用 DOM 和节点引用仅随原调用在结算成功后返回；不进入 16 KiB 的回执 data。
+快照仍受 WebView 解码限制（256 KiB）和套接字响应上限约束。重放只有执行凭据，
+没有原快照正文时返回 `webview-snapshot-expired`，不能用旧引用继续操作。
+
+不合法的回执保留 `invalid-receipt` 和 `executed: unknown`。原生 detail 使用固定的
+`receipt-*` 原因码；工具层的 reason 和 detail 分别给出原因码和本地解释，不转发
+原始解析错误、页面内容或平台 diagnostic。不要将未知结果视为未执行。
