@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest'
+import { TopBarFold } from '../src/client/mobile/top-bar-fold.ts'
+import { BackStackSignal } from '../src/client/mobile/back-stack.ts'
+import { panelPlacement } from '../src/client/mobile/session-panel.ts'
+
+const fold = new TopBarFold()
+const back = new BackStackSignal({ toggleSidebar: vi.fn(), activePanelId: () => null, leaveMainPanel: vi.fn() })
+const frame = async (): Promise<void> => {
+  await Promise.resolve()
+  await new Promise(resolve => requestAnimationFrame(resolve))
+}
+
+afterEach(() => {
+  fold.detach()
+  back.detach()
+  document.body.replaceChildren()
+  document.documentElement.removeAttribute('data-dsh-mobile-form')
+  document.documentElement.removeAttribute('data-dsh-device-form')
+  document.documentElement.style.removeProperty('--dsh-android-page-ime-target')
+})
+
+function header() {
+  document.documentElement.setAttribute('data-dsh-mobile-form', '')
+  document.body.innerHTML = `
+    <div data-phase="active"><header>
+      <div data-slot="conversation.session.header">
+        <div>
+          <div data-slot="conversation.session.header.actions"><button data-undo-header>Snapshot</button></div>
+          <div data-slot="conversation.session.header.utilities">
+            <button data-session-panel-toggle aria-expanded="false"><span>List</span></button>
+          </div>
+          <button data-context-menu-trigger>...</button>
+        </div>
+        <div id="row"><div data-conversation-tabs>Conversation / Trajectory</div></div>
+      </div>
+    </header><textarea>Draft</textarea></div>`
+  const button = document.querySelector<HTMLButtonElement>('[data-session-panel-toggle]')!
+  const row = document.getElementById('row')!
+  row.getBoundingClientRect = () => new DOMRect(0, 50, 360, 44)
+  row.children[0].getBoundingClientRect = () => new DOMRect(0, 50, 180, 44)
+  fold.attach()
+  return { button, row }
+}
+
+it('keeps the same official toggle, actions, and disclosure across task changes, rotation and Back', async () => {
+  const { button } = header()
+  const parent = button.parentElement
+  const onToggle = vi.fn(() => {
+    const active = button.getAttribute('aria-expanded') === 'true'
+    button.setAttribute('aria-expanded', String(!active))
+    if (active) {
+      button.removeAttribute('aria-controls')
+      document.getElementById('sample')!.remove()
+    } else {
+      button.setAttribute('aria-controls', 'sample')
+      document.body.insertAdjacentHTML('beforeend',
+        '<aside data-session-panel="overlay" id="sample"><span data-session-panel-section="jobs">6</span></aside>')
+    }
+  })
+  button.addEventListener('click', onToggle)
+  back.attach()
+  await frame()
+  expect(button.dataset.dshPanelSide).toBe('down')
+  expect(document.querySelector('[data-dsh-topbar-fold-arrow]')).toBeNull()
+  expect(document.querySelectorAll('[data-context-menu-trigger], [data-undo-header]')).toHaveLength(2)
+  button.click()
+  await frame()
+  const card = document.getElementById('sample')!
+  expect(card.hasAttribute('data-dsh-phone-panel')).toBe(true)
+  document.documentElement.removeAttribute('data-dsh-mobile-form')
+  document.documentElement.setAttribute('data-dsh-device-form', 'phone-landscape')
+  document.documentElement.style.setProperty('--dsh-android-page-ime-target', (innerHeight - 300) + 'px')
+  await frame()
+  expect(card.style.getPropertyValue('--dsh-panel-height')).toBe('194px')
+  expect(button.parentElement).toBe(parent)
+  expect(document.querySelectorAll('[data-session-panel-toggle]')).toHaveLength(1)
+  expect(window.__dshBack?.()).toBe(true)
+  expect(onToggle).toHaveBeenCalledTimes(2)
+  expect(document.querySelector('textarea')?.value).toBe('Draft')
+  expect(card.isConnected).toBe(false)
+  fold.detach()
+  expect(document.querySelector('[data-dsh-panel-side], [data-dsh-panel-tabs], [data-dsh-panel-owner]')).toBeNull()
+})
+
+it('uses only the official running counts, collapsing by actual remaining width', async () => {
+  const { button, row } = header()
+  for (const n of [1, 2, 0]) {
+    const part = document.createElement('span')
+    part.innerHTML = `<span><span><span data-slot="conversation.session.panel.activity.icon"></span></span>
+      <span>Group</span><span style="--digits:1">${n || ''}</span></span>`
+    part.getBoundingClientRect = () => new DOMRect(0, 0, 48, 30)
+    button.append(part)
+  }
+  await frame()
+  expect(button.querySelectorAll('[data-dsh-running-part]')).toHaveLength(2)
+  expect(button.dataset.dshRunningTotal).toBeUndefined()
+  row.getBoundingClientRect = () => new DOMRect(0, 50, 260, 44)
+  window.dispatchEvent(new Event('resize'))
+  await frame()
+  expect(button.dataset.dshRunningTotal).toBe('3')
+  for (const count of button.querySelectorAll('[style]')) count.textContent = ''
+  await frame()
+  expect(button.dataset.dshRunningTotal).toBeUndefined()
+  expect(button.hasAttribute('data-dsh-counted')).toBe(false)
+})
+
+it('places against visible bounds, preferring down unless room is short and above is better', () => {
+  const viewport = { top: 24, bottom: 492, left: 22, right: 302 }
+  expect(panelPlacement({ top: 330, bottom: 374, right: 350 }, viewport))
+    .toEqual({ up: true, width: 280, left: 22, height: 302, edge: 326 })
+  expect(panelPlacement({ top: 64, bottom: 108, right: 350 }, viewport).up).toBe(false)
+  expect(panelPlacement({ top: 236, bottom: 280, right: 350 }, viewport).up).toBe(false)
+  expect(panelPlacement({ top: 424, bottom: 468, right: 350 }, { ...viewport, bottom: 800 }).up).toBe(false)
+})
+
+it('retains a third-party header action and closes its secondary popup first', async () => {
+  const { button } = header()
+  const action = document.querySelector<HTMLButtonElement>('[data-undo-header]')!
+  const popup = document.createElement('div')
+  popup.id = 'third-party-popup'
+  action.setAttribute('aria-controls', popup.id)
+  action.addEventListener('click', () => {
+    if (popup.isConnected) popup.remove()
+    else document.body.append(popup)
+    action.setAttribute('aria-expanded', String(popup.isConnected))
+  })
+  back.attach()
+  await frame()
+  button.setAttribute('aria-expanded', 'true')
+  action.click()
+  await frame()
+  expect(popup.isConnected).toBe(true)
+  expect(window.__dshBack?.()).toBe(true)
+  expect(popup.isConnected).toBe(false)
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+})

@@ -119,7 +119,7 @@ const CANDIDATE_SELECTOR = [
   'aside[aria-label]',
   RIGHT_FULLSCREEN_SELECTOR,
   '[data-dsh-sidebar-bubbles="open"]',
-  '[data-dsh-topbar-fold="open"]',
+  '[data-dsh-topbar-fold="open"]', '[data-dsh-panel-title]',
   MENU_SELECTOR,
   MODEL_MENU_SELECTOR,
   COMPOSER_SHEET_SELECTOR,
@@ -149,8 +149,7 @@ const CRUMB_BUTTON_HINT = 'button[class*="crumb"]'
 const OBSERVED_ATTRIBUTES = [
   MOBILE_FORM_ATTR,
   SIDEBAR_COLLAPSED_ATTR,
-  'role',
-  'aria-modal',
+  'role', 'aria-modal',
   'data-shortcut-modal',
   'aria-label',
   'aria-hidden',
@@ -162,7 +161,7 @@ const OBSERVED_ATTRIBUTES = [
   'data-plugin-panel',
   'data-dsh-main-panel-back',
   'data-dsh-sidebar-bubbles',
-  'data-dsh-topbar-fold',
+  'data-dsh-topbar-fold', 'data-dsh-panel-title', 'aria-expanded',
   'data-dsh-composer-sheet-leaving',
   'data-dsh-composer-sheet-concealed',
   'data-dsh-header-popup',
@@ -189,6 +188,7 @@ function affectsNavigation(record: MutationRecord): boolean {
     return record.target.closest(MENU_SELECTOR) !== null ||
       [...record.addedNodes, ...record.removedNodes].some(containsCandidate)
   }
+  if (record.attributeName === 'aria-expanded') return !!record.target.closest('[data-dsh-panel-title]')
   if (record.target === document.documentElement || record.target.matches(MUTATION_CANDIDATE_SELECTOR)) return true
   // Closing attributes can make a previously matching element stop matching.
   if (record.attributeName?.startsWith('data-') || record.attributeName === 'role' ||
@@ -586,14 +586,14 @@ export class BackStackSignal {
     const bubbles = first('[data-dsh-sidebar-bubbles="open"]')
     const bubbleToggle = bubbles?.parentElement?.querySelector<HTMLElement>('[data-dsh-sidebar-bubbles-toggle]')
     if (bubbles && bubbleToggle) found.push({ id: 'sidebar-bubbles', kind: 'sidebar-bubbles', close: () => { bubbleToggle.click(); return true } })
+    const panelTitle = first('[data-dsh-panel-title]')
+    if (panelTitle && presented(panelTitle)) detectSessionPanel(panelTitle, found)
     const headerOptions = first('[data-dsh-topbar-fold="open"]')
       ?.closest('header')?.querySelector('[data-dsh-topbar-fold-arrow][aria-expanded="true"]')
     if (headerOptions instanceof HTMLElement) found.push({
       id: 'header-options',
       kind: 'header-options',
       close: () => {
-        // Give native/third-party popup dismissal listeners the same outside
-        // gesture as a tap on the disclosure, before hiding their anchor.
         dispatchPointerDown(headerOptions)
         headerOptions.click()
         return true
@@ -750,5 +750,25 @@ export class BackStackSignal {
       // Bridge absent (desktop host) or the interface was re-registered: the
       // page-side stack keeps working and the shell falls back to canGoBack().
     }
+  }
+}
+
+/** Keep third-party action popups ahead of the Session card in the same header. */
+function detectSessionPanel(title: HTMLElement, found: BackLayerDetection[]): void {
+  const toggle = title.querySelector<HTMLElement>('[data-dsh-panel-side][aria-expanded="true"]')
+  const action = title.querySelector<HTMLElement>(
+    '[data-slot="conversation.session.header.actions"] button[aria-expanded="true"]',
+  )
+  for (const trigger of [toggle, action]) {
+    if (!trigger) continue
+    found.push({
+      id: trigger,
+      kind: 'header-options',
+      close: () => {
+        if (!trigger.isConnected || trigger.getAttribute('aria-expanded') !== 'true') return false
+        trigger.click()
+        return true
+      },
+    })
   }
 }

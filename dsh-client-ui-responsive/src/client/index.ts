@@ -80,7 +80,7 @@ import { MobileChrome, type MobileChromeInjected } from './mobile/MobileChrome.t
 import { SidebarToggle, type SidebarToggleInjected } from './mobile/SidebarToggle.tsx'
 import { VENDOR_CHROME_HIDE_CSS } from './mobile/vendor-chrome-hide.css.ts'
 import { TAP_HIGHLIGHT_CSS } from './mobile/tap-highlight.css.ts'
-import { TopBarFold } from './mobile/top-bar-fold.ts'
+import { TopBarFold, SESSION_PANEL_CSS } from './mobile/top-bar-fold.ts'
 import { TOP_BAR_FOLD_CSS } from './mobile/top-bar-fold.css.ts'
 import { ActivationGuard } from './mobile/activation-guard.ts'
 import { NewSessionDrawer } from './mobile/new-session-drawer.ts'
@@ -568,9 +568,9 @@ export function apply(ctx: ClientContext): void {
   // 不复制排序状态、不写持久化；样式只给激活反馈。
   ctx.effect(() => injectStyle('sidebar-reorder', SIDEBAR_REORDER_CSS), 'ui-responsive: sidebar reorder feedback')
 
-  // 0.14.7 竖屏顶栏插件 UI 折叠：座位里实际挂载的插件节点整体改由浮动面板呈现（不搬 React 节点，
-  // 只换座位容器自己的呈现），箭头挂上游的 [data-conversation-tabs]。横屏（无 mobile-form）不介入。
-  ctx.effect(() => injectStyle('top-bar-fold', TOP_BAR_FOLD_CSS), 'ui-responsive: mobile top bar fold styles')
+  // 0.2 竖屏保留旧折叠；0.3 手机横竖屏直接定位官方会话面板按钮。
+  // 两条路径都不搬动 React 节点，也不重新注册活动来源。
+  ctx.effect(() => injectStyle('top-bar-fold', TOP_BAR_FOLD_CSS + SESSION_PANEL_CSS), 'ui-responsive: mobile top bar fold styles')
   ctx.effect(() => {
     const fold = new TopBarFold()
     fold.attach()

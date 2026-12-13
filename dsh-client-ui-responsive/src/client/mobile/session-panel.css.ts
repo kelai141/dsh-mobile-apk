@@ -1,0 +1,118 @@
+/** Only the 0.3 phone header is marked. Keep the original slot tree and focus targets intact. */
+export const SESSION_PANEL_CSS = `
+[data-dsh-panel-title] {
+  position: relative;
+  z-index: 2;
+}
+/* Keep remaining legacy actions (preset, savepoint and third parties) in the
+   title cluster. The title, not the actions, takes the ellipsis. */
+[data-dsh-panel-title] > :first-child {
+  mask-image: none !important;
+  overflow: visible !important;
+  -webkit-mask-image: none !important;
+}
+[data-dsh-panel-title] > :first-child > :has(> [data-slot="conversation.session.header.actions"]) {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+[data-dsh-panel-title] [data-slot="conversation.session.header.actions"] > [data-slot-item] > span[title] {
+  display: inline-flex;
+  max-width: 6em;
+}
+[data-dsh-panel-tabs] {
+  box-sizing: border-box;
+  min-height: 44px;
+  align-items: center !important;
+  padding-inline-end: 54px;
+  column-gap: 10px !important;
+}
+[data-dsh-panel-tabs] [data-conversation-tabs] { column-gap: 20px; }
+[data-dsh-panel-title] button[data-dsh-panel-side] {
+  position: absolute;
+  top: var(--dsh-toggle-top);
+  right: var(--dsh-toggle-right);
+  min-width: 44px;
+  min-height: 44px;
+  width: max-content;
+  padding-inline: 3px 5px;
+  box-sizing: border-box;
+  touch-action: manipulation;
+  border-radius: var(--dsw-radius-md, 10px);
+}
+button[data-dsh-panel-side]::after {
+  content: '';
+  pointer-events: none;
+  width: 0;
+  height: 0;
+  border-inline: 4px solid transparent;
+  border-top: 5px solid currentColor;
+}
+button[data-dsh-panel-side="up"][aria-expanded="false"]::after,
+button[data-dsh-panel-side="down"][aria-expanded="true"]::after { transform: rotate(180deg); }
+
+/* Preserve the genuine running icons and numbers while the card is open.
+   Hide the optional source name even in wide phone landscape. */
+button[data-dsh-counted] > :first-child { display: none; }
+button[data-dsh-counted] > [data-dsh-running-part] {
+  display: flex;
+  grid-template-columns: none;
+}
+button[data-dsh-counted] > [data-dsh-running-part] > span {
+  visibility: visible;
+  opacity: 1;
+  padding-inline: 6px;
+  transition: none;
+}
+button[data-dsh-counted] > [data-dsh-running-part] > span > :nth-child(2) { display: none; }
+button[data-dsh-running-total] > [data-dsh-running-part] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+button[data-dsh-running-total]::before {
+  content: attr(data-dsh-running-total);
+  margin-inline-end: 5px;
+  padding-inline: 5px;
+  border-radius: 1em;
+  line-height: 1.55;
+  background: var(--dsw-alias-interactive-bg-hover, rgb(128 128 128 / 22%));
+  font-variant-numeric: tabular-nums;
+}
+
+/* Phones always use the official overlay, not the desktop dock preference.
+   Neither the transcript width nor the user's pinned setting should change. */
+[data-dsh-panel-owner] [data-session-panel-probe] { max-width: 0 !important; }
+[data-dsh-panel-owner] [data-conversation-content] { --dsh-chat-end-reserve: 0px !important; }
+[data-dsh-panel-owner] [data-chat-aside] {
+  container-type: normal;
+  z-index: 24;
+}
+/* Keep outside taps off the transcript while leaving the upstream pointer
+   dismiss listener in charge. No synthetic click, focus target or scroll lock. */
+[data-dsh-panel-shield]::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  touch-action: none;
+  /* Cut out only the toggle, not its title row: an upward card can cover it. */
+  clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0,
+    var(--dsh-shield-toggle-l) var(--dsh-shield-toggle-t), var(--dsh-shield-toggle-r) var(--dsh-shield-toggle-t),
+    var(--dsh-shield-toggle-r) var(--dsh-shield-toggle-b), var(--dsh-shield-toggle-l) var(--dsh-shield-toggle-b),
+    var(--dsh-shield-toggle-l) var(--dsh-shield-toggle-t));
+}
+aside[data-session-panel="overlay"][data-dsh-phone-panel] {
+  position: fixed;
+  box-sizing: border-box;
+  inset: var(--dsh-panel-top, auto) auto var(--dsh-panel-bottom, auto) var(--dsh-panel-left);
+  width: var(--dsh-panel-width);
+  max-height: var(--dsh-panel-height);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  overflow-wrap: anywhere;
+}
+`

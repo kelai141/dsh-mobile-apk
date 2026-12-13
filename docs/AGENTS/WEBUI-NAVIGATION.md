@@ -83,3 +83,11 @@
 竖屏 Sheet 的固定遮罩覆盖整个布局视口，面板相对遮罩底边绝对定位。输入法打开时先保留遮罩，同时用受信桥请求收键盘。键盘收起后即启动入场，上游菜单异步提交无需阻塞动画。视觉视口的滚动和宿主的键盘避让量不调整 Sheet 的底边和展开上限。关闭过程结束前，浏览器与虚拟屏原生舞台继续让位。宽屏卡片沿用居中形态。
 
 设备套件检查底边间距、顶层命中和静态锚点，并注入一次模拟 IME 通知核对底边及高度上限。实际键盘收起时序与原生舞台组合另有不同于此模拟事件的验收条件。
+
+## 手机会话面板（按上游组件探测）
+
+快照仍使用 DSH 0.2.2-rc.3。没有官方会话按钮时，`dsh-client-ui-responsive/src/client/mobile/top-bar-fold.ts` 继续执行原折叠和返回路径。不要仅按包版本移除“更多选项”。
+
+0.3.0-rc.1 的 `@deepseek-ai/dsh-client-ui-session-panel` 通过 `apply` 在 `conversation.session.header.utilities` 和 `conversation.chat.aside` 注册按钮、卡片；未提供单独的组件导出，`sessionPanelActivities` 对插件仅开放来源注册。手机侧 `session-panel.ts`、`session-panel.css.ts` 只改这两个既有节点的布局，按按钮的 `aria-controls` 找本会话卡片，不搬动 React 节点。沿用官方活动图标槽位及数值（rc.1 的 `--digits`），不从含历史项的分组标题推算。升级时复查该标记及原生计数语义。
+
+手机竖横屏把按钮放在对话标签行末端。原预设标签、快照及第三方动作留在标题行，独立菜单与侧栏不挪位；Back 优先关闭已展开的第三方动作，再关闭会话卡片。核对 `tests/session-panel.spec.ts` 与 `tests/top-bar-fold.spec.ts`，设备复验还要覆盖旋转、分屏、输入法、任务完结、末项详情与外部点击。浏览器隔离加载官方面板不等于整套上游引擎或 APK 已升级。
