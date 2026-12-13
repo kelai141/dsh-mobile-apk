@@ -6,6 +6,8 @@ import { visibleViewport } from '../composer-popup-guard.ts'
  * Never reparent React nodes or maintain a second copy of the Session state.
  */
 const TOGGLE = '[data-slot="conversation.session.header.utilities"] button[data-session-panel-toggle]'
+const SEAT = '[data-composer-seat]'
+const LAYOUT_PARTS = '[data-chat-aside], [data-composer-seat], [data-composer-card]'
 const TABS = '[data-conversation-tabs]'
 const EDGE = 8
 const GAP = 4
@@ -85,6 +87,7 @@ export class MobileSessionPanel {
   private title: HTMLElement | null = null
   private shield: HTMLElement | null = null
   private card: HTMLElement | null = null
+  private composer: HTMLElement | null = null
   private pendingRow: HTMLElement | null = null
   private resize?: ResizeObserver
   private changes?: MutationObserver
@@ -97,7 +100,7 @@ export class MobileSessionPanel {
     return !!record.target.closest('[data-conversation-scroll]') &&
       !record.target.closest('[data-chat-aside]') &&
       ![...record.addedNodes, ...record.removedNodes].some(node =>
-        node instanceof Element && (node.matches('[data-chat-aside]') || node.querySelector('[data-chat-aside]')))
+        node instanceof Element && (node.matches(LAYOUT_PARTS) || node.querySelector(LAYOUT_PARTS)))
   }
 
   /** True only for an actual 0.3 button on a phone, with its own tab row. */
@@ -133,6 +136,20 @@ export class MobileSessionPanel {
     const box = row.getBoundingClientRect()
     const parent = title.getBoundingClientRect()
     const viewport = bounds()
+    // The seat includes attachments and send controls, not just the editor.
+    // Use the active conversation's own footer, never a neighbouring split.
+    const seat = this.owner?.querySelector<HTMLElement>(SEAT)
+      ?? this.owner?.querySelector<HTMLElement>('[data-composer-card]') ?? null
+    if (seat !== this.composer) {
+      if (this.composer) this.resize?.unobserve(this.composer)
+      this.composer = seat
+      if (seat) this.resize?.observe(seat)
+    }
+    const footer = seat?.getBoundingClientRect()
+    const hasFooter = footer && footer.width > 0 && footer.height > 0 &&
+      footer.top < viewport.bottom && footer.bottom > viewport.top &&
+      footer.left < box.right && footer.right > box.left
+    if (hasFooter) viewport.bottom = Math.min(viewport.bottom, footer.top - EDGE)
     const right = Math.min(box.right + 12, viewport.right)
     const top = box.top + (box.height - HEIGHT) / 2
     let occupied = box.left
@@ -155,8 +172,14 @@ export class MobileSessionPanel {
         this.shield = panel.closest('[data-chat-aside]')
         this.shield?.setAttribute('data-dsh-panel-shield', '')
       }
+      // No usable row fits while the keyboard and attachments fill the view.
+      // Keep the same mounted panel and restore automatically when room returns.
+      const paused = placement.height < HEIGHT
+      panel.toggleAttribute('data-dsh-panel-paused', paused)
       panel.toggleAttribute('data-dsh-panel-narrow', placement.width < 280)
       if (this.shield) {
+        px(this.shield, '--dsh-shield-bottom', paused ? window.innerHeight :
+          hasFooter ? Math.max(0, window.innerHeight - footer.top) : 0)
         const trigger = button.getBoundingClientRect()
         px(this.shield, '--dsh-shield-toggle-l', trigger.left)
         px(this.shield, '--dsh-shield-toggle-r', trigger.right)
@@ -164,12 +187,12 @@ export class MobileSessionPanel {
         px(this.shield, '--dsh-shield-toggle-b', trigger.bottom)
       }
       px(panel, '--dsh-panel-width', placement.width)
-      px(panel, '--dsh-panel-height', placement.height)
+      if (!paused) px(panel, '--dsh-panel-height', placement.height)
       px(panel, '--dsh-panel-left', placement.left)
       const vertical = placement.up ? 'bottom' : 'top'
       panel.style.removeProperty('--dsh-panel-' + (placement.up ? 'top' : 'bottom'))
       px(panel, '--dsh-panel-' + vertical, placement.up ? window.innerHeight - placement.edge : placement.edge)
-      if (this.pendingRow) this.revealDetail(panel, this.pendingRow)
+      if (!paused && this.pendingRow) this.revealDetail(panel, this.pendingRow)
     } else if (this.card && !this.card.isConnected) this.releaseCard()
     return true
   }
@@ -204,7 +227,9 @@ export class MobileSessionPanel {
     this.cancelReveal()
     this.card?.removeEventListener('click', this.onPanelClick, true)
     this.card?.removeEventListener('scroll', this.cancelReveal)
+    this.card?.removeAttribute('data-dsh-panel-paused')
     this.card?.removeAttribute('data-dsh-panel-narrow')
+    this.shield?.style.removeProperty('--dsh-shield-bottom')
     this.shield?.removeAttribute('data-dsh-panel-shield')
     for (const side of ['l', 'r', 't', 'b']) this.shield?.style.removeProperty('--dsh-shield-toggle-' + side)
     this.shield = null
@@ -217,6 +242,7 @@ export class MobileSessionPanel {
     if (!this.button) return
     this.releaseCard()
     this.resize?.disconnect()
+    this.composer = null
     this.changes?.disconnect()
     this.button.removeEventListener('mousedown', this.keepFocus)
     for (const name of ['data-dsh-panel-side', 'data-dsh-running-total', 'data-dsh-counted']) this.button.removeAttribute(name)

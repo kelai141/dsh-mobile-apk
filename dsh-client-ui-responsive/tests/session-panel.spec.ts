@@ -205,3 +205,48 @@ it('returns from a nested context menu without also dismissing the Session panel
   expect(menu.isConnected).toBe(false)
   expect(panel.isConnected).toBe(true)
 })
+
+it('keeps the composer usable, suspending only while no full control fits', async () => {
+  const { button } = header()
+  button.setAttribute('aria-controls', 'panel')
+  button.setAttribute('aria-expanded', 'true')
+  document.querySelector('[data-phase="active"]')!.insertAdjacentHTML('beforeend',
+    '<div data-chat-aside><aside data-session-panel="overlay" id="panel"></aside></div>' +
+    '<div data-composer-seat><div data-composer-card></div></div>')
+  const seat = document.querySelector<HTMLElement>('[data-composer-seat]')!
+  const panel = document.getElementById('panel')!
+  const shield = panel.parentElement!
+  let top = 430
+  seat.getBoundingClientRect = () => new DOMRect(0, top, 360, innerHeight - top)
+  await frame()
+  expect(panel.style.getPropertyValue('--dsh-panel-height')).toBe('324px')
+  expect(shield.style.getPropertyValue('--dsh-shield-bottom')).toBe((innerHeight - top) + 'px')
+  panel.scrollTop = 105
+  top = 140
+  window.dispatchEvent(new Event('resize'))
+  await frame()
+  expect(panel.hasAttribute('data-dsh-panel-paused')).toBe(true)
+  expect(shield.style.getPropertyValue('--dsh-shield-bottom')).toBe(innerHeight + 'px')
+  top = 430
+  document.documentElement.style.setProperty('--dsh-android-page-ime-target', (innerHeight - 300) + 'px')
+  await frame()
+  expect(panel.hasAttribute('data-dsh-panel-paused')).toBe(false)
+  expect(panel.style.getPropertyValue('--dsh-panel-height')).toBe('194px')
+  expect(panel.scrollTop).toBe(105)
+  fold.detach()
+  expect(shield.style.getPropertyValue('--dsh-shield-bottom')).toBe('')
+})
+
+it('opens above when the composer occupies most of the lower side', async () => {
+  const { button, row } = header()
+  row.getBoundingClientRect = () => new DOMRect(0, 310, 360, 44)
+  const card = document.createElement('section')
+  card.setAttribute('data-composer-card', '')
+  card.getBoundingClientRect = () => new DOMRect(0, 430, 360, 180)
+  document.querySelector('[data-phase="active"]')!.append(card)
+  await frame()
+  expect(button.dataset.dshPanelSide).toBe('up')
+  card.remove()
+  await frame()
+  expect(button.dataset.dshPanelSide).toBe('down')
+})

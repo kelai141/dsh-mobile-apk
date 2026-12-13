@@ -94,7 +94,7 @@ button[data-dsh-running-total]::before {
 [data-dsh-panel-shield]::before {
   content: '';
   position: fixed;
-  inset: 0;
+  inset: 0 0 var(--dsh-shield-bottom, 0px) 0;
   pointer-events: auto;
   touch-action: none;
   /* Cut out only the toggle, not its title row: an upward card can cover it. */
@@ -114,7 +114,21 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
   overscroll-behavior: contain;
   touch-action: pan-y;
   overflow-wrap: anywhere;
+  /* The two local covers travel with the list. At either end they obscure
+     only that edge's hint, and both are hidden on a short list. No scroll
+     listener / hit target, and text paints above the background. */
+  --dsh-edge-cover: linear-gradient(var(--dsw-alias-bg-layer-1), var(--dsw-alias-bg-layer-1));
+  background-image:
+    var(--dsh-edge-cover), var(--dsh-edge-cover),
+    radial-gradient(ellipse at top, currentColor -240%, transparent 70%),
+    radial-gradient(ellipse at bottom, currentColor -240%, transparent 70%);
+  background-size: 100% 12px, 100% 12px, 76% 12px, 76% 12px;
+  background-position: center top, center bottom, center top, center bottom;
+  background-attachment: local, local, scroll, scroll;
+  background-repeat: no-repeat;
 }
+
+aside[data-dsh-panel-paused] { visibility: hidden; pointer-events: none; }
 
 /* A desktop row is 28px tall. Leave more room between adjacent touch targets.
    On a split screen, elapsed time otherwise leaves just a couple of glyphs. */
