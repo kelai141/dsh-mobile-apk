@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { planReasoning, REASONING_FILES, patchReasoningAdapter } from '../data/reasoning-envelope-1304.mjs'
 import { planPiStreaming } from '../pi-upstream-streaming-020.mjs'
-import { CIPHER, DISPLAY, reasoningMock, tool, assertReplay } from './lib/reasoning-mock.mjs'
+import { CIPHER, CIPHER_MARKER, DISPLAY, reasoningMock, tool, assertReplay } from './lib/reasoning-mock.mjs'
 
 const root = process.env.DSH_REASONING_RUNTIME
 assert.ok(root, 'DSH_REASONING_RUNTIME must name an isolated installed pi-ai directory')
@@ -90,7 +90,7 @@ for (const [provider, api, wire] of [
     assert.equal(server.requests.length, 2)
     assert.deepEqual(server.failures, [])
     assertReplay(server.requests[1], wire, assert)
-    assert.ok(!JSON.stringify([...server.inventory]).includes(CIPHER))
+    assert.ok(!JSON.stringify([...server.inventory]).includes(CIPHER_MARKER))
     console.log(JSON.stringify({ provider, api, simulated: true, fields: [...server.inventory].filter(field => /reasoning|thinking|signature|encrypted|data:/.test(field)).sort() }))
   } finally { await server.close() }
 })
@@ -123,8 +123,9 @@ test('late summary updates the original row; duplicate reasoning completion does
   } finally { await server.close() }
 })
 
-for (const blankChat of [true, false]) test(`Copilot opaque segments with ${blankChat ? 'empty' : 'visible'} summaries survive two-turn replay`, async () => {
-  const server = await reasoningMock(assert, { wire: 'chat', blankChat, copilotSegments: 2 })
+for (const mode of ['empty', 'reasoning_text', 'reasoning_summary']) test(`Copilot opaque segments with ${mode} summaries survive two-turn replay`, async () => {
+  const blankChat = mode === 'empty'
+  const server = await reasoningMock(assert, { wire: 'chat', blankChat, summary: mode === 'reasoning_summary', copilotSegments: 2 })
   try {
     const { models, model, options } = modelsFor('github-copilot', 'openai-completions', server)
     const context = { messages: [{ role: 'user', content: 'Inspect both workspaces.', timestamp: 1 }], tools: [tool] }
@@ -133,6 +134,7 @@ for (const blankChat of [true, false]) test(`Copilot opaque segments with ${blan
     const thoughts = first.content.filter(block => block.type === 'thinking')
     assert.equal(thoughts.length, 2)
     assert.deepEqual(thoughts.map(block => JSON.parse(block.dshSealed).reasoning_opaque), [CIPHER, CIPHER + '#1'])
+    assert.deepEqual(thoughts.map(block => block.thinkingSignature), ['reasoning_text', 'reasoning_text'])
     assert.ok(thoughts.every(block => block.thinking === (blankChat ? '' : DISPLAY)))
     const recovered = restore(persist(first), assert.fail)
     const calls = first.content.filter(block => block.type === 'toolCall')
@@ -143,6 +145,18 @@ for (const blankChat of [true, false]) test(`Copilot opaque segments with ${blan
     assert.deepEqual(server.failures, [])
     assertReplay(server.requests[1], 'chat', assert, { blankChat, copilotSegments: 2 })
   } finally { await server.close() }
+})
+
+test('Chat Completions replays a plain summary in its original field', () => {
+  const model = { provider: 'example', api: 'openai-completions', id: 'test-model', input: ['text'], reasoning: true }
+  const message = { role: 'assistant', provider: model.provider, api: model.api, model: model.id, content: [
+    { type: 'thinking', thinking: DISPLAY, thinkingSignature: 'reasoning_summary' },
+    { type: 'text', text: 'Complete.' },
+  ] }
+  const [assistant] = chat.convertMessages(model, { messages: [message] }, {}, {})
+  assert.equal(assistant.reasoning_summary, DISPLAY)
+  assert.equal(assistant.content, 'Complete.')
+  assert.equal(assistant.reasoning_opaque, undefined)
 })
 
 test('strict HTTP negative controls: missing replay is rejected with 400 invalid_request_error for all native wires', async () => {
@@ -234,7 +248,7 @@ test('Responses summary is display-only; Copilot unsupported opaque chat fields 
         assert.match(message.errorMessage, /unsupported opaque Chat Completions field/)
       } else {
         assert.equal(message.content[0].thinking, DISPLAY)
-        assert.ok(!JSON.stringify(persist(message).content).includes(CIPHER))
+        assert.ok(!JSON.stringify(persist(message).content).includes(CIPHER_MARKER))
       }
     } finally { await server.close() }
   }
