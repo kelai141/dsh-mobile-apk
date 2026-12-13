@@ -395,3 +395,18 @@ Gradle 组装后，`build-apk-engine.mjs` 调用 `check-snapshot-fingerprint.mjs
 Run `node scripts/build-linux-workspace-rootfs.mjs <trusted-seed.tar.xz> <seed-sha256> <output.tar.xz>` with Node.js and a local Linux Docker engine. The seed is a trusted, flattened Debian trixie amd64 filesystem export containing Bash, Git, OpenSSH, CA certificates, APT, tar, and xz and the Debian deb822 source file. Pin its digest in the build inputs; the builder does not provision the initial seed from a mutable repository. Keep seed and output archives outside Git. Docker retains the imported untagged image and the command reports its ID.
 
 The builder verifies the seed before importing, runs without network access, and keeps the APT database and signed HTTPS sources. It excludes host-generated networking files and serializes hardlinks as regular files without dereferencing symlinks; the Android asset extractor rejects hardlink entries. The output is a rootfs asset only, not an APK or a runtime release. Node and the Bionilux backend are independent assets. Android activation must be verified separately before adoption.
+
+## Android / Termux 上的构建入口（#1962）
+
+正式自建仍建议使用 Linux 或仓库 CI。Android 是目标平台，不能假定它具备完整的构建工具链。在 Termux 里排查脚本时，先把检出放在应用自己的可执行目录（优先用纯 ASCII 路径），不要从共享存储启动。若 Node 在加载脚本前就报路径解析错误，仓库内的脚本无法拦截。
+
+```sh
+export NODE_BIN="$(command -v node)"
+node scripts/build-apk-debug.mjs --self-test
+node scripts/build-apk.mjs --abi arm64 --dry-run
+npm ci --prefix plugins/dsh-android-bridge
+```
+
+仅当 Node 把 Android 的 linker 当作自身路径时，构建入口才在本次进程树中修正 Node 路径，优先用显式的 NODE_BIN（须为可执行绝对路径），否则查 argv0 和 PATH。不要把 NODE_BIN 指向 linker。调试自检会真正运行隔离测试，dry-run 只核对编排参数。上面的 npm 命令用于准备语法门禁所需的 TypeScript 和 esbuild，不能替代其他插件的依赖安装。依赖缺失、平台不兼容仍会阻止构建。
+
+单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。

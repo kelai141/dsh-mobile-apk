@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { mkdirSync, existsSync, rmSync, copyFileSync, cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { assembleApk, verifyApks } from './build-apk-engine.mjs'
-
+import './lib/apk-node-runtime.cjs'
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 /** Python 命令名：Windows 用 python，Linux/WSL 用 python3，与 build-snapshot-013.mjs 一致。 */
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
@@ -183,8 +183,8 @@ const snapSrc = SNAP || join(ROOT, '.deploy-tmp', 'snapshot-013', ABI, 'snapshot
 
 function log(m) { console.log(`[build-apk/${ABI}] ${m}`) }
 function run(cmd, argv, opts = {}) {
-  const r = spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts })
-  if (r.status !== 0) throw new Error(`${cmd} ${argv.join(' ')} 失败 (${r.status})`)
+  const r = spawnSync(cmd === 'node' ? process.execPath : cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts })
+  if (r.status !== 0) throw new Error(`${cmd} ${argv.join(' ')} 失败 (${r.error?.message ?? r.signal ?? r.status})`)
   return r
 }
 function requires(name, p) { if (!existsSync(p)) { console.error(`缺 ${name}: ${p}`); process.exit(2) } }
@@ -394,7 +394,11 @@ try {
       log(`  [inject] ${name} -> ${degraded.get(name)}`)
     }
     const marketDeg = degraded.get('dshmarketplace-plugin')
-    log('单 pass 注入（@dsh-android + market + 权威 patch，全部装配 profile）…')
+    const timeout = Number(process.env.DSH_APK_INJECT_TIMEOUT_MS ?? 30 * 60 * 1000)
+    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2147483647) {
+      throw new Error('DSH_APK_INJECT_TIMEOUT_MS 必须为 1 到 2147483647 之间的整数毫秒数')
+    }
+    log(`单 pass 注入（@dsh-android + market + 权威 patch，全部装配 profile；超时 ${timeout} ms）…`)
     // ST-05：--all-profiles = 权威 patch 写给全部真实装配 profile（web+headless，负控 profile 除外）
     run(PYTHON, [
       join(ROOT, 'scripts', 'inject-all.py'), snapSrc, join(work, 'snap-final2.tar.xz'),
@@ -402,7 +406,7 @@ try {
       '--dsh-android', ...pluginDirs,
       ...externalArgs,
       '--all-profiles',
-    ])
+    ], { timeout, killSignal: 'SIGKILL', env: { ...process.env, PYTHONUNBUFFERED: '1' } })
     snapIn = join(work, 'snap-final2.tar.xz')
     // 注入源真源门禁的配对（含降级失败的源——那时 degraded.get(name) 仍指向原始源，
     // 配对左右相等，判据会如实走「没被改写」的 SKIP 分支，而不是假装通过）。
