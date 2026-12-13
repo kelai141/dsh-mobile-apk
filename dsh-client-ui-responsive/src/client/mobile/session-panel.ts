@@ -82,7 +82,8 @@ function fitIsland(toggle: HTMLElement, available: number): void {
   toggle.toggleAttribute('data-dsh-counted', total > 0)
   // Compact parts stay in the DOM out of flow and measurable on resize.
   const natural = parts.reduce((width, part) => width + part.getBoundingClientRect().width, 0)
-  if (total && natural + 16 > available) attr(toggle, 'data-dsh-running-total', String(total))
+  // Button padding (8), triangle (8) and its gap (4) stay on the right.
+  if (total && natural + 20 > available) attr(toggle, 'data-dsh-running-total', String(total))
   else toggle.removeAttribute('data-dsh-running-total')
 }
 
