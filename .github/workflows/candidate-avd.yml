@@ -1,0 +1,76 @@
+name: RC1 candidate AVD smoke
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: '同一 main 提交的 build-apk 成功 run ID'
+        type: string
+        required: true
+      artifact_id:
+        description: 'dsh-mobile-apk-x86_64-preview-test2 的 artifact ID'
+        type: string
+        required: true
+      apk_sha256:
+        description: 'APK 文件 SHA-256（不是 artifact ZIP 摘要）'
+        type: string
+        required: true
+      image:
+        description: 'API 35 默认，API 30 独立验收旧 WebView'
+        type: choice
+        options: [modern, webview83]
+        default: modern
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      IMAGE: ${{ inputs.image }}
+    steps:
+      - name: 仅接受本仓 main 的手动运行
+        env:
+          SOURCE: ${{ github.repository }}
+        run: |
+          test "$SOURCE" = 'kelai141/dsh-mobile-apk'
+          test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 反例与装配工具
+        run: |
+          set -eu
+          python3 scripts/candidate-avd/verify_test.py
+          node --test scripts/candidate-avd/session.test.mjs
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: 核对来源、摘要、版本与内嵌运行时
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          APK_SHA256: ${{ inputs.apk_sha256 }}
+        run: python3 scripts/candidate-avd/verify.py
+      - name: 核对签名，隔离 AVD 冷启动，真实会话提交与回读
+        run: bash scripts/candidate-avd/emulator.sh
+      - name: 保存运行证据（不含 APK、原始日志或凭据）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc1-x86_64-avd-${{ inputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7
