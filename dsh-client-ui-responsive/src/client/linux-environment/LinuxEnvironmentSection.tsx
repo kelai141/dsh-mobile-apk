@@ -499,7 +499,7 @@ export function LinuxEnvironmentSection({ close, sidebar = false, downloads }: L
           <h2>{tr('Linux 工作环境', 'Linux workspace')}</h2>
           {showTransfer && job && !showTransferDetails ? <p role="status">{downloadStatus(job)}</p> :
             healthy && status?.upgradeError ? <p role="status">
-              {tr('升级失败，旧版仍可用。请重试升级。', 'Upgrade failed. The previous version is available. Retry the upgrade.')}
+              {tr('上次操作失败，当前 Linux 环境仍可使用。', 'The last operation failed. The current Linux environment is still available.')}
             </p> :
             healthy ? <p role="status">{tr('已就绪', 'Ready')}</p> :
             !installed && !showTransfer && <p>

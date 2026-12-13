@@ -28,7 +28,7 @@ test('DSH can answer immediately during deferred Linux restore and follows actua
   assert.equal(lifecycle.snapshot().phase, 'not-installed')
   listener({ installed: true, enabled: true, injectionActivated: true, runtime: { healthy: true }, upgradeError: 'migration failed' })
   assert.equal(lifecycle.snapshot().ready, true)
-  assert.match(lifecycle.snapshot().message, /旧版.*migration failed/)
+  assert.match(lifecycle.snapshot().message, /当前环境.*migration failed/)
   listener({ installed: true, enabled: true, injectionActivated: true, runtime: { healthy: false }, upgradeError: 'migration failed' })
   assert.equal(lifecycle.snapshot().ready, false)
   listener({ installed: true, lastError: 'bad digest' })

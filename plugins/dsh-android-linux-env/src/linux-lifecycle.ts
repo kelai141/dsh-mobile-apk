@@ -25,7 +25,7 @@ export function createLinuxLifecycle() {
     } else {
       phase = 'ready'
       detail = status.upgradeError
-        ? 'Linux 升级失败，旧版已通过健康检查，仍可使用。可在设置中重试。' + status.upgradeError
+        ? 'Linux 操作失败，当前环境已通过健康检查，仍可使用。可在设置中重试。' + status.upgradeError
         : 'Linux 运行时已就绪，使用 linux_bash / linux_session；工作区与文件工具自动共享。'
     }
   }

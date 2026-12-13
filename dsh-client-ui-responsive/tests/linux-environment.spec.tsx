@@ -297,6 +297,18 @@ describe('LinuxEnvironmentSection', () => {
     expect(element.querySelector('[data-linux-error="true"]')?.textContent).toContain('资产准备通道')
   }, 20000)
 
+  it.each([true, false])('reports a failed operation as recoverable only after a healthy probe (%s)', async healthy => {
+    const status = { ...STATUS_INSTALLED, runtime: { ...STATUS_INSTALLED.runtime, healthy }, upgradeError: 'staging missing' }
+    const { impl } = makeFetch({
+      '/api/android/linux-environment/status': { body: status },
+      '/api/android/linux-environment/manifest': { body: { manifest: MANIFEST } },
+    })
+    vi.stubGlobal('fetch', impl)
+    const element = await render()
+    expect(/当前 Linux 环境仍可使用|current Linux environment is still available/.test(element.textContent ?? '')).toBe(healthy)
+    expect(element.textContent).not.toContain('Upgrade failed')
+  })
+
   it('leaves navigation to the settings header once the environment is ready', async () => {
     const { impl } = makeFetch({
       '/api/android/linux-environment/status': { body: STATUS_INSTALLED },
