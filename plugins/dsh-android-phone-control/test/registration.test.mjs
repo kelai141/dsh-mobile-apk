@@ -136,3 +136,36 @@ test('专属工具按每轮原生能力动态进入模型列表，撤权后下�
   assert.deepEqual(after.filter(name => name.includes('input')), ['android_ui_input'])
   assert.deepEqual(h.calls, [])
 })
+
+test('receipt diagnostics expose only known invariant names, not native error text or payloads', async () => {
+  for (const [native, reason] of [
+    ['receipt-screen-id-invalid', 'receipt-screen-id-invalid'],
+    ['receipt-data-too-large', 'receipt-data-too-large'],
+    ['receipt-ok-without-executed', 'receipt-ok-without-executed'],
+    ['overlong-private-value'.repeat(1000), 'receipt-schema'],
+    [undefined, 'receipt-schema'],
+  ]) {
+    const h = harness(async () => ({ ok: false, code: 'invalid-receipt', executed: 'unknown',
+      detail: native, diagnostic: 'private', data: { stdout: 'private' } }))
+    const result = await h.execute('android_web_dump', {})
+    assert.equal(result.code, 'invalid-receipt')
+    assert.equal(result.reason, reason)
+    assert.ok(result.detail.length > 0 && result.detail.length <= 150)
+    assert.equal(JSON.stringify(result).includes('private'), false)
+    assert.equal(result.executed, 'unknown')
+    assert.equal(result.screenId, null)
+  }
+})
+
+test('missing WebView gives a bounded reason for both shared tools, not a shell failure', async () => {
+  const h = harness(async op => ({ ok: false, code: op === 'shExec' ? 'shell-command-denied' : 'webview-unavailable',
+    executed: 'no', detail: 'private' }))
+  for (const result of [await h.execute('android_web_dump', {}),
+    await h.execute('android_ui_click', { screenId: 'app', ref: 'wabc123_1' })]) {
+    assert.equal(result.reason, 'webview-unavailable')
+    assert.ok(!result.detail.includes('private'))
+  }
+  const shell = await h.execute('android_shell_exec', { command: 'true' })
+  assert.equal(shell.code, 'shell-command-denied')
+  assert.ok(!Object.hasOwn(shell, 'detail'))
+})

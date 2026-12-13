@@ -13,6 +13,7 @@ class NativeControlDispatcherTest {
     val calls = mutableListOf<String>()
     var replay = false
     var browserBody: JSONObject? = null
+    var bodyCode = "browser-result"
     var durable: JSONObject? = null
     var denySettlement = false
     var valid = true
@@ -31,6 +32,7 @@ class NativeControlDispatcherTest {
       when (kind) {
         "publishFacts" -> JSONObject().put("ok", true)
         "prepare" -> if (replay) JSONObject("""{"ok":true,"code":"clicked","executed":"yes","replayed":true}""")
+          .also { if (browserBody != null) it.put("code", bodyCode) }
           else JSONObject().put("ok", true).put("code", "prepared").put("plan", plan)
         "commit" -> JSONObject().put("callId", req.getString("callId")).put("dispatch", "permitted")
           .put("plan", withArgs(plan))
@@ -60,7 +62,7 @@ class NativeControlDispatcherTest {
         if (!skipGate && !authorize()) return CompletableFuture.completedFuture(JSONObject("""{"ok":false,"code":"authorize-denied","executed":"no"}"""))
         sdkCalls++
         browserBody?.let { return CompletableFuture.completedFuture(JSONObject()
-          .put("ok", true).put("code", "browser-result").put("executed", "yes").put("data", it)) }
+          .put("ok", true).put("code", bodyCode).put("executed", "yes").put("data", it)) }
         if (throwAfterGate) throw IllegalStateException("lost callback")
         if (!skipGate) secondGate = authorize()
         return CompletableFuture.completedFuture(JSONObject("""{"ok":true,"code":"clicked","executed":"yes"}"""))
@@ -68,6 +70,27 @@ class NativeControlDispatcherTest {
     }
     val dispatcher = NativeControlDispatcher(core, { JSONObject() }, platform)
     fun run() = dispatcher.handle(request(), NativeControlSocketServer.Cancellation())
+  }
+
+  @Test fun appWebSnapshotOmitsSharedScreenAndJournalsNoDomEvenWhenSmall() {
+    val f = Fixture()
+    f.plan.put("backend", "webViewHost").put("operation", "webSnapshot").put("screenId", JSONObject.NULL)
+    f.bodyCode = "webview-snapshot"
+    for (n in listOf(10000, 1)) {
+      f.browserBody = JSONObject().put("nodes", "隐私".repeat(n))
+      val result = f.run()
+      assertFalse(f.durable!!.has("data"))
+      assertTrue(f.durable!!.isNull("screenId"))
+      assertEquals(f.browserBody, result.getJSONObject("data"))
+    }
+    f.denySettlement = true
+    assertFalse(f.run().has("data"))
+    f.replay = true
+    val replay = f.run()
+    assertEquals("webview-snapshot-expired", replay.getString("code"))
+    assertFalse(replay.getBoolean("ok"))
+    assertFalse(replay.has("data"))
+    assertEquals(3, f.sdkCalls)
   }
 
   @Test fun largeBrowserResultIsDeliveredOnlyAfterSuccessfulSettlement() {

@@ -260,40 +260,56 @@ pub struct Receipt {
     data: Option<serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+struct WireReceipt {
+    ok: bool,
+    code: String,
+    executed: Executed,
+    #[serde(rename = "screenId", default)]
+    screen_id: Option<String>,
+    #[serde(default)]
+    diagnostic: Option<String>,
+    #[serde(default)]
+    data: Option<serde_json::Value>,
+}
+
+impl WireReceipt {
+    fn checked(self) -> Result<Receipt, (&'static str, LifecycleError)> {
+        let receipt = Receipt {
+            ok: self.ok,
+            code: self.code,
+            executed: self.executed,
+            screen_id: self.screen_id,
+            diagnostic: self.diagnostic,
+            data: self.data,
+        };
+        receipt.validate_fields()?;
+        Ok(receipt)
+    }
+}
+
 /// 反序列化时即校验，调用方无法拿到未校验的回执。
 impl<'de> Deserialize<'de> for Receipt {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        struct Wire {
-            ok: bool,
-            code: String,
-            executed: Executed,
-            #[serde(rename = "screenId", default)]
-            screen_id: Option<String>,
-            #[serde(default)]
-            diagnostic: Option<String>,
-            #[serde(default)]
-            data: Option<serde_json::Value>,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let receipt = Self {
-            ok: wire.ok,
-            code: wire.code,
-            executed: wire.executed,
-            screen_id: wire.screen_id,
-            diagnostic: wire.diagnostic,
-            data: wire.data,
-        };
-        receipt.validate().map_err(serde::de::Error::custom)?;
-        Ok(receipt)
+        WireReceipt::deserialize(deserializer)?
+            .checked()
+            .map_err(|(_, error)| serde::de::Error::custom(error))
     }
 }
 
 impl Receipt {
+    // Serde errors can echo untrusted values. Only fixed invariant identifiers
+    // cross the control socket, never a raw receipt or platform diagnostic.
+    pub(crate) fn from_platform(value: serde_json::Value) -> Result<Self, &'static str> {
+        serde_json::from_value::<WireReceipt>(value)
+            .map_err(|_| "receipt-schema")?
+            .checked()
+            .map_err(|(reason, _)| reason)
+    }
+
     /// 构造并立即校验回执。
     pub fn new(
         ok: bool,
@@ -353,33 +369,25 @@ impl Receipt {
 
     /// 校验稳定不变量。构造与反序列化都会自动调用。
     pub fn validate(&self) -> Result<(), LifecycleError> {
-        validate_code(&self.code)?;
+        self.validate_fields().map_err(|(_, error)| error)
+    }
+
+    fn validate_fields(&self) -> Result<(), (&'static str, LifecycleError)> {
+        validate_code(&self.code).map_err(|e| ("receipt-code-invalid", e))?;
         if self.ok && self.executed != Executed::Yes {
-            return Err(LifecycleError::new(
-                codes::INVALID_RECEIPT,
-                "ok receipt must be executed=yes",
-            ));
-        }
-        if self.executed == Executed::Unknown && self.ok {
-            return Err(LifecycleError::new(
-                codes::INVALID_RECEIPT,
-                "unknown receipt cannot be ok",
-            ));
-        }
-        if self.executed == Executed::No && self.ok {
-            return Err(LifecycleError::new(
-                codes::INVALID_RECEIPT,
-                "not-executed receipt cannot be ok",
+            return Err((
+                "receipt-ok-without-executed",
+                LifecycleError::new(codes::INVALID_RECEIPT, "ok receipt must be executed=yes"),
             ));
         }
         if let Some(screen_id) = &self.screen_id {
-            validate_screen_id(screen_id)?;
+            validate_screen_id(screen_id).map_err(|e| ("receipt-screen-id-invalid", e))?;
         }
         if let Some(diagnostic) = &self.diagnostic {
-            validate_diagnostic(diagnostic)?;
+            validate_diagnostic(diagnostic).map_err(|e| ("receipt-diagnostic-invalid", e))?;
         }
         if let Some(data) = &self.data {
-            validate_data(data)?;
+            validate_data(data).map_err(|e| ("receipt-data-too-large", e))?;
         }
         Ok(())
     }

@@ -24,8 +24,14 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
     if (!main.post {
       if (result.isDone || SystemClock.elapsedRealtime() >= deadline) return@post
       val web = MainActivity.webViewRef
-      if (web == null || !authorize()) {
+      if (web == null || (web.context as? MainActivity)?.pageUiActive != true) {
         result.complete(failure("webview-unavailable", "no")); return@post
+      }
+      if (!MainActivity.webFrameCommitted) {
+        result.complete(failure("webview-document-unavailable", "no")); return@post
+      }
+      if (!authorize()) {
+        result.complete(failure("webview-not-authorized", "no")); return@post
       }
       val root = args.optString("root", "")
       val script = if (plan.optString("operation") == "webAction") {
@@ -34,6 +40,12 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
       try {
         web.evaluateJavascript(script) { raw ->
           if (result.isDone) return@evaluateJavascript
+          // A late callback must not disclose the previous Activity's DOM or refs.
+          if (plan.optString("operation") == "webSnapshot" &&
+            (web !== MainActivity.webViewRef || (web.context as? MainActivity)?.pageUiActive != true ||
+              !MainActivity.webFrameCommitted)) {
+            result.complete(failure("webview-document-unavailable", "yes")); return@evaluateJavascript
+          }
           val value = runCatching {
             val decoded = if (raw.startsWith("\"")) JSONTokener(raw).nextValue() as? String else raw
             if (decoded == null || decoded.toByteArray().size > 256 * 1024) throw IllegalArgumentException()
@@ -59,9 +71,9 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
     // 的话整个 IIFE 抛错，evaluateJavascript 回 "null"，壳侧只能报「结果解析失败（页面可能正在
     // 跳转）」——把「选择器语法错」误报成「页面在跳」会把模型引向反复重试而不是改选择器
     // （与 #777 的「id 形态用错误报成页面已变化」同一类死循环引导）。
-    return JSON.stringify({ok:false,error:'根选择器语法错误：' + rootSel + '（' + (e && e.message ? e.message : 'invalid selector') + '）'});
+    return JSON.stringify({ok:false,code:'webview-selector-invalid'});
   }
-  if (!root) return JSON.stringify({ok:false,error:'根选择器无匹配：' + rootSel});
+  if (!root) return JSON.stringify({ok:false,code:rootSel ? 'webview-selector-missing' : 'webview-document-unavailable'});
   var bytes = new Uint32Array(2); crypto.getRandomValues(bytes);
   var reg = window.__dshWebRefs = {n:0,map:{},prefix:'w'+bytes[0].toString(16)+bytes[1].toString(16)+'_'};
   var SEL = 'a,button,input,textarea,select,[role],[contenteditable="true"],[onclick],[tabindex]';
