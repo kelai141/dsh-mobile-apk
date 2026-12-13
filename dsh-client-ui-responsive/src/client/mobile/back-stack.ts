@@ -4,6 +4,8 @@
  * The legacy availability bridge is retained for older APKs.
  */
 
+import { sessionHeaderMenu } from './header-popups.ts'
+
 /** Layer kinds, bottom to top as detected within one pass. */
 export type BackLayerKind =
   | 'drawer'
@@ -98,6 +100,8 @@ export type NavigationBackSource = 'android' | 'control'
  */
 const MARKETPLACE_OVERLAY_SELECTOR = '.dshm-overlay'
 const MARKETPLACE_BACK_SELECTOR = '.dshm-back'
+const SESSION_TOGGLE = '[data-slot="conversation.session.header.utilities"] button[data-session-panel-toggle]'
+const SESSION_PANEL = 'aside[data-session-panel]'
 /** The drilled-listing breadcrumb header (a `nav`; the candidate list is a `div[role=listbox]`). */
 /**
  * Every element any layer's presence is derived from, as one union selector.
@@ -120,6 +124,7 @@ const CANDIDATE_SELECTOR = [
   RIGHT_FULLSCREEN_SELECTOR,
   '[data-dsh-sidebar-bubbles="open"]',
   '[data-dsh-topbar-fold="open"]', '[data-dsh-panel-title]',
+  SESSION_TOGGLE,
   MENU_SELECTOR,
   MODEL_MENU_SELECTOR,
   COMPOSER_SHEET_SELECTOR,
@@ -162,6 +167,7 @@ const OBSERVED_ATTRIBUTES = [
   'data-dsh-main-panel-back',
   'data-dsh-sidebar-bubbles',
   'data-dsh-topbar-fold', 'data-dsh-panel-title', 'aria-expanded',
+  'data-session-panel-toggle', 'data-session-panel', 'aria-controls', 'id',
   'data-dsh-composer-sheet-leaving',
   'data-dsh-composer-sheet-concealed',
   'data-dsh-header-popup',
@@ -172,7 +178,7 @@ const OBSERVED_ATTRIBUTES = [
   'inert',
 ]
 
-const MUTATION_CANDIDATE_SELECTOR = CANDIDATE_SELECTOR +
+const MUTATION_CANDIDATE_SELECTOR = CANDIDATE_SELECTOR + ', ' + SESSION_PANEL +
   ', [data-dsh-settings-sublayer], [data-dsh-browser-history-back]'
 
 function containsCandidate(node: Node): boolean {
@@ -188,7 +194,9 @@ function affectsNavigation(record: MutationRecord): boolean {
     return record.target.closest(MENU_SELECTOR) !== null ||
       [...record.addedNodes, ...record.removedNodes].some(containsCandidate)
   }
-  if (record.attributeName === 'aria-expanded') return !!record.target.closest('[data-dsh-panel-title]')
+  if (record.attributeName === 'aria-expanded' || record.attributeName === 'aria-controls') {
+    return record.target.matches(SESSION_TOGGLE) || !!record.target.closest('[data-dsh-panel-title], ' + SESSION_PANEL)
+  }
   if (record.target === document.documentElement || record.target.matches(MUTATION_CANDIDATE_SELECTOR)) return true
   // Closing attributes can make a previously matching element stop matching.
   if (record.attributeName?.startsWith('data-') || record.attributeName === 'role' ||
@@ -337,14 +345,20 @@ function closeMainPanel(leave: () => void): boolean {
   return true
 }
 
-/**
- * Dismiss a trigger menu (slash / `@`) through the menu's own dismissal path.
- * @param menu - the `[data-trigger-menu]` element.
- * @returns whether the dismissal was dispatched.
- */
-function closeMenu(menu: Element): boolean {
-  // Dismiss a nested menu outside its list but inside the Session overlay: body would close both.
-  const target = document.querySelector<HTMLElement>('aside[data-dsh-phone-panel]') ?? document.body
+function presented(element: HTMLElement): boolean {
+  return element.closest('[hidden], [inert], [aria-hidden="true"], [data-dsh-composer-sheet-concealed]') === null
+}
+
+function sessionOverlay(toggle: HTMLElement): HTMLElement | null {
+  if (!presented(toggle) || !toggle.matches('[aria-expanded="true"]:enabled')) return null
+  const id = toggle.getAttribute('aria-controls')
+  const panel = id ? document.getElementById(id) : null
+  return panel?.matches('aside[data-session-panel="overlay"]') && presented(panel) ? panel : null
+}
+
+/** Dismiss a portal outside its list but inside the owning overlay. A body press closes both. */
+function closeMenu(menu: Element, owner?: HTMLElement): boolean {
+  const target = owner ?? document.querySelector<HTMLElement>('aside[data-dsh-phone-panel]') ?? document.body
   if (menu.contains(target)) return false
   dispatchPointerDown(target)
   return true
@@ -562,8 +576,6 @@ export class BackStackSignal {
       return null
     }
     const all = (selector: string): HTMLElement[] => candidates.filter(element => element.matches(selector))
-    const presented = (element: HTMLElement): boolean =>
-      element.closest('[hidden], [inert], [aria-hidden="true"], [data-dsh-composer-sheet-concealed]') === null
     const drawer = this.detectDrawer(first)
     if (drawer !== null) found.push(drawer)
     const mainPanel = this.detectMainPanel()
@@ -587,7 +599,12 @@ export class BackStackSignal {
     const bubbleToggle = bubbles?.parentElement?.querySelector<HTMLElement>('[data-dsh-sidebar-bubbles-toggle]')
     if (bubbles && bubbleToggle) found.push({ id: 'sidebar-bubbles', kind: 'sidebar-bubbles', close: () => { bubbleToggle.click(); return true } })
     const panelTitle = first('[data-dsh-panel-title]')
-    if (panelTitle && presented(panelTitle)) detectSessionPanel(panelTitle, found)
+    const portals = new Map<HTMLElement, SessionPortal>()
+    if (panelTitle && presented(panelTitle)) {
+      detectSessionPanel(panelTitle, found)
+    } else {
+      for (const toggle of all(SESSION_TOGGLE)) detectSessionOverlay(toggle, found, portals)
+    }
     const headerOptions = first('[data-dsh-topbar-fold="open"]')
       ?.closest('header')?.querySelector('[data-dsh-topbar-fold-arrow][aria-expanded="true"]')
     if (headerOptions instanceof HTMLElement) found.push({
@@ -611,7 +628,9 @@ export class BackStackSignal {
     const marketplace = this.detectMarketplace(first)
     if (marketplace !== null) found.push(marketplace)
     for (const menu of all(CONTEXT_MENU_SELECTOR).filter(presented)) {
-      found.push({ id: menu, kind: 'context-menu', close: () => closeMenu(menu) })
+      // Use the trigger's DOM containment to keep the portal above its owner across header remounts.
+      const owner = portals.get(menu)
+      found.push({ id: owner?.trigger ?? menu, kind: 'context-menu', close: () => closeMenu(menu, owner?.panel) })
     }
     return found
   }
@@ -750,6 +769,34 @@ export class BackStackSignal {
       // Bridge absent (desktop host) or the interface was re-registered: the
       // page-side stack keeps working and the shell falls back to canGoBack().
     }
+  }
+}
+
+interface SessionPortal {
+  panel: HTMLElement
+  trigger: HTMLElement
+}
+
+/** Wide layouts retain the upstream header. Docked panels are persistent chrome. */
+function detectSessionOverlay(
+  toggle: HTMLElement,
+  found: BackLayerDetection[],
+  portals: Map<HTMLElement, SessionPortal>,
+): void {
+  const panel = sessionOverlay(toggle)
+  if (!panel) return
+  found.push({
+    id: panel,
+    kind: 'header-options',
+    close: () => {
+      if (!toggle.isConnected || sessionOverlay(toggle) !== panel) return false
+      toggle.click()
+      return true
+    },
+  })
+  for (const trigger of panel.querySelectorAll<HTMLElement>('[data-context-menu-trigger][aria-expanded="true"]')) {
+    const menu = sessionHeaderMenu(trigger)
+    if (menu && presented(trigger)) portals.set(menu, { panel, trigger })
   }
 }
 

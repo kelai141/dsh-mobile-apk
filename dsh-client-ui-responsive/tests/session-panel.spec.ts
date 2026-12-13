@@ -317,6 +317,90 @@ function openEnvironment() {
   return { menu, trigger, read: (name: string) => menu.style.getPropertyValue('--dsh-env-' + name) }
 }
 
+function openTabletSession() {
+  const { menu, trigger } = openEnvironment()
+  document.getElementById('other')!.remove()
+  document.documentElement.removeAttribute('data-dsh-mobile-form')
+  document.documentElement.setAttribute('data-dsh-device-form', 'desktop-landscape')
+  const panel = document.getElementById('panel')!
+  const toggle = document.querySelector<HTMLButtonElement>('[data-session-panel-toggle]')!
+  toggle.addEventListener('click', () => {
+    toggle.setAttribute('aria-expanded', 'false')
+    panel.remove()
+  })
+  return { menu, trigger, panel, toggle }
+}
+
+it('backs out of a tablet Session portal, then its overlay, without losing the draft', async () => {
+  const { menu, panel } = openTabletSession()
+  back.attach()
+  await frame()
+  expect(panel.hasAttribute('data-dsh-phone-panel')).toBe(false)
+  document.addEventListener('pointerdown', event => {
+    if (!menu.contains(event.target as Node)) menu.remove()
+    if (!panel.contains(event.target as Node)) panel.remove()
+  }, { once: true })
+  expect(window.__dshBack?.()).toBe(true)
+  expect(menu.isConnected).toBe(false)
+  expect(panel.isConnected).toBe(true)
+  await frame()
+  expect(back.currentKinds()).toEqual(['header-options'])
+  expect(window.__dshBack?.()).toBe(true)
+  expect(panel.isConnected).toBe(false)
+  expect(window.__dshBack?.()).toBe(false)
+  expect(document.querySelector('textarea')?.value).toBe('Draft')
+})
+
+it('keeps an open portal above its owner when the tablet header reconnects', async () => {
+  const { toggle } = openTabletSession()
+  toggle.removeAttribute('aria-controls')
+  back.attach()
+  await frame()
+  expect(back.currentKinds()).toEqual(['context-menu'])
+  toggle.setAttribute('aria-controls', 'panel')
+  await frame()
+  expect(back.currentKinds()).toEqual(['header-options', 'context-menu'])
+})
+
+it('tracks only the presented overlay linked to an expanded tablet toggle', async () => {
+  const { menu, panel, toggle } = openTabletSession()
+  menu.remove()
+  toggle.setAttribute('aria-expanded', 'false')
+  back.attach()
+  await frame()
+  expect(back.currentKinds()).toEqual([])
+  toggle.setAttribute('aria-expanded', 'true')
+  await frame()
+  expect(back.currentKinds()).toEqual(['header-options'])
+  toggle.setAttribute('aria-controls', 'other')
+  await frame()
+  expect(back.currentKinds()).toEqual([])
+  toggle.setAttribute('aria-controls', 'panel')
+  await frame()
+  expect(back.currentKinds()).toEqual(['header-options'])
+  panel.dataset.sessionPanel = 'docked'
+  await frame()
+  expect(back.currentKinds()).toEqual([])
+  panel.dataset.sessionPanel = 'overlay'
+  panel.setAttribute('inert', '')
+  expect(window.__dshBack?.()).toBe(false)
+  panel.removeAttribute('inert')
+  toggle.hidden = true
+  expect(window.__dshBack?.()).toBe(false)
+  expect(panel.isConnected).toBe(true)
+})
+
+it('does not dismiss an unrelated portal through a tablet overlay', async () => {
+  const { trigger } = openTabletSession()
+  trigger.setAttribute('aria-controls', 'elsewhere')
+  back.attach()
+  await frame()
+  let target: EventTarget | null = null
+  document.addEventListener('pointerdown', event => { target = event.target }, { once: true })
+  expect(window.__dshBack?.()).toBe(true)
+  expect(target).toBe(document.body)
+})
+
 it('follows only the open Environment button, flips above the composer and releases the portal', async () => {
   const { menu, trigger, read } = openEnvironment()
   await frame()
