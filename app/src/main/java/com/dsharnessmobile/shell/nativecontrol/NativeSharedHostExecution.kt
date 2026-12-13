@@ -41,8 +41,12 @@ internal class NativeSharedHostExecution(
         } else {
           val ok = if (plan.getString("operation") == "browserCaps") !raw.has("__error")
             else raw.optBoolean("ok", !raw.has("__error"))
+          // A missing viewport is detected before pixel capture. Do not poison
+          // the request fingerprint for the next shot after layout completes.
+          val noCapture = plan.getString("operation") == "browserShot" &&
+            raw.optString("reason") == "viewport-unavailable"
           JSONObject().put("ok", ok).put("code", if (ok) "browser-result" else raw.optString("reason", "browser-result-unknown"))
-            .put("executed", if (ok) "yes" else "unknown").put("data", raw)
+            .put("executed", if (ok) "yes" else if (noCapture) "no" else "unknown").put("data", raw)
         }
       })
     } catch (_: RejectedExecutionException) { rejected("browser-native-busy") }
