@@ -424,6 +424,44 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
   }
 
+  // Native admission uses a nonblocking facts check. A second DOM read during
+  // the first read's durable commit can lose that check. Queue one reader per
+  // session, never replay actions, and charge waiting to the caller's timeout.
+  const reads = new Map<string, { done: Promise<void>; waiting: boolean; completed: boolean }>()
+  const readDom = async (args: Payload, timeoutMs: number): Promise<CallResult> => {
+    const key = memoryKey()
+    const previous = reads.get(key)
+    const busy: CallResult = { ok: false, error: 'browser-read-busy', guidance: '请等待当前页面读取完成后重试。' }
+    if (previous?.waiting) return busy
+    if (previous) {
+      previous.waiting = true
+      const start = performance.now()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const expired = new Promise<boolean>(resolve => {
+          timer = setTimeout(() => resolve(true), timeoutMs)
+        })
+        if (await Promise.race([previous.done.then(() => false), expired])) return busy
+      } finally {
+        clearTimeout(timer)
+        previous.waiting = false
+        if (previous.completed) reads.delete(key)
+      }
+      timeoutMs -= Math.ceil(performance.now() - start)
+      if (timeoutMs < 1) return busy
+    }
+    let finish!: () => void
+    const entry = { done: new Promise<void>(resolve => { finish = resolve }), waiting: false, completed: false }
+    reads.set(key, entry)
+    try {
+      return await call(BROWSER_OPS.js, args, timeoutMs)
+    } finally {
+      entry.completed = true
+      if (!entry.waiting) reads.delete(key)
+      finish()
+    }
+  }
+
   const memoryKey = (): string => sessionScope.getStore() ?? '__anonymous__'
   const resetSessionMemory = (): void => { lastSnapshots.delete(memoryKey()) }
   const requireSnapshot = (): SnapshotMemory | undefined => lastSnapshots.get(memoryKey())
@@ -566,7 +604,7 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
       execute: async (_args, exec) => {
         const session = gate(exec)
         if (!session.ok) return { ok: false, error: 'session-not-full-access', guidance: session.guidance } as never
-        const result = await call(BROWSER_OPS.js, { snapshot: true }, 15_000)
+        const result = await readDom({ snapshot: true }, 15_000)
         if (!result.ok) return denied(result) as never
         const nodes = Array.isArray(result.data.nodes) ? (result.data.nodes as Payload[]) : []
         const refs = new Set<string>()
@@ -784,7 +822,7 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
         const expression = hasRegion
           ? '(function(){var el=document.elementFromPoint(' + cx + ',' + cy + ');var t=el?el.innerText:\'\';return JSON.stringify({text:String(t).slice(0,20000),url:location.href});})()'
           : '(function(){var body=document.body;var t=body?body.innerText:\'\';return JSON.stringify({text:String(t).slice(0,20000),url:location.href});})()'
-        const result = await call(BROWSER_OPS.js, { expr: expression }, 10_000)
+        const result = await readDom({ expr: expression }, 10_000)
         if (!result.ok) return denied(result) as never
         const payload = parseJsJson(result.data.value) ?? {}
         const text = typeof payload.text === 'string' ? payload.text : ''

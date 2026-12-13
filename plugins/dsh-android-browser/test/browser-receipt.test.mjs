@@ -365,3 +365,31 @@ test('F4 契约：loadState/reason 的失败态与成功态返回值都过引擎
   // 反假绿：有效校验数必须等于用例数（任何分支被跳过都会露馅）。
   assert.equal(checked, 7, '有效校验数必须为 7（open/navigate 各两态 + 三个多页工具），实际 ' + checked)
 })
+
+test('同会话取文和快照有界排队，失败释放且不跨会话阻塞', async () => {
+  const { face } = makeFace({})
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const calls = []
+  face.controlExec = async (op, args) => {
+    calls.push(args.session)
+    if (calls.length === 1) {
+      await hold
+      throw new Error('injected')
+    }
+    return { ok: true, data: { nodes: [], tabId: 'one', pageGeneration: 1 } }
+  }
+  const { byName } = applyBrowser(face)
+  const snap = (exec = EXEC) => byName(BROWSER_TOOLS.snapshot).execute({}, exec)
+  const first = byName(BROWSER_TOOLS.getText).execute({ region: { x: 10, y: 10, w: 300, h: 120 } }, EXEC)
+  const second = snap()
+  try {
+    assert.equal((await snap()).error, 'browser-read-busy')
+    assert.equal((await snap({ agent: { session: 'other' } })).ok, true)
+    assert.deepEqual(calls, [EXEC.agent.session, 'other'])
+  } finally { release() }
+  assert.equal((await first).ok, false)
+  assert.equal((await second).ok, true)
+  assert.equal((await snap()).ok, true)
+  assert.equal(calls.length, 4)
+})
