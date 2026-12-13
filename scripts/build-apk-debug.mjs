@@ -34,6 +34,7 @@
 //   --print-facts  只输出一行 JSON（ABI -> snapshotAbi / nativeControlAbis / rustTarget / NDK / rustc），
 //                  CI 用它取真源事实，避免在 workflow yaml 里抄第二份 ABI 表
 // 退出码：0 = 成功（或 dry-run / self-test 通过）；1 = 失败；2 = 用法错误。
+import './lib/apk-node-runtime.cjs'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomInt } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
