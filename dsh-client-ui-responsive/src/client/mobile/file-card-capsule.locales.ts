@@ -1,7 +1,7 @@
 /** 交付文件卡片胶囊的文案（中英双语，命名空间 androidFileCard）。 */
 export const zh = {
   openExternal: '用其他应用打开：{name}',
-  share: '转发该文件',
+  share: '分享文件',
   noReceiver: '没有应用能处理此文件。仍可点文件名尝试在侧栏预览。',
   notReadable: '文件已移动、被删除或无法读取。',
   notShareable: '此文件所在的目录不允许向其他应用分享。',

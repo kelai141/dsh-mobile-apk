@@ -219,15 +219,10 @@ function icon(d: string): SVGSVGElement {
   return svg
 }
 
-/**
- * 左段图标：文件夹。
- *
- * 语义是「把文件交出去打开」，样图用的是文件夹，手机上也比外跳箭头更不容易被读成
- * 「跳到别处」。语义仍由 aria-label 承担（纯图标，无障碍文案是唯一出口）。
- */
-const ICON_FOLDER = 'M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l1.8 2h9A1.5 1.5 0 0 1 21 9.5v8A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z'
-/** 纸飞机：转发。 */
-const ICON_SHARE = 'M21 3 11 13M21 3l-6.5 18-3.5-8-8-3.5z'
+// 卡片主体保留侧栏预览。左侧箭头表示交给外部应用，不表示定位文件夹。
+const ICON_EXTERNAL = 'M10 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14'
+/** Android 三点分享图标，区别于发送消息。 */
+const ICON_SHARE = 'M8 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M7.7 10.65l8.6-4.3M7.7 13.35l8.6 4.3'
 
 /** 左段内层那个带描边小块的标记属性。 */
 const CHIP_ATTR = 'data-dsh-file-capsule-chip'
@@ -236,7 +231,7 @@ const CHIP_ATTR = 'data-dsh-file-capsule-chip'
 export interface FileCardCopy {
   /** 左段：用其他应用打开。 */
   readonly external: (name: string) => string
-  /** 右段：转发该文件。 */
+  /** 右段：分享文件。 */
   readonly share: string
   readonly failure: (error: string | undefined) => string
 }
@@ -512,12 +507,12 @@ export class FileCardCapsule {
   }
 
   /**
-   * 左段：带描边小块的文件夹按钮，点击走 openFileExternal。
+   * 左段：外部打开按钮，点击走 openFileExternal。
    * @param path - 该文件的绝对设备路径。
    * @returns 左段按钮。
    */
   private buildExternalSegment(path: string): HTMLButtonElement {
-    const external = this.buildSegment(EXTERNAL_ATTR, ICON_FOLDER, this.copy.external(nameOf(path)), CHIP_ATTR)
+    const external = this.buildSegment(EXTERNAL_ATTR, ICON_EXTERNAL, this.copy.external(nameOf(path)), CHIP_ATTR)
     external.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
@@ -527,7 +522,7 @@ export class FileCardCapsule {
   }
 
   /**
-   * 右段：纸飞机按钮，点击走 shareFile。
+   * 右段：系统分享按钮，点击走 shareFile。
    * @param path - 该文件的绝对设备路径。
    * @returns 右段按钮。
    */
