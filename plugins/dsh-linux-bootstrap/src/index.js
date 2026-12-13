@@ -12,6 +12,7 @@ import {
 } from './manifest.js'
 import {
   collectManifestAssetDigests,
+  pendingStagingDigests,
   installVerifiedPluginBundle,
   pruneOldHostStaging,
   pruneOldPluginSlots,
@@ -459,18 +460,8 @@ export function createMobileBootstrap(options = {}) {
           keepShas.add(sha)
         }
       }
-      const pendingShas = new Set()
-      let canPrune = true
-      try {
-        const job = JSON.parse(await readFile(path.join(root, 'install-job.json'), 'utf8'))
-        if (job.state !== 'done') {
-          for (const asset of job.assets) pendingShas.add(asset.sha256)
-        }
-      } catch (error) {
-        // An unreadable checkpoint cannot tell us which staging trees are still in use.
-        canPrune = error?.code === 'ENOENT'
-      }
-      if (canPrune) {
+      const pendingShas = await pendingStagingDigests(root)
+      if (pendingShas) {
         await pruneOldHostStaging(hostStagingRoot, {
           keepShas,
           pendingShas,
@@ -606,7 +597,14 @@ export function createMobileBootstrap(options = {}) {
         }
       }
       await pruneOldPluginSlots(pluginRoot, { keepDirectory: state.pluginDirectory })
-      await pruneOldHostStaging(hostStagingRoot, { keepShas, pruneUnpackedForKeepShas: true })
+      const pendingShas = await pendingStagingDigests(root, {
+        version: state.installedLinuxVersion, runtimeId: state.runtimeId, keepShas,
+      })
+      if (pendingShas) {
+        await pruneOldHostStaging(hostStagingRoot, {
+          keepShas, pendingShas, pruneUnpackedForKeepShas: true, keepPartShas: keepShas,
+        })
+      }
       return emit()
     } catch (error) {
       if (committed) {

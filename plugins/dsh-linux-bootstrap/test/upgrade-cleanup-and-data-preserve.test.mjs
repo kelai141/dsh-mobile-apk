@@ -540,3 +540,89 @@ test('pruneOldHostStaging reclaims unpacked only when asset.tar.xz exists and no
   assert.equal(await exists(path.join(stagingRoot, shaActivePart, 'unpacked')), true)
   assert.equal(await exists(path.join(stagingRoot, shaNoArchive, 'unpacked', 'payload.txt')), true)
 })
+
+test('post-commit install keeps active and queued download fragments but reclaims unrelated staging', async (t) => {
+  const f = await createUpgradeFixture()
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  const installed = await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  const shared = await stageDummyAsset(f.stagingRoot, f.sharedNodeSha)
+  const queued = await stageDummyAsset(f.stagingRoot, f.digestsV2.backend)
+  const stale = await stageDummyAsset(f.stagingRoot, shaOf('retired'))
+  const currentPart = path.join(f.dataDir, 'staging-' + f.sharedNodeSha + '.part')
+  const queuedPart = path.join(f.stagingRoot, 'staging-' + f.digestsV2.backend + '.part')
+  const abandoned = path.join(f.dataDir, 'staging-' + shaOf('retired') + '.part')
+  for (const part of [currentPart, queuedPart, abandoned]) {
+    await mkdir(part)
+    await writeFile(path.join(part, 'asset.tar.xz.tmp'), 'resume-here')
+  }
+  await writeFile(path.join(f.dataDir, 'install-job.json'), JSON.stringify({
+    state: 'paused', index: 0, assets: [{ sha256: f.digestsV2.backend }],
+  }))
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  await f.bootstrap.install({ confirmed: true, activate: true })
+  for (const part of [currentPart, queuedPart]) {
+    assert.equal(await readFile(path.join(part, 'asset.tar.xz.tmp'), 'utf8'), 'resume-here')
+  }
+  for (const dir of [shared, queued]) assert.equal(await exists(path.join(dir, 'unpacked')), true)
+  assert.equal(await exists(path.join(installed, 'unpacked')), false)
+  assert.equal(await exists(stale), false)
+  assert.equal(await exists(abandoned), false)
+})
+
+test('an unreadable job defers staging cleanup without failing a committed install', async (t) => {
+  const f = await createUpgradeFixture()
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  const incoming = await stageDummyAsset(f.stagingRoot, f.digestsV2.backend)
+  const checkpoint = path.join(f.dataDir, 'install-job.json')
+  await writeFile(checkpoint, '{')
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  const status = await f.bootstrap.install({ confirmed: true, activate: true })
+  assert.equal(status.installed, true)
+  assert.equal(await exists(path.join(incoming, 'unpacked')), true)
+  assert.equal(await readFile(checkpoint, 'utf8'), '{')
+})
+
+test('offline reinstall without an intact plugin slot revalidates the archive and uses the host-restored tree', async (t) => {
+  const f = await createUpgradeFixture()
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  const staged = await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  const pluginSlot = path.join(f.pluginRoot, f.pluginV1.sha256)
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  await f.bootstrap.install({ confirmed: true, activate: true })
+  f.setFailNetwork(true)
+  await rm(pluginSlot, { recursive: true })
+  assert.equal(await exists(path.join(staged, 'unpacked')), false)
+  const archive = path.join(staged, 'asset.tar.xz')
+  const bytes = await readFile(archive)
+  assert.equal(shaOf(bytes), f.pluginV1.sha256)
+  // Android owns extraction (LinuxAssetPrepareTest.reextractsCachedArchiveOfflineWhenUnpackedWasReclaimed).
+  // Recreate only its output here, never the slot consumed by the production bootstrap.
+  const pkg = path.join(staged, 'unpacked', 'package')
+  await mkdir(path.join(pkg, 'lib'), { recursive: true })
+  await writeFile(path.join(pkg, 'package.json'), f.pluginV1.pkgJson)
+  await writeFile(path.join(pkg, 'lib', 'index.js'), f.pluginV1.entryJs)
+  await writeFile(archive, Buffer.alloc(bytes.length))
+  await assert.rejects(f.bootstrap.reinstall({ confirmed: true, activate: true }), /SHA-256 or size/)
+  assert.equal(await exists(pluginSlot), false)
+  await writeFile(archive, bytes)
+  const status = await f.bootstrap.reinstall({ confirmed: true, activate: true })
+  assert.equal(status.installed, true)
+  assert.equal(await readFile(path.join(pluginSlot, 'lib', 'index.js'), 'utf8'), f.pluginV1.entryJs)
+  assert.equal(await exists(path.join(staged, 'unpacked')), false)
+  assert.deepEqual(await readFile(archive), bytes)
+})
+
+test('the APK queue still marked installing for this commit does not retain derived trees', async (t) => {
+  const f = await createUpgradeFixture()
+  t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
+  const staged = await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
+  await writeFile(path.join(f.dataDir, 'install-job.json'), JSON.stringify({
+    state: 'installing', runtimeId: 'debian-minimal', version: '0.10.7', index: 1,
+    assets: [{ sha256: f.pluginV1.sha256 }],
+  }))
+  await f.bootstrap.checkForUpdates({ source: 'manual' })
+  await f.bootstrap.install({ confirmed: true, activate: true })
+  assert.equal(await exists(path.join(staged, 'unpacked')), false)
+  assert.equal(await exists(path.join(staged, 'asset.tar.xz')), true)
+})
