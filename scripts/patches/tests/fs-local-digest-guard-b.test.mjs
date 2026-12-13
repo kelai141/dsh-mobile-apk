@@ -13,8 +13,11 @@
 // 第 ② 步是必需的：只断言「标记在场」证明不了放行/拒绝的分界是否正确，而这正是本补丁的全部意义。
 //
 // 用法：node scripts/patches/tests/fs-local-digest-guard-b.test.mjs
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { createReadStream, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import assert from 'node:assert/strict'
+import * as fs from 'node:fs/promises'
+import { hasDelegatedDigestGuard, patchDelegatedDigestGuard, usesDelegatedTextOperations } from '../data/fs-local-digest-guard-B.mjs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -62,6 +65,100 @@ function extractFunction(source, signature) {
   throw new Error('unbalanced braces for ' + signature)
 }
 
+async function testDelegatedGuard(asset, root) {
+  const fixture = [
+    'import { randomUUID } from "node:crypto";',
+    'import { createReadStream } from "node:fs";',
+    'import * as fs from "node:fs/promises";',
+    'import { fileOperation, fileOperationError, fileOperations } from "@deepseek-ai/dsh-util-file-operations";',
+    'this.files = fileOperations((request, signal) => localFileOperation(request, signal, this.internals), {',
+    '});',
+  ].join('\n')
+  assert.throws(() => patchDelegatedDigestGuard(fixture.replace('this.internals', 'options')), /anchor mismatch/)
+  assert.throws(() => patchDelegatedDigestGuard(fixture + fixture), /unexpected/)
+  const candidate = usesDelegatedTextOperations(asset) ? asset : patchDelegatedDigestGuard(fixture)
+  assert.ok(hasDelegatedDigestGuard(candidate))
+  assert.equal(patchDelegatedDigestGuard(candidate), candidate)
+  for (const part of ['dshMobileGuardTextVersions(localFileOperation', 'expected !== entry.version', 'bytes?.hash !== entry.hash']) {
+    const damaged = candidate.replace(part, '')
+    assert.equal(hasDelegatedDigestGuard(damaged), false)
+    assert.throws(() => patchDelegatedDigestGuard(damaged), /partially patched/)
+  }
+
+  // Exercise the emitted closure with opaque versions. The runner verifies the
+  // version it receives, including a change after the digest comparison.
+  const emitted = extractFunction(candidate, 'function dshMobileGuardTextVersions(')
+  const guard = new Function('fs', 'createHash', 'createReadStream', emitted + '\nreturn dshMobileGuardTextVersions')(fs, createHash, createReadStream)
+  const path = join(root, 'document')
+  const staged = join(root, 'edit')
+  let version = 0
+  let beforeMutation
+  let inspectCalls = 0
+  const current = () => 'revision-' + version
+  const metadata = async () => ({ type: 'file', size: (await fs.stat(path)).size, version: current() })
+  const hooks = { inspectTemp: () => { inspectCalls++ } }
+  const run = async (request, signal, internals) => {
+    if (request.op === 'stat') return metadata()
+    if (request.op === 'read') return new TextDecoder().decode(await fs.readFile(path))
+    if (request.op === 'readRegular') return { status: 'file', info: await metadata(), real: path, content: await fs.readFile(path, 'utf8') }
+    if (beforeMutation) await beforeMutation()
+    const expected = request.op === 'write' ? request.expected?.version : request.expected
+    if (expected !== current()) throw Object.assign(new Error('stale'), { code: 'FS_STALE_VERSION' })
+    if (request.op === 'edit') {
+      await fs.writeFile(staged, 'updated\r\n')
+      await internals.inspectTemp({ tempPath: staged })
+      await fs.rename(staged, path)
+    } else {
+      assert.equal(request.op, 'write')
+      await fs.writeFile(path, request.content)
+    }
+    version++
+    return { version: current() }
+  }
+  const fresh = () => guard(run, () => hooks)
+  const invoke = fresh()
+  const write = (version, content = 'new') => ({ op: 'write', path, content, expected: { kind: 'replaceIfVersion', version } })
+  const stale = (op) => assert.rejects(op, { code: 'FS_STALE_VERSION' })
+  await fs.writeFile(path, '\uFEFFfirst\r\n')
+  await invoke({ op: 'read', path })
+  const initial = current()
+  version++
+  await stale(fresh()(write(initial)))
+  const edit = await invoke({ op: 'edit', path, expected: initial })
+  assert.equal(inspectCalls, 1)
+  assert.equal(await fs.readFile(path, 'utf8'), 'updated\r\n')
+  version++
+  const written = await invoke(write(edit.version))
+  version++
+  await stale(invoke(write(written.version, Buffer.from('binary'))))
+  await stale(invoke({ op: 'delete', path, expected: written.version }))
+  const latest = await invoke(write(written.version, 'end'))
+  check('text mutations retain raw newline and BOM evidence across metadata changes', await fs.readFile(path, 'utf8') === 'end')
+
+  await fs.writeFile(path, 'END')
+  version++
+  await stale(invoke(write(latest.version)))
+  const observed = await invoke({ op: 'readRegular', path })
+  version++
+  await stale(invoke(write(latest.version)))
+  check('a newer reader cannot authorize an older write', await fs.readFile(path, 'utf8') === 'END')
+
+  beforeMutation = async () => {
+    beforeMutation = undefined
+    await fs.writeFile(path, 'won')
+    version++
+  }
+  await stale(invoke(write(observed.info.version)))
+  check('the runner checks the refreshed token before mutation', await fs.readFile(path, 'utf8') === 'won')
+
+  await invoke({ op: 'read', path })
+  const evicted = current()
+  for (let i = 0; i < 256; i++) await invoke({ op: 'read', path: 'other-' + i })
+  version++
+  await stale(invoke(write(evicted)))
+  check('evicted observations cannot authorize stale requests', await fs.readFile(path, 'utf8') === 'won')
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'fx2-b-test-'))
 let patched
 try {
@@ -92,6 +189,13 @@ try {
   }
 
   check('摘要函数带 B 标记', patched.includes('dsh-mobile digest CAS fallback (B)'))
+  await testDelegatedGuard(patched, scratch)
+  if (!usesDelegatedTextOperations(patched)) await testInlineGuard(patched)
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
+}
+
+async function testInlineGuard(patched) {
   check('摘要表有界（上限常量在场）', patched.includes('DSH_MOBILE_DIGEST_LIMIT'))
   const comparison = 'this.dshMobileContentUnchanged(target.targetKey, expected.version, existing.version)'
   check('both version guards use the requested and observed tokens', patched.split(comparison).length === 3)
@@ -190,8 +294,6 @@ try {
   check('命中即刷新访问序（重插到尾部）', bounded.readDigests.keys().next().value !== 'k' + LIMIT)
 
   rmSync(stage, { recursive: true, force: true })
-} finally {
-  rmSync(scratch, { recursive: true, force: true })
 }
 
 console.log(failures.length === 0 ? '\nALL PASS' : '\nFAILED ' + failures.length + ': ' + failures.join('; '))
