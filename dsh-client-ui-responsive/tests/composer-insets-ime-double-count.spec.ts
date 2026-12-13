@@ -28,8 +28,14 @@ it('只按剩余 IME 遮挡缩短页面外框，旧壳没有遮挡变量时保�
 
 it('开合期间使用动画控制器持有的布局高度，并裁剪会话内容', () => {
   expect(COMPOSER_INSETS_CSS).toMatch(/html\[data-dsh-ime-transition\]\s*\{[^}]*var\(--dsh-page-ime-layout, var\(--dsh-android-page-ime-target, 0px\)\)/)
-  expect(COMPOSER_INSETS_CSS).toContain('html:is([data-dsh-ime], [data-dsh-ime-transition]) [data-dsh-frame]')
   expect(COMPOSER_INSETS_CSS).toMatch(/\[data-dsh-ime-motion\]\s*\{[^}]*clip-path: inset\(0\)/)
+})
+
+it('WebView 83 能解析键盘开合两态的外框与设置页规则，并固定焦点输入区', () => {
+  for (const target of ['[data-dsh-frame]', '[data-dsh-settings-dialog]']) {
+    expect(COMPOSER_INSETS_CSS).toContain(`html[data-dsh-ime] ${target},\nhtml[data-dsh-ime-transition] ${target} {`)
+  }
+  expect(COMPOSER_INSETS_CSS).toMatch(/@supports not selector\(:where\(\*\)\)\s*\{\s*html\[data-dsh-ime\] \[data-conversation-scroll\] > \[data-composer-seat\]:focus-within\s*\{\s*position: sticky;\s*top: 0;\s*bottom: 0;/)
 })
 
 it('欢迎区的上下留白按同一比例随可视区收放', () => {

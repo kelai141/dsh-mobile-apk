@@ -128,11 +128,25 @@ html[data-dsh-ime-transition] {
   clip-path: inset(0);
 }
 
-html:is([data-dsh-ime], [data-dsh-ime-transition]) [data-dsh-frame] {
+/* WebView 83 drops the whole selector when it contains :is(). */
+html[data-dsh-ime] [data-dsh-frame],
+html[data-dsh-ime-transition] [data-dsh-frame] {
   height: max(0px, calc(100% - var(--dsh-visible-ime-overlap, 0px)));
 }
 
-html:is([data-dsh-ime], [data-dsh-ime-transition]) [data-dsh-settings-dialog] {
+html[data-dsh-ime] [data-dsh-settings-dialog],
+html[data-dsh-ime-transition] [data-dsh-settings-dialog] {
   max-height: max(0px, calc(100% - var(--dsh-visible-ime-overlap, 0px)));
+}
+
+/* The upstream sticky seat uses :where(). Keep the active editor inside
+   the reduced scrollport even when its height equals the seat cap. */
+@supports not selector(:where(*)) {
+  html[data-dsh-ime] [data-conversation-scroll] > [data-composer-seat]:focus-within {
+    position: sticky;
+    top: 0;
+    bottom: 0;
+    z-index: 2;
+  }
 }
 `;
