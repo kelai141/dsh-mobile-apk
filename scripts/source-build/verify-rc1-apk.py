@@ -68,6 +68,34 @@ def check_engine(tar, abi, version, assets):
     return checked
 
 
+def check_native(archive, abi, pin):
+    jni, machine, loader = {
+        "arm64": ("arm64-v8a", 183, "bionilux-loader-aarch64.so"),
+        "x86_64": ("x86_64", 62, "bionilux-loader-x86_64.so"),
+    }[abi]
+    entries = archive.namelist()
+    libraries = {}
+    for name in ("libdsh_phone_control_core.so", "libdsh_linux_xz.so",
+                 "libdsh_rootfs_verify.so", "libbionilux-loader.so"):
+        path = f"lib/{jni}/{name}"
+        matches = [p for p in entries if p.startswith("lib/") and p.endswith("/" + name)]
+        require(matches == [path], "missing, duplicate or mixed ABI: " + path)
+        with archive.open(path) as stream:
+            header = stream.read(64)
+            require(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
+                    and int.from_bytes(header[18:20], "little") == machine, "wrong ELF: " + path)
+        with archive.open(path) as stream:
+            libraries[path] = file_digest(stream, "sha256").hexdigest()
+    require(libraries[f"lib/{jni}/libbionilux-loader.so"] == pin["sha256"][loader], "wrong loader digest")
+    manifest = "assets/linux-release.json"
+    require(entries.count(manifest) == 1, "missing or duplicate " + manifest)
+    with archive.open(manifest) as stream:
+        sha = file_digest(stream, "sha256").hexdigest()
+    require(sha == pin["sha256"]["linux-release.json"], "wrong Bionilux manifest")
+    return {"libraries": libraries, "bioniluxTag": pin["tag"], "bioniluxSource": pin["source"],
+            "manifestSha256": sha}
+
+
 def main():
     apk, abi, source, out = sys.argv[1:]
     apk, out = Path(apk), Path(out)
@@ -86,6 +114,7 @@ def main():
             "wrong Node proof or APK digest")
     assets = json.loads(Path(".deploy-tmp/rc1-assets.json").read_text())
     with zipfile.ZipFile(apk) as archive:
+        native = check_native(archive, abi, lock["bionilux"])
         for kind, sha in lock["runtimeAssets"].items():
             path = f"assets/patched/{kind}-index.js"
             require(archive.namelist().count(path) == 1, "missing or duplicate runtime asset " + path)
@@ -95,7 +124,7 @@ def main():
         with archive.open("assets/snapshot.tar.xz") as raw, tarfile.open(fileobj=raw, mode="r|xz") as tar:
             engine = check_engine(tar, abi, lock["version"], assets["assets"])
     proof.update(stage="apk-not-device-tested", apkSha256=node["apkSha256"], nodeVersion=node["version"],
-                 node=node, engine=engine, minSdk=28, upstreamAssets=assets["assets"])
+                 node=node, engine=engine, native=native, minSdk=28, upstreamAssets=assets["assets"])
     out.mkdir()
     shutil.copyfile(apk, out / apk.name)
     require(digest(out / apk.name) == proof["apkSha256"], "copy changed")

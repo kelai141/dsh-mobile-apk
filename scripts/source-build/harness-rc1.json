@@ -8,6 +8,17 @@
     "arm64": "56f3584f43b0f59cad5f4f7c14d1fc854559502cde88be000ba8dad2206744dc",
     "x86_64": "afa3b226245570af3504d2baab596b8935be2deae7a88edbe063464d573681cd"
   },
+  "bionilux": {
+    "tag": "v0.10.13",
+    "source": "4725251ae5100e05c3182ae17ab62204cf164874",
+    "sha256": {
+      "bionilux-loader-aarch64.so": "bc92819f6d3da88c66d1220117f2f6277fc62b59731231b80aa9a65f8c3a1d4d",
+      "bionilux-loader-x86_64.so": "5e982bf554b93c3ebaf365b587db6085379a45eb85dff7a55098b962c9a44a29",
+      "BUILD_INFO.json": "8d9047e21ba056dd343210c0e2fae64346b1824c1697c30ef238fbb74a020b0d",
+      "SHA256SUMS": "47344f390cc506b889431b0e8b1e760f8b08b07376f191cba409ad29685ad4c9",
+      "linux-release.json": "32a7a43b262d1b41b56166d6579092220132c9077dca068d0f3f27443090e8eb"
+    }
+  },
   "devPins": {
     "dsh-shell-termux": [
       "devDependencies:@deepseek-ai/cordis@4.1.0",
