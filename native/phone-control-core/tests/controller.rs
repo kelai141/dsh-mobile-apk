@@ -1497,3 +1497,29 @@ fn invalid_platform_receipt_reports_only_the_failed_invariant() {
         assert!(!result.to_string().contains("private"));
     }
 }
+
+#[test]
+fn app_web_refs_belong_to_the_dom_and_do_not_require_an_android_tree() {
+    let mut core = controller();
+    publish_default(&mut core);
+    for (op, args, code) in [
+        ("webSnapshot", json!({}), "webview-snapshot"),
+        ("webAction", json!({"action":"click","ref":"wabc123_1"}), "web-action-completed"),
+    ] {
+        let result = call(&mut core, json!({"protocolVersion":1,"kind":"prepare","epoch":"900",
+            "operation":op,"callId":op,"args":args}));
+        assert_eq!(result["code"], "prepared", "{result}");
+        assert_eq!(result["plan"]["backend"], "webViewHost");
+        assert!(result["plan"]["screenId"].is_null());
+        let commit = call(&mut core, json!({"protocolVersion":1,"kind":"commit","callId":op}));
+        assert_eq!(commit["dispatch"], "permitted", "{commit}");
+        let check = call(&mut core, json!({"protocolVersion":1,"kind":"validateDispatch","callId":op}));
+        assert_eq!(check["valid"], true, "{check}");
+        let settled = call(&mut core, json!({"protocolVersion":1,"kind":"settle","callId":op,
+            "receipt":{"ok":true, "executed":"yes","code":code,"screenId":null}}));
+        assert_eq!(settled["code"], code, "{settled}");
+    }
+    let wrong = call(&mut core, json!({"protocolVersion":1,"kind":"prepare","epoch":"900",
+        "operation":"webAction","callId":"bad-ref","args":{"action":"click","ref":"r1"}}));
+    assert_eq!(wrong["code"], "invalid-web-action");
+}

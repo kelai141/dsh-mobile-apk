@@ -712,8 +712,10 @@ impl<J: Journal> Controller<J> {
             return rejection_json(error.code(), error.detail(), screen_id.as_deref());
         }
         // Browser DOM refs belong to BrowserHost, which validates the tab and page generation.
+        // DOM handles are resolved by the page's live registry, never by
+        // the Android accessibility snapshot store.
         let android_ref = args.get("ref").and_then(Value::as_str)
-            .filter(|_| !matches!(plan.target, PlanTarget::BrowserWorkspace));
+            .filter(|_| !matches!(plan.target, PlanTarget::BrowserWorkspace | PlanTarget::AppWebView));
         let node = match android_ref.map(|reference| self.resolve_node(&plan, reference)).transpose() {
             Ok(node) => node,
             // The call has no lifecycle record and no platform permit at this point.
@@ -1297,7 +1299,11 @@ fn validate_operation_args(operation: &str, args: &Value) -> Result<(), Controll
             .map_err(|response| ControllerError::new("invalid-request", response))?;
         let action = args["action"].as_str().unwrap_or("");
         if !matches!(action, "click" | "longClick" | "setText" | "scroll") ||
-            !args["ref"].as_str().is_some_and(|value| value.starts_with('w') && value.len() <= 96 && value.contains('_')) {
+            !args["ref"].as_str().filter(|value| value.len() <= 96)
+                .and_then(|value| value.strip_prefix('w')?.split_once('_'))
+                .is_some_and(|(prefix, index)| !prefix.is_empty() && !index.is_empty() &&
+                    prefix.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) &&
+                    index.bytes().all(|c| c.is_ascii_digit())) {
             return Err(ControllerError::new("invalid-web-action", "a current WebView reference and action are required"));
         }
         if action == "setText" && (!args["text"].as_str().is_some_and(|text| text.len() <= 65_536) ||
