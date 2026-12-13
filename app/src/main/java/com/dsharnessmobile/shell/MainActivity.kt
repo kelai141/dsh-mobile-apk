@@ -1255,6 +1255,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onDestroy() {
     attachmentDownloads?.close()
+    // 视频必须与播放器一起在这里终结；否则 Activity 重建后播放器仍在后台解码。
     finishSplash("destroy", animate = false)
     splashOverlay = null
     splashRoot = null

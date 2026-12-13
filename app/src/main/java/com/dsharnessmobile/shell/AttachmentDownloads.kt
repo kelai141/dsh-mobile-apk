@@ -117,17 +117,14 @@ internal class AttachmentDownloads(private val context: Context) {
     check(context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED)
     val directory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     check(directory.isDirectory || directory.mkdirs())
-    val base = name.substringBeforeLast('.')
-    for (number in 0..999) {
-      val file = File(directory, if (number == 0) name else "$base ($number)" + name.removePrefix(base))
-      val output = try {
-        Files.newOutputStream(file.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
-      } catch (_: FileAlreadyExistsException) { continue }
-      return AttachmentTransfer.Destination(output, publish = {
+    return AttachmentTransfer.stage(directory, name) { file ->
+      try {
         MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime), null)
-      }, discard = { Files.deleteIfExists(file.toPath()) })
+      } catch (e: RuntimeException) {
+        // Publication already succeeded; retrying would create another copy.
+        Log.w("AttachmentDownloads", "Media scan unavailable: " + e.javaClass.simpleName)
+      }
     }
-    error("No free Download filename")
   }
 }
 
@@ -143,6 +140,25 @@ internal class AttachmentTransfer(private val create: (String, String) -> Destin
     private val mimeType = Regex("[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+")
     private val forbidden = Regex("""[\\/:*?"<>|\p{Cc}\p{Cf}]""")
     private val transferId = Regex("[0-9a-f]{32}")
+
+    // Same-directory staging follows DownloadSaver. Without REPLACE_EXISTING or
+    // ATOMIC_MOVE, a preexisting destination must not be replaced by the provider.
+    fun stage(directory: File, name: String, scan: (File) -> Unit): Destination {
+      val temp = File(directory, ".dsh-" + java.util.UUID.randomUUID() + ".part").toPath()
+      val output = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+      return Destination(output, publish = {
+        val base = name.substringBeforeLast('.')
+        for (number in 0..999) {
+          val file = File(directory, if (number == 0) name else "$base ($number)" + name.removePrefix(base))
+          try {
+            Files.move(temp, file.toPath())
+          } catch (_: FileAlreadyExistsException) { continue }
+          scan(file)
+          return@Destination
+        }
+        error("No free Download filename")
+      }, discard = { Files.deleteIfExists(temp) })
+    }
 
     fun filename(name: String): String {
       val clean = name.replace(forbidden, "_").trim { it == '.' || it.isWhitespace() }

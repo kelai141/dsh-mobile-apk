@@ -318,6 +318,7 @@ browserHost 的正文只在原调用通过平台授权、事实复核和原生�
 的引擎主帧接收，逐次复核当前引擎来源和顶层页面。不接收路径读取、远程 URL 或目录参数，不拦截全局
 Blob，和原会话日志 ZIP 导出分开。缺少 WEB_MESSAGE_LISTENER 时菜单报告失败，不冒充成功。
 
+原件由上游先完整读为 Blob，200 MiB 是传输及写入上限，不限制原件读取阶段的内存。
 每笔随机标识，begin（文件名、MIME、长度）→ write（每次最多 48 KiB，Base64）→ finish，逐包按
 序号等待回执，限 200 MiB，失败、abort、切页或空闲超时清理未完成项。Android 10+ 新建
 MediaStore.Downloads 行，写完关闭并发布后才确认；Android 8/9 要求已授予原有写权限，独占创建、

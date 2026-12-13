@@ -74,6 +74,25 @@ class AttachmentTransferTest {
     }
   }
 
+  @Test fun legacyStagingDoesNotExposePartialFilesOrOverwrite() {
+    val dir = java.nio.file.Files.createTempDirectory("attachment").toFile()
+    try {
+      val original = dir.resolve("原图.jpg").apply { writeText("old") }
+      val next = dir.resolve("原图 (1).jpg")
+      val pending = AttachmentTransfer.stage(dir, original.name) { assertEquals(next, it) }
+      pending.stream.use { it.write(byteArrayOf(1, 2)) }
+      assertFalse(next.exists())
+      assertTrue(dir.listFiles()!!.any { it.isHidden && it.name.endsWith(".part") })
+      pending.publish()
+      assertEquals("old", original.readText())
+      assertArrayEquals(byteArrayOf(1, 2), next.readBytes())
+      val cancelled = AttachmentTransfer.stage(dir, original.name) { fail() }
+      cancelled.stream.close()
+      cancelled.discard()
+      assertEquals(2, dir.listFiles()!!.size)
+    } finally { dir.deleteRecursively() }
+  }
+
   @Test fun namesNeverChooseDirectory() {
     assertEquals("attachment", AttachmentTransfer.filename(".."))
     assertEquals("_etc_passwd", AttachmentTransfer.filename("../etc\\passwd"))
