@@ -3,19 +3,18 @@
 // 为什么不用源码文本断言：本 issue 的三条缺陷都是「DOM 看着对了、逻辑没生效」。
 // 源码里有没有某个字符串，与用户看到的行数、标签是否撞名，是两件事。这里一律读渲染结果。
 //
-//   B：「初态模型输入框数量」与「提示语」必须一致——提示说「至少需要一个模型」时，
-//      必须真的有一行可以填；一行都没有时不许出现这条提示。
-//      （issue 给的是二选一，本仓选「初态就渲染第一行」，因为只藏提示会把「填了却不生效」留在原地。）
+//   B：第一次打开就应有可编辑的模型行；0.3 的行默认是摘要，展开后才能填 ID。
+//      区分「没有模型行」和「已有行但 ID 没填」，不能只藏提示语。
 //   C：同屏每个模型目录区的 aria-label 必须互不相同；隐藏面板不得留在无障碍树里。
 //
 // 每条判据都配负控：把实现改回缺陷形态，同一条判据必须真的变红。负控不红的判据没有鉴别力。
 //
 // 被测对象是**上游原始字节**（补丁夹具，与快照引擎树逐字节同源）施加本仓补丁后的产物。
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
@@ -29,8 +28,12 @@ const BASELINE = JSON.parse(readFileSync(join(REPO, 'scripts', 'contract.json'),
 const UPSTREAM = join(REPO, 'scripts', 'patches', 'tests', 'fixtures',
   'dsh-client-ui-settings-models-' + BASELINE, 'lib', 'client.js')
 
-/** 上游原始字节；夹具缺席时整组跳过。 */
-const upstream = existsSync(UPSTREAM) ? readFileSync(UPSTREAM, 'utf8') : null
+// 当前合同的原始产物必须在场，不能靠跳过整个表单回归放行。
+const upstream = readFileSync(UPSTREAM, 'utf8')
+const validatesOnSubmit = BASELINE === '0.3.0-rc.1'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+afterAll(() => vi.unstubAllGlobals())
 
 /** 把 IIFE bundle 装进假模块加载器，取出它的导出。 */
 function loadBundle(source: string): any {
@@ -44,7 +47,12 @@ function loadBundle(source: string): any {
     if (id === 'react/jsx-runtime') return jsx
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     if (id === '@deepseek-ai/dsh-client-store') return store
-    try { return require(id) } catch { return new Proxy({}, { get: () => () => null }) }
+    // 0.3 的客户端入口多了 /client。测试依赖仍是 0.2；只替换装饰性的拖动图标，
+    // 页签、对话框和表单控件都必须真实渲染，不能再让未知模块静默返回空组件。
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') {
+      return { ...primitives, IconDragDotsFillRegular: primitives.IconDragHandleOutlineRegular }
+    }
+    throw new Error('未注册的 settings-models 依赖：' + id)
   }
   const doc = { head: { appendChild() {} }, createElement: () => ({ dataset: {}, appendChild() {} }), querySelector: () => null }
   new Function('window', 'require', 'document', source)(g.window, req, doc)
@@ -80,7 +88,6 @@ interface Measured {
   modelInputs: number
   hints: string[]
   sections: Section[]
-  inputLabels: string[]
   modelIds: string[]
   createEnabled: boolean
   createdModels?: any[]
@@ -92,9 +99,9 @@ interface Measured {
  * 目录型 provider 与自定义卡片同属 llm-pi-ai，与 issue 里的形状一致：切换页签时
  * 目录面板只是 hidden，节点仍挂在 DOM 里——三个同名 section 就是这么来的。
  * @param source 待测的 settings-models bundle
- * @param fillIdentity 是否填好 Provider ID 与 API 地址（填好后剩下的唯一缺陷就是「没有模型行」）
+ * @param adoptCandidates 是否从空列表重试、采纳并创建
  */
-async function measure(source: string, fillIdentity: boolean, adoptCandidates = false): Promise<Measured> {
+async function measure(source: string, adoptCandidates = false): Promise<Measured> {
   const bundle = loadBundle(source)
   let section: any
   const ctx: any = {
@@ -122,11 +129,12 @@ async function measure(source: string, fillIdentity: boolean, adoptCandidates = 
   const snapshot = { status: 'ready', error: null, rows, namespaces, writable: true, credentialError: null }
   const storeFace = { getSnapshot: () => snapshot, subscribe: () => () => {}, update: () => {} }
   let createdModels: any[] | undefined
+  let fetches = 0
   const props = {
     controller: { store: storeFace, load: () => {} },
     useSnapshot: (select: any) => select(snapshot),
     operations: {
-      discoverModels: async () => ({ kind: 'found', models: [{ id: 'endpoint-model', name: 'Endpoint model' }] }),
+      discoverModels: async () => ({ kind: 'found', models: ++fetches === 1 ? [] : [{ id: 'endpoint-model', name: 'Endpoint model' }] }),
       writeSettings: async (_namespace: string, ops: any[]) => { createdModels = ops[0].value.models; return { kind: 'written' } },
     },
     schema,
@@ -138,45 +146,59 @@ async function measure(source: string, fillIdentity: boolean, adoptCandidates = 
   document.body.appendChild(host)
   const root = createRoot(host)
   await React.act(async () => { root.render(React.createElement(section, props)) })
-  const addButton = [...host.querySelectorAll('button')].find((button) => /addButton/.test(button.className)) as HTMLButtonElement
-  await React.act(async () => { addButton.click() })
-  const customTab = [...host.querySelectorAll('[role="tab"],button')].find((element) => /custom/i.test(element.textContent ?? '')) as HTMLElement | undefined
-  if (customTab) await React.act(async () => { customTab.click() })
-  if (fillIdentity) {
-    // 必须挑**可见**的那个：隐藏的目录面板里有同名 baseUrl 输入框，按 label 直接取第一个
-    // 会落进零高节点——这正是 issue #960 第三条在描述的事，测试自己不能踩。
-    const visible = [...host.querySelectorAll('input')].filter((input) => input.closest('[hidden]') === null)
-    const route = visible.find((input) => input.getAttribute('aria-label') === 'customRoute') as HTMLInputElement | undefined
-    const base = visible.find((input) => input.getAttribute('aria-label') === 'baseUrl') as HTMLInputElement | undefined
-    await React.act(async () => { if (route) type(route, 'd1api') })
-    await React.act(async () => { if (base) type(base, 'https://d1api.xin/v1') })
+  const button = (scope: ParentNode, label: string) => {
+    const matches = [...scope.querySelectorAll('button')].filter(el => el.textContent === label && !el.closest('[hidden], [aria-hidden="true"]'))
+    expect(matches, label).toHaveLength(1)
+    return matches[0]!
   }
+  const click = async (target: HTMLButtonElement) => {
+    expect(target.disabled).toBe(false)
+    await React.act(async () => { target.click() })
+  }
+  await click(button(host, 'add'))
+  await click(button(host, 'addCustom'))
+  const panel = host.querySelector<HTMLElement>('[role="tabpanel"][id$="-custom-panel"]:not([hidden])')!
+  expect(panel).toBeTruthy()
+  const input = (label: string) => {
+    const target = panel.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    expect(target, label).toBeTruthy()
+    expect(target.disabled).toBe(false)
+    return target
+  }
+  await React.act(async () => { type(input('customRoute'), 'd1api') })
+  await React.act(async () => { type(input('baseUrl'), 'https://provider.invalid/v1') })
   if (adoptCandidates) {
-    const fetchButton = [...host.querySelectorAll('button')].find(button => button.textContent === 'fetchModels') as HTMLButtonElement
-    expect(fetchButton.disabled).toBe(false)
-    await React.act(async () => { fetchButton.click() })
-    const adoptButton = [...document.querySelectorAll('button')].find(button => button.textContent === 'fetchAdopt') as HTMLButtonElement
-    expect(adoptButton).toBeDefined()
-    await React.act(async () => { adoptButton.click() })
+    await click(button(panel, 'fetchModels'))
+    expect(panel.textContent).toContain('fetchEmpty')
+    expect(createdModels).toBeUndefined()
+    await click(button(panel, 'fetchModels'))
+    await click(button(document, 'fetchAdopt'))
+    expect(panel.textContent).not.toContain('fetchEmpty')
   }
-  const inputs = [...host.querySelectorAll('input')]
-  const createButton = [...host.querySelectorAll('button')].find(button => button.textContent === 'create') as HTMLButtonElement
+  // 0.3 默认显示摘要。只点开已经存在的行，绝不点「添加模型」补行。
+  if (validatesOnSubmit) {
+    for (const toggle of panel.querySelectorAll<HTMLButtonElement>('button[aria-label^="modelAdvanced "][aria-expanded="false"]')) {
+      await click(toggle)
+    }
+  }
+  const modelIds = [...panel.querySelectorAll<HTMLInputElement>('input[aria-label^="modelId "]')]
+    .filter(el => !el.disabled && !el.closest('[hidden], [aria-hidden="true"]')).map(el => el.value)
+  const createButton = button(panel, 'create')
+  const createEnabled = !createButton.disabled
+  // 0.2 提前禁用无效提交，0.3 点击后才报告缺失项。先读行，再点击，以免创建成功后表单被移除。
+  if (createEnabled) await click(createButton)
   const measured: Measured = {
-    modelInputs: inputs.filter((input) => /modelId/.test(input.getAttribute('aria-label') ?? '')).length,
-    hints: [...host.querySelectorAll('p')].map((p) => p.textContent ?? '')
-      .filter((text) => /customNeedsModels|customNeedsBaseUrl|modelIdRequired/.test(text)),
-    sections: [...host.querySelectorAll('section')].map((node) => ({
+    modelInputs: modelIds.length,
+    modelIds,
+    createEnabled,
+    createdModels,
+    hints: [...panel.querySelectorAll('p, span')].map(el => el.textContent ?? '')
+      .filter(text => /customNeedsModels|customNeedsBaseUrl|modelIdRequired/.test(text)),
+    // 0.3 折叠区还包含高级设置等无关 section。只数模型目录，仍包含隐藏面板和未打补丁的目录。
+    sections: [...host.querySelectorAll('section[aria-label="models"], section[data-dsh-model-catalog]')].map(node => ({
       label: node.getAttribute('aria-label') ?? '',
-      // 无障碍树里的判定：hidden 属性、aria-hidden 祖先，任一都算被移出。
-      inAccessibilityTree: node.closest('[hidden]') === null && node.closest('[aria-hidden="true"]') === null,
+      inAccessibilityTree: node.closest('[hidden], [aria-hidden="true"]') === null,
     })),
-    inputLabels: inputs.map((input) => input.getAttribute('aria-label') ?? ''),
-    modelIds: inputs.filter(input => /modelId/.test(input.getAttribute('aria-label') ?? '') && input.closest('[hidden]') === null).map(input => input.value),
-    createEnabled: createButton !== undefined && !createButton.disabled,
-  }
-  if (adoptCandidates && measured.createEnabled) {
-    await React.act(async () => { createButton.click() })
-    measured.createdModels = createdModels
   }
   await React.act(async () => { root.unmount() })
   host.remove()
@@ -217,38 +239,42 @@ function mutateOnce(source: string, variants: readonly string[], replacement: st
     + variants.map((v) => JSON.stringify(v.slice(0, 60))).join(' | '))
 }
 
-describe.skipIf(upstream === null)('issue #960 自定义 provider 表单', () => {
-  const patched = (): string => patchModelCatalogSectionLabels(patchCustomFirstModelRow(upstream as string))
+describe('issue #960 自定义 provider 表单', () => {
+  const patched = (): string => patchModelCatalogSectionLabels(patchCustomFirstModelRow(upstream))
 
   it('B: 初态就有可填的模型行，提示语与行数一致', async () => {
-    const broken = await measure(upstream as string, true)
+    const broken = await measure(upstream)
     // 缺陷形态：提示说「至少需要一个模型」，却一行都填不了。
     expect(broken.modelInputs).toBe(0)
     expect(broken.hints).toContain('customNeedsModels')
     expect(hintMatchesRows(broken)).toBe(true)
 
-    const fixed = await measure(patched(), true)
-    expect(fixed.modelInputs).toBeGreaterThanOrEqual(1)
+    const fixed = await measure(patched())
+    expect(fixed.modelIds).toEqual([''])
+    expect(fixed.createEnabled).toBe(validatesOnSubmit)
+    expect(fixed.createdModels).toBeUndefined()
+    expect(fixed.hints.join(' ')).toContain('modelIdRequired')
     expect(hintMatchesRows(fixed)).toBe(true)
   })
 
   it('B 负控：把初值退回空数组，同一条判据立刻变红', async () => {
     const negative = patched().replace('useState)([{ id: "" }])', 'useState)([])')
     expect(negative).not.toBe(patched())
-    const measured = await measure(negative, true)
+    const measured = await measure(negative)
     // 负控必须把缺陷原样复现：零行 + 提示在。
+    expect(measured.createdModels).toBeUndefined()
     expect(measured.modelInputs).toBe(0)
     expect(measured.hints).toContain('customNeedsModels')
   })
 
   it('B: 获取并采纳模型后移除空占位，直接创建提供商', async () => {
-    const fixed = await measure(patched(), true, true)
+    const fixed = await measure(patched(), true)
     expect(fixed.modelIds).toEqual(['endpoint-model'])
     expect(fixed.createEnabled).toBe(true)
     expect(fixed.createdModels?.map(model => model.id)).toEqual(['endpoint-model'])
   })
 
-  it('B 负控：只在提交时过滤，空占位会让创建一直禁用', async () => {
+  it('B 负控：只在提交时过滤，空占位仍会阻止创建', async () => {
     const negative = mutateOnce(patched(), [
       // rc.1 及更早（多行 + 空格）
       'if (id.trim().length === 0 || listed.has(id) && !isPicked(id))',
@@ -256,23 +282,25 @@ describe.skipIf(upstream === null)('issue #960 自定义 provider 表单', () =>
       'if(id.trim().length===0||listed.has(id)&&!isPicked(id))',
     ], 'if (listed.has(id) && !isPicked(id))', 'B 负控')
     expect(negative).not.toBe(patched())
-    const broken = await measure(negative, true, true)
+    const broken = await measure(negative, true)
     expect(broken.modelIds).toEqual(['', 'endpoint-model'])
-    expect(broken.createEnabled).toBe(false)
+    expect(broken.createEnabled).toBe(validatesOnSubmit)
+    expect(broken.hints.join(' ')).toContain('modelIdRequired')
     expect(broken.createdModels).toBeUndefined()
   })
 
   it('C: 无障碍树里每个目录区的 label 互不相同', async () => {
-    const broken = await measure(upstream as string, true)
+    const broken = await measure(upstream)
     // 缺陷形态：同屏两个同名目录区（issue 里是三个），且隐藏面板留在无障碍树里。
     const brokenLabels = broken.sections.map((section) => section.label)
     expect(new Set(brokenLabels).size).toBeLessThan(brokenLabels.length)
     expect(labelsAreUnique(broken)).toBe(false)
 
-    const fixed = await measure(patched(), true)
+    const fixed = await measure(patched())
+    expect(fixed.sections).toHaveLength(2)
     expect(labelsAreUnique(fixed)).toBe(true)
     // 隐藏面板必须已经移出无障碍树。
-    expect(fixed.sections.some((section) => !section.inAccessibilityTree)).toBe(true)
+    expect(fixed.sections.filter(section => section.inAccessibilityTree)).toHaveLength(1)
   })
 
   it('C 负控：把 label 退回共用词条，唯一性判据立刻变红', async () => {
@@ -284,6 +312,6 @@ describe.skipIf(upstream === null)('issue #960 自定义 provider 表单', () =>
       '"aria-label":t(`models`)+" · "+(probe.provider===void 0?t(`customTag`):probe.provider),',
     ], '"aria-label": t("models"),', 'C 负控')
     expect(negative).not.toBe(patched())
-    expect(labelsAreUnique(await measure(negative, true))).toBe(false)
+    expect(labelsAreUnique(await measure(negative))).toBe(false)
   })
 })
