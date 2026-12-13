@@ -52,6 +52,7 @@
   "localChanges": [
     "Rename locale namespace to androidSidebarBrowser; add native controls copy.",
     "Use separate Android browser view-state persistence key; add optional nativeTabId checkpoint.",
-    "Pass owning UI tabId into private BrowserPage factory."
+    "Pass owning UI tabId into private BrowserPage factory.",
+    "Read initialUrl only from URL-bearing tab navigation parameters (Harness 0.3 also supplies non-browser tab parameters)."
   ]
 }

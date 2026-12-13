@@ -166,9 +166,10 @@ const checks = [
   ['上游添加文件或调用指令按钮未被遮蔽（活体 label）',
     FILE_BUTTON_PROBE,
     true],
-  ['名册含 ui-layout 与 ui-responsive',
-    "(window.__DSH_BOOT__?.entries ?? []).map(e => e.id).filter(id => id.includes('ui-layout') || id.includes('ui-responsive'))",
-    (v) => Array.isArray(v) && v.length >= 2],
+  ['名册含上游 ui-layout 与唯一 Android 响应式挂载',
+    "(window.__DSH_BOOT__?.entries ?? []).map(e => e.id)",
+    (v) => Array.isArray(v) && v.includes('@deepseek-ai/dsh-client-ui-layout') &&
+      v.filter(id => id === '@dsh-android/dsh-client-ui-responsive').length === 1],
   // ── 0.13.7 追加：polyfill 活性 + 注入脚本可解析（2026-09-10 缺陷回归）──
   // 背景：POLYFILLS 片段曾用 join('') 装配，Set 片段结尾 `})()` 直接撞下一段 `if (` →
   // 整个 <script> 被解析器拒绝，页面 polyfill 全灭（表现为 "Iterator is not defined"），
