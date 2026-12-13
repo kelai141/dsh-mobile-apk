@@ -343,10 +343,10 @@ function closeMainPanel(leave: () => void): boolean {
  * @returns whether the dismissal was dispatched.
  */
 function closeMenu(menu: Element): boolean {
-  // MenuView closes on a document-capture pointerdown whose target is outside
-  // the list and outside the composer card; the body satisfies both.
-  if (menu.contains(document.body)) return false
-  dispatchPointerDown(document.body)
+  // Dismiss a nested menu outside its list but inside the Session overlay: body would close both.
+  const target = document.querySelector<HTMLElement>('aside[data-dsh-phone-panel]') ?? document.body
+  if (menu.contains(target)) return false
+  dispatchPointerDown(target)
   return true
 }
 

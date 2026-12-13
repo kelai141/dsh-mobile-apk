@@ -115,4 +115,22 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
   touch-action: pan-y;
   overflow-wrap: anywhere;
 }
+
+/* A desktop row is 28px tall. Leave more room between adjacent touch targets.
+   On a split screen, elapsed time otherwise leaves just a couple of glyphs. */
+[data-dsh-phone-panel] [data-activity-row],
+[data-dsh-phone-panel] [data-activity-fold] { min-height: 36px; }
+[data-dsh-panel-narrow] [data-activity-row] > :first-child {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 6px;
+}
+[data-dsh-panel-narrow] [data-activity-text] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-dsh-panel-narrow] [data-activity-time] { grid-column: 2; }
 `

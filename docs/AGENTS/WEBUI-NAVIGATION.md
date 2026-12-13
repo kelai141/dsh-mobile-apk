@@ -91,3 +91,5 @@
 0.3.0-rc.1 的 `@deepseek-ai/dsh-client-ui-session-panel` 通过 `apply` 在 `conversation.session.header.utilities` 和 `conversation.chat.aside` 注册按钮、卡片；未提供单独的组件导出，`sessionPanelActivities` 对插件仅开放来源注册。手机侧 `session-panel.ts`、`session-panel.css.ts` 只改这两个既有节点的布局，按按钮的 `aria-controls` 找本会话卡片，不搬动 React 节点。沿用官方活动图标槽位及数值（rc.1 的 `--digits`），不从含历史项的分组标题推算。升级时复查该标记及原生计数语义。
 
 手机竖横屏把按钮放在对话标签行末端。原预设标签、快照及第三方动作留在标题行，独立菜单与侧栏不挪位；Back 优先关闭已展开的第三方动作，再关闭会话卡片。核对 `tests/session-panel.spec.ts` 与 `tests/top-bar-fold.spec.ts`，设备复验还要覆盖旋转、分屏、输入法、任务完结、末项详情与外部点击。浏览器隔离加载官方面板不等于整套上游引擎或 APK 已升级。
+
+长列表沿用官方分组的折叠和滚动锚点。卡宽小于 280 CSS px 时标题最多两行，时间另列一行。用户点开末行后，等首次有内容再只滚卡片，最多移到标题贴近顶边，不跟随后续输出；用户已滚动则取消定位。卡片内另开菜单时首次 Back 只退该菜单。回归时在长列表中途新增和结束活动，核对正在阅读的条目而非固定 scrollTop。

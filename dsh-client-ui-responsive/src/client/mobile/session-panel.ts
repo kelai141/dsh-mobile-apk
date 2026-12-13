@@ -85,6 +85,7 @@ export class MobileSessionPanel {
   private title: HTMLElement | null = null
   private shield: HTMLElement | null = null
   private card: HTMLElement | null = null
+  private pendingRow: HTMLElement | null = null
   private resize?: ResizeObserver
   private changes?: MutationObserver
 
@@ -149,9 +150,12 @@ export class MobileSessionPanel {
         this.releaseCard()
         this.card = panel
         attr(panel, 'data-dsh-phone-panel', '')
+        panel.addEventListener('click', this.onPanelClick, true)
+        panel.addEventListener('scroll', this.cancelReveal)
         this.shield = panel.closest('[data-chat-aside]')
         this.shield?.setAttribute('data-dsh-panel-shield', '')
       }
+      panel.toggleAttribute('data-dsh-panel-narrow', placement.width < 280)
       if (this.shield) {
         const trigger = button.getBoundingClientRect()
         px(this.shield, '--dsh-shield-toggle-l', trigger.left)
@@ -165,13 +169,42 @@ export class MobileSessionPanel {
       const vertical = placement.up ? 'bottom' : 'top'
       panel.style.removeProperty('--dsh-panel-' + (placement.up ? 'top' : 'bottom'))
       px(panel, '--dsh-panel-' + vertical, placement.up ? window.innerHeight - placement.edge : placement.edge)
+      if (this.pendingRow) this.revealDetail(panel, this.pendingRow)
     } else if (this.card && !this.card.isConnected) this.releaseCard()
     return true
   }
 
   private readonly keepFocus = (event: MouseEvent): void => { event.preventDefault() }
 
+  private readonly onPanelClick = (event: MouseEvent): void => {
+    const button = event.target instanceof Element ? event.target.closest('button[aria-expanded="false"]') : null
+    this.pendingRow = button?.closest<HTMLElement>('[data-activity-row][data-expanded="false"]') ?? null
+  }
+
+  private readonly cancelReveal = (): void => { this.pendingRow = null }
+
+  /** The jobs slot may be empty until its first snapshot arrives. React's
+   * insertion already schedules sync; reveal once, never follow later output.
+   * Do not use scrollIntoView: the transcript is an ancestor of the panel. */
+  private revealDetail(panel: HTMLElement, row: HTMLElement): void {
+    const detail = row.closest('[data-activity-item]')?.querySelector(':scope > [data-activity-content]')
+    if (!panel.contains(row) || row.dataset.expanded !== 'true' || !detail) {
+      this.cancelReveal()
+      return
+    }
+    const content = detail.getBoundingClientRect()
+    if (!content.height) return
+    this.cancelReveal()
+    const bounds = panel.getBoundingClientRect()
+    const delta = Math.min(content.bottom - bounds.bottom + GAP, row.getBoundingClientRect().top - bounds.top - GAP)
+    if (delta > 0) panel.scrollTop += delta
+  }
+
   private releaseCard(): void {
+    this.cancelReveal()
+    this.card?.removeEventListener('click', this.onPanelClick, true)
+    this.card?.removeEventListener('scroll', this.cancelReveal)
+    this.card?.removeAttribute('data-dsh-panel-narrow')
     this.shield?.removeAttribute('data-dsh-panel-shield')
     for (const side of ['l', 'r', 't', 'b']) this.shield?.style.removeProperty('--dsh-shield-toggle-' + side)
     this.shield = null

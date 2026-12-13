@@ -135,3 +135,73 @@ it('retains a third-party header action and closes its secondary popup first', a
   expect(popup.isConnected).toBe(false)
   expect(button.getAttribute('aria-expanded')).toBe('true')
 })
+
+it.each([
+  ['short preview', 64, false, 58],
+  ['output taller than card', 500, false, 106],
+  ['user scrolled while waiting', 64, true, 0],
+] as const)('reveals the first asynchronous detail within the card only: %s', async (_, height, scroll, offset) => {
+  const { button, row } = header()
+  row.getBoundingClientRect = () => new DOMRect(0, 50, 238, 44)
+  const card = document.createElement('aside')
+  card.id = 'jobs'
+  card.dataset.sessionPanel = 'overlay'
+  card.innerHTML = `<ul><li data-activity-item="job31">
+    <span><div data-activity-row="job31" data-expanded="false">
+      <button aria-expanded="false"><span>Last job</span></button>
+    </div></span></li></ul>`
+  const item = card.querySelector('li')!
+  const line = card.querySelector<HTMLElement>('[data-activity-row]')!
+  const action = card.querySelector('button')!
+  card.getBoundingClientRect = () => new DOMRect(0, 100, 220, 160)
+  line.getBoundingClientRect = () => new DOMRect(0, 210, 198, 36)
+  button.setAttribute('aria-controls', card.id)
+  button.setAttribute('aria-expanded', 'true')
+  document.body.append(card)
+  await frame()
+  expect(card.hasAttribute('data-dsh-panel-narrow')).toBe(true)
+  const content = document.createElement('div')
+  content.dataset.activityContent = 'job31'
+  action.addEventListener('click', () => {
+    line.dataset.expanded = 'true'
+    action.setAttribute('aria-expanded', 'true')
+    item.append(content)
+  })
+  action.querySelector('span')!.click()
+  await frame()
+  expect(card.scrollTop).toBe(0)
+  if (scroll) card.dispatchEvent(new Event('scroll'))
+  content.getBoundingClientRect = () => new DOMRect(0, 250, 198, height)
+  content.textContent = 'First output'
+  await frame()
+  expect(card.scrollTop).toBe(offset)
+  content.append('...more output')
+  await frame()
+  expect(card.scrollTop).toBe(offset)
+  fold.detach()
+  expect(card.hasAttribute('data-dsh-panel-narrow')).toBe(false)
+})
+
+it('returns from a nested context menu without also dismissing the Session panel', async () => {
+  const { button } = header()
+  button.setAttribute('aria-expanded', 'true')
+  button.setAttribute('aria-controls', 'panel')
+  const panel = document.createElement('aside')
+  panel.id = 'panel'
+  panel.dataset.sessionPanel = 'overlay'
+  document.body.append(panel)
+  back.attach()
+  await frame()
+  const menu = document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  menu.setAttribute('data-context-menu', '')
+  document.body.append(menu)
+  await frame()
+  document.addEventListener('pointerdown', event => {
+    if (!menu.contains(event.target as Node)) menu.remove()
+    if (!panel.contains(event.target as Node)) panel.remove()
+  }, { once: true })
+  expect(window.__dshBack?.()).toBe(true)
+  expect(menu.isConnected).toBe(false)
+  expect(panel.isConnected).toBe(true)
+})
