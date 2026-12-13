@@ -310,3 +310,15 @@ Shizuku UserService v4 保留既有事务编号；增加可选事务 `nativeInpu
 ### 浏览器控制回执
 
 browserHost 的正文只在原调用通过平台授权、事实复核和原生结算后交付，使用 2 MiB 响应帧上限。日志只持久化执行凭据。重复执行请求若正文已过期，返回 browser-result-expired，不重新派发。超出传输上限返回 browser-result-too-large。截图在绘制前发现视口不可用时记录未执行，布局完成后可用新调用重试。
+
+## 对话文件卡片下载到共享 Download
+
+交付文件卡片的菜单调用 `fileActions.save(source, "download")`，由 responsive 插件沿用上游的
+`source.read(signal)` 获取授权原件。独立 `dshAttachmentDownload` WebMessageListener 仅在已确认端口
+的引擎主帧接收，逐次复核当前引擎来源和顶层页面。不接收路径读取、远程 URL 或目录参数，不拦截全局
+Blob，和原会话日志 ZIP 导出分开。缺少 WEB_MESSAGE_LISTENER 时菜单报告失败，不冒充成功。
+
+每笔随机标识，begin（文件名、MIME、长度）→ write（每次最多 48 KiB，Base64）→ finish，逐包按
+序号等待回执，限 200 MiB，失败、abort、切页或空闲超时清理未完成项。Android 10+ 新建
+MediaStore.Downloads 行，写完关闭并发布后才确认；Android 8/9 要求已授予原有写权限，独占创建、
+同名追加编号。上游仍显示「已开始下载」，不提供桌面专用的定位操作。

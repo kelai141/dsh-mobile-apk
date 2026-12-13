@@ -1194,6 +1194,7 @@ export function apply(ctx: ClientContext): void {
   // 「AI 在虚拟屏上操作、用户看终端」的常规路径。旧插件的 HTTP 状态端点与 controlExec
   // 执行面不随之迁移；这里只注册展示面，状态源是原生 androidBridge。
   ctx.inject(['slots', 'sidebarRight'], (scope) => { applyVirtualScreen(scope) })
+  registerAttachmentDownload(ctx)
 }
 
 
@@ -1208,6 +1209,7 @@ import { SIDEBAR_FILE_ACTIONS_CSS } from './mobile/sidebar-file-actions.css.ts'
 import { zh as fileActionsZh, en as fileActionsEn } from './mobile/sidebar-file-actions.locales.ts'
 import { DocumentExternalMenuAction } from './mobile/DocumentExternalMenuAction.tsx'
 import { FilePathCopy } from './mobile/file-path-copy.ts'
+import { registerAttachmentDownload } from './mobile/attachment-download.ts'
 import { FILE_PATH_COPY_CSS } from './mobile/file-path-copy.css.ts'
 import { zh as pathCopyZh, en as pathCopyEn } from './mobile/file-path-copy.locales.ts'
 

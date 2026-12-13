@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
   @Volatile private var apkUpdateRef: ApkUpdateController? = null
   internal val apkUpdate: ApkUpdateController get() = apkUpdateLazy.also { apkUpdateRef = it }
 
-
+  private var attachmentDownloads: AttachmentDownloads? = null
   internal val engineFlow by lazy { EngineStartFlow(this) }
   internal val engineManager by lazy { EngineManager(this, pickToken) }
   private val downloadSaver by lazy { DownloadSaver(this, engineManager.dshDataDir) }
@@ -1254,7 +1254,7 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
-    // 视频必须与播放器一起在这里终结；否则 Activity 重建后播放器仍在后台解码。
+    attachmentDownloads?.close()
     finishSplash("destroy", animate = false)
     splashOverlay = null
     splashRoot = null
@@ -1486,6 +1486,11 @@ class MainActivity : ComponentActivity() {
     // 精确 origin：只用 EngineEndpoint 的持久化值（EngineProbe.ENGINE_URL 派生于它）。
     val origins = listOf(EngineProbe.ENGINE_URL)
     bridgeOriginGuardReady = BridgeOriginGuard.install(webView, origins)
+    attachmentDownloads = (attachmentDownloads ?: AttachmentDownloads(applicationContext)).also { downloads ->
+      downloads.install(webView, EngineProbe.ENGINE_URL) { source ->
+        isEngineSource(source) && isEngineSource(trustedTopFrameUrl)
+      }
+    }
     if (!bridgeOriginGuardReady) {
       // 可见告警：老内核降级。写日志 + 落启动诊断，运营侧能查到，不静默。
       Log.w(TAG, "WARNING: bridge frame origin guard NOT installed (kernel lacks DOCUMENT_START_SCRIPT); cross-origin subframes can still reach window.androidBridge (#686)")
@@ -1663,6 +1668,7 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        attachmentDownloads?.reset()
         // #686：主线程镜像顶层帧 URL（桥面门禁在 JavaBridge 线程只读这个字段）。
         trustedTopFrameUrl = url
         if (isEngineSource(url)) enginePageFailed = false
