@@ -193,6 +193,57 @@ internal object FactoryProfilePatch {
   /** 单块纠正结果：[text] 为纠正后的块原文，[changes] 为说明，[droppedIds] 为被整条删除的条目 id。 */
   private class ReconcileResult(val text: String, val changes: List<String>, val droppedIds: Set<String>)
 
+  // DSH 0.3 的 ui-responsive 提供上游服务；仅迁移包名确认为 Android 的旧工厂挂载。
+  private const val RESPONSIVE_LEGACY = "ui-responsive"
+  private const val RESPONSIVE_ANDROID = "android-ui-responsive"
+  private const val RESPONSIVE_PACKAGE = "@dsh-android/dsh-client-ui-responsive"
+
+  private fun hasAndroidMount(blocks: List<Block>): Boolean = blocks.any { block ->
+    block.isInsert && block.entries.any {
+      it.id == RESPONSIVE_ANDROID && entryName(block, it) == RESPONSIVE_PACKAGE
+    }
+  }
+
+  /** 写盘白名单只放行已验证的重命名，不授予删除同名上游行的权限。 */
+  internal fun verifiedResponsiveRename(before: String, after: String): Set<String> {
+    if (RESPONSIVE_LEGACY !in before || RESPONSIVE_ANDROID !in after) return emptySet()
+    var found = false
+    for (block in parseBlocks(before)) for (entry in block.entries) {
+      if (entry.id != RESPONSIVE_LEGACY) continue
+      if (entryName(block, entry) != RESPONSIVE_PACKAGE) return emptySet()
+      found = true
+    }
+    return if (found && hasAndroidMount(parseBlocks(after))) setOf(RESPONSIVE_LEGACY) else emptySet()
+  }
+
+  private fun migrateAndroidMount(live: String, factory: List<Block>): Result {
+    if (!hasAndroidMount(factory)) return Result(live, emptyList())
+    val blocks = parseBlocks(live)
+    var mounted = hasAndroidMount(blocks)
+    val text = blocks.joinToString("") { block ->
+      val replacements = mutableMapOf<Int, String>()
+      val drops = mutableSetOf<Int>()
+      for ((index, entry) in block.entries.withIndex()) {
+        if (entry.id != RESPONSIVE_LEGACY || entryName(block, entry) != RESPONSIVE_PACKAGE) continue
+        val fragment = lineRange(block.lines, entry.startLine, entry.endLine)
+        if (block.isInsert && mounted) {
+          // 新旧快照混合时只去掉纯工厂重复项，不静默丢弃额外的用户设置。
+          val extra = fragment.lineSequence().drop(1).map { it.trim() }
+            .any { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("name:") }
+          check(!extra) { "Android 响应式插件存在两份挂载且旧项带配置，保留原文件" }
+          drops += index
+        } else {
+          replacements[index] = fragment.replaceFirst(RESPONSIVE_LEGACY, RESPONSIVE_ANDROID)
+          if (block.isInsert) mounted = true
+        }
+      }
+      val rewritten = rewriteBlock(block, replacements, drops)
+      if (drops.isEmpty()) rewritten else dropEmptyFactoryInsert(rewritten)
+    }
+    if (text == live) return Result(live, emptyList())
+    return Result(text, listOf("迁移 Android 响应式挂载至 $RESPONSIVE_ANDROID"), verifiedResponsiveRename(live, text))
+  }
+
   /**
    * 合并（等价于旧的 `mergePatchYamlById`，另加工厂语义纠正）：
    * 先纠正，再按**条目**粒度追加 live 缺失的工厂条目。
@@ -211,18 +262,21 @@ internal object FactoryProfilePatch {
     // ⓪ 归一旧「单点」写法（必须先于 reconcile/append：它是条目 id 层面的重构，
     //    后两步都建立在「条目集已正确」这一前提上）。
     val normalized = normalizeLegacyAgentDefaultModel(liveText)
-    val live = normalized.text
     changes += normalized.changes
     removedIds += normalized.removedIds
     // 归一的**结构化校验**（Lead 要求：放宽必须是有结构的收窄，不是削弱校验）。
     // 失败即抛：绝不把一个未校验的归一结果交给后续 reconcile/append，更不落盘。
     if (normalized.changes.isNotEmpty()) {
-      val why = verifyNormalization(liveText, live)
+      val why = verifyNormalization(liveText, normalized.text)
       if (why != null) {
         throw IllegalStateException("归一校验失败（拒绝落盘）: " + why)
       }
     }
     val factoryBlocks = parseBlocks(factoryText)
+    val responsive = migrateAndroidMount(normalized.text, factoryBlocks)
+    val live = responsive.text
+    changes += responsive.changes
+    removedIds += responsive.removedIds
     val factoryDisabled = LinkedHashMap<String, Boolean>()
     val factoryEntryIds = LinkedHashSet<String>()
     for (block in factoryBlocks) {

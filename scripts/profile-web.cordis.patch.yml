@@ -32,7 +32,7 @@
 # ui-conversation / ui-sidebar / ui-sidebar-right 都依赖它；禁用即会话与左栏同时不可用。
 # dsh-client-ui-responsive 0.2.0 起改为「移动适配层」：只注入 CSS/DOM 与移动外壳，不再注册 root 槽。
 - insert:
-    - id: ui-responsive
+    - id: android-ui-responsive
       name: '@dsh-android/dsh-client-ui-responsive'
 
 # 0.13.7（2026-09-10 用户拍板退役）：dsh-attachment-formats 不再挂载。

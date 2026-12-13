@@ -62,7 +62,7 @@ function keyedHook<T>(value: () => T): KeyedSnapshotSelectorHook<T> {
   return hook as KeyedSnapshotSelectorHook<T>
 }
 
-async function mount(nativeOverrides: Partial<NativeBrowserControlState> = {}, visible = true) {
+async function mount(nativeOverrides: Partial<NativeBrowserControlState> = {}, visible = true, params?: { url?: string } | { summaryMarkdown: string }) {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -70,7 +70,7 @@ async function mount(nativeOverrides: Partial<NativeBrowserControlState> = {}, v
   let info: ReturnType<AndroidBrowserBodyProps['useTabInfo']> = {
     sidebar: { expanded: true, fullscreen: false }, panel: { id: 'pane' as PaneId },
     tab: { id: TAB, kind: 'browser', title: zh['type.label'], contentId: 'sidebar://browser/fixture', visible,
-      navigation: { address: 'sidebar://browser/fixture', params: undefined, revision: 0 }, signal: new AbortController().signal,
+      navigation: { address: 'sidebar://browser/fixture', params, revision: 0 }, signal: new AbortController().signal,
       actions: { bindCommands: vi.fn(() => vi.fn()), openResource: vi.fn(), openTab: vi.fn(), close: vi.fn() } },
   }
   const native: NativeBrowserControlState = { nativeTabId: 'native-1', available: true, reason: '',
@@ -123,6 +123,17 @@ describe('official browser chrome over the Android adapter', () => {
     expect(view.host.querySelector('input[aria-label="' + zh['native.viewport'] + '"]')).not.toBeNull()
     expect(view.host.querySelectorAll('form')).toHaveLength(2)
     expect(view.host.querySelector('iframe, webview')).toBeNull()
+  })
+
+  it('keeps browser URLs but never interprets another tab’s summary as a URL', async () => {
+    const { callbacks } = await mount({}, true, { summaryMarkdown: 'private tab summary' })
+    expect(callbacks.mount).toHaveBeenCalledWith(expect.objectContaining({ initialUrl: undefined }))
+  })
+
+  it('keeps the original browser navigation target', async () => {
+    const url = 'https://example.org/document'
+    const { callbacks } = await mount({}, true, { url })
+    expect(callbacks.mount).toHaveBeenCalledWith(expect.objectContaining({ initialUrl: url }))
   })
 
   it('publishes actual tab.visible transitions and hide-only unmount cleanup', async () => {

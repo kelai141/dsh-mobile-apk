@@ -109,7 +109,7 @@ cat > stage-root/home/.dsh/profiles/web/cordis.patch.yml <<'PATCH_EOF'
 # 0.13.7：ui-layout 不再禁用（0.1.5 起它是布局服务中枢，禁用即会话与左栏一起消失）；
 # dsh-attachment-formats 退役（上游 0.1.5 自带附件入口与文档预览，避免两个「添加附件」并排）。
 - insert:
-    - id: ui-responsive
+    - id: android-ui-responsive
       name: '@dsh-android/dsh-client-ui-responsive'
 # Workspace picker (issue apk#5): directory-picker-auto always resolves to browse on Android —
 # disable it and mount the upstream renderless native surface, driven by host-web-compat's SAF bridge

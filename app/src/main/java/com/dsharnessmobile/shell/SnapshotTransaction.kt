@@ -1845,10 +1845,9 @@ internal object SnapshotTransaction {
    *
    * 为什么要在写盘前判：`repairRetiredEntries` 是按 id/name 的文本级摘除，一旦解析口径退化
    * 就可能连带删掉同组条目。删除是破坏性的，判不准就不写——保留旧文件、下一次启动重试。
-   * 允许消失集合取自本次实际产出的计划内移除 id（`merged.removedIds + retired.removedIds`）与
-   * [FactoryProfilePatch.ALLOWED_REMOVED_IDS] 的交集：其中 [FactoryProfilePatch.LEGACY_MOBILE_ID]
-   * 仅在旧单点归一实际触发时才进入放行集合，因此用户自装同 id 但不同包名的条目、或带用户配置的
-   * 退役条目仍受完整保护。
+   * 只放行本次迁移实际移除的 id 与政策白名单的交集。响应式旧 id 被上游复用，
+   * 仅在原包名、迁移后的新挂载均正确时临时放行，不列入全局可删除集合。
+   * 用户自装同 id 但不同包名的条目、带用户配置的退役条目仍受完整保护。
    *
    * @throws SnapshotFsException code=`snapshot-atomic-write` —— 结构不满足，拒绝落盘。
    */
@@ -1858,7 +1857,8 @@ internal object SnapshotTransaction {
     label: String,
     allowedRemovedIds: Set<String> = FactoryProfilePatch.ALLOWED_REMOVED_IDS,
   ) {
-    val allowed = allowedRemovedIds intersect FactoryProfilePatch.ALLOWED_REMOVED_IDS
+    val allowed = allowedRemovedIds intersect (FactoryProfilePatch.ALLOWED_REMOVED_IDS +
+      FactoryProfilePatch.verifiedResponsiveRename(beforeText, candidate))
     val required = FactoryProfilePatch.blockIds(beforeText).toSet() - allowed
     val kept = FactoryProfilePatch.blockIds(candidate).toSet()
     val missing = required - kept

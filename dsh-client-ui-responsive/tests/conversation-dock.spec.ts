@@ -125,6 +125,45 @@ describe('conversation resource lifetime', () => {
     registerConversationDock(context as any)
     return { resource, retain, releases }
   }
+  it('hands a dock draft to the workspace selected by the host, never to a failed pick', async () => {
+    const register = vi.fn()
+    const openWorkspace = vi.fn(async (id: string, adopt: (session: string) => void) => {
+      if (id === 'denied') throw new Error('workspace unavailable')
+      if (id !== 'superseded') adopt('new-session')
+    })
+    registerConversationDock({
+      effect: (mount: () => unknown) => mount(),
+      resources: { register: vi.fn() },
+      sidebarRightTabs: { register: vi.fn() },
+      uiWorkspace: { openWorkspace },
+      slots: { inject: (_name: string, mount: () => unknown) => mount(), register },
+    } as never)
+    const [, render] = register.mock.calls.find(([slot]) => slot.name === 'android.dock.conversation')!
+    const factory = vi.fn()
+    const element = render({
+      useSession: () => ({ blank: true, openState: 'open' }),
+      useConversation: () => ({ activeTargets: new Set() }),
+      renderFactorySlot: factory,
+    })
+    element.type(element.props)
+    const [name, input] = factory.mock.calls[0]!
+    expect(name).toBe('conversation.content')
+    expect(input).toMatchObject({ variant: 'embedded', phase: 'hero' })
+    const drafts = new Map([['old-session', 'unsent draft']])
+    const adopt = vi.fn((id: string) => {
+      drafts.set(id, drafts.get('old-session')!)
+      drafts.delete('old-session')
+    })
+    await expect(input.onWorkspaceSelected('denied', adopt)).rejects.toThrow('workspace unavailable')
+    await input.onWorkspaceSelected('superseded', adopt)
+    expect(adopt).not.toHaveBeenCalled()
+    expect(drafts.get('old-session')).toBe('unsent draft')
+    await input.onWorkspaceSelected('project', adopt)
+    expect(openWorkspace).toHaveBeenLastCalledWith('project', adopt)
+    expect(adopt).toHaveBeenCalledTimes(1)
+    expect([...drafts]).toEqual([['new-session', 'unsent draft']])
+  })
+
   it('does not acquire an already cancelled occurrence', async () => {
     const { resource, retain } = provider()
     const controller = new AbortController(); controller.abort()
