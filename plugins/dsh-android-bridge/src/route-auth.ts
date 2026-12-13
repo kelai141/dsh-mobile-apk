@@ -87,7 +87,19 @@ export interface MobileRouteResponse {
 
 /** The upstream connection service's Host/Origin/browser-session trust result. */
 export interface ConnectionRouteAuth {
-  requestRejection(request: MobileRouteRequest): 401 | 403 | undefined
+  requestRejection?(request: MobileRouteRequest): 401 | 403 | undefined
+  admit?(request: MobileRouteRequest): { peer: object } | { rejection: 401 | 403 | 503 }
+}
+
+/** 0.3 returns a Peer or an explicit rejection. Never treat missing/invalid admission as success. */
+function connectionRejection(connection: ConnectionRouteAuth, request: MobileRouteRequest): 401 | 403 | undefined {
+  if (typeof connection.admit === 'function') {
+    const result = connection.admit(request)
+    if ('rejection' in result) return result.rejection === 401 ? 401 : 403
+    return result.peer !== null && typeof result.peer === 'object' ? undefined : 403
+  }
+  if (typeof connection.requestRejection !== 'function') return 403
+  return connection.requestRejection(request)
 }
 
 /** Dynamic sources for one Android-owned route authorization decision. */
@@ -131,7 +143,7 @@ export function authorizeMobileRoute(
   const connection = options.connection
   if (connection !== undefined) {
     try {
-      const rejection = connection.requestRejection(request)
+      const rejection = connectionRejection(connection, request)
       if (rejection === undefined) return undefined
       if (rejection === 403) return { code: 403, body: '' }
       return tokenMatches(options.token(), provided)
@@ -176,7 +188,7 @@ export function authorizePublicReadOnlyRoute(
   const connection = options.connection
   if (connection !== undefined) {
     try {
-      return connection.requestRejection(request) === 403 ? { code: 403, body: '' } : undefined
+      return connectionRejection(connection, request) === 403 ? { code: 403, body: '' } : undefined
     } catch {
       return { code: 403, body: '' }
     }
