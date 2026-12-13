@@ -30,3 +30,6 @@ base/*.tar.xz filter=lfs diff=lfs merge=lfs -text
 
 # 第三方通告随 APK 分发，禁用行尾转换（防 autocrlf 幻影 diff 复发）
 app/src/main/assets/licenses/THIRD_PARTY_NOTICES.md -text
+
+# The source installer compares the committed lock and npm output byte-for-byte.
+plugins/dsh-android-phone-control/package-lock.json text eol=lf
