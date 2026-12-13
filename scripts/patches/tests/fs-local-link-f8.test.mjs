@@ -20,8 +20,11 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import assert from 'node:assert/strict'
+import * as fs from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { versionedFixture } from './lib/fixture.mjs'
+import { hasDelegatedLinkFallback, patchDelegatedLinkFallback, usesSharedFileOperations } from '../data/fs-local-link-F8.mjs'
 
 /** Node on Android is entered through the dynamic linker, so `process.execPath` reports
  *  /apex/com.android.runtime/bin/linker64 rather than the interpreter; argv0 carries the real
@@ -91,6 +94,12 @@ if (ASSET) {
   }
 }
 
+// The delegated backend routes only the local link hook through F8. Execute
+// the generated helper on disk even while the baseline still uses the inline backend.
+if (usesSharedFileOperations(patched)) {
+  await verifyDelegatedPublication(patched)
+} else {
+  if (!ASSET) await verifyDelegatedFixture()
   // ② 标记与站点接线
   check('站点带 F8 回退标记', (patched.match(/dsh-mobile link->rename fallback \(F8\)/g) || []).length === 1)
   check('等价实现带 F8 标记', patched.includes('dsh-mobile exclusive create (F8)'))
@@ -211,6 +220,121 @@ if (ASSET) {
     check('rename 失败 => 回收用 force', !!(calls.rm[0] && calls.rm[0][1] && calls.rm[0][1].force === true))
     check('rename 失败 => 原样抛出', threw === eio)
   }
+
+}
+
+async function verifyDelegatedFixture() {
+  const fixture = [
+    'import * as fs from "node:fs/promises";',
+    'import { fileOperation, fileOperationError, fileOperations } from "@deepseek-ai/dsh-util-file-operations";',
+    'async function localFileOperation(request, signal, hooks = {}) {',
+    '\ttry {',
+    '\t\treturn await fileOperation(request, {',
+    '\t\t\tfs,',
+    '\t\t\tpath,',
+    '\t\t\tplatform: process.platform,',
+    '\t\t\tcwd: process.cwd(),',
+    '\t\t\thooks: {',
+    '\t\t\t\ttempDirName: stagingDirectoryName,',
+    '\t\t\t\ttempName: stagingFileName,',
+    '\t\t\t\tcopyFileDacl: copyFileDaclWin32,',
+    '\t\t\t\treplaceFile: replaceFileWin32,',
+    '\t\t\t\t...hooks',
+    '\t\t\t},',
+    '\t\t\t...signal === void 0 ? {} : { signal }',
+    '\t\t});',
+    '\t} catch (error) {',
+    '\t\tthrow fileOperationError(error);',
+    '\t}',
+    '}',
+  ].join('\n')
+  assert.throws(() => patchDelegatedLinkFallback(fixture.replace('...hooks', '...options')), /anchor mismatch/)
+  assert.throws(() => patchDelegatedLinkFallback(fixture.replace('hooks: {', 'unused: {')), /anchor mismatch/)
+  assert.throws(() => patchDelegatedLinkFallback(fixture.replace('fileOperation,', 'unrelated,')), /unexpected/)
+  assert.throws(() => patchDelegatedLinkFallback(fixture + fixture), /unexpected/)
+  await verifyDelegatedPublication(patchDelegatedLinkFallback(fixture))
+}
+
+async function verifyDelegatedPublication(asset) {
+  assert.ok(hasDelegatedLinkFallback(asset))
+  assert.equal(patchDelegatedLinkFallback(asset), asset)
+  for (const token of ['linkFile: (from, to)', "fs.open(to, 'wx'", "await fs.rename(from, to)"]) {
+    const damaged = asset.replace(token, '')
+    assert.equal(hasDelegatedLinkFallback(damaged), false)
+    assert.throws(() => patchDelegatedLinkFallback(damaged), /partially patched/)
+  }
+  const delegate = extractFunction(asset, 'async function localFileOperation(')
+  const helper = extractFunction(asset, 'async function dshMobilePublishExclusive(')
+  const load = new Function('fs', 'path', 'fileOperation', 'fileOperationError',
+    'stagingDirectoryName', 'stagingFileName', 'copyFileDaclWin32', 'replaceFileWin32',
+    helper + '\n' + delegate + '\nreturn localFileOperation')
+  const root = mkdtempSync(join(tmpdir(), 'f8-local-'))
+  const from = join(root, 'staged')
+  const to = join(root, 'target')
+  const error = (code) => Object.assign(new Error(code), { code })
+  const link = (code) => async () => { throw error(code) }
+  const publish = (linkFile, overrides = {}) => {
+    const run = load({ ...fs, ...overrides }, {}, (_, { hooks }) => hooks.linkFile(from, to), (cause) => cause)
+    return run({}, undefined, { linkFile })
+  }
+  try {
+    await fs.writeFile(from, 'native')
+    await publish(async (source, target) => {
+      assert.equal(source, from)
+      assert.equal(target, to)
+      await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL)
+    }, { open: () => assert.fail('Link success must not claim the target') })
+    assert.equal(await fs.readFile(to, 'utf8'), 'native')
+    await fs.unlink(to)
+    for (const code of ['EACCES', 'EPERM', 'ENOTSUP', 'ENOSYS']) {
+      await fs.writeFile(from, code)
+      await publish(link(code))
+      assert.equal(await fs.readFile(to, 'utf8'), code)
+      await fs.unlink(to)
+    }
+    await fs.writeFile(from, 'staged')
+    for (const code of ['EIO', 'EEXIST', 'ENOENT']) {
+      await assert.rejects(publish(link(code)), { code })
+      await assert.rejects(fs.stat(to), { code: 'ENOENT' })
+    }
+    const unrelated = { code: 'EACCES' }
+    await assert.rejects(publish(async () => { throw unrelated }), (cause) => cause === unrelated)
+    await fs.writeFile(to, 'winner')
+    await assert.rejects(publish(link('EACCES')), { code: 'EEXIST' })
+    assert.equal(await fs.readFile(to, 'utf8'), 'winner')
+    await fs.unlink(to)
+    await assert.rejects(publish(link('ENOSYS'), { rename: link('EIO') }), { code: 'EIO' })
+    await assert.rejects(fs.stat(to), { code: 'ENOENT' })
+    await assert.rejects(publish(link('EACCES'), {
+      lstat: async (...args) => {
+        await fs.writeFile(to, 'occupied')
+        return fs.lstat(...args)
+      },
+    }), { code: 'EEXIST' })
+    assert.equal(await fs.readFile(to, 'utf8'), 'occupied')
+    await fs.unlink(to)
+    await assert.rejects(publish(link('ENOTSUP'), {
+      rename: async () => {
+        await fs.writeFile(to, 'concurrent write')
+        throw error('EIO')
+      },
+    }), { code: 'EIO' })
+    assert.equal(await fs.readFile(to, 'utf8'), 'concurrent write')
+    await fs.unlink(to)
+    const replacement = join(root, 'replacement')
+    await fs.writeFile(replacement, '')
+    await assert.rejects(publish(link('EPERM'), {
+      rename: async () => {
+        await fs.rename(replacement, to)
+        throw error('EIO')
+      },
+    }), { code: 'EIO' })
+    assert.equal(await fs.readFile(to, 'utf8'), '')
+    check('delegated failure preserves the staged file', await fs.readFile(from, 'utf8') === 'staged')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
 
 console.log(failures.length === 0 ? '\nALL PASS' : '\nFAILED ' + failures.length + ': ' + failures.join('; '))
 process.exit(failures.length === 0 ? 0 : 1)
