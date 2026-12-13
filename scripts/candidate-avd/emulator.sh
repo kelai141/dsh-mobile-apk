@@ -4,6 +4,8 @@ test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted || e
 test -c /dev/kvm || { echo "KVM is required"; exit 1; }
 sudo chgrp "$(id -gn)" /dev/kvm
 sudo chmod g+rw /dev/kvm
+test "$(command -v adb)" = "$ANDROID_HOME/platform-tools/adb" || { echo "Missing SDK platform-tools/adb"; exit 1; }
+adb version
 emulator -accel-check
 case "$IMAGE" in
   modern) api=35 ;;
@@ -26,10 +28,22 @@ zipalign -f 4 "$dest/test.apk" "$dest/instrument.apk"
 apksigner sign --ks keystore/debug.keystore --ks-key-alias androiddebugkey --ks-pass pass:android "$dest/instrument.apk"
 
 image="system-images;android-$api;default;x86_64"
-sdkmanager "$image"
 if [ "$api" = 30 ]; then
-  grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*11[[:space:]]*$' \
-    "$ANDROID_HOME/system-images/android-30/default/x86_64/source.properties"
+  # The official AOSP r11 archive still says Pkg.Revision=10 inside.
+  # Pin the actual archive, not that stale property. run.mjs separately
+  # checks the active, installed and loaded WebView 83.0.4103.120.
+  legacy="$ANDROID_HOME/system-images/android-30/default"
+  archive="$RUNNER_TEMP/x86_64-30_r11.zip"
+  test ! -e "$legacy/x86_64" || { echo "Expected a clean API 30 system image directory"; exit 1; }
+  curl --fail --location --proto '=https' --retry 3 --output "$archive" \
+    https://dl.google.com/android/repository/sys-img/android/x86_64-30_r11.zip
+  sha=8d591034a4244a920d7a3ec274bb1734dd6474a3d8c11d0fce902010db3a13aa
+  echo "$sha  $archive" | sha256sum --check -
+  mkdir -p "$legacy"
+  unzip -q "$archive" -d "$legacy"
+  echo "$sha  x86_64-30_r11.zip" > "$dest/evidence/image.sha256"
+else
+  sdkmanager "$image"
 fi
 export ANDROID_AVD_HOME="$RUNNER_TEMP/rc1-avd"
 mkdir "$ANDROID_AVD_HOME"

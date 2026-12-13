@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       build_id:
-        description: '同一 main 提交的 build-apk 成功 run ID'
+        description: '本仓 main 的 build-apk 成功 run ID（仅允许验收脚本前进）'
         type: string
         required: true
       artifact_id:
@@ -41,6 +41,7 @@ jobs:
         with:
           persist-credentials: false
           lfs: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -56,6 +57,8 @@ jobs:
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "emulator" "platform-tools"
           echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
       - name: 核对来源、摘要、版本与内嵌运行时
         env:

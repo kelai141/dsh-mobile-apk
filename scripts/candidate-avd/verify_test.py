@@ -1,11 +1,12 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from zipfile import ZipFile
-from verify import ARTIFACT, REPO, COMMIT, VERSION, check_runtime, validate_source, verify_proof
+from verify import ARTIFACT, REPO, COMMIT, VERSION, check_runtime, validate_source, verify_proof, verify_lineage
 
 sha, digest = 'c' * 40, 'e' * 64
 repo = dict(full_name=REPO, id=123)
@@ -14,6 +15,59 @@ run = dict(repository=repo, head_repository=repo, head_branch='main', head_sha=s
            status='completed', conclusion='success')
 art = dict(id=200, name=ARTIFACT, expired=False, digest='sha256:' + digest,
            workflow_run=dict(id=100, head_sha=sha, repository_id=123, head_repository_id=123))
+
+
+class History(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.root, text=True).strip()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git('init', '-q', '-b', 'main')
+        self.git('config', 'user.name', 'Smoke')
+        self.git('config', 'user.email', 'smoke@example.invalid')
+        self.build = self.commit('app/source', 'v1')
+        self.path = 'scripts/candidate-avd/emulator.sh'
+        self.smoke = self.commit(self.path, 'test')
+
+    def commit(self, path, value):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(value)
+        self.git('add', path)
+        self.git('commit', '-qm', 'fixture')
+        return self.git('rev-parse', 'HEAD')
+
+    def test_smoke_only(self):
+        self.assertEqual(verify_lineage(self.smoke, self.smoke, self.root), [])
+        self.assertEqual(verify_lineage(self.build, self.smoke, self.root), [self.path])
+
+    def test_changed_product_even_if_reverted(self):
+        for version in ['v2', 'v1']:
+            head = self.commit('app/source', version)
+            with self.assertRaisesRegex(ValueError, 'non-smoke'):
+                verify_lineage(self.build, head, self.root)
+
+    def test_unknown_smoke_path(self):
+        head = self.commit('scripts/candidate-avd/other', 'test')
+        with self.assertRaisesRegex(ValueError, 'non-smoke'):
+            verify_lineage(self.build, head, self.root)
+
+    def test_unknown_and_diverged_commits(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify_lineage('f' * 40, self.smoke, self.root)
+        self.git('switch', '-q', '-c', 'other', self.build)
+        head = self.commit(self.path, 'different')
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify_lineage(self.smoke, head, self.root)
+
+    def test_shallow_history(self):
+        clone = self.root / 'partial'
+        self.git('clone', '-q', '--depth=1', self.root.as_uri(), str(clone))
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            verify_lineage(self.build, self.smoke, clone)
 
 
 class Origin(unittest.TestCase):
