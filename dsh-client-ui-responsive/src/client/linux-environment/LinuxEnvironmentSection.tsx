@@ -201,10 +201,13 @@ export function LinuxEnvironmentSection({ close, sidebar = false, downloads }: L
   const applyStatus = useCallback((revision: number, next: LinuxStatus | null, message = ''): boolean => {
     if (revision < statusRevision.current.applied) return false
     statusRevision.current.applied = revision
-    if (next !== null) setStatus(next)
+    if (next !== null) {
+      setStatus(next)
+      downloads.reconcileInstallJob(next)
+    }
     setStatusError(message)
     return true
-  }, [])
+  }, [downloads])
 
   useLayoutEffect(() => {
     const section = sectionRef.current

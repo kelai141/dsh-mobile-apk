@@ -12,7 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { LinuxEnvironmentSection } from '../src/client/linux-environment/LinuxEnvironmentSection.tsx'
 import { LinuxDownloadButton, linuxDownloads } from '../src/client/linux-environment/LinuxDownloadButton.tsx'
-import { refreshInstallJob } from '../src/client/linux-environment/install-job.ts'
+import { refreshInstallJob, supersededFailure } from '../src/client/linux-environment/install-job.ts'
 import { assetsFor, fetchManifest, installRuntimeAssets, RouteError, type AssetSpec } from '../src/client/linux-environment/transport.ts'
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -873,5 +873,20 @@ describe('verified shared Node updates', () => {
     await expect(installRuntimeAssets(runtime, specs, healthy, prepare, activate)).rejects.toBe(busy)
     expect(activate).toHaveBeenCalledTimes(1)
     expect(prepare).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('failed native checkpoint', () => {
+  const installed = { ...STATUS_INSTALLED, version: '0.10.13', runtime: { healthy: true } }
+  const failed = { state: 'failed', runtimeId: installed.runtimeId, version: '0.10.12' } as const
+  it('ignores only older failures for a healthy active runtime', () => {
+    expect(supersededFailure(failed, installed)).toBe(true)
+    for (const version of ['0.10.13', '0.11.0', '1.0.1', '0.10.12-rc', 'unknown', undefined]) {
+      expect(supersededFailure({ ...failed, version }, installed)).toBe(false)
+    }
+    expect(supersededFailure({ ...failed, state: 'installing' }, installed)).toBe(false)
+    expect(supersededFailure({ ...failed, runtimeId: 'other' }, installed)).toBe(false)
+    expect(supersededFailure(failed, { ...installed, runtime: { healthy: false } })).toBe(false)
+    expect(supersededFailure(failed, { ...installed, injectionActivated: false })).toBe(false)
   })
 })
