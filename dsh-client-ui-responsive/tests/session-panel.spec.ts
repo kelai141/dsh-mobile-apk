@@ -3,6 +3,27 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { TopBarFold } from '../src/client/mobile/top-bar-fold.ts'
 import { BackStackSignal } from '../src/client/mobile/back-stack.ts'
 import { panelPlacement } from '../src/client/mobile/session-panel.ts'
+import { SESSION_PANEL_CSS } from '../src/client/mobile/session-panel.css.ts'
+
+it('anchors the official animated toggle on the right on old WebViews', () => {
+  expect(SESSION_PANEL_CSS).toContain('left: auto;\n  right: var(--dsh-toggle-right)')
+  for (const edge of ['left', 'right']) {
+    expect(SESSION_PANEL_CSS).toContain(`border-${edge}: 4px solid transparent`)
+  }
+  expect(SESSION_PANEL_CSS).toContain('-webkit-mask-composite: xor')
+  expect(SESSION_PANEL_CSS).toContain('padding-top: 100%')
+  expect(SESSION_PANEL_CSS).toContain('(prefers-reduced-motion: no-preference)')
+  expect(SESSION_PANEL_CSS).not.toMatch(/\[data-dsh-running-part\] > span\s*\{[^}]*transition: none/)
+})
+
+it('keeps the overlay anchored after scrolling a long transcript on WebView 83', () => {
+  const legacy = SESSION_PANEL_CSS.split('@supports not (inset: 0)')[1]
+  expect(legacy).toMatch(/\[data-conversation-scroll\] \[data-chat-aside\]\s*\{\s*position: sticky;\s*top: 0;\s*height: 0;/)
+  expect(legacy).toContain('bottom: var(--dsh-shield-bottom, 0px)')
+  expect(legacy).toContain('top: var(--dsh-panel-top, auto)')
+  expect(legacy).toContain('bottom: var(--dsh-panel-bottom, auto)')
+  expect(legacy).toContain('left: var(--dsh-panel-left)')
+})
 
 const fold = new TopBarFold()
 const back = new BackStackSignal({ toggleSidebar: vi.fn(), activePanelId: () => null, leaveMainPanel: vi.fn() })
@@ -62,6 +83,7 @@ it('keeps the same official toggle, actions, and disclosure across task changes,
   back.attach()
   await frame()
   expect(button.dataset.dshPanelSide).toBe('down')
+  expect(button.hasAttribute('data-dsh-css-glow')).toBe(true)
   expect(document.querySelector('[data-dsh-topbar-fold-arrow]')).toBeNull()
   expect(document.querySelectorAll('[data-context-menu-trigger], [data-undo-header]')).toHaveLength(2)
   button.click()

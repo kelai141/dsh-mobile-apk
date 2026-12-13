@@ -82,7 +82,8 @@ function fitIsland(toggle: HTMLElement, available: number): void {
   toggle.toggleAttribute('data-dsh-counted', total > 0)
   // Compact parts stay in the DOM out of flow and measurable on resize.
   const natural = parts.reduce((width, part) => width + part.getBoundingClientRect().width, 0)
-  if (total && natural + 16 > available) attr(toggle, 'data-dsh-running-total', String(total))
+  // Button padding (8), triangle (8) and its gap (4) stay on the right.
+  if (total && natural + 20 > available) attr(toggle, 'data-dsh-running-total', String(total))
   else toggle.removeAttribute('data-dsh-running-total')
 }
 
@@ -160,6 +161,9 @@ export class MobileSessionPanel {
       this.title = title
       this.owner = title.closest('[data-phase="active"]')
       this.owner?.setAttribute('data-dsh-panel-owner', '')
+      // rc.1 can start its glow on WebView 83, but cannot resize its path.
+      button.toggleAttribute('data-dsh-css-glow', typeof KeyframeEffect === 'undefined' ||
+        typeof KeyframeEffect.prototype.setKeyframes !== 'function')
       attr(title, 'data-dsh-panel-title', '')
       attr(row, 'data-dsh-panel-tabs', '')
       attr(button, 'data-dsh-panel-side', 'down')
@@ -343,7 +347,7 @@ export class MobileSessionPanel {
     this.composer = null
     this.changes?.disconnect()
     this.button.removeEventListener('mousedown', this.keepFocus)
-    for (const name of ['data-dsh-panel-side', 'data-dsh-running-total', 'data-dsh-counted']) this.button.removeAttribute(name)
+    for (const name of ['data-dsh-panel-side', 'data-dsh-running-total', 'data-dsh-counted', 'data-dsh-css-glow']) this.button.removeAttribute(name)
     for (const part of this.button.querySelectorAll('[data-dsh-running-part]')) part.removeAttribute('data-dsh-running-part')
     this.button.style.removeProperty('--dsh-toggle-right')
     this.button.style.removeProperty('--dsh-toggle-top')

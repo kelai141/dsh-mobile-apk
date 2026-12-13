@@ -32,11 +32,12 @@ export const SESSION_PANEL_CSS = `
 [data-dsh-panel-title] button[data-dsh-panel-side] {
   position: absolute;
   top: var(--dsh-toggle-top);
+  left: auto;
   right: var(--dsh-toggle-right);
   min-width: 44px;
   min-height: 44px;
   width: max-content;
-  padding-inline: 3px 5px;
+  padding: 0 5px 0 3px;
   box-sizing: border-box;
   touch-action: manipulation;
   border-radius: var(--dsw-radius-md, 10px);
@@ -46,8 +47,11 @@ button[data-dsh-panel-side]::after {
   pointer-events: none;
   width: 0;
   height: 0;
-  border-inline: 4px solid transparent;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
   border-top: 5px solid currentColor;
+  margin-left: 4px;
+  transition: transform var(--motion);
 }
 button[data-dsh-panel-side="up"][aria-expanded="false"]::after,
 button[data-dsh-panel-side="down"][aria-expanded="true"]::after { transform: rotate(180deg); }
@@ -62,8 +66,7 @@ button[data-dsh-counted] > [data-dsh-running-part] {
 button[data-dsh-counted] > [data-dsh-running-part] > span {
   visibility: visible;
   opacity: 1;
-  padding-inline: 6px;
-  transition: none;
+  padding: 0 6px;
 }
 button[data-dsh-counted] > [data-dsh-running-part] > span > :nth-child(2) { display: none; }
 button[data-dsh-running-total] > [data-dsh-running-part] {
@@ -74,11 +77,80 @@ button[data-dsh-running-total] > [data-dsh-running-part] {
 button[data-dsh-running-total]::before {
   content: attr(data-dsh-running-total);
   margin-inline-end: 5px;
-  padding-inline: 5px;
+  padding: 0 5px;
   border-radius: 1em;
   line-height: 1.55;
   background: var(--dsw-alias-interactive-bg-hover, rgb(128 128 128 / 22%));
   font-variant-numeric: tabular-nums;
+}
+
+/* rc.1 renders the decorative glow last, after the two accessible labels.
+   Keep its own ResizeObserver, timing, reduced motion and animated beads.
+   Old WebViews need physical edges, a prefixed mask and square bead boxes. */
+@supports not (aspect-ratio: 1) {
+  button[data-dsh-panel-side]:not([data-dsh-css-glow]) > span:last-child[aria-hidden="true"],
+  button[data-dsh-panel-side]:not([data-dsh-css-glow]) > span:last-child[aria-hidden="true"] > span {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    overflow: hidden;
+  }
+  button[data-dsh-panel-side] > span:last-child[aria-hidden="true"] > span {
+    -webkit-mask: linear-gradient(#000, #000) content-box, linear-gradient(#000, #000);
+    -webkit-mask-composite: xor;
+  }
+  button[data-dsh-panel-side] > span:last-child[aria-hidden="true"] > span[data-active] > span::before {
+    content: '';
+    display: block;
+    padding-top: 100%;
+  }
+}
+
+/* Keep the official controller's observed box empty only on engines without
+   setKeyframes. Its decorative child follows the button's actual perimeter. */
+button[data-dsh-css-glow] > span:last-child[aria-hidden="true"] {
+  position: static;
+  width: 0;
+  height: 0;
+  overflow: visible;
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes dsh-panel-orbit { to { transform: rotate(1turn); } }
+  button[data-dsh-css-glow][data-running] > span:last-child[aria-hidden="true"] > span {
+    display: block;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    overflow: hidden;
+    -webkit-mask: linear-gradient(#000, #000) content-box, linear-gradient(#000, #000);
+    -webkit-mask-composite: xor;
+  }
+  button[data-dsh-css-glow][data-running] > span:last-child[aria-hidden="true"] > span::before {
+    content: '';
+    position: absolute;
+    width: 160%;
+    height: 0;
+    padding-top: 160%;
+    left: -30%;
+    top: 50%;
+    margin-top: -80%;
+    background: conic-gradient(transparent 65%, currentColor 99%, transparent);
+    animation: dsh-panel-orbit 2.4s linear infinite;
+  }
+}
+
+@supports not (scale: 1) {
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes dsh-panel-emphasize {
+      from { transform: scale(1.25); }
+      to { transform: scale(1); }
+    }
+    button[data-dsh-counted] [data-dsh-running-part] [style*="--digits"] > span {
+      animation: dsh-panel-emphasize .52s cubic-bezier(.3, 1.6, .5, 1);
+    }
+  }
 }
 
 /* Phones always use the official overlay, not the desktop dock preference.
@@ -129,6 +201,25 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
 }
 /* The upstream sticky slot tracks the scrollport. Keep its query containers
    intact and cover the entire transcript, including short conversations. */
+@supports not (inset: 0) {
+  [data-dsh-panel-owner] [data-conversation-scroll] [data-chat-aside] {
+    position: sticky;
+    top: 0;
+    height: 0;
+  }
+  [data-dsh-panel-shield]::before {
+    top: 0;
+    right: 0;
+    bottom: var(--dsh-shield-bottom, 0px);
+    left: 0;
+  }
+  aside[data-session-panel="overlay"][data-dsh-phone-panel] {
+    top: var(--dsh-panel-top, auto);
+    right: auto;
+    bottom: var(--dsh-panel-bottom, auto);
+    left: var(--dsh-panel-left);
+  }
+}
 [data-dsh-panel-shield="scroll"]::before,
 [data-dsh-panel-shield="scroll"] aside[data-session-panel="overlay"][data-dsh-phone-panel] {
   position: absolute;
