@@ -17,11 +17,11 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
+// 悬浮审批、跳过与完整表单复用 OverlayService.postRpc；不要再单独按 HTTP 状态判定成功。
+// 网关可能以 200 返回 result.ok=false（例如原应答流已断开）。
 /** 展开面板协作类：视图构建（buildUnit 会话选择器/状态行/输入行）与渲染（updateBallOnly/updateClock/
- *  状态模板 template_thinking/template_tool）+ 待答卡（MuxClient 提问/审批官方风格卡片渲染 + POST /api/respond 应答）。 */
+ *  状态模板 template_thinking/template_tool）+ 待答卡（MuxClient 提问/审批官方风格卡片渲染 + POST /api/$events/result 应答）。 */
 class OverlayPanel(private val svc: OverlayService) {
 
   // 主题（色板/明暗判定在 OverlayTheme，构造注入服务即 Context）
@@ -690,7 +690,7 @@ class OverlayPanel(private val svc: OverlayService) {
     }
   }
 
-  // ── 待处理卡（AI 提问 / 权限审批：WS 收帧 + POST /api/respond 应答——用户拍板「几乎所有操作直接在悬浮球上完成」）──
+  // ── 待处理卡（AI 提问 / 权限审批：WS 收帧 + POST /api/$events/result 应答——用户拍板「几乎所有操作直接在悬浮球上完成」）──
 
   /** 待处理卡容器（divider 与输入行之间，默认 GONE）。 */
   private fun buildPendingBox(dp: Float): LinearLayout = LinearLayout(svc).apply {
@@ -1125,47 +1125,7 @@ class OverlayPanel(private val svc: OverlayService) {
    * 提问={answers:[…]}）或 {kind:"rejected",error:{name,message}}（提问跳过）。
    * clientId 来自 ready 帧——应答与流实例绑定，未就绪（流未 ready）时直接报失败。
    */
-  private fun postEventResult(eventId: String, outcome: JSONObject, onAccepted: (Boolean) -> Unit) {
-    Thread {
-      var accepted = false
-      try {
-        val payload = JSONObject()
-          .put("args", JSONObject()
-            .put("clientId", eventsClientId)
-            .put("eventId", eventId)
-            .put("outcome", outcome))
-        val envelope = JSONObject()
-          .put("type", "client-request")
-          .put("rpcId", "overlay-event-" + System.currentTimeMillis())
-          .put("method", "\$events/result")
-          .put("payload", payload)
-        var code = -1
-        for (attempt in 0..1) {
-          val conn = URL(EngineEndpoint.url + "/api/\$events/result").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
-          conn.requestMethod = "POST"
-          conn.doOutput = true
-          conn.connectTimeout = 3000
-          conn.readTimeout = 8000
-          conn.setRequestProperty("content-type", "application/json")
-          EngineAuth.attach(svc.applicationContext, conn)
-          conn.outputStream.use { it.write(envelope.toString().toByteArray(Charsets.UTF_8)) }
-          code = conn.responseCode
-          if (code == 401 && attempt == 0) {
-            conn.disconnect()
-            EngineAuth.handleUnauthorized(svc.applicationContext)
-            continue
-          }
-          conn.disconnect()
-          break
-        }
-        accepted = code == 200 && eventsClientId.isNotEmpty()
-      } catch (_: Exception) {}
-      svc.main.post { onAccepted(accepted) }
-    }.start()
-  }
-
-  /** 新文本入口专用 strict 回包；旧审批/完整表单的传输协议保持原样。 */
-  private fun postQuestionTextResult(eventId: String, outcome: JSONObject, onResult: (OverlayQuestionResult) -> Unit) {
+  private fun postEventResult(eventId: String, outcome: JSONObject, onResult: (OverlayQuestionResult) -> Unit) {
     val clientId = eventsClientId
     if (clientId.isEmpty()) { onResult(OverlayQuestionResult.REJECTED); return }
     val args = JSONObject().put("clientId", clientId).put("eventId", eventId).put("outcome", outcome)
@@ -1178,9 +1138,10 @@ class OverlayPanel(private val svc: OverlayService) {
 
   private fun respondApproval(a: PendingApproval, outcome: String) {
     val outcomeJson = JSONObject().put("kind", "result").put("value", outcome)
-    postEventResult(a.eventId, outcomeJson) { accepted ->
-      if (accepted) {
-        // 0.13.8 G1-4（缺陷 B-5）：受理语义与移除分离——HTTP 200 只代表已提交；
+    postEventResult(a.eventId, outcomeJson) { result ->
+      if (pendingApprovals[a.eventId] !== a) return@postEventResult
+      if (result == OverlayQuestionResult.ACCEPTED) {
+        // 0.13.8 G1-4（缺陷 B-5）：受理语义与移除分离——匹配的成功回执只代表已提交；
         // 卡片保留（引擎 cancel / turn-end 收敛），15s 兜底防引擎无回执。
         val entry = pendingApprovals[a.eventId]
         if (entry != null) {
@@ -1196,6 +1157,8 @@ class OverlayPanel(private val svc: OverlayService) {
         svc.markBusyOptimistic()
         svc.flashStatus(if (outcome == "allowed-once") t("已批准（等待引擎确认）", "Approved (waiting for the engine)") else t("已拒绝", "Rejected"))
         onPendingChanged()
+      } else if (result == OverlayQuestionResult.UNKNOWN) {
+        svc.flashStatus(t("应答结果未确认，请回到会话核对", "Reply unconfirmed; check the conversation"))
       } else svc.flashStatus(t("应答失败", "Failed to answer"))
     }
   }
@@ -1248,8 +1211,7 @@ class OverlayPanel(private val svc: OverlayService) {
       } else svc.flashStatus(if (result == OverlayQuestionResult.UNKNOWN) t("作答结果未确认，草稿已保留；请勿重复提交", "Answer outcome unknown; draft kept, do not resubmit") else t("应答失败", "Failed to answer"))
       onResult?.invoke(accepted)
     }
-    if (onResult != null) postQuestionTextResult(qe.eventId, outcomeJson, complete)
-    else postEventResult(qe.eventId, outcomeJson) { accepted -> complete(if (accepted) OverlayQuestionResult.ACCEPTED else OverlayQuestionResult.REJECTED) }
+    postEventResult(qe.eventId, outcomeJson, complete)
   }
 
   /** 跳过提问 = 拒绝该 waterfall（outcome rejected；审批无取消通道）。 */
@@ -1259,8 +1221,9 @@ class OverlayPanel(private val svc: OverlayService) {
       "error",
       JSONObject().put("name", "UserQuestionError").put("message", "dismissed from overlay").put("code", "cancelled"),
     )
-    postEventResult(qe.eventId, outcomeJson) { accepted ->
-      if (accepted) {
+    postEventResult(qe.eventId, outcomeJson) { result ->
+      if (pendingQuestions[qe.eventId] !== qe) return@postEventResult
+      if (result == OverlayQuestionResult.ACCEPTED) {
         // 0.13.8 G1-4：rejected 亦由引擎 cancel 收敛（同上）
         val entry = pendingQuestions[qe.eventId]
         if (entry != null) {
@@ -1274,6 +1237,8 @@ class OverlayPanel(private val svc: OverlayService) {
         }
         svc.flashStatus(t("已跳过", "Skipped"))
         onPendingChanged()
+      } else if (result == OverlayQuestionResult.UNKNOWN) {
+        svc.flashStatus(t("应答结果未确认，请回到会话核对", "Reply unconfirmed; check the conversation"))
       } else svc.flashStatus(t("应答失败", "Failed to answer"))
     }
   }

@@ -32,14 +32,14 @@ object NotifyBridge {
 
   /** 投递终局（NT-17：失败必须可见，不得只写日志）。 */
   enum class PostStatus {
-    /** HTTP 200：网关已受理（首个应答者结算）。 */
-    OK,
+    OK, // 收到原应答流的成功 RPC 回执。
     /** 流未 ready（无 clientId）——等重试。 */
     NOT_READY,
     /** 网关判定该 eventId 不在交付表（引擎重启后失效）——撤通知并提示，不重试。 */
     STALE,
-    /** 网络/服务端错误——按退避重试。 */
-    FAILED,
+    /** 网关拒绝或无法确认回执；不能结算，也不应自动重发。 */
+    UNCONFIRMED,
+    FAILED, // 尚未发出时的连接错误——按退避重试。
   }
 
   /** 一条在架交互（诊断与对账用）。 */
@@ -319,12 +319,14 @@ object NotifyBridge {
     val cid = clientId
     val ctx = appContext
     if (cid.isEmpty() || ctx == null) return PostStatus.NOT_READY
+    var sent = false
     return try {
       val payload = JSONObject()
         .put("args", JSONObject().put("clientId", cid).put("eventId", eventId).put("outcome", outcome))
+      val rpcId = "notify-event-" + java.util.UUID.randomUUID()
       val envelope = JSONObject()
         .put("type", "client-request")
-        .put("rpcId", "notify-event-" + System.currentTimeMillis())
+        .put("rpcId", rpcId)
         .put("method", "\$events/result")
         .put("payload", payload)
       var code = -1
@@ -337,27 +339,38 @@ object NotifyBridge {
         conn.readTimeout = 8000
         conn.setRequestProperty("content-type", "application/json")
         EngineAuth.attach(ctx, conn)
-        conn.outputStream.use { it.write(envelope.toString().toByteArray(Charsets.UTF_8)) }
-        code = conn.responseCode
-        if (code == 401 && attempt == 0) {
+        try {
+          if (cid != clientId) return PostStatus.UNCONFIRMED
+          val stream = conn.outputStream
+          sent = true
+          stream.use { it.write(envelope.toString().toByteArray(Charsets.UTF_8)) }
+          code = conn.responseCode
+          if (code == 401 && attempt == 0) {
+            EngineAuth.handleUnauthorized(ctx)
+            continue
+          }
+          if (code == 200) {
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return receiptStatus(body, rpcId, cid, clientId)
+          }
+          break
+        } finally {
           conn.disconnect()
-          EngineAuth.handleUnauthorized(ctx)
-          continue
         }
-        conn.disconnect()
-        break
       }
       when (code) {
-        200 -> PostStatus.OK
         404, 410 -> PostStatus.STALE
-        else -> {
-          LogCollector.log(TAG, "postResult failed: eventId=" + eventId + " code=" + code)
-          PostStatus.FAILED
-        }
+        else -> PostStatus.UNCONFIRMED
       }
     } catch (t: Throwable) {
       LogCollector.log(TAG, "postResult error: eventId=" + eventId + " " + t.message)
-      PostStatus.FAILED
+      if (sent) PostStatus.UNCONFIRMED else PostStatus.FAILED
     }
+  }
+
+  /** A successful HTTP exchange can still carry an RPC failure for an old event stream. */
+  internal fun receiptStatus(body: String, rpcId: String, sentClient: String, currentClient: String): PostStatus {
+    if (sentClient.isEmpty() || sentClient != currentClient || !overlayRpcReplyMatches(body, rpcId)) return PostStatus.UNCONFIRMED
+    return if (overlayQuestionResult(200, body) == OverlayQuestionResult.ACCEPTED) PostStatus.OK else PostStatus.UNCONFIRMED
   }
 }

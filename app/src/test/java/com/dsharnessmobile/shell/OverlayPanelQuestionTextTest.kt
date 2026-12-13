@@ -74,14 +74,16 @@ class OverlayPanelQuestionTextTest {
 
   @Test fun strictSubmitCapturesStreamIdentityAndUnknownBlocksAllQuestionResubmission() {
     val source = source()
-    val strict = source.substringAfter("private fun postQuestionTextResult(").substringBefore("private fun respondApproval(")
+    val strict = source.substringAfter("private fun postEventResult(").substringBefore("private fun respondApproval(")
+    assertFalse(source.contains("accepted = code == 200"))
+    assertFalse(source.contains("openConnection("))
     assertTrue(strict.contains("val clientId = eventsClientId"))
     assertTrue(strict.contains("clientId != eventsClientId"))
     assertTrue(strict.contains("overlayQuestionResult(code, body)"))
     val respond = source.substringAfter("private fun respondQuestion(").substringBefore("/** 跳过提问")
     assertTrue(respond.contains("eventResults[qe.eventId] = OverlayQuestionResult.PENDING"))
     assertTrue(respond.contains("OverlayQuestionResult.ACCEPTED, OverlayQuestionResult.UNKNOWN -> eventResults[qe.eventId] = result"))
-    assertTrue(respond.contains("postQuestionTextResult(qe.eventId, outcomeJson, complete)"))
+    assertTrue(respond.contains("postEventResult(qe.eventId, outcomeJson, complete)"))
     assertTrue(respond.contains("onResult?.invoke(accepted)"))
     assertTrue(respond.contains("expectedSession == svc.activeSessionId && expectedAgent == svc.currentAgentId"))
     val dismiss = source.substringAfter("private fun dismissQuestion(").substringBefore("internal fun dropPendingFor(")
@@ -114,6 +116,6 @@ class OverlayPanelQuestionTextTest {
     assertTrue(intermediate.contains("onResult(true)"))
     assertTrue(intermediate.contains("return"))
     assertFalse(intermediate.contains("respondQuestion("))
-    assertFalse(intermediate.contains("postQuestionTextResult("))
+    assertFalse(intermediate.contains("postEventResult("))
   }
 }
