@@ -103,6 +103,21 @@ describe('审计 §7.2：只轮询有事的会话、后台停拍、一拍一次�
     } finally { h.dispose() }
   })
 
+  it('手势中暂缓同步轮询，连续滚动也不会饿死发现任务', () => {
+    const h = harness({ mounted: 'session-a', tabs: [record('session-a', 'ui-a')] })
+    try {
+      const before = h.calls.length
+      vi.advanceTimersByTime(900)
+      for (let i = 0; i < 4; i++) {
+        document.dispatchEvent(new Event('scroll'))
+        vi.advanceTimersByTime(250)
+        expect(h.calls.length).toBe(before)
+      }
+      vi.advanceTimersByTime(100)
+      expect(h.calls.length).toBeGreaterThan(before)
+    } finally { h.dispose() }
+  })
+
   it('旁路会话不进轮询：只有挂了 GUI 的会话打桥', () => {
     const h = harness({ mounted: 'session-b', tabs: [record('session-b', 'ui-b')] })
     try {
