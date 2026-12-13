@@ -181,8 +181,8 @@
           "bytes": 23875
         },
         "lib/index.js": {
-          "sha256": "288f521380553a95198e4a5bcd7077247b56ad302712bc069d160493db510280",
-          "bytes": 457438
+          "sha256": "8d120046c1636b820f38fbd290fe34a5a7b0506c0fe6fee535e6ec5a8d6257f6",
+          "bytes": 457130
         },
         "lib/model-defaults.js": {
           "sha256": "3f7b108cf74e9b558e5e8231286c3b0432c3b7915a53c48cf06ce2bf84e61cff",
@@ -229,8 +229,8 @@
           "bytes": 45038
         },
         "lib/providers/common.js": {
-          "sha256": "0db7e69b42f543046143a2f318bd86fa27ae53aaec3284f63fcf9df821cdc435",
-          "bytes": 39076
+          "sha256": "c3f68c62a9a157fe758c24aee921c6de746d75ba3cbf43b8716a131fc0e5f1cb",
+          "bytes": 38523
         },
         "lib/providers/copilot.js": {
           "sha256": "c836ec9589df0ef533a4ec802b8239cbcf9d59a0643c2dd057a9fd5974f5176d",
@@ -325,8 +325,12 @@
           "bytes": 7766
         },
         "test/logout-inflight-refresh.test.mjs": {
-          "sha256": "1c0e4b2a83192309f738aa08f0e971b0cd50275b9b3d0a49bb4b9b3a303343d1",
-          "bytes": 5518
+          "sha256": "cdb930f3333be986a17cb82776b3cb1d4a9930b55dc84170c6b0cd1dad38d09d",
+          "bytes": 5556
+        },
+        "test/logout-read-race.test.mjs": {
+          "sha256": "bf12950361a0b8c3ae8eaaa8b722ec99d0decbea37b1903565ef332f503d47da",
+          "bytes": 3747
         }
       }
     }
@@ -469,8 +473,8 @@
       "bytes": 23875
     },
     "lib/index.js": {
-      "sha256": "288f521380553a95198e4a5bcd7077247b56ad302712bc069d160493db510280",
-      "bytes": 457438
+      "sha256": "8d120046c1636b820f38fbd290fe34a5a7b0506c0fe6fee535e6ec5a8d6257f6",
+      "bytes": 457130
     },
     "lib/model-defaults.js": {
       "sha256": "3f7b108cf74e9b558e5e8231286c3b0432c3b7915a53c48cf06ce2bf84e61cff",
@@ -517,8 +521,8 @@
       "bytes": 45038
     },
     "lib/providers/common.js": {
-      "sha256": "0db7e69b42f543046143a2f318bd86fa27ae53aaec3284f63fcf9df821cdc435",
-      "bytes": 39076
+      "sha256": "c3f68c62a9a157fe758c24aee921c6de746d75ba3cbf43b8716a131fc0e5f1cb",
+      "bytes": 38523
     },
     "lib/providers/copilot.js": {
       "sha256": "c836ec9589df0ef533a4ec802b8239cbcf9d59a0643c2dd057a9fd5974f5176d",
@@ -613,8 +617,12 @@
       "bytes": 7766
     },
     "test/logout-inflight-refresh.test.mjs": {
-      "sha256": "1c0e4b2a83192309f738aa08f0e971b0cd50275b9b3d0a49bb4b9b3a303343d1",
-      "bytes": 5518
+      "sha256": "cdb930f3333be986a17cb82776b3cb1d4a9930b55dc84170c6b0cd1dad38d09d",
+      "bytes": 5556
+    },
+    "test/logout-read-race.test.mjs": {
+      "sha256": "bf12950361a0b8c3ae8eaaa8b722ec99d0decbea37b1903565ef332f503d47da",
+      "bytes": 3747
     }
   }
 }
