@@ -5,20 +5,28 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PINNED_PI_AI } from './engine-versions.mjs'
 
-export const OFFICIAL_PI_PATCH_SHA256 = 'd2ee86c4d257ca3f8a41c013307d739a90cb6d618fcac3a9099792e198ed5051'
-export const PI_STREAMING_FILES = Object.freeze([
-  'dist/api/anthropic-messages.js', 'dist/api/bedrock-converse-stream.js',
-  'dist/api/mistral-conversations.js', 'dist/api/openai-completions.js',
-  'dist/api/openai-responses-shared.js', 'dist/api/pi-messages.js',
+// The overlay selects the package. Each release binds its upstream bytes and
+// ordered write set together. Newer providers already handle argument deltas.
+const patches = new Map([
+  ['1.3.0', {
+    sha256: 'd2ee86c4d257ca3f8a41c013307d739a90cb6d618fcac3a9099792e198ed5051',
+    files: [
+      'dist/api/anthropic-messages.js', 'dist/api/bedrock-converse-stream.js',
+      'dist/api/mistral-conversations.js', 'dist/api/openai-completions.js',
+      'dist/api/openai-responses-shared.js', 'dist/api/pi-messages.js',
+    ],
+  }],
+  ['1.9.0', {
+    sha256: 'ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da',
+    files: ['dist/api/openai-completions.js'],
+  }],
 ])
+const selected = patches.get(PINNED_PI_AI)
+export const OFFICIAL_PI_PATCH_SHA256 = selected?.sha256
+// Defer unsupported pins to the planner so other patch diagnostics still run.
+export const PI_STREAMING_FILES = Object.freeze(selected?.files ?? [])
 const PATCH = join(dirname(fileURLToPath(import.meta.url)), 'upstream', 'pi-ai-' + PINNED_PI_AI + '.patch')
 
-/**
- * Prepare all six file replacements before any write; exact upstream context, no fuzzy patching.
- * @param packageRoot - extracted pi-ai package root (disposable build stage).
- * @param read - stage reader, including the unified runner's cached prior patches.
- * @returns complete idempotent replacement plan; drift/malformed patch/version throws.
- */
 /**
  * 后续补丁（pi-toolcall-G2）已改写同一文件时，判断某个 hunk 是否**已经生效**。
  *
@@ -45,7 +53,9 @@ function hunkAlreadyAppliedAfterLaterPatch(current, added, file) {
   return fingerprints.every(line => current.includes(line))
 }
 
+/** Verify every pinned hunk against the staged package before any write. */
 export function planPiStreaming(packageRoot, read = file => readFileSync(join(packageRoot, file), 'utf8')) {
+  if (!selected) throw new Error('no official streaming patch registered for pi-ai@' + PINNED_PI_AI)
   const manifest = JSON.parse(read('package.json'))
   if (manifest.name !== '@earendil-works/pi-ai' || manifest.version !== PINNED_PI_AI) {
     throw new Error('pi-upstream-streaming-020 requires @earendil-works/pi-ai@' + PINNED_PI_AI)
@@ -92,7 +102,7 @@ export function planPiStreaming(packageRoot, read = file => readFileSync(join(pa
       // 这不是上游漂移，也不是本补丁没生效——是「同一文件被两个补丁依次改写」的正常结果。
       // 判据取向：只有当文件**确实带着本补丁的产物**（G2 marker 在场）且**确实带着本 hunk 的
       // 关键插入行**时才算已施加；两者缺一就仍然判红，不能拿 marker 当免死金牌。
-      if (hunkAlreadyAppliedAfterLaterPatch(current, added, header[1])) continue
+      if (matches === 0 && patched === 0 && hunkAlreadyAppliedAfterLaterPatch(current, added, header[1])) continue
       throw new Error('official pi-ai streaming context drift: ' + header[1] + ' hunk#' + (h + 1))
     }
     return { file: header[1], before: original0, after: current }
