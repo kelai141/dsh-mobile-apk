@@ -86,6 +86,11 @@ def main():
             "wrong Node proof or APK digest")
     assets = json.loads(Path(".deploy-tmp/rc1-assets.json").read_text())
     with zipfile.ZipFile(apk) as archive:
+        for kind, sha in lock["runtimeAssets"].items():
+            path = f"assets/patched/{kind}-index.js"
+            require(archive.namelist().count(path) == 1, "missing or duplicate runtime asset " + path)
+            with archive.open(path) as stream:
+                require(file_digest(stream, "sha256").hexdigest() == sha, "stale runtime override " + path)
         require(archive.namelist().count("assets/snapshot.tar.xz") == 1, "missing or ambiguous snapshot")
         with archive.open("assets/snapshot.tar.xz") as raw, tarfile.open(fileobj=raw, mode="r|xz") as tar:
             engine = check_engine(tar, abi, lock["version"], assets["assets"])

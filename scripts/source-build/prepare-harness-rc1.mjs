@@ -212,6 +212,14 @@ async function main() {
   stageBases(out, realpathSync(opt.bases), scripts)
   node('scripts/check-snapshot-node-floor.mjs', '--full', '--require')
   run(out, 'python3', 'scripts/source-build/check-rc1-assets.py', resolve(opt.assets), opt.abi)
+  const registry = join(scripts, 'patches/registry.json')
+  const patches = read(registry)
+  assert(!patches.fixtureCompanions.some(x => x.package === '@deepseek-ai/dsh-error'))
+  patches.fixtureCompanions.push({
+    package: '@deepseek-ai/dsh-error', files: ['lib/index.js', 'package.json'],
+    patchIds: ['atomic-stale-lock-F4'], reason: 'Real HarnessError superclass imported by the 0.3 writer-lock guard.',
+  })
+  write(registry, patches)
   const gradle = join(out, 'app/build.gradle.kts')
   const config = readFileSync(gradle, 'utf8')
   assert.equal(config.match(/^    minSdk = 26$/gm)?.length, 1)

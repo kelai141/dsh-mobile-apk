@@ -594,6 +594,11 @@
       "ms": "2.1.3"
     }
   },
+  "runtimeAssets": {
+    "session-persistence-jsonl": "d45b9b68d7aca25a644b1cc5dd82f34ca9642ae7cab4eae89f63513d530fe5c7",
+    "fs-local": "ce5673416dd02aa9ee6189750c3b19c02511ae6ebcb718faf14b0fede4bd274f",
+    "attachment-local": "6e4ed898e2c5501aa0fa2ee8197c3fa3023341974777d87a7f2c4191756b36a5"
+  },
   "stale": {
     "@deepseek-ai/dsh-client-ui-settings-plugin-inventory": "0.1.1-rc.2",
     "@deepseek-ai/dsh-client-ui-settings-plugins": "0.1.1-rc.2",

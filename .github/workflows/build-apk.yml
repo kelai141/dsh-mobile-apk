@@ -244,6 +244,8 @@ jobs:
           ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
+          node scripts/source-build/sync-rc1-runtime.mjs "$ABI"
+          node scripts/check-patch-fixtures.mjs
           node scripts/check-contract.mjs --require
           node scripts/source-build/check-koffi-candidate.cjs \
             --usr ".deploy-tmp/snapshot-013/$ABI/stage/root/usr" --abi "$ABI" --api 28 --cache .deploy-tmp/engine-overlay

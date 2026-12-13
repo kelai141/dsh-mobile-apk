@@ -63,3 +63,30 @@ test('preview pins stay on the isolated path and can never upload to the normal 
   assert.match(workflow, /上传 APK 产物[^\n]+\n +if: \$\{\{ !inputs.harness_rc1 \}\}/)
   assert.match(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8'), /^    minSdk = 26$/m)
 })
+
+test('SQLite historical captures retire only when the identical targets have RC1 tarball evidence', async () => {
+  const { retireOldSqlite } = await import('./sync-rc1-runtime.mjs')
+  const names = ['dsh-storage-sqlite', 'dsh-session-query-sqlite']
+  const fixtures = read('scripts/patches/tests/fixtures/manifest.json').fixtures
+  for (const name of names) {
+    const prev = fixtures[name + '-0.2.2-rc.3']
+    fixtures[name + '-' + lock.version] = {
+      source: 'engine-tgz', package: '@deepseek-ai/' + name + '@' + lock.version,
+      targets: prev.targets, patchIds: prev.patchIds,
+    }
+  }
+  const key = names[1] + '-' + lock.version
+  for (const mutate of [
+    f => { delete f[key] },
+    f => { f[key].source = 'synthetic' },
+    f => { f[key].package = '@deepseek-ai/' + names[1] + '@0.2.2-rc.3' },
+    f => { f[key].targets = {} },
+    f => { f[key].patchIds = [] },
+  ]) {
+    const changed = structuredClone(fixtures)
+    mutate(changed)
+    assert.throws(() => retireOldSqlite(changed), assert.AssertionError)
+  }
+  retireOldSqlite(fixtures)
+  for (const name of names) assert.equal(fixtures[name + '-0.2.2-rc.3'].source, 'superseded')
+})
