@@ -47,6 +47,17 @@
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
         "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
       ]
+    },
+    {
+      "repo": "dsh-client-ui-responsive",
+      "reason": "Android responsive UI supports the two verified Harness host versions; development dependencies stay pinned to the APK baseline.",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/dsh-api-workspace-controller@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-theme@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.3 || 0.3.0-rc.1"
+      ]
     }
   ],
   "clearedIn": {

@@ -4,6 +4,7 @@ import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/c
 import type { ResourceProvider } from '@deepseek-ai/dsh-client-resources/client'
 import type { ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime, PropsRenderSlots, PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
+import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 const ID = '@dsh-android/conversation-dock'
@@ -70,7 +71,9 @@ export function conversationTarget(address: string): DockSessionTarget | undefin
 function ChatViews(props: ConversationViewsProps) {
   return props.renderSlot('conversation.session', { view: 'chat' })
 }
-function ChatContent({ useSession, useConversation, renderFactorySlot }: PropsRuntime<'android.dock.conversation'> & PropsRenderFactories) {
+type DockContentProps = PropsRuntime<'android.dock.conversation'> & PropsRenderFactories
+function ChatContent({ useSession, useConversation, renderFactorySlot, onWorkspaceSelected }:
+  DockContentProps & { onWorkspaceSelected: UiWorkspace['openWorkspace'] }) {
   const session = useSession(s => s)
   const conversation = useConversation(s => s)
   const active = conversation.activeTargets.size > 0 || !session.blank || session.running
@@ -81,9 +84,11 @@ function ChatContent({ useSession, useConversation, renderFactorySlot }: PropsRu
   // ConversationMainPanel）本来就只看 shellPhase/openState/summaryBlank，不看 subagent。
   const settling = session.openState === 'loading' && !active
   const hero = !active && session.openState === 'open'
-  return renderFactorySlot('conversation.content', {
-    variant: 'embedded', phase: settling ? 'settling' : hero ? 'hero' : 'active', hero,
-  }, { slots: { views: ChatViews } })
+  // 0.3 delegates the draft handoff to the occurrence owner; 0.2 still owns it internally.
+  const content = {
+    variant: 'embedded', phase: settling ? 'settling' : hero ? 'hero' : 'active', hero, onWorkspaceSelected,
+  } as const
+  return renderFactorySlot('conversation.content', content, { slots: { views: ChatViews } })
 }
 function ChatTab({ useResource, useTabInfo, SessionProvider, renderSlot }: PropsRuntime<'sidebar.right.pane.tab'> & PropsRenderSlots<'android.dock.conversation'>) {
   const { tab } = useTabInfo()
@@ -133,9 +138,11 @@ export function registerConversationDock(ctx: Context): void {
     name: 'sidebar.right.pane.tab', key: ID,
     children: { 'android.dock.conversation': { kind: 'single', scope: 'session' } },
   }, ChatTab)), 'ui-responsive: conversation body')
+  const onWorkspaceSelected: UiWorkspace['openWorkspace'] = (workspaceId, adopt) =>
+    ctx.uiWorkspace.openWorkspace(workspaceId, adopt)
   ctx.effect(() => ctx.slots.inject('android.dock.conversation', () => ctx.slots.register({
     name: 'android.dock.conversation',
-  }, ChatContent)), 'ui-responsive: embedded conversation')
+  }, props => <ChatContent {...props} onWorkspaceSelected={onWorkspaceSelected} />)), 'ui-responsive: embedded conversation')
 }
 
 /** Resolve the visible catalog's complete preorder against authoritative projections.

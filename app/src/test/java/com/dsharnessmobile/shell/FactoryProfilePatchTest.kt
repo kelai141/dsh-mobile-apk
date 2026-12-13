@@ -1060,4 +1060,64 @@ class FactoryProfilePatchTest {
       result.removedIds,
     )
   }
+
+  private val responsivePackage = "@dsh-android/dsh-client-ui-responsive"
+  private val responsiveFactory = "- insert:\n    - id: android-ui-responsive\n      name: '$responsivePackage'\n"
+
+  @Test
+  fun androidResponsiveMigrationPreservesConfigAndUpstreamService() {
+    val live = """
+      - insert:
+          - id: 'ui-responsive' # legacy Android
+            name: '$responsivePackage'
+            config:
+              id: ui-responsive
+              keep: true
+          - id: other
+            name: example-plugin
+      - id: ui-responsive
+        name: '@deepseek-ai/dsh-client-ui-responsive'
+    """.trimIndent() + "\n"
+    val result = FactoryProfilePatch.merge(live, responsiveFactory)
+    assertEquals(live.replaceFirst("'ui-responsive'", "'android-ui-responsive'"), result.text)
+    assertEquals(result.text, FactoryProfilePatch.merge(result.text, responsiveFactory).text)
+    assertFalse("upstream id must remain protected", "ui-responsive" in result.removedIds)
+  }
+
+  @Test
+  fun androidResponsiveMigrationDoesNotDuplicateMixedSnapshots() {
+    val old = responsiveFactory.replace("android-ui-responsive", "ui-responsive")
+    val other = "- insert:\n    - id: other\n      name: example-plugin\n"
+    for (live in listOf(old + other, old + responsiveFactory + other, responsiveFactory + old + other)) {
+      val result = FactoryProfilePatch.merge(live, responsiveFactory)
+      assertEquals(responsiveFactory + other, result.text)
+      assertEquals(setOf("ui-responsive"), result.removedIds)
+      assertEquals(result.text, FactoryProfilePatch.merge(result.text, responsiveFactory).text)
+    }
+  }
+
+  @Test
+  fun androidResponsiveMigrationRequiresTheExactPackageAndFactory() {
+    val old = responsiveFactory.replace("android-ui-responsive", "ui-responsive")
+    val custom = old.replace(responsivePackage, "custom-user-package")
+    val result = FactoryProfilePatch.merge(custom, responsiveFactory)
+    assertEquals(custom + responsiveFactory, result.text)
+    assertTrue(result.removedIds.isEmpty())
+    assertEquals(old, FactoryProfilePatch.merge(old, old).text)
+    assertEquals(responsiveFactory, FactoryProfilePatch.merge("", responsiveFactory).text)
+  }
+
+  @Test
+  fun androidResponsiveMigrationUsesTheRealProfileAndKeepsTheWriteGuard() {
+    val factory = listOf(File("../scripts/profile-web.cordis.patch.yml"), File("scripts/profile-web.cordis.patch.yml"))
+      .first { it.isFile }.readText()
+    assertTrue(factory.contains("- id: android-ui-responsive"))
+    val old = factory.replace("- id: android-ui-responsive", "- id: ui-responsive")
+    val result = FactoryProfilePatch.merge(old, factory)
+    assertEquals(factory, result.text)
+    assertEquals(setOf("ui-responsive"), FactoryProfilePatch.verifiedResponsiveRename(old, result.text))
+    assertTrue(FactoryProfilePatch.verifiedResponsiveRename(old, result.text.replace(responsivePackage, "other")).isEmpty())
+    assertTrue(FactoryProfilePatch.verifiedResponsiveRename(old + "- id: ui-responsive\n", result.text).isEmpty())
+    assertFalse("ui-responsive" in FactoryProfilePatch.ALLOWED_REMOVED_IDS)
+  }
 }

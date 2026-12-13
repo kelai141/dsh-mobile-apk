@@ -74,6 +74,12 @@ raw npm overlay不会自动保留官方pnpm patch。六provider pi-upstream-stre
 
 官方浏览器UI仅私有MIT复用BrowserBody/Title/controller契约，保留SOURCE清单/LICENSE，不导入官方feature插件运行时公开API或Electron/Iframe实现；Sidebar指南与tab框架通过注册消费。组件源码/manifest的目标依赖不等于lib已重建或镜像已完成。GPL/第三方notice按快照dpkg与aar/npm各自范围核实，dpkg门禁不覆盖aar；合规状态必须核对当前候选的最终 license artifact。
 
+### Android 响应式插件与两版宿主
+
+- 上游 `ui-responsive` 在 Harness 0.3 提供 `uiResponsive` 服务。Android 层用 `android-ui-responsive` 挂载。快照刷新时，`FactoryProfilePatch.merge` 仅迁移包名匹配 `@dsh-android/dsh-client-ui-responsive` 的旧行。保留上游、其他插件和用户配置；若新旧挂载并存，旧行还带独立设置，拒绝覆盖，先核对两份设置。旧行消失还需通过 `SnapshotTransaction` 的写前校验。
+- 扩展支持范围前，分别用目标宿主的真实类型与 Web 服务验证导出、槽位、共享模块和服务注入。右栏会话由 `uiWorkspace.openWorkspace` 同步接管草稿，取消或失败不能挪走草稿；浏览器只能从带 `url` 的标签参数中读取地址。核对新装和迁移后 Android 挂载各一次、聊天输入、反馈及手机/平板的模型菜单位置。
+- 仅将已验证版本的并集写入对应 `peerDependencies` 和锁文件根节点。若偏离生产基线，在 `scripts/contract-pin-gaps.json` 按仓库、字段、包名及完整范围逐条登记并注明理由。不要改开发依赖来伪造兼容，不要关闭版本检查。运行 `node scripts/check-contract.mjs --require`、`--self-test` 和 `--runtime 0.3.0-rc.1` 分别核对基线、反例和候选；单项通过不等于整包可升级。
+
 ## 5. 升级回归与证据
 
 版本变更需同步来源pin、lock根声明、同源补丁/资产、夹具和许可来源。运行时资产从目标版本原始产物完整重建，不叠旧资产；逐字节一致与全部补丁marker/精确verifier都要成立。三条资产的当前实测状态（两条与 0.2.1-rc.2 夹具逐字节一致、一条待新快照重出）见 [运行时补丁台账](RUNTIME-PATCHES.md) §7.7。webKit升级重点验证profile首次赋值、worker/cookie/storage隔离、不支持provider失败、UA-CH与Activity重建holder；Shizuku重点验证旧AIDL服务、工作资料UID、chunk撤consent与耐久UNKNOWN。快照/SAF/Files/通知/控制台/引擎流式任务按 [外部测试需求](<docs/0.14.3-TEST-REQUIREMENTS.md>) 执行。

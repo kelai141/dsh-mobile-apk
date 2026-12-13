@@ -50,12 +50,12 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-api-workspace-controller": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-theme": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-workspace": "0.2.2-rc.3",
-    "react": "^18.2.0"
+    "@deepseek-ai/dsh-api-workspace-controller": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-theme": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-workspace": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "react": "^18.2.0 || ^19.0.0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
