@@ -12,6 +12,7 @@ import {
   FileCardCapsule, mimeOf, type FileCardBridge,
 } from '../src/client/mobile/file-card-actions.ts'
 import * as fileCardActions from '../src/client/mobile/file-card-actions.ts'
+import { zh } from '../src/client/mobile/file-card-capsule.locales.ts'
 import { FILE_CARD_CAPSULE_CSS } from '../src/client/mobile/file-card-capsule.css.ts'
 
 const CAPSULE = '[data-dsh-file-capsule]'
@@ -19,7 +20,7 @@ const EXTERNAL = '[data-dsh-file-capsule-external]'
 const SHARE = '[data-dsh-file-capsule-share]'
 const SEPARATOR = '[data-dsh-file-capsule-separator]'
 
-const COPY = { external: (name: string) => '用其他应用打开：' + name, share: '转发该文件', failure: (code?: string) => code ?? 'failed' }
+const COPY = { external: (name: string) => '用其他应用打开：' + name, share: zh.share, failure: (code?: string) => code ?? 'failed' }
 
 /** 记录桥调用。 */
 interface Calls { external: Array<[string, string]>; share: Array<[string, string]> }
@@ -172,7 +173,7 @@ describe('卡片胶囊：结构', () => {
     capsule.attach()
     await flush()
     expect(document.querySelector(EXTERNAL)!.getAttribute('aria-label')).toBe('用其他应用打开：report.md')
-    expect(document.querySelector(SHARE)!.getAttribute('aria-label')).toBe('转发该文件')
+    expect(document.querySelector(SHARE)!.getAttribute('aria-label')).toBe('分享文件')
   })
 })
 
@@ -185,6 +186,27 @@ describe('卡片胶囊：行为', () => {
     await flush()
     header.click()
     expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('编辑 Python 文件：点击图标本身只触发所选动作，文件名仍能预览', async () => {
+    const path = '/work/示例 1/build_card.py'
+    const onOpen = vi.fn()
+    const header = buildSingleCard(path, { onOpen })
+    const bridge = makeBridge(() => '{"ok":true}')
+    capsule = new FileCardCapsule(() => bridge, COPY)
+    capsule.attach()
+    await flush()
+    const tap = (selector: string) => document.querySelector(selector + ' svg path')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    tap(SHARE)
+    expect(bridge.calls.share).toEqual([[path, mimeOf(path)]])
+    expect(bridge.calls.external).toEqual([])
+    tap(EXTERNAL)
+    expect(bridge.calls.external).toEqual([[path, mimeOf(path)]])
+    expect(bridge.calls.share).toHaveLength(1)
+    expect(onOpen).not.toHaveBeenCalled()
+    header.click()
+    expect(onOpen).toHaveBeenCalledOnce()
   })
 
   it('② 左段调用 openFileExternal，参数是绝对路径 + 推断的 MIME', async () => {

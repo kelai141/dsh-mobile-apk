@@ -14,9 +14,8 @@ import org.json.JSONObject
  * 两个出口：用别的应用打开（[KIND_OPEN]）与转发出去（[KIND_SHARE]）。二者共用同一套 Uri
  * 授权、探活与选择器组装，差别只在主意图（ACTION_VIEW vs ACTION_SEND）。
  *
- * 为什么全塞进一个 chooser：ACTION_SEND 与 ACTION_VIEW 是**两套不同的接收面**（聊天工具只注册
- * SEND，编辑器只注册 VIEW），只发其中一条就会漏掉另一半应用；EXTRA_INITIAL_INTENTS 让另一条
- * 作为并列候选进同一个选择器，而不是弹两次。
+ * 两条路径只发各自的单一意图，不把打开与分享混在一个选择器里。
+ * 打开用 data，分享用 EXTRA_STREAM；两者都只授予这一个文件的临时读权限。
  *
  * 为什么必须同时设 ClipData：FLAG_GRANT_READ_URI_PERMISSION 只对 intent 的 data 生效，对
  * EXTRA_STREAM 与 EXTRA_INITIAL_INTENTS 里的 Uri 不生效。只加 flag 不加 ClipData 是「目标应用
@@ -509,7 +508,7 @@ internal object FileExternalBridge {
       return errorPayload(ERROR_NO_RECEIVER, effective)
     }
     val title = if (kind == KIND_SHARE) {
-      pick(english, "转发到", "Share with")
+      pick(english, "分享文件", "Share file")
     } else {
       pick(english, "打开方式", "Open with")
     }
