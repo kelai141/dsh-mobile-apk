@@ -109,7 +109,7 @@
 | nativecontrol/NativeVdisplayExecution.kt | vd 计划（`backend=shizuku` 或独立授权 `backend=root`）绑定别名与 generation，再调 `VdisplayController.executeAuthorized`；授权门在真实副作用紧前 | NativeControlRuntime |
 | nativecontrol/NativePrivilegeExecution.kt | `shExec`/`rootExec`/`termuxExec` 的执行适配；紧邻调用前复查 `authorize` | NativeControlRuntime |
 | nativecontrol/NativeEnvironmentExecution.kt | `prepareEnvironment` 只关/恢复三项框架动画倍率，无输入法逻辑 | NativeControlRuntime |
-| nativecontrol/NativeAppWebViewExecution.kt | 自有 WebView 的 DOM 读取与动作计划（`webSnapshot`/`webAction`） | NativeSharedHostExecution |
+| nativecontrol/NativeAppWebViewExecution.kt | 自有 WebView 读取预算 12 秒，优先返回视口内节点，只为前 120 个结果提取文本。动作预算 5 秒，已提交后发生超时仍按未知结果处理 | NativeSharedHostExecution |
 | nativecontrol/NativeSharedHostExecution.kt | browserHost 与 phone/virtual 适配的分发；浏览器 op 只经 `BrowserHost.controlOp` | NativeControlRuntime |
 | DeviceControlService.kt | 无障碍服务的系统绑定与 `nativePlatformService`、共享文件令牌、兼容 `WindowPick`；语义与动作执行在 `nativecontrol/` | NativePlatformFacts、AndroidBridge |
 | GlobalActionCatalog.kt | 全局动作目录（名称 ↔ 平台常量 ↔ minSdk，纯数据；可用性由 getSystemActions() 驱动） | DeviceControlService |
