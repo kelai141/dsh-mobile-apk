@@ -32,11 +32,11 @@
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.3",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cordis": "4.1.0 || 4.2.0",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "3.19.0 || 3.20.0",
     "react": "^18.2.0"
   },
   "devDependencies": {

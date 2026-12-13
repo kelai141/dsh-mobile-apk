@@ -196,9 +196,15 @@ export class TermuxBashExecutor extends LocalBashExecutor {
     }
   }
 
+  // DSH 0.3 reports and probes the executor's program. The inherited
+  // LocalBashExecutor advertises PATH's bash, not this deployment's binary.
+  get program() {
+    return { dialect: 'bash' as const, executable: this.bashPath }
+  }
+
   /** The executor's shell argv for one command. */
   private bashArgv(command: string): readonly string[] {
-    return [this.bashPath, '-c', command]
+    return [this.program.executable, '-c', command]
   }
 
   /**
