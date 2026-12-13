@@ -1,6 +1,7 @@
 //! 有界文件日志：Lifecycle 的真实耐久后端。
 //!
 //! 目录只接受本模块命名的快照与临时文件：
+//! - `retired/<SHA256 前两位>/`：仅保存已回收的调用 ID 摘要。
 //! - `state-<20 位序号>.json`：已提交快照；
 //! - `state-<20 位序号>.json.tmp`：写入中的临时文件。
 //!
@@ -14,7 +15,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::lifecycle::{Journal, JournalError};
+use crate::lifecycle::{Fingerprint, Journal, JournalError};
+use sha2::{Digest, Sha256};
 
 /// 已提交快照保留上限。
 pub const MAX_COMPLETED_SNAPSHOTS: usize = 2;
@@ -73,6 +75,9 @@ impl FileJournal {
             .map_err(|error| JournalError::load(format!("read journal directory: {error}")))?;
         for item in iterator {
             let item = item.map_err(|error| JournalError::load(format!("read journal entry: {error}")))?;
+            if item.file_name() == "retired" && item.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
             count += 1;
             if count > MAX_DIRECTORY_ENTRIES {
                 return Err(JournalError::load("journal directory contains too many entries"));
@@ -124,7 +129,68 @@ impl FileJournal {
     }
 }
 
+// Hash-sharded, checksummed ID tombstones. Store no arguments or receipts.
+// Each shard uses the same atomic snapshot protocol as the live journal.
+impl FileJournal {
+    fn bucket(&self, key: &str, create: bool) -> Result<Option<FileJournal>, JournalError> {
+        let root = self.dir.join("retired");
+        let path = root.join(key);
+        for dir in [&root, &path] {
+            match fs::symlink_metadata(dir) {
+                Ok(meta) if meta.is_dir() && !meta.is_symlink() => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if !create { return Ok(None); }
+                    fs::create_dir(dir).map_err(|e| JournalError::store(e.to_string()))?;
+                    sync_directory(dir.parent().unwrap())?;
+                }
+                _ => return Err(JournalError::load("invalid retirement directory")),
+            }
+        }
+        Self::open(path, DEFAULT_MAX_JOURNAL_BYTES).map(Some)
+    }
+
+    fn hashes(&mut self) -> Result<Vec<u8>, JournalError> {
+        let Some(mut data) = self.load()? else { return Ok(Vec::new()) };
+        if data.len() < 32 || (data.len() - 32) % 64 != 0 ||
+            Sha256::digest(&data[32..])[..] != data[..32] {
+            return Err(JournalError::load("corrupt retired ID index"));
+        }
+        data.drain(..32);
+        Ok(data)
+    }
+}
+
 impl Journal for FileJournal {
+    fn supports_retirement(&self) -> bool { true }
+
+    fn retired(&mut self, id: &str) -> Result<bool, JournalError> {
+        let hash = Fingerprint::of(id.as_bytes());
+        let Some(mut bucket) = self.bucket(&hash.as_str()[..2], false)? else { return Ok(false) };
+        Ok(bucket.hashes()?.chunks_exact(64).any(|h| h == hash.as_str().as_bytes()))
+    }
+
+    fn retire(&mut self, ids: &[String]) -> Result<(), JournalError> {
+        let mut groups = BTreeMap::<String, Vec<Fingerprint>>::new();
+        for id in ids {
+            let hash = Fingerprint::of(id.as_bytes());
+            groups.entry(hash.as_str()[..2].to_owned()).or_default().push(hash);
+        }
+        for (key, additions) in groups {
+            let mut bucket = self.bucket(&key, true)?.unwrap();
+            let mut hashes = bucket.hashes()?;
+            for hash in additions {
+                let bytes = hash.as_str().as_bytes();
+                if !hashes.chunks_exact(64).any(|h| h == bytes) {
+                    hashes.extend_from_slice(bytes);
+                }
+            }
+            let mut data = Sha256::digest(&hashes).to_vec();
+            data.extend_from_slice(&hashes);
+            bucket.store(&data)?;
+        }
+        Ok(())
+    }
+
     fn load(&mut self) -> Result<Option<Vec<u8>>, JournalError> {
         let metadata = fs::symlink_metadata(&self.dir)
             .map_err(|error| JournalError::load(format!("inspect journal directory: {error}")))?;

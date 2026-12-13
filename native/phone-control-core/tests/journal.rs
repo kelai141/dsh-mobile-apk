@@ -184,3 +184,44 @@ fn journal_never_uses_generic_overwrite() {
     assert_eq!(journal.load().unwrap(), Some(b"three".to_vec()));
     assert!(now > 0);
 }
+
+#[test]
+fn file_pressure_preserves_uncertain_calls_and_rejects_retired_ids_after_restart() {
+    use dsh_phone_control_core::lifecycle::{codes, Admission, Lifecycle, Limits, Outcome, Phase};
+    let dir = TempDir::new("recycle");
+    let open = || Lifecycle::with_limits(
+        FileJournal::open(dir.path(), 1024 * 1024).unwrap(), Limits::new(4).unwrap()
+    ).unwrap();
+    let mut calls = open();
+    let Admission::Dispatch(p) = calls.begin("unknown", b"uncertain").unwrap() else { panic!() };
+    calls.mark_dispatched(&p).unwrap();
+    calls.mark_unknown("unknown", p.fingerprint(), "timeout").unwrap();
+    for n in 0..12 {
+        let id = format!("id-{n}");
+        let Admission::Dispatch(p) = calls.begin(&id, b"tap").unwrap() else { panic!() };
+        calls.mark_dispatched(&p).unwrap();
+        calls.settle(&id, p.fingerprint(), Outcome::new("done", true)).unwrap();
+    }
+    drop(calls);
+    let mut calls = open();
+    assert_eq!(calls.phase("unknown"), Some(Phase::Unknown));
+    assert_eq!(calls.begin("retry", b"uncertain").unwrap_err().code(), codes::REQUEST_UNKNOWN);
+    assert_eq!(calls.begin("id-0", b"tap").unwrap_err().code(), codes::CALL_ID_CONFLICT);
+    assert!(matches!(calls.begin("id-11", b"tap"), Ok(Admission::Replay(_))));
+}
+
+#[test]
+fn bytes_reserved_for_in_flight_large_receipts_before_dispatch() {
+    use dsh_phone_control_core::lifecycle::{Admission, Lifecycle, Limits, Outcome};
+    let dir = TempDir::new("bytes");
+    let limits = Limits::default().with_journal_bytes(96000).unwrap();
+    let mut calls = Lifecycle::with_limits(FileJournal::open(dir.path(), 96000).unwrap(), limits).unwrap();
+    for n in 0..9 {
+        let id = format!("id-{n}");
+        let Admission::Dispatch(p) = calls.begin(&id, b"read").unwrap() else { panic!() };
+        calls.mark_dispatched(&p).unwrap();
+        let result = Outcome::new("done", true).with_data(serde_json::json!({"text":"x".repeat(16000)}));
+        calls.settle(&id, p.fingerprint(), result).unwrap();
+    }
+    assert!(calls.record_count() < 9);
+}

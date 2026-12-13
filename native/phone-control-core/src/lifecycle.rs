@@ -17,7 +17,7 @@
 //!   把 unknown 清成“未执行”只能走带平台证据的 [`Lifecycle::withdraw`]。
 //! - 恢复时 `prepared` 与 `dispatching` 都转为 unknown，并先持久化成功后才
 //!   返回可用的生命周期对象。`prepared` 不会在恢复后继续执行。
-//! - 容量满时拒绝新的调用，不驱逐任何 ID 记录。时效与过期回收必须由集成层
+//! - 支持耐久拒重索引的日志可回收已完成回执，但不遗忘 ID。其他后端必须由集成层
 //!   携带受信 deadline/epoch 决定，本模块不靠时间猜测能否忘记旧 ID。
 //!
 //! [`Journal`] 的 `store` 必须整体替换上一版状态：返回 `Ok` 表示新状态已经持久；
@@ -157,11 +157,22 @@ pub trait Journal {
     /// 读取上次成功写入的完整状态；`None` 表示尚无状态。
     fn load(&mut self) -> Result<Option<Vec<u8>>, JournalError>;
 
+    /// Only backends with durable, exact ID rejection may recycle terminal receipts.
+    fn supports_retirement(&self) -> bool { false }
+    fn retired(&mut self, _id: &str) -> Result<bool, JournalError> { Ok(false) }
+    fn retire(&mut self, _ids: &[String]) -> Result<(), JournalError> {
+        Err(JournalError::store("retirement unsupported"))
+    }
+
     /// 整体替换状态。`Ok` 必须表示新状态已经耐久。
     fn store(&mut self, state: &[u8]) -> Result<(), JournalError>;
 }
 
 impl<J: Journal + ?Sized> Journal for Box<J> {
+    fn supports_retirement(&self) -> bool { (**self).supports_retirement() }
+    fn retired(&mut self, id: &str) -> Result<bool, JournalError> { (**self).retired(id) }
+    fn retire(&mut self, ids: &[String]) -> Result<(), JournalError> { (**self).retire(ids) }
+
     fn load(&mut self) -> Result<Option<Vec<u8>>, JournalError> {
         (**self).load()
     }
@@ -540,6 +551,7 @@ struct StoredState {
 
 #[derive(Clone)]
 struct State {
+    order: Vec<String>,
     records: BTreeMap<String, StoredRecord>,
 }
 
@@ -551,7 +563,7 @@ enum CommitFailure {
 
 impl State {
     fn empty() -> Self {
-        Self { records: BTreeMap::new() }
+        Self { order: Vec::new(), records: BTreeMap::new() }
     }
 }
 
@@ -577,6 +589,9 @@ impl<J: Journal> Lifecycle<J> {
             None => State::empty(),
         };
         if recover_state(&mut state)? {
+            if journal.supports_retirement() {
+                compact(&mut journal, &mut state, limits)?;
+            }
             let bytes = encode_state(&state, limits)?;
             journal.store(&bytes).map_err(LifecycleError::from)?;
         }
@@ -645,7 +660,10 @@ impl<J: Journal> Lifecycle<J> {
             ));
         }
 
-        if self.state.records.len() >= self.limits.max_records {
+        if self.journal.retired(call_id)? {
+            return Err(LifecycleError::new(codes::CALL_ID_CONFLICT, "receipt expired; call id cannot be reused"));
+        }
+        if self.state.records.len() >= self.limits.max_records && !self.journal.supports_retirement() {
             return Err(LifecycleError::new(
                 codes::CAPACITY_EXHAUSTED,
                 format!(
@@ -656,6 +674,7 @@ impl<J: Journal> Lifecycle<J> {
         }
 
         let mut next = self.state.clone();
+        next.order.push(call_id.to_owned());
         next.records.insert(
             call_id.to_string(),
             StoredRecord {
@@ -665,6 +684,9 @@ impl<J: Journal> Lifecycle<J> {
                 receipt: None,
             },
         );
+        if self.journal.supports_retirement() {
+            compact(&mut self.journal, &mut next, self.limits)?;
+        }
         self.commit(next).map_err(|failure| match failure {
             CommitFailure::Encode(error) | CommitFailure::Store(error) => error,
         })?;
@@ -1136,6 +1158,34 @@ fn unknown_receipt(code: &str, diagnostic: &str) -> Result<Receipt, LifecycleErr
     }
 }
 
+// Reserve space before dispatch, including concurrent permits. A diagnostic may
+// expand sixfold under JSON escaping. Never retire an uncertain operation.
+fn compact<J: Journal>(journal: &mut J, state: &mut State, limits: Limits) -> Result<(), LifecycleError> {
+    let in_flight = state.records.values().filter(|r| matches!(r.phase, Phase::Prepared | Phase::Dispatching)).count();
+    let reserve = in_flight * (MAX_DATA_BYTES + 6 * MAX_DIAGNOSTIC_LEN + 2048);
+    let fits = |s: &State| s.records.len() <= limits.max_records &&
+        encode_state(s, limits).is_ok_and(|b| b.len() + reserve <= limits.max_journal_bytes);
+    if fits(state) { return Ok(()); }
+    let mut ids = Vec::new();
+    while !fits(state) {
+        let before = ids.len();
+        let batch = (state.records.len() / 8).clamp(1, 64);
+        state.order.retain(|id| {
+            if ids.len() - before < batch && matches!(state.records[id].phase, Phase::Settled | Phase::Cancelled) {
+                ids.push(id.clone());
+                state.records.remove(id);
+                false
+            } else { true }
+        });
+        if ids.len() == before {
+            return Err(LifecycleError::new(codes::CAPACITY_EXHAUSTED, "no space for a durable settlement"));
+        }
+    }
+    // Write ahead. If the main snapshot fails, the active record wins on recovery.
+    journal.retire(&ids)?;
+    Ok(())
+}
+
 fn recover_state(state: &mut State) -> Result<bool, LifecycleError> {
     let mut changed = false;
     for record in state.records.values_mut() {
@@ -1170,7 +1220,7 @@ fn encode_state(state: &State, limits: Limits) -> Result<Vec<u8>, LifecycleError
     }
     let stored = StoredState {
         version: STATE_VERSION,
-        records: state.records.values().cloned().collect(),
+        records: state.order.iter().map(|id| state.records[id].clone()).collect(),
     };
     let bytes = serde_json::to_vec(&stored).map_err(|error| {
         LifecycleError::new(
@@ -1221,7 +1271,7 @@ fn decode_state(bytes: &[u8], limits: Limits) -> Result<State, LifecycleError> {
         ));
     }
 
-    let mut state = State { records: BTreeMap::new() };
+    let mut state = State { order: Vec::new(), records: BTreeMap::new() };
     for record in stored.records {
         validate_call_id(&record.call_id)
             .map_err(|error| corrupt(format!("invalid stored call id: {}", error.detail())))?;
@@ -1281,6 +1331,7 @@ fn decode_state(bytes: &[u8], limits: Limits) -> Result<State, LifecycleError> {
                 }
             }
         }
+        state.order.push(record.call_id.clone());
         state.records.insert(record.call_id.clone(), record);
     }
     Ok(state)
