@@ -52,6 +52,7 @@ import { hasCustomFirstModelRow, patchCustomFirstModelRow } from './data/custom-
 import { hasCustomProviderAvailability, patchCustomProviderAvailability } from './data/custom-provider-availability-1899.mjs'
 import { withDelegatedDigestGuard } from './data/fs-local-digest-guard-B.mjs'
 import { hasModelCatalogSectionLabels, patchModelCatalogSectionLabels } from './data/model-catalog-section-labels-960.mjs'
+import { hasAccountFeedbackEntry, patchAccountFeedbackEntry } from './data/settings-account-feedback-entry.mjs'
 /* issue #1582：移除类补丁的**肯定式**判据（marker 在场 = 真的删过），见该模块头注释。 */
 import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
 
@@ -870,34 +871,12 @@ const IMPLS = {
     apply: patchModelCatalogSectionLabels,
   },
 
-  // ── settings-account：意见反馈入口从账号菜单搬到「设置 → 通用」最下方（0.15.0 用户定例）──
-  // 账号菜单里的「意见反馈」是上游 UI 的一个项，点开在系统浏览器打开飞书问卷。用户要求把它
-  // 挪到通用设置最下方：本补丁做两件事——从菜单项数组里摘掉那一项；把入口以
-  // globalThis.__dshContactUs 暴露出去，供本包 GeneralSettings 的反馈行调用（行为不变：
-  // 仍由上游自己组装 uid / 构建版本 / device_info 再打开）。
+  // General settings opens feedback with the account plugin's original context.
   'settings-account-feedback-entry': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-account/lib/client.js',
     scope: 'engine',
-    check: (s) => s.includes('__dshContactUs'),
-    apply: (s) => {
-      // 2026-11 追版 0.2.2-rc.3 重锚：0.2.2-rc.2 起上游把 client bundle 压成紧凑单行——换行、缩进
-      // 与字符串双引号都被抹平（对象字面量的字符串键改写成模板串）。旧锚点按行缩进 + "contact"
-      // 书写，在 rc.3 上两处都命中不了。这里改写成同一段菜单项在紧凑形态下的真字节。
-      // 判据没动：仍走 replaceOnce，菜单项与 operations 尾部各必须恰好出现 1 次，否则 throw。
-      const ITEM = '{id:`contact`,label:t(`contactUs`),icon:(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconPaperPlaneOutlineMedium,{size:16})},'
-      const ANCHOR = 'throw result.error}};if(desktop){const controller=new DesktopOnboardingController('
-      const EXPOSE = 'throw result.error}};/* dsh-mobile __dshContactUs: 意见反馈入口搬到「设置 -> 通用」最下方后，由通用设置调用。 */'
-        + 'if(typeof globalThis!==`undefined`){globalThis.__dshContactUs=()=>{try{operations.contactUs()}catch(_error){}}}'
-        + 'if(desktop){const controller=new DesktopOnboardingController('
-      if (!s.includes(ITEM)) throw new Error('settings-account 菜单项锚点未命中——上游客户端包已变，请人工核对')
-      if (!s.includes(ANCHOR)) throw new Error('settings-account operations 尾部锚点未命中')
-      s = replaceOnce(
-        replaceOnce(s, ITEM, '', 'settings-account contact menu item'),
-        ANCHOR, EXPOSE, 'settings-account operations tail',
-      )
-      if (!s.includes('__dshContactUs') || s.includes('id:`contact`')) throw new Error('settings-account 复核失败——不写回')
-      return s
-    },
+    check: hasAccountFeedbackEntry,
+    apply: patchAccountFeedbackEntry,
   },
 
   // ── marketplace J：市场对话框改成整页（带返回条）──
