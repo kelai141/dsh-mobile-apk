@@ -1314,6 +1314,8 @@ The Android plugin panel distinguishes built-in detail entries from experimental
 
 模型提供商候选采纳（#960）：初始空模型行由补丁生成；ModelListEditor 的 adoptPicked 必须先将空 ID 加入 removedRows，再由 keptRows 和 rowState.forget 同时删除模型与编辑状态。ready 在最终提交前校验，因此仅在 profile 写回时过滤无效。`custom-provider-form-960.spec.tsx` 覆盖获取、采纳、创建及恢复旧条件的负控，PR Gate 必跑。
 
+Catalog labels (#960). `model-catalog-section-labels-960.mjs` keeps the direct section in 0.2.2. In 0.3, the provider editor and model list pass catalog attributes to `FoldSection`. The shared fold keeps its visible title, toggle behavior and default label for other settings. `custom-provider-form-960.test.mjs` exercises both layouts and rejects incomplete edits.
+
 Touch reorder: `sidebar-reorder.ts` flushes each synthetic React drag phase. On multitouch, cancellation, detach, or out-of-list release, a source-row drop takes the upstream source-id no-op before dragend; dragend alone can commit a stale hover. DataTransfer types must also satisfy the global file-drop listener. The ReactDOM declaration is covered in the source ledger below. Browser-stage lease timers use numeric window timer handles.
 
 

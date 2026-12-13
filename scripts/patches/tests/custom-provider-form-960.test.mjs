@@ -326,3 +326,69 @@ test('C 负控：退回裸 t("models") 后，三个目录区 label 完全相同'
   assert.equal(/"aria-label":t\(`models`\),/.test(broken), true, '负控：label 退回裸共用词条')
   assert.equal(broken.includes('"data-dsh-model-catalog"'), false, '负控：归属标识消失')
 })
+
+// The pinned fixture still uses a direct section. Keep both folded call sites
+// executable so a missing prop or a changed visible title fails on that baseline.
+const foldedEditors = [
+  'function FoldSection(props){const body=(0,react.useId)();const shown=props.collapsible===false||props.open;',
+  'return(0,react_jsx_runtime.jsxs)(`section`,{className:ModelsSection_module_css_default[`fold`],',
+  '"aria-label":props.title,children:[props.title,shown,body]})}',
+  'function ModelListEditor({probe,t}){return(0,react_jsx_runtime.jsxs)(FoldSection,{title:t(`models`),',
+  'open:rowState.listOpen,onToggle:rowState.setListOpen,children:[]})}',
+  'function DeepSeekModelsEditor(props){return(0,react_jsx_runtime.jsxs)(FoldSection,{title:props.t(`models`),',
+  'open:rowState.listOpen,onToggle:rowState.setListOpen,children:[]})}',
+  'function ProviderEditor(props){const {family,t}=props;const catalogProps={t};',
+  'return family===`deepseek`?(0,react_jsx_runtime.jsx)(DeepSeekModelsEditor,{...catalogProps,defaultContextWindow:0})',
+  ':(0,react_jsx_runtime.jsx)(ModelListEditor,{...catalogProps,probe:{provider:props.provider}})}',
+  'function panel(mode){return {hidden:mode!==`catalog`,className:ModelsSection_module_css_default[`addPanel`]}}',
+  ';({ProviderEditor,FoldSection,panel})',
+].join('')
+
+test('C: folded catalogs identify both editors without renaming unrelated sections or their toggles', () => {
+  const patched = patchModelCatalogSectionLabels(foldedEditors)
+  assert.equal(patchModelCatalogSectionLabels(patched), patched)
+  const jsx = (type, props) => typeof type === 'function' ? type(props) : props
+  const { ProviderEditor, FoldSection, panel } = new Script(patched).runInNewContext({
+    react_jsx_runtime: { jsx, jsxs: jsx },
+    ModelsSection_module_css_default: {},
+    react: { useId: () => 'fold-id' },
+    rowState: { listOpen: true },
+  })
+  const t = key => ({ models: 'Models', customTag: 'Custom' })[key]
+  for (const [family, provider, label] of [
+    ['deepseek', 'deepseek-official', 'Models · deepseek-official'],
+    ['pi', 'demo', 'Models · demo'],
+    ['pi', undefined, 'Models · Custom'],
+  ]) {
+    const section = ProviderEditor({ family, provider, t })
+    assert.equal(section['aria-label'], label)
+    assert.equal(section['data-dsh-model-catalog'], provider ?? 'custom')
+    assert.equal(section.children[0], 'Models')
+    assert.equal(section.children[1], true)
+  }
+  const other = FoldSection({ title: 'Advanced', open: false })
+  assert.equal(other['aria-label'], 'Advanced')
+  assert.equal(other.children[1], false)
+  assert.equal(Object.hasOwn(other, 'data-dsh-model-catalog'), false)
+  assert.equal(panel('custom')['aria-hidden'], true)
+  assert.equal(panel('catalog')['aria-hidden'], false)
+})
+
+test('C: missing, duplicate and mixed catalog layouts fail closed', () => {
+  const direct = 'return(0,react_jsx_runtime.jsxs)(`section`,{className:ModelsSection_module_css_default[`modelCatalog`],"aria-label":t(`models`),'
+  const panel = 'hidden:mode!==`catalog`,className:ModelsSection_module_css_default[`addPanel`]'
+  const folded = patchModelCatalogSectionLabels(foldedEditors)
+  for (const source of [
+    direct + foldedEditors, direct + direct + panel, direct + panel + panel,
+    foldedEditors + foldedEditors, foldedEditors.replace('props.t(`models`)', 'props.t(`other`)'),
+    foldedEditors.replace('...catalogProps,defaultContextWindow:', 'defaultContextWindow:'),
+    foldedEditors.replace(panel, ''), folded + panel, folded + direct,
+    folded.replace('dshCatalog:props.dshCatalog,', ''),
+    folded.replace('dshCatalog:dshCatalogLabels(probe,t),', ''),
+    folded.replace('"aria-hidden":mode!==`catalog`,', ''),
+    folded.replace('"aria-label":t(`models`)+" · "', '"aria-label":t(`models`)+""'),
+  ]) {
+    assert.equal(hasModelCatalogSectionLabels(source), false)
+    assert.throws(() => patchModelCatalogSectionLabels(source), /catalog|anchor mismatch/)
+  }
+})
