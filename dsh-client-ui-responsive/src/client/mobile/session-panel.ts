@@ -7,7 +7,9 @@ import { visibleViewport } from '../composer-popup-guard.ts'
  * Never reparent React nodes or maintain a second copy of the Session state.
  */
 const TOGGLE = '[data-slot="conversation.session.header.utilities"] button[data-session-panel-toggle]'
-const ENVIRONMENT = '[data-session-panel-section="environment"] button[data-context-menu-trigger][aria-expanded="true"]'
+const ENVIRONMENT_TRIGGER = '[data-session-panel-section="environment"] button[data-context-menu-trigger]'
+const ENVIRONMENT = `${ENVIRONMENT_TRIGGER}[aria-expanded="true"]`
+export const SESSION_PANEL_TRIGGERS = `${TOGGLE}, ${ENVIRONMENT_TRIGGER}`
 const SEAT = '[data-composer-seat]'
 const LAYOUT_PARTS = '[data-chat-aside], [data-composer-seat], [data-composer-card]'
 const TABS = '[data-conversation-tabs]'
@@ -93,6 +95,7 @@ export class MobileSessionPanel {
   private card: HTMLElement | null = null
   private composer: HTMLElement | null = null
   private environmentMenu: HTMLElement | null = null
+  private widePanel: HTMLElement | null = null
   private menuChanges?: MutationObserver
   private pendingRow: HTMLElement | null = null
   private resize?: ResizeObserver
@@ -107,6 +110,37 @@ export class MobileSessionPanel {
       !record.target.closest('[data-chat-aside]') &&
       ![...record.addedNodes, ...record.removedNodes].some(node =>
         node instanceof Element && (node.matches(LAYOUT_PARTS) || node.querySelector(LAYOUT_PARTS)))
+  }
+
+  private openWidePanel(): HTMLElement | null {
+    if (globalThis.CSS?.supports?.('top', 'anchor(bottom)')) return null
+    for (const toggle of document.querySelectorAll(`${TOGGLE}[aria-expanded="true"][aria-controls]`)) {
+      const id = toggle.getAttribute('aria-controls')
+      const panel = id ? document.getElementById(id) : null
+      // Avoid layout reads on transcript updates while the menu is closed.
+      if (panel?.matches('aside[data-session-panel]') && panel.querySelector(ENVIRONMENT)
+        && panel.getBoundingClientRect().width > 0) return panel
+    }
+    return null
+  }
+
+  /** On wider layouts the upstream panel stays in place. Only its body portal
+   * needs a fallback on WebViews without CSS anchor positioning. */
+  syncWideMenu(): void {
+    if (this.button) this.restore()
+    const panel = this.openWidePanel()
+    if (this.widePanel !== panel) {
+      this.restore()
+      this.widePanel = panel
+      if (panel) {
+        panel.addEventListener('scroll', this.schedule, true)
+        if (typeof ResizeObserver !== 'undefined') {
+          this.resize = new ResizeObserver(this.schedule)
+          this.resize.observe(panel)
+        }
+      }
+    }
+    if (panel) this.positionEnvironmentMenu(panel, bounds(), false)
   }
 
   /** True only for an actual 0.3 button on a phone, with its own tab row. */
@@ -299,9 +333,13 @@ export class MobileSessionPanel {
   }
 
   restore(): void {
-    if (!this.button) return
+    if (!this.button && !this.widePanel) return
+    this.widePanel?.removeEventListener('scroll', this.schedule, true)
+    this.widePanel = null
     this.releaseCard()
     this.resize?.disconnect()
+    this.resize = undefined
+    if (!this.button) return
     this.composer = null
     this.changes?.disconnect()
     this.button.removeEventListener('mousedown', this.keepFocus)
