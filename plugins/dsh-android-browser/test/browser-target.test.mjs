@@ -133,6 +133,11 @@ test('native stale-own-ref rejection is surfaced without retrying a foreign acti
   await tool(BROWSER_TOOLS.snapshot).execute({}, exec('A'))
   const value = await tool(BROWSER_TOOLS.click).execute({ ref: 'bx1' }, exec('A'))
   assert.equal(value.error, 'stale-page-generation')
+  const render = tool(BROWSER_TOOLS.click).output.render
+  const [receipt] = render({ ref: 'bx1' }, value)
+  assert.match(receipt.text, /stale-page-generation.*旧引用已失效.*browser_snapshot.*Page changed/)
+  assert.doesNotMatch(receipt.text, /a\.example|bx1|nodes/)
+  assert.equal(render({}, { ...value, guidance: 'specific hint' })[0].text, '失败：stale-page-generation（specific hint）')
   assert.equal(calls.length, 2)
   assert.equal(calls[1].args.tabId, 'A-tab')
   assert.equal(calls[1].args.session, 'A')
