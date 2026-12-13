@@ -1,5 +1,8 @@
 import { HeaderPopups, SESSION_MENU_TRIGGER, sessionHeaderMenu } from './header-popups.ts'
+import { MobileSessionPanel } from './session-panel.ts'
 import { tr } from '../i18n.ts'
+
+export { SESSION_PANEL_CSS } from './session-panel.css.ts'
 
 /**
  * 竖屏顶栏插件 UI 折叠（0.14.7 / Spec 2.6）。
@@ -18,8 +21,8 @@ import { tr } from '../i18n.ts'
  * React 树完全没有被改动，因此状态、生命周期与注册次数都不受影响。
  *
  * ## 形态门
- * 仅手机竖屏（html[data-dsh-mobile-form]，即 <=767px）。横屏 1600px 不命中该标记，
- * attach 会先解除所有标记恢复上游原样，因此横屏行为与改动前逐像素一致。
+ * 旧折叠仅手机竖屏。0.3 官方会话面板由 MobileSessionPanel 在手机横竖屏接管几何，
+ * 其他形态恢复上游原样。
  */
 
 /** 上游标题栏插件 UI 的座位（稳定属性，非 hashed 类名）。 */
@@ -78,6 +81,7 @@ function chevron(): SVGSVGElement {
  * attach 挂 MutationObserver 与全局事件，detach 彻底恢复上游原样。
  */
 export class TopBarFold {
+  private readonly sessionPanel = new MobileSessionPanel(() => this.schedule())
   private readonly headerPopups = new HeaderPopups()
   private observer: MutationObserver | null = null
   /**
@@ -170,7 +174,7 @@ export class TopBarFold {
     this.headerPopups.attach()
     this.media = typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_QUERY) : null
     this.observer = new MutationObserver(records => {
-      if (records.some(record => record.type === 'childList' ||
+      if (records.some(record => (record.type === 'childList' && !this.sessionPanel.ignoresContentChange(record)) ||
         (record.target instanceof Element && record.target.matches(SESSION_MENU_TRIGGER)))) this.schedule()
     })
     this.observer.observe(document.body, {
@@ -179,7 +183,7 @@ export class TopBarFold {
     this.formObserver = new MutationObserver(() => { this.schedule() })
     this.formObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-dsh-mobile-form', 'data-dsh-session-id', 'lang'],
+      attributeFilter: ['data-dsh-mobile-form', 'data-dsh-device-form', 'data-dsh-session-id', 'lang'],
     })
     document.addEventListener('pointerdown', this.onDocumentPointerDown, true)
     document.addEventListener('mousedown', this.onDocumentPointerDown, true)
@@ -201,6 +205,7 @@ export class TopBarFold {
       this.frameId = null
     }
     this.scheduled = false
+    this.sessionPanel.restore()
     this.headerPopups.detach()
     this.observer?.disconnect()
     this.observer = null
@@ -232,11 +237,15 @@ export class TopBarFold {
   /** 形态门 + 单次同步。 */
   private sync(): void {
     if (!this.attached) return
-    if (!this.isMobileForm()) {
-      this.restore()
+    const mobile = this.isMobileForm()
+    const phone = mobile || document.documentElement.getAttribute('data-dsh-device-form') === 'phone-landscape'
+    const target = phone ? this.resolve() : null
+    // Prefer the real SessionPanelToggle, if installed. Never replace it or
+    // hide the other header contributions behind a second disclosure.
+    if (this.sessionPanel.sync(target?.container.closest('header') ?? null) || !mobile) {
+      if (this.container) this.restore()
       return
     }
-    const target = this.resolve()
     if (target === null) {
       // 标题栏还没挂载（或该会话没有标题栏）：先清干净，等下一轮 mutation 再来。
       this.restore()
