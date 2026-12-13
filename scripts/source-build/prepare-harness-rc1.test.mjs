@@ -90,3 +90,29 @@ test('SQLite historical captures retire only when the identical targets have RC1
   retireOldSqlite(fixtures)
   for (const name of names) assert.equal(fixtures[name + '-0.2.2-rc.3'].source, 'superseded')
 })
+
+test('only the reviewed upstream route inventory changes; no production or mobile policy mutation', async () => {
+  const { rc1RoutePolicy, checkRc1Dispatch } = await import('./rc1-route-policy.mjs')
+  const prod = read('scripts/api-route-auth-policy.json')
+  const c = candidateContract(contract())
+  const { upstreamRoutes, ...mobile } = rc1RoutePolicy(prod, c)
+  assert.deepEqual(prod, read('scripts/api-route-auth-policy.json'))
+  assert.deepEqual({ ...mobile, upstreamRoutes: prod.upstreamRoutes }, prod)
+  assert.equal(upstreamRoutes.length, 29)
+  const row = key => upstreamRoutes.find(r => r.expression === key)
+  for (const key of ['API_PATH', 'channel', 'REMOTE_STREAM_MUX_PATH']) {
+    assert.equal(row(key).authCallMarker, "auth: 'required'")
+  }
+  for (const key of ['ACCOUNT_PATH', 'UPLOAD_PATH']) {
+    assert.equal(row(key).guardedBy, 'packages/client/connection/src/index.ts :: web :: API_PATH')
+    assert.match(row(key).registrationMarker, /methods: \['POST'\]/)
+  }
+  assert.equal(row('CONNECT_PATH').bundleRowId, 'authentication-token')
+  assert.equal(row('INSPECTOR_STALL_PROFILE_PATH').verdict, 'not-mounted')
+  assert.equal(row("'/pairing/client.js'").verdict, 'public')
+  assert.equal(row("'/'").verdict, 'protected')
+  assert.match(row('`/pairing/${operation').authMarker, /requests\.poll/)
+  assert.throws(() => rc1RoutePolicy(prod, contract()), assert.AssertionError)
+  assert.throws(() => rc1RoutePolicy({ ...prod, upstreamRoutes: prod.upstreamRoutes.slice(1) }, c), /Re-review/)
+  assert.throws(() => checkRc1Dispatch(import.meta.dirname, ''), { code: 'ENOENT' })
+})

@@ -166,6 +166,12 @@ async function main() {
   assert.equal(pkg.engines.node, c.upstream.enginesNode)
   assert.equal(pkg.packageManager, c.upstream.packageManager)
   write(contractPath, c)
+  const { rc1RoutePolicy } = await import(pathToFileURL(join(scripts, 'source-build/rc1-route-policy.mjs')))
+  const routes = join(scripts, 'api-route-auth-policy.json')
+  write(routes, rc1RoutePolicy(read(routes), c))
+  // Fail before spending either ABI build on an unsupported route surface.
+  node('scripts/check-api-route-auth.mjs', '--require')
+  node('scripts/source-build/rc1-route-negative.mjs')
   write(gapsPath, gaps)
   const { prepareVendorPeers } = await import(pathToFileURL(join(scripts, 'source-build/prepare-vendor-peers.mjs')))
   node('scripts/check-vendor-provenance.mjs')
