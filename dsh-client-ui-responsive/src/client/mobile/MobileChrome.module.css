@@ -36,9 +36,13 @@ html[data-dsh-mobile-form] .toggle {
   flex: none;
   /* S3-19: the pending badge hangs off this button, so it is the positioning box. */
   position: relative;
-  width: 28px;
-  height: 28px;
-  margin-inline-end: 8px;
+  /* Keep the icon centre and original 36px layout footprint. The added
+     hit area consumes 6px of the leading inset and leaves 2px before the title. */
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  margin-block: -6px;
+  margin-inline: -6px 2px;
   padding: 0;
   border: none;
   border-radius: 8px;
