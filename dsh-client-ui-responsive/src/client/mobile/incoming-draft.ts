@@ -496,7 +496,14 @@ export class IncomingDraftConsumer {
         }, 15000)
         // Content reads are idempotent for the same live ticket.
         const blob = await readContent().catch(() => readContent())
-        const file = new File([blob], claim.name as string, { type: item.mediaType ?? 'application/octet-stream' })
+        // The camera ledger predates mediaType. DSH categorizes drafts by File.type, not filename.
+        // Check only the JPEG signature of shell camera captures; never reclassify external shares.
+        let type = item.mediaType ?? 'application/octet-stream'
+        if (!targeted && item.origin === 'camera' && item.mediaType === undefined && typeof blob.arrayBuffer === 'function') {
+          const prefix = new Uint8Array(await blob.slice(0, 3).arrayBuffer())
+          if (prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) type = 'image/jpeg'
+        }
+        const file = new File([blob], claim.name as string, { type })
         const attached = this.runtime.attachGenericFile(sessionId, file)
         document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'attached:' + String(attached))
         this.admittedEntries.add(item.entryId)

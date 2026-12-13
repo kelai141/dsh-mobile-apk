@@ -3109,6 +3109,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
       "npm_config_store_dir" to pnpmStoreDir(homeDir),
       // 0.13.8 #183：引擎子进程读取键盘广播 nonce 的路径基（manage 插件 --es auth 随广播携带）
       "DSH_FILES_DIR" to context.filesDir.absolutePath,
+      // Use the same Android user and package as DeviceControlService, including secondary users.
+      "DSH_ADB_PREFS_PATH" to File(context.applicationInfo.dataDir, "shared_prefs/dsh-adb.xml").absolutePath,
       // The Linux runtime's glibc loader cannot be execve'd from app data: an
       // app process on targetSdk >= 29 may only execute apk_data_file. Ship it
       // as lib/<abi>/libbionilux-loader.so and point the runtime at the

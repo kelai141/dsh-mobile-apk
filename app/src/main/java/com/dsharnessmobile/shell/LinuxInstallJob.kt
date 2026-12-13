@@ -260,6 +260,7 @@ internal object LinuxInstallJob {
   }
 
   private fun statusFromEngine(app: Context, action: String, payload: JSONObject? = null): JSONObject {
+    val login = EngineAuth.LoginRetry()
     repeat(20) {
       if (!EngineEndpoint.confirmed || (EngineAuth.cookie(app) ?: EngineAuth.refresh(app)) == null) {
         Thread.sleep(500)
@@ -284,7 +285,11 @@ internal object LinuxInstallJob {
         if (code == 409 && runCatching { JSONObject(detail).optString("reason") }.getOrNull() == "linux-node-stage-required") {
           throw NodeStageRequired()
         }
-        if (code != 503 && code != 401) error(detail.ifEmpty { "Linux installation returned HTTP $code" })
+        if (code == 401) {
+          if (!login.refreshIfRejected(code) { EngineAuth.handleUnauthorized(app) }) throw EngineUnavailable()
+          return@repeat
+        }
+        if (code != 503) error(detail.ifEmpty { "Linux installation returned HTTP $code" })
       } catch (error: IOException) {
         throw EngineUnavailable(error)
       } finally {

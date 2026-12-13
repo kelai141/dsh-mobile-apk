@@ -20,6 +20,18 @@ import org.junit.Test
  *     `dsh/packages/client/connection/src/index.ts:105/113` 默认 30）。
  */
 class EngineAuthPolicyTest {
+  @Test
+  fun rejectedCookieRefreshesOnceAndNeverOnForbiddenOrFailedRefresh() {
+    val login = EngineAuth.LoginRetry()
+    assertFalse(login.refreshIfRejected(403) { error("forbidden") })
+    assertFalse(login.refreshIfRejected(503) { error("unavailable") })
+    assertTrue(login.refreshIfRejected(401) { "new-cookie" })
+    assertFalse(login.refreshIfRejected(401) { error("repeated login") })
+    val failed = EngineAuth.LoginRetry()
+    assertFalse(failed.refreshIfRejected(401) { null })
+    assertFalse(failed.refreshIfRejected(401) { error("repeated login") })
+  }
+
 
   // ── (c) token 归属 ─────────────────────────────────────────────────────────
 
