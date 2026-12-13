@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {runInNewContext} from 'node:vm'
-import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus} from './session.mjs'
+import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus,marker,sendDraft} from './session.mjs'
 import {modelFixture} from './provider.mjs'
 
 test('an inactive plugin, or replacing the upstream mobile service, blocks the test',()=>{
@@ -94,4 +94,75 @@ test('RC1 workspace and model probes distinguish the chip, its popup and the sel
   assert.equal(probe('flash','DeepSeek-V4.1-Flash',{}, {child:'deepseek-account'}),null)
   assert.ok(probe('flash','DeepSeek-V4.1-Flash',{}, {child:'deepseek-flash'}))
   assert.equal(probe('model','Flash',{'aria-expanded':'false'}, {child:'deepseek-official'}).unset,false)
+})
+
+function composer({ime=['false','false'], focus, sid='session-a', draft=marker, height=700, bottom=2140} = {}) {
+  const pkg = 'com.dsharnessmobile.shell'
+  const events = []
+  const shell = async (...args) => {
+    if (args[0] === 'input') return events.push(args.join(' '))
+    if (args[1] === 'input_method') return 'mShowRequested=true mInputShown=' + ime.shift()
+    assert.equal(args[1],'window')
+    return 'mCurrentFocus=Window{abcd u0 ' + (focus ?? pkg + '/' + pkg + '.MainActivity') + '}'
+  }
+  let measured = false
+  const hierarchy = async () => {
+    measured = true
+    return '<node class="android.webkit.WebView" bounds="[2,40][1080,' + bottom + ']"/>'
+  }
+  const button = {
+    getAttribute:key => key === 'aria-label' ? 'Send message' : null,
+    getBoundingClientRect:() => ({x:300,y:measured ? 580 : 300,width:40,height:40}),
+    contains:node => node === button
+  }
+  const document = {
+    documentElement:{getAttribute:() => sid},
+    querySelectorAll:selector => selector.endsWith('button') ? [button] : [{innerText:draft}],
+    elementFromPoint:() => button
+  }
+  const evaluate = async (fn,arg) => runInNewContext('(' + fn.toString() + ')(arg)', {
+    document, arg, devicePixelRatio:3,
+    window:{visualViewport:{offsetLeft:0,offsetTop:0,width:360,height}}
+  })
+  return {events,send:() => sendDraft({shell,pkg,hierarchy,evaluate},'session-a')}
+}
+
+test('sending dismisses a visible keyboard once and uses fresh WebView coordinates',async () => {
+  const {events,send} = composer({ime:['true','true','false','false']})
+  await send()
+  assert.deepEqual(events,['input keyevent KEYCODE_BACK','input tap 962 1840'])
+})
+
+test('sending never presses Back when the keyboard is already hidden',async () => {
+  const {events,send} = composer({focus:'com.dsharnessmobile.shell/.MainActivity'})
+  await send()
+  assert.deepEqual(events,['input tap 962 1840'])
+})
+
+test('a DOM hit on the lower edge of the native WebView cannot dispatch a tap',async () => {
+  const {events,send} = composer({bottom:1840})
+  await assert.rejects(send(), /outside native WebView bounds/)
+  assert.deepEqual(events,[])
+})
+
+test('an unknown keyboard state or a foreign window blocks every input event',async () => {
+  for (const config of [
+    {ime:['unknown']}, {ime:['true mInputShown=false']},
+    {ime:['true'],focus:'android.permissioncontroller/.GrantPermissionsActivity'},
+    {ime:['true'],focus:'com.dsharnessmobile.shell/.OtherActivity'}
+  ]) {
+    const {events,send} = composer(config)
+    await assert.rejects(send(), /Keyboard state unavailable|lost foreground focus/)
+    assert.deepEqual(events,[])
+  }
+})
+
+test('a changed draft, changed session or covered send position prevents the final tap',async () => {
+  for (const config of [
+    {draft:marker+'x'}, {sid:'session-b'}, {height:510}, {ime:['false','true']}
+  ]) {
+    const {events,send} = composer(config)
+    await assert.rejects(send(), /draft changed|no longer visible|Keyboard reopened/)
+    assert.deepEqual(events,[])
+  }
 })
