@@ -1,5 +1,36 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomBytes } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+// The model and the companion's /done heartbeat run on this event loop.
+// Even a single uiautomator dump can outlast the companion's 2s read timeout.
+const run = promisify(execFile)
+export async function command(binary, args) {
+  return (await run(binary, args, {encoding:'buffer',timeout:60000,maxBuffer:12000000})).stdout
+}
+
+export function companionStatus(text) {
+  const failed = text.match(/^INSTRUMENTATION_RESULT: failed=(\w+)/m)?.[1]
+  const known = ['SocketTimeoutException','ConnectException','SocketException','IOException',
+    'IllegalStateException','FileAlreadyExistsException','SecurityException','RuntimeException']
+  return {
+    code: text.match(/^INSTRUMENTATION_CODE: (-?\d+)/m)?.[1] ?? null,
+    failure: failed ? (known.includes(failed) ? failed : 'other') : null,
+    processCrashed: /Process crashed|INSTRUMENTATION_FAILED/.test(text)
+  }
+}
+
+export function coldUi(tree) {
+  return {
+    extracting: /Extracting the runtime|正在解压运行时/.test(tree),
+    starting: /Starting the engine|正在启动引擎/.test(tree),
+    failed: /Runtime update failed|运行时更新失败/.test(tree),
+    webview: tree.includes('android.webkit.WebView'),
+    workbench: /Choose workspace|Preview Notice|New session|选择工作区|新建会话/.test(tree)
+  }
+}
+
 
 export const required = ['shell-termux','host-web-compat','client-ui-responsive','android-bridge','android-phone-control','android-linux-env','android-browser','android-file-open','session-delete']
   .map(name => '@dsh-android/dsh-' + name)
@@ -67,33 +98,41 @@ function point(target) {
 }
 
 // Use the installed engine for workspace setup. Never create/fill/send through a mocked UI.
-export async function exercise({evaluate, tap, type, capture, path}) {
+export async function exercise({evaluate, tap, type, capture, path, stage}) {
   const click = async label => {
+    stage('tap-' + label)
     const p = await evaluate(point,label)
     if (!p) return false
     await tap(p)
     await delay(650)
     return true
   }
+  stage('composer-ready')
   await waitFor('WebView ready', () => evaluate(() => document.readyState !== 'loading' && document.querySelector('[data-composer-card]') != null), 90)
+  stage('workspace-create')
   const ws = await rpc(evaluate, 'workspace/create', {request:{path}})
   if (!ws.workspace?.workspaceId || !ws.workspace.path.endsWith('/MobileSmoke')) throw Error('workspace mismatch')
   await delay(1000)
   for (const label of ['Continue','Close']) await click(label)
+  stage('workspace-prompt')
   if (!await evaluate(point,'editor') || await evaluate(() => document.body.innerText.includes('Choose a workspace to start'))) {
     await click('Choose workspace')
     await click('MobileSmoke')
     await click('Open')
     await click('Close')
   }
+  stage('workspace-selected')
   await waitFor('selected workspace', () => evaluate(() => document.body.innerText.includes('MobileSmoke') &&
     !!document.documentElement.getAttribute('data-dsh-session-id')))
   const sid = await evaluate(() => document.documentElement.getAttribute('data-dsh-session-id'))
   await waitFor('composer', () => click('editor'))
+  stage('type-draft')
   await type(marker)
   await waitFor('draft', () => evaluate(m => [...document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')].some(e=>(e.value || e.innerText || '').includes(m)),marker))
+  stage('capture-draft')
   await capture('draft')
   await waitFor('send', () => click('Send message'))
+  stage('visible-answer')
   await waitFor('visible answer', () => evaluate(({sid,marker,reply}) => {
     const text = [...document.querySelectorAll('[data-chat-turn],[data-message-bubble],[data-chat-history]')]
       .filter(e => e.offsetHeight > 0).map(e => e.innerText).join('\n')
@@ -107,9 +146,12 @@ export async function exercise({evaluate, tap, type, capture, path}) {
     const editor = [...document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')].some(visible)
     return document.documentElement.getAttribute('data-dsh-session-id') === sid && text.includes(marker) && text.includes(reply) && answer && editor
   }, {sid,marker,reply}))
+  stage('capture-roundtrip')
   await capture('roundtrip')
+  stage('session-list')
   const {items} = await rpc(evaluate,'session/list',{_request:{}})
   if (!items.some(row => row.sessionId === sid)) throw Error('session not listed')
+  stage('session-events')
   const {records} = await rpc(evaluate,'session/events',{request:{address:{kind:'session',sessionId:sid}}})
   if (!hasRound(records,marker,reply)) throw Error('no completed durable turn in the same session')
   return {sessionId:sid, workspaceId:ws.workspace.workspaceId, records:records.length}
