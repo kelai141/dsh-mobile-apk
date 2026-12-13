@@ -45,6 +45,11 @@ internal class NativeControlDispatcher(
       else -> error("unsupported-method", "no")
     }
     if (!response.has("protocolVersion")) response.put("protocolVersion", NativeControlFrames.PROTOCOL_VERSION)
+    // Browser payloads belong only to the original, authorized socket response.
+    if (response.optBoolean("ok") && response.optString("code") == "browser-result" &&
+      response.optBoolean("replayed") && !response.has("data")) {
+      return response.put("ok", false).put("code", "browser-result-expired")
+    }
     return deliverTree(deliverImage(response))
   }
 
@@ -161,7 +166,25 @@ internal class NativeControlDispatcher(
       if (!refreshedAfterAction) result = error("post-facts-unavailable", "yes")
         .put("screenId", committedPlan.opt("screenId") ?: JSONObject.NULL)
     }
-    return settle(callId, result)
+    if (committedPlan.optString("backend") != "browserHost") return settle(callId, result)
+
+    // The core journals only execution evidence. DOM text and refs may exceed
+    // the journal field limit and must not survive this call or leak on replay.
+    val body = result.remove("data")
+    val settled = settle(callId, result)
+    if (settled.optString("code") in setOf("invalid-receipt", "journal-too-large", "request-too-large")) {
+      // The platform may already have acted. Close this permit as unknown.
+      exchange("cancel", callId)
+    }
+    if (body == null || !settled.optBoolean("ok") || settled.optBoolean("replayed") ||
+      settled.optString("callId") != callId || settled.optString("executed") != "yes" ||
+      settled.optString("code") != "browser-result") return settled
+    settled.put("data", body)
+    if (settled.toString().toByteArray(Charsets.UTF_8).size > NativeControlFrames.MAX_RESPONSE_BYTES) {
+      settled.remove("data")
+      settled.put("ok", false).put("code", "browser-result-too-large")
+    }
+    return settled
   }
 
   private fun withdraw(callId: String, code: String): JSONObject {

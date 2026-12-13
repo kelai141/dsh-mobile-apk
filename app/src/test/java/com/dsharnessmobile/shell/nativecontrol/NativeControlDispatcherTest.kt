@@ -12,6 +12,9 @@ class NativeControlDispatcherTest {
   private inner class Fixture {
     val calls = mutableListOf<String>()
     var replay = false
+    var browserBody: JSONObject? = null
+    var durable: JSONObject? = null
+    var denySettlement = false
     var valid = true
     var supported = true
     var sdkCalls = 0
@@ -38,7 +41,12 @@ class NativeControlDispatcherTest {
         "validateDispatch" -> JSONObject().put("ok", false).put("valid", valid)
           .put("dispatch", if (valid) "permitted" else "forbidden")
           .also { if (!valid) it.put("settleHint", JSONObject("""{"ok":false,"code":"scope-generation-mismatch","executed":"no","screenId":"real"}""")) }
-        "settle" -> req.getJSONObject("receipt")
+        "settle" -> {
+          val receipt = req.getJSONObject("receipt")
+          durable = JSONObject(receipt.toString())
+          if (denySettlement) JSONObject().put("ok", false).put("code", "authorization-changed")
+          else receipt.put("callId", req.getString("callId"))
+        }
         "cancel" -> JSONObject("""{"ok":true,"executed":"no","code":"withdrawn-before-dispatch"}""")
         else -> error("Unexpected exchange $kind")
       }
@@ -51,6 +59,8 @@ class NativeControlDispatcherTest {
           JSONObject().put("ok", false).put("executed", "no").put("code", "a11y-offline"))
         if (!skipGate && !authorize()) return CompletableFuture.completedFuture(JSONObject("""{"ok":false,"code":"authorize-denied","executed":"no"}"""))
         sdkCalls++
+        browserBody?.let { return CompletableFuture.completedFuture(JSONObject()
+          .put("ok", true).put("code", "browser-result").put("executed", "yes").put("data", it)) }
         if (throwAfterGate) throw IllegalStateException("lost callback")
         if (!skipGate) secondGate = authorize()
         return CompletableFuture.completedFuture(JSONObject("""{"ok":true,"code":"clicked","executed":"yes"}"""))
@@ -58,6 +68,20 @@ class NativeControlDispatcherTest {
     }
     val dispatcher = NativeControlDispatcher(core, { JSONObject() }, platform)
     fun run() = dispatcher.handle(request(), NativeControlSocketServer.Cancellation())
+  }
+
+  @Test fun largeBrowserResultIsDeliveredOnlyAfterSuccessfulSettlement() {
+    val f = Fixture()
+    f.plan.put("backend", "browserHost").put("operation", "browserJs")
+    f.browserBody = JSONObject().put("nodes", "页面".repeat(10000))
+    val result = f.run()
+    assertFalse(f.durable!!.has("data"))
+    assertEquals(f.browserBody, result.getJSONObject("data"))
+    f.denySettlement = true
+    assertFalse(f.run().has("data"))
+    f.denySettlement = false
+    f.browserBody = JSONObject().put("value", "x".repeat(NativeControlFrames.MAX_RESPONSE_BYTES))
+    assertEquals("browser-result-too-large", f.run().getString("code"))
   }
 
   @Test fun durableCommitPrecedesTheFinalGuardAndSdk() {

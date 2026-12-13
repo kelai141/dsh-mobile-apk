@@ -306,3 +306,7 @@ The client supplies the candidate ID to the authenticated `install` route when t
 
 Shizuku UserService v4 保留既有事务编号；增加可选事务 `nativeInputCapabilities()`（11）和 `nativeTapReal(x, y)`（12）。前者 bit 0 表示仅真实屏点按；旧服务不识别事务则能力未知。后者要求已配置且匹配的 Binder 调用方、实际服务 UID 2000、固定 display 0 和整数坐标。只有 Rust 计划选中该通道且最终派发验证通过才发出调用。执行不确认时返回 `executed=unknown`，不重放。没有新增 WebView、Node 或公开 Binder 入口。
 
+
+### 浏览器控制回执
+
+browserHost 的正文只在原调用通过平台授权、事实复核和原生结算后交付，使用 2 MiB 响应帧上限。日志只持久化执行凭据。重复执行请求若正文已过期，返回 browser-result-expired，不重新派发。超出传输上限返回 browser-result-too-large。截图在绘制前发现视口不可用时记录未执行，布局完成后可用新调用重试。
