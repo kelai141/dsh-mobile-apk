@@ -30,13 +30,13 @@ function makeCtx(connection) {
   return { ctx: target, routes, disposers, registered, services }
 }
 
-async function call(harness, { method = 'GET', headers = {}, token = TOKEN } = {}) {
+async function call(harness, { method = 'GET', headers = {}, token = TOKEN, peer } = {}) {
   const route = harness.routes.get(BROWSER_ROUTES.status)
   assert.ok(route, '状态路由必须注册')
   // 注意：token 默认值不能写成 undefined（解构默认值会补回 TOKEN）；传空串表示"不带令牌头"。
   const req = { method, headers: { host: '127.0.0.1:4145', ...(token ? { 'x-dsh-control-token': token } : {}), ...headers } }
   const res = { code: 0, body: undefined, headers: {}, writeHead(code, h) { this.code = code; this.headers = h ?? {} }, end(b) { this.body = b ?? '' } }
-  await route.handler(req, res)
+  await route.handler(req, res, peer)
   return res
 }
 
@@ -142,6 +142,17 @@ test('面板状态载荷：档位 + 档位清单 + 来源；无 undefined 成员
   assert.deepEqual(status.viewportPresets.map((p) => p.id), VIEWPORT_PRESETS.map((p) => p.id))
   assert.deepEqual(status.identityProfiles.map((p) => p.id), IDENTITY_PROFILES.map((p) => p.id))
   assert.ok(status.capsNote, '回落时面板必须能看到原因')
+})
+
+test('DSH 0.3 required route accepts only a live owner; a token cannot override a denied peer', async () => {
+  const h = makeCtx({ admit() { throw new Error('do not re-authenticate') } })
+  apply(h.ctx)
+  const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
+  assert.equal((await call(h, { token: '', peer: owner })).code, 200)
+  for (const peer of [{}, { ...owner, principal: { kind: 'guest' } }, { ...owner, signal: { aborted: true } }]) {
+    assert.equal((await call(h, { peer })).code, 403)
+  }
+  assert.equal((await call(h)).code, 401)
 })
 
 test('状态路由：无凭据 401 / 伪造 Host 403+空体 / 错令牌 401', async () => {

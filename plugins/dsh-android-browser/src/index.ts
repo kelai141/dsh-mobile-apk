@@ -74,6 +74,8 @@ export interface IncomingRes {
 export interface ConnectionFace {
   requestRejection(request: RouteRequestLike): 401 | 403 | undefined
 }
+// DSH 0.3 authorizes required routes before dispatch. Never read a peer from the request.
+interface RoutePeer { principal?: { kind?: string }; signal?: { aborted?: boolean } }
 interface AuthOptions {
   token(): string | undefined
   connection?: ConnectionFace
@@ -126,7 +128,10 @@ export function currentControlToken(env: NodeJS.ProcessEnv = process.env): strin
  * @param options - 令牌读取器与浏览器会话栅栏。
  * @returns undefined = 放行；否则应写的拒绝结果（403 body 恒为空串）。
  */
-export function authorizeIncomingRoute(req: RouteRequestLike, options: AuthOptions): { code: 401 | 403; body: string } | undefined {
+export function authorizeIncomingRoute(req: RouteRequestLike, options: AuthOptions, peer?: RoutePeer): { code: 401 | 403; body: string } | undefined {
+  if (peer !== undefined) {
+    return peer?.principal?.kind === 'owner' && peer.signal?.aborted === false ? undefined : { code: 403, body: '' }
+  }
   const provided = authHeaderOf(req.headers, CONTROL_TOKEN_HEADER)
   const connection = options.connection
   if (connection !== undefined) {
@@ -325,8 +330,8 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}): void
     handler: async (req: {
       method?: string
       headers?: Record<string, string | string[] | undefined>
-    }, res: IncomingRes) => {
-      const rejection = authorizeIncomingRoute(req, authOptions())
+    }, res: IncomingRes, peer?: RoutePeer) => {
+      const rejection = authorizeIncomingRoute(req, authOptions(), peer)
       if (rejection) { sendRejection(res, rejection); return }
       if (req.method !== 'GET') {
         res.writeHead(405, { 'content-type': 'application/json', 'allow': 'GET' })

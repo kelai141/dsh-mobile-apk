@@ -99,7 +99,7 @@ try {
   const patched = readFileSync(target, 'utf8')
   check('U1 marker appears in patched undo artifact', patched.includes('dsh-mobile undo route auth (U1)'))
   check('U1 success responses are explicitly no-store', patched.includes('dsh-mobile undo no-store (U1)'))
-  check('U1 guard precedes the REST try block', patched.includes('const rejection = dshMobileUndoAuthorize(req);\n        if (rejection !== undefined) { dshMobileUndoReject(res, rejection); return; }\n        try {'))
+  check('U1 guard precedes the REST try block', patched.includes('const rejection = dshMobileUndoAuthorize(req, peer);\n        if (rejection !== undefined) { dshMobileUndoReject(res, rejection); return; }\n        try {'))
   const syntax = spawnSync(process.execPath, ['--check', target], { encoding: 'utf8' })
   check('patched artifact parses', syntax.status === 0, (syntax.stderr || '').split('\n')[0])
   const second = spawnSync(process.execPath,
@@ -195,6 +195,21 @@ try {
     await undo.handler(rejectedMutation, mutationOut)
     check('unauthenticated mutation returns 401 before reading its body', mutationOut.out.status === 401 && rejectedMutation.bodyRead === false, JSON.stringify(mutationOut.out))
 
+    const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
+    const accepted = responseRecorder()
+    await undo.handler(request('GET', '/api/undo/status', { host: engineHost }), accepted, owner)
+    check('DSH 0.3 live owner reaches undo status', accepted.out.status === 200)
+    for (const peer of [{}, { ...owner, principal: { kind: 'guest' } }, { ...owner, signal: { aborted: true } }]) {
+      const denied = responseRecorder()
+      const mutation = request('POST', '/api/undo/remove', { host: engineHost, 'x-dsh-control-token': token }, { rejectBodyRead: true })
+      await undo.handler(mutation, denied, peer)
+      check('non-owner or revoked peer cannot use the shell fallback', denied.out.status === 403 && mutation.bodyRead === false)
+    }
+
+    connection = { admit() { throw new Error('must not reauthenticate') } }
+    const missingPeer = responseRecorder()
+    await undo.handler(request('GET', '/api/undo/status', { host: engineHost, 'x-dsh-control-token': token }), missingPeer)
+    check('0.3 connection without peer cannot fall back to a shell token', missingPeer.out.status === 401)
     let browserAuthCalls = 0
     connection = { requestRejection: () => { browserAuthCalls++; return 401 } }
     const tokenOut = responseRecorder()

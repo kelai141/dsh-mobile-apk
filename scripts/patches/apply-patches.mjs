@@ -502,12 +502,19 @@ const IMPLS = {
   // connection 的 Host/Origin/browser-session 栅栏；缺 connection 也必须 401，不得乐观放行。
   'market-route-auth-U2': {
     file: 'dshmarketplace-plugin/lib/index.js',
-    check: (s) => s.includes('dsh-mobile marketplace route auth (U2)') && s.includes('dsh-mobile marketplace no-store (U2)'),
+    check: (s) => s.includes('dsh-mobile marketplace route auth (U2)') && s.includes('dsh-mobile marketplace no-store (U2)') && s.includes('dshMobileMarketplaceRouteAuthorized=(n,e,peer)=>'),
     apply: (s) => {
       const AUTH_OLD = 'let dshMobileMarketplaceRouteAuthorized=(n,e)=>{/* dsh-mobile marketplace route auth (U2) */let r=401;try{let s=t.get?.("connection");typeof s?.requestRejection==="function"&&(r=s.requestRejection(n))}catch{}if(r===void 0)return!0;e.writeHead(r===403?403:401);e.end();return!1};'
-      const AUTH_NEW = `let dshMobileMarketplaceRouteAuthorized=(n,e)=>{/* dsh-mobile marketplace route auth (U2); dsh-mobile marketplace no-store (U2) */let r=401;try{let s=t.get?.("connection");typeof s?.requestRejection==="function"&&(r=s.requestRejection(n))}catch{}if(r===void 0)return!0;if(r===403){e.writeHead(403,{"cache-control":"no-store"});e.end()}else{e.writeHead(401,{"content-type":"application/json; charset=utf-8","cache-control":"no-store"});e.end('{"ok":false,"error":"unauthorized"}')}return!1};`
+      const AUTH_PREVIOUS = `let dshMobileMarketplaceRouteAuthorized=(n,e)=>{/* dsh-mobile marketplace route auth (U2); dsh-mobile marketplace no-store (U2) */let r=401;try{let s=t.get?.("connection");typeof s?.requestRejection==="function"&&(r=s.requestRejection(n))}catch{}if(r===void 0)return!0;if(r===403){e.writeHead(403,{"cache-control":"no-store"});e.end()}else{e.writeHead(401,{"content-type":"application/json; charset=utf-8","cache-control":"no-store"});e.end('{"ok":false,"error":"unauthorized"}')}return!1};`
+      // Required 0.3 routes already carry the authenticated Peer. Never authorize from body/header data.
+      const AUTH_NEW = AUTH_PREVIOUS.replace('(n,e)=>{', '(n,e,peer)=>{').replace('let r=401;try', 'let r=401;if(peer!==void 0){if(peer?.principal?.kind==="owner"&&peer.signal?.aborted===false)return!0;r=403}else try')
       if (s.includes(AUTH_NEW)) return s
-      if (s.includes(AUTH_OLD)) return replaceOnce(s, AUTH_OLD, AUTH_NEW)
+      const guard = 'handler:async(n,e)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e))return;'
+      const peerGuard = 'handler:async(n,e,peer)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e,peer))return;'
+      if (s.includes(AUTH_OLD) || s.includes(AUTH_PREVIOUS)) {
+        if (s.split(guard).length !== 3) throw new Error('market-route-auth: expected both guarded routes')
+        return replaceOnce(s, s.includes(AUTH_OLD) ? AUTH_OLD : AUTH_PREVIOUS, AUTH_NEW).replaceAll(guard, peerGuard)
+      }
       // 0.1.7 标识符重命名：A()->I()、Q->et、V->rt、b()->N。锚点按新字节写死，
       // 并保留 0.1.5 旧形态作为兜底（两个版本都能重锚，便于回退排障）。
       const SEARCH_OLD = s.includes('let r=I();r&&t.skills.register(r),t.webServer.register({kind:"exact",path:et,handler:async(n,e)=>{')
@@ -523,13 +530,13 @@ const IMPLS = {
       if (!SEARCH_OLD.includes(HANDLER_OPEN)) throw new Error('market-route-auth 锚点未命中：search handler 开头形态已变')
       const SEARCH_NEW = replaceOnce(
         replaceOnce(SEARCH_OLD, SEARCH_SEP, ';' + AUTH_NEW + 't.webServer.register({kind:"exact",path:'),
-        HANDLER_OPEN, ',handler:async(n,e)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e))return;')
+        HANDLER_OPEN, ',' + peerGuard)
       const INSTALL_OLD = s.includes('t.webServer.register({kind:"exact",path:rt,handler:N({install:n=>f(n,T()),onInstalled:h})})')
         ? 't.webServer.register({kind:"exact",path:rt,handler:N({install:n=>f(n,T()),onInstalled:h})})'
         : 't.webServer.register({kind:"exact",path:V,handler:b({install:n=>p(n,T()),onInstalled:f})})'
       const INSTALL_NEW = s.includes('path:rt,handler:N(')
-        ? 't.webServer.register({kind:"exact",path:rt,handler:async(n,e)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e))return;return N({install:s=>f(s,T()),onInstalled:h})(n,e)}})'
-        : 't.webServer.register({kind:"exact",path:V,handler:async(n,e)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e))return;return b({install:s=>p(s,T()),onInstalled:f})(n,e)}})'
+        ? 't.webServer.register({kind:"exact",path:rt,' + peerGuard + 'return N({install:s=>f(s,T()),onInstalled:h})(n,e)}})'
+        : 't.webServer.register({kind:"exact",path:V,' + peerGuard + 'return b({install:s=>p(s,T()),onInstalled:f})(n,e)}})'
       if (!s.includes(SEARCH_OLD)) throw new Error('market-route-auth 锚点未命中：search route 起点已变')
       if (!s.includes(INSTALL_OLD)) throw new Error('market-route-auth 锚点未命中：install route 已变')
       s = replaceOnce(
@@ -1164,7 +1171,7 @@ const IMPLS = {
   // 栅栏，并允许壳侧共享 controlToken 供本机投递；未认证读写均在读取 body/快照之前失败关闭。
   'undo-api-auth-U1': {
     file: 'dsh-undo-savepoint/lib/index.js',
-    check: (s) => s.includes('dsh-mobile undo route auth (U1)') && s.includes('dsh-mobile undo no-store (U1)'),
+    check: (s) => s.includes('dsh-mobile undo route auth (U1)') && s.includes('dsh-mobile undo no-store (U1)') && s.includes('dshMobileUndoAuthorize(req, peer)'),
     apply: (s) => {
       const SEND_OLD = "      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });"
       const SEND_NEW = "      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); // dsh-mobile undo no-store (U1)"
@@ -1172,7 +1179,20 @@ const IMPLS = {
         if (!s.includes(SEND_OLD)) throw new Error('undo-api-auth 锚点未命中：REST send() 响应头已变')
         s = replaceOnce(s, SEND_OLD, SEND_NEW)
       }
-      if (s.includes('dsh-mobile undo route auth (U1)')) return s
+      const withPeer = (source) => {
+        if (source.includes('dshMobileUndoAuthorize(req, peer)')) return source
+        const legacy = '      handler: async (req, res) => {\n        const rejection = dshMobileUndoAuthorize(req);'
+        const modern = '      handler: async (req, res, peer) => {\n        const rejection = dshMobileUndoAuthorize(req, peer);'
+        const authorize = [
+          '    const dshMobileUndoAuthorize = (req, peer) => {',
+          "      if (peer !== undefined) return peer?.principal?.kind === 'owner' && peer.signal?.aborted === false ? undefined : { status: 403 };",
+        ].join('\n')
+        const legacyCheck = "      if (typeof connection?.requestRejection === 'function') {"
+        const requirePeer = "      if (connection != null && typeof connection.requestRejection !== 'function') return { status: 401 };"
+        const scoped = replaceOnce(source, legacyCheck, requirePeer + '\n' + legacyCheck)
+        return replaceOnce(replaceOnce(scoped, legacy, modern), '    const dshMobileUndoAuthorize = (req) => {', authorize)
+      }
+      if (s.includes('dsh-mobile undo route auth (U1)')) return withPeer(s)
       const AUTH_ANCHOR = '    const readJson = (req) => new Promise((resolve) => {'
       const AUTH = [
         '    // dsh-mobile undo route auth (U1): /api/undo is a longer prefix than /api, so it must',
@@ -1245,7 +1265,7 @@ const IMPLS = {
       if (!s.includes(HANDLER)) throw new Error('undo-api-auth 锚点未命中：REST handler 起点已变')
       s = replaceOnce(s, HANDLER, HANDLER + '\n' + GUARD)
       if (!s.includes('dsh-mobile undo route auth (U1)')) throw new Error('undo-api-auth 复核失败——不写回')
-      return s
+      return withPeer(s)
     },
   },
 

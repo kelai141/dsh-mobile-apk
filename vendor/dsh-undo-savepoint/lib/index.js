@@ -1017,9 +1017,11 @@ export function apply(ctx, config = {}) {
       const prefix = origin ? 'http://' : '';
       return normalized === prefix + '127.0.0.1:' + port || normalized === prefix + 'localhost:' + port;
     };
-    const dshMobileUndoAuthorize = (req) => {
+    const dshMobileUndoAuthorize = (req, peer) => {
+      if (peer !== undefined) return peer?.principal?.kind === 'owner' && peer.signal?.aborted === false ? undefined : { status: 403 };
       let connection;
       try { connection = ctx.get?.('connection'); } catch { connection = undefined; }
+      if (connection != null && typeof connection.requestRejection !== 'function') return { status: 401 };
       if (typeof connection?.requestRejection === 'function') {
         try {
           const rejection = connection.requestRejection(req);
@@ -1057,8 +1059,8 @@ export function apply(ctx, config = {}) {
     safeEffect(() => webServer.register({
       kind: 'prefix',
       path: '/api/undo',
-      handler: async (req, res) => {
-        const rejection = dshMobileUndoAuthorize(req);
+      handler: async (req, res, peer) => {
+        const rejection = dshMobileUndoAuthorize(req, peer);
         if (rejection !== undefined) { dshMobileUndoReject(res, rejection); return; }
         try {
           const url = new URL(req.url ?? '/', 'http://dsh.local');

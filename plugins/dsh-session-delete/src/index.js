@@ -99,13 +99,19 @@ function sendJson(res, status, payload) {
  * @param {import('node:http').IncomingMessage} req - request.
  * @param {import('node:http').ServerResponse} res - response.
  * @param {object} ctx - cordis context.
+ * @param {object} [peer] - DSH 0.3 authenticated peer supplied by the webserver, never the browser.
  * @returns {boolean} true when the request may proceed.
  */
-function authorize(req, res, ctx) {
+function authorize(req, res, ctx, peer) {
   let rejection = 401
   try {
-    const connection = ctx.get('connection')
-    if (typeof connection?.requestRejection === 'function') rejection = connection.requestRejection(req)
+    if (peer !== undefined) {
+      if (peer?.principal?.kind === 'owner' && peer.signal?.aborted === false) return true
+      rejection = 403
+    } else {
+      const connection = ctx.get('connection')
+      if (typeof connection?.requestRejection === 'function') rejection = connection.requestRejection(req)
+    }
   } catch {
     /* treat an unreadable connection as unauthenticated */
   }
@@ -414,16 +420,16 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/api/session-delete-version',
-    handler: async (req, res) => {
-      if (!authorize(req, res, ctx)) return
+    handler: async (req, res, peer) => {
+      if (!authorize(req, res, ctx, peer)) return
       sendJson(res, 200, { ok: true, stamp: buildStamp() })
     },
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/api/session-delete-trace',
-    handler: async (req, res) => {
-      if (!authorize(req, res, ctx)) return
+    handler: async (req, res, peer) => {
+      if (!authorize(req, res, ctx, peer)) return
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'method-not-allowed' })
         return
@@ -440,10 +446,10 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/api/session-delete',
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       const startedAt = Date.now()
       log(ctx, 'info', 'route hit', { method: req.method, url: req.url })
-      if (!authorize(req, res, ctx)) {
+      if (!authorize(req, res, ctx, peer)) {
         log(ctx, 'warn', 'request rejected by connection auth', { method: req.method })
         return
       }

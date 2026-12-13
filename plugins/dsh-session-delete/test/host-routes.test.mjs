@@ -79,11 +79,23 @@ function response() {
   }
 }
 
-async function call(routes, path, req) {
+async function call(routes, path, req, peer) {
   const res = response()
-  await routes.get(path).handler(req, res)
+  await routes.get(path).handler(req, res, peer)
   return { status: res.out.status, json: res.out.body === '' ? null : JSON.parse(res.out.body), headers: res.out.headers }
 }
+
+test('DSH 0.3 version, trace and delete accept only live owner peers', async () => {
+  const { routes } = makeHost({ requestRejection: () => 401 })
+  const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
+  for (const path of ['/api/session-delete-version', '/api/session-delete-trace', '/api/session-delete']) {
+    assert.equal((await call(routes, path, request('GET'), owner)).status, path.endsWith('version') ? 200 : 405)
+    for (const peer of [{}, { ...owner, principal: { kind: 'guest' } }, { ...owner, signal: { aborted: true } }]) {
+      assert.equal((await call(routes, path, request('POST'), peer)).status, 403)
+    }
+    assert.equal((await call(routes, path, request('GET'))).status, 401)
+  }
+})
 
 test('rejects unauthenticated requests with 401 before doing anything', async () => {
   const { routes } = makeHost({ requestRejection: () => 401 })
