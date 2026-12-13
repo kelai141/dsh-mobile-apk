@@ -501,4 +501,15 @@ object EngineAuth {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().putString(KEY_COOKIE, cookie).apply()
   }
+
+  /** Only an explicit authentication rejection can replay a request with a new session. */
+  internal class LoginRetry {
+    private var attempted = false
+
+    fun refreshIfRejected(code: Int, refresh: () -> String?): Boolean {
+      if (code != 401 || attempted) return false
+      attempted = true
+      return refresh() != null
+    }
+  }
 }

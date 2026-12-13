@@ -87,7 +87,20 @@ export interface MobileRouteResponse {
 
 /** The upstream connection service's Host/Origin/browser-session trust result. */
 export interface ConnectionRouteAuth {
-  requestRejection(request: MobileRouteRequest): 401 | 403 | undefined
+  requestRejection?(request: MobileRouteRequest): 401 | 403 | undefined
+  admit?(request: MobileRouteRequest): { peer: { principal: { kind: string }; signal: { aborted: boolean } } } | { rejection: 401 | 403 | 503 }
+}
+
+/** 0.3 returns a Peer or an explicit rejection. Never treat missing/invalid admission as success. */
+function connectionRejection(connection: ConnectionRouteAuth, request: MobileRouteRequest): 401 | 403 | undefined {
+  // 0.2 exposes both methods. Keep its original route policy, including native token hand-off.
+  if (typeof connection.requestRejection === 'function') return connection.requestRejection(request)
+  if (typeof connection.admit !== 'function') return 403
+  const result = connection.admit(request)
+  if (!result || typeof result !== 'object') return 403
+  if ('rejection' in result) return result.rejection === 401 ? 401 : 403
+  const peer = result.peer
+  return peer?.principal?.kind === 'owner' && peer.signal?.aborted === false ? undefined : 403
 }
 
 /** Dynamic sources for one Android-owned route authorization decision. */
@@ -115,8 +128,8 @@ function headerOf(headers: MobileRouteRequest['headers'], name: string): string 
  *
  * The connection service is authoritative whenever present, so configured non-default hosts and
  * browser-session cookies retain their upstream semantics. A 403 Host/Origin rejection cannot be
- * bypassed by a control token. A 401 browser-session rejection may be satisfied by the current
- * shell control token for native loopback delivery. Deployments without connection retain a
+ * bypassed by a control token. Only the legacy requestRejection path may satisfy a 401 with
+ * the shell token; an explicit admission rejection on 0.3 is final. Deployments without connection retain a
  * loopback-only control-token fallback and otherwise fail closed.
  *
  * @param request - Incoming HTTP request headers.
@@ -131,10 +144,10 @@ export function authorizeMobileRoute(
   const connection = options.connection
   if (connection !== undefined) {
     try {
-      const rejection = connection.requestRejection(request)
+      const rejection = connectionRejection(connection, request)
       if (rejection === undefined) return undefined
       if (rejection === 403) return { code: 403, body: '' }
-      return tokenMatches(options.token(), provided)
+      return typeof connection.requestRejection === 'function' && tokenMatches(options.token(), provided)
         ? undefined
         : { code: 401, body: JSON.stringify({ ok: false, error: 'unauthorized' }) }
     } catch {
@@ -176,7 +189,7 @@ export function authorizePublicReadOnlyRoute(
   const connection = options.connection
   if (connection !== undefined) {
     try {
-      return connection.requestRejection(request) === 403 ? { code: 403, body: '' } : undefined
+      return connectionRejection(connection, request) === 403 ? { code: 403, body: '' } : undefined
     } catch {
       return { code: 403, body: '' }
     }

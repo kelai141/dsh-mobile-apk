@@ -612,33 +612,45 @@ object FileIncoming {
     }
   }
 
-  /** 单次投递尝试（无内部重试）。端点语义：HTTP 200 但 body `{ok:false}` = 拒收
-   *  （路径形态/不存在）——必须核对 body 的 ok 字段，只看状态码会把拒收当成功（静默丢件）。
-   *
-   *  鉴权（FX-205.1/.6）：三条 file-incoming exact 路由绕过上游 /api 前缀栅栏（上游 match()
-   *  先查 exact 表），必须带共享控制令牌头 `X-DSH-Control-Token`（与无障碍控制队列同一枚
-   *  DeviceControlService.token；引擎侧实时读壳侧 prefs 比对）。不带 = 401 fail-closed，
-   *  表现为「投递静默失败」——因此投递方与鉴权必须同批发布。 */
+  /** 0.3 的 WebServer 在 exact 路由分派前验证会话，保留 0.2 原生令牌兼容。
+   *  只对明确的 401 刷新一次。HTTP 200 仍须检查 ok，避免把路径拒收当作成功。 */
   private fun deliverOnce(context: Context, path: String, origin: String, targetSessionId: String = "", requestId: String = "", mediaType: String = ""): Boolean {
-    return try {
-      val conn = java.net.URL(EngineEndpoint.url + "/api/android/file-incoming")
-        .openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
-      conn.requestMethod = "POST"
-      conn.doOutput = true
-      conn.connectTimeout = 3000
-      conn.readTimeout = 5000
-      // 共享控制令牌（壳侧生成、写 dsh-adb.xml；引擎侧同一枚）——缺它一律 401。
-      conn.setRequestProperty("X-DSH-Control-Token", DeviceControlService.token(context))
-      conn.outputStream.use { it.write(targetedRequestBody(path, origin, targetSessionId, requestId, mediaType).toByteArray()) }
-      val code = conn.responseCode
-      val ok = if (code in 200..299) {
-        val body = conn.inputStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-        try { org.json.JSONObject(body).optBoolean("ok", false) } catch (_: Exception) { false }
-      } else false
-      conn.disconnect()
-      ok
-    } catch (_: Exception) {
-      false
+    val login = EngineAuth.LoginRetry()
+    while (true) {
+      var request: java.net.HttpURLConnection? = null
+      try {
+        val conn = java.net.URL(EngineEndpoint.url + "/api/android/file-incoming")
+          .openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+        request = conn
+        conn.instanceFollowRedirects = false
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 3000
+        conn.readTimeout = 5000
+        // 共享控制令牌（壳侧生成、写 dsh-adb.xml；引擎侧同一枚）。
+        conn.setRequestProperty("X-DSH-Control-Token", DeviceControlService.token(context))
+        // The 0.3 host authenticates HTTP before dispatching the plugin route.
+        EngineAuth.attach(context, conn)
+        conn.outputStream.use { it.write(targetedRequestBody(path, origin, targetSessionId, requestId, mediaType).toByteArray()) }
+        val code = conn.responseCode
+        if (code == 401) {
+          conn.disconnect()
+          request = null
+          if (login.refreshIfRejected(code) { EngineAuth.handleUnauthorized(context) }) continue
+        }
+        val ok = if (code in 200..299) {
+          val body = conn.inputStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+          try { org.json.JSONObject(body).optBoolean("ok", false) } catch (_: Exception) { false }
+        } else false
+        if (!ok) LogCollector.log("dsh-file-open", "incoming rejected origin=$origin HTTP=$code")
+        return ok
+      } catch (error: Exception) {
+        LogCollector.log("dsh-file-open", "incoming transport origin=$origin error=" + error.javaClass.simpleName)
+        return false
+      } finally {
+        request?.disconnect()
+      }
     }
   }
 
@@ -755,7 +767,7 @@ object FileIncoming {
         }
         // issue #1006：重试**不在这条单线程上**——否则后一个来件要排队等满 20s。
         // 拷贝与入队已经完成，这里只把「等待受理」交给独立的重试线程。
-        retryDelivery(context, deliveryRetryBudgetMs) {
+        retryDelivery(context, deliveryRetryBudgetMs, copied.absolutePath) {
           main.post { notify("文件投递未确认", "引擎暂未受理，稍后自动重试") }
         }
       } catch (t: Throwable) {
@@ -822,13 +834,17 @@ object FileIncoming {
    * 而这里**必须**在拷贝完成、已入待发清单之后才开始（sweep 若在重试期再跑一次，会把刚入队的
    * 路径当过期条目清掉）。所以这里只做「预留 → 重试 → 释放」，与调用方已完成的拷贝段解耦。
    */
-  private fun retryDelivery(context: Context, deadlineMs: Long, onExhausted: () -> Unit) {
+  private fun retryDelivery(context: Context, deadlineMs: Long, watchedPath: String? = null, onExhausted: () -> Unit) {
     deliveryRetryExecutor.execute {
       activeDeliveries.incrementAndGet()
       try {
         val deadline = System.currentTimeMillis() + deadlineMs
         while (System.currentTimeMillis() < deadline) {
           if (flushPending(context)) return@execute
+          // A stale share can stay pending even after this photo was accepted.
+          if (watchedPath != null && synchronized(pendingLock) {
+              readPending(pendingFile(context))?.none { it.second == watchedPath } == true
+            }) return@execute
           try {
             Thread.sleep(deliveryRetryIntervalMs)
           } catch (_: InterruptedException) {
