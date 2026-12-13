@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {writeFileSync, readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {modelFixture} from './provider.mjs'
-import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,waitFor} from './session.mjs'
+import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapWebView,waitFor} from './session.mjs'
 
 const pkg = 'com.dsharnessmobile.shell'
 const dir = '.deploy-tmp/avd/'
@@ -192,12 +192,8 @@ async function main() {
   note('Active mobile plugins: ' + required.join(', '))
   const session = await exercise({evaluate,capture,stage,
     path:'/data/data/' + pkg + '/files/home/MobileSmoke',
-    async tap({x,y,dpr}) {
-      const xml = await hierarchy()
-      const rect = xml.match(/class="android\.webkit\.WebView"[^>]*bounds="\[(\d+),(\d+)\]/)
-      if (!rect) throw Error('WebView bounds unavailable')
-      await shell('input','tap',String(Math.round(x*dpr+Number(rect[1]))),String(Math.round(y*dpr+Number(rect[2]))))
-    },
+    tap: async p => tapWebView(shell,await hierarchy(),p),
+    send: sid => sendDraft({shell,pkg,evaluate,hierarchy},sid),
     type: value => shell('input','text',value)})
   if (!state.turns || !await engine(uid)) throw Error('missing local provider or engine')
   stage('companion-confirm')

@@ -109,6 +109,11 @@ export function point(target) {
         el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') !== 'false')) continue
     const r = el.getBoundingClientRect()
     const x = r.x + r.width / 2, y = r.y + r.height / 2
+    if (target === 'send' && window.visualViewport) {
+      const view = window.visualViewport
+      if (x < view.offsetLeft || y < view.offsetTop ||
+          x >= view.offsetLeft + view.width || y >= view.offsetTop + view.height) continue
+    }
     if (!r.width || !r.height || !el.contains(document.elementFromPoint(x,y))) continue
     const p = {x,y,dpr:devicePixelRatio}
     if (target === 'selected') return document.documentElement.getAttribute('data-dsh-session-id')
@@ -117,8 +122,53 @@ export function point(target) {
   return null
 }
 
+export async function tapWebView(shell, xml, {x,y,dpr}) {
+  const rect = xml.match(/class="android\.webkit\.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+  if (!rect) throw Error('WebView bounds unavailable')
+  const [left,top,right,bottom] = rect.slice(1).map(Number)
+  const px = left + Math.round(x*dpr), py = top + Math.round(y*dpr)
+  if (!(dpr > 0 && px >= left && px < right && py >= top && py < bottom)) {
+    throw Error('Tap outside native WebView bounds')
+  }
+  await shell('input','tap',String(px),String(py))
+}
+
+// A native suggestion strip can cover a button that still passes DOM hit testing.
+async function keyboardShown(shell, pkg) {
+  const ime = await shell('dumpsys','input_method')
+  const shown = [...ime.matchAll(/\bmInputShown=(true|false)\b/g)]
+  if (shown.length !== 1) throw Error('Keyboard state unavailable')
+  const windows = await shell('dumpsys','window')
+  const focus = windows.match(/\bmCurrentFocus=Window\{[^}\n]*?\s([^\s/]+)\/([^\s}]+)/)
+  if (focus?.[1] !== pkg || !['.MainActivity',pkg + '.MainActivity'].includes(focus[2])) {
+    throw Error('Composer lost foreground focus')
+  }
+  return shown[0][1] === 'true'
+}
+
+export async function sendDraft({shell, pkg, evaluate, hierarchy}, sid) {
+  if (await keyboardShown(shell,pkg)) {
+    await shell('input','keyevent','KEYCODE_BACK')
+    await waitFor('keyboard dismissal', async () => !await keyboardShown(shell,pkg), 8)
+  }
+  await waitFor('send', () => evaluate(point,'send'))
+  // The native hierarchy read can outlast a WebView resize. Recompute the
+  // target after it and never retry a dispatched tap.
+  const xml = await hierarchy()
+  if (await keyboardShown(shell,pkg)) throw Error('Keyboard reopened before send')
+  const ready = await evaluate(({sid,marker}) => {
+    const editors = document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')
+    return document.documentElement.getAttribute('data-dsh-session-id') === sid &&
+      [...editors].some(el => (el.value || el.innerText || '').trim() === marker)
+  }, {sid,marker})
+  if (!ready) throw Error('Session or draft changed before send')
+  const button = await evaluate(point,'send')
+  if (!button) throw Error('Send button no longer visible')
+  await tapWebView(shell,xml,button)
+}
+
 // Use the installed engine for workspace setup. Never create/fill/send through a mocked UI.
-export async function exercise({evaluate, tap, type, capture, path, stage}) {
+export async function exercise({evaluate, tap, type, capture, path, stage, send}) {
   const click = async label => {
     stage('tap-' + label)
     const p = await evaluate(point,label)
@@ -165,8 +215,8 @@ export async function exercise({evaluate, tap, type, capture, path, stage}) {
   await waitFor('draft', () => evaluate(m => [...document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')].some(e=>(e.value || e.innerText || '').includes(m)),marker))
   stage('capture-draft')
   await capture('draft')
-  if (await evaluate(() => document.documentElement.getAttribute('data-dsh-session-id')) !== sid) throw Error('session changed before send')
-  await waitFor('send', () => click('send'))
+  stage('tap-send')
+  await send(sid)
   stage('visible-answer')
   await waitFor('visible answer', () => evaluate(({sid,marker,reply}) => {
     const text = [...document.querySelectorAll('[data-chat-turn],[data-message-bubble],[data-chat-history]')]
