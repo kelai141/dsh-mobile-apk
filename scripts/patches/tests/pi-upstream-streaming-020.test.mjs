@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { fixturePath } from './lib/fixture.mjs'
+import { versionedFixture } from './lib/fixture.mjs'
 
 const completions = 'dist/api/openai-completions.js'
 const packageName = '@earendil-works/pi-ai'
@@ -29,11 +29,12 @@ async function planner(t, pin) {
   return { plan: module.planPiStreaming, path, files: module.PI_STREAMING_FILES }
 }
 
-test('the six-provider patch stays idempotent on the captured pi-ai 1.3.0 package', async t => {
-  const { plan, files } = await planner(t, '1.3.0')
-  const read = file => readFileSync(fixturePath('pi-ai-0.2.2-rc.3', file), 'utf8')
+test('the current streaming patch stays idempotent on the captured pi-ai package', async t => {
+  const read = file => readFileSync(versionedFixture('pi-ai', file), 'utf8')
+  const pin = JSON.parse(read('package.json')).version
+  const { plan, files } = await planner(t, pin)
   const applied = plan('', read)
-  assert.equal(files.length, 6)
+  assert.equal(files.length, pin === '1.3.0' ? 6 : 1)
   assert.deepEqual(applied.map(item => item.file), files)
   assert.ok(applied.every(item => item.before !== item.after))
   const staged = new Map(applied.map(item => [item.file, item.after]))

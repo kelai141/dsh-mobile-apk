@@ -14,7 +14,7 @@
 //   - 新版不施加任何补丁，只断言上游原生行为。**不要**把「本测试全绿」当成「F4 还在」。
 //
 // 用法：node scripts/patches/tests/atomic-stale-lock.test.mjs
-import { mkdtempSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -48,6 +48,14 @@ try {
   const target = join(scratch, 'index.mjs')
   // FX-E19：夹具按 LF 归一后再写，避免 CRLF 工作树上 ESM 解析差异。
   writeFileSync(target, readFileSync(FIXTURE, 'utf8').replace(/\r\n/g, '\n'))
+  if (readFileSync(target, 'utf8').includes('from "@deepseek-ai/dsh-error"')) {
+    // 0.3 exports FileLockError as a subclass of the actual shared HarnessError.
+    const errorDir = join(scratch, 'node_modules', '@deepseek-ai', 'dsh-error')
+    mkdirSync(join(errorDir, 'lib'), { recursive: true })
+    for (const file of ['package.json', 'lib/index.js']) {
+      writeFileSync(join(errorDir, file), readFileSync(versionedFixture('dsh-error', file)))
+    }
+  }
   const mod = await import(pathToFileURL(target).href)
 
   const statePath = join(scratch, 'state.yaml')

@@ -17,7 +17,7 @@ const files = {
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const read = file => { assert.ok(file in files, file); return files[file] }
 function sourceFunction(source, name) {
-  const start = source.indexOf(`function ${name}(`)
+  const start = source.indexOf(`function${name === 'retainedImageBlocks' ? '*' : ''} ${name}(`)
   assert.ok(start >= 0, name)
   const end = source.indexOf('\n}', start)
   assert.ok(end > start, name)
@@ -30,6 +30,14 @@ class LlmError extends Error { constructor(message, code) { super(message); this
 const patched = patchImageBatchOffload(core)
 const batch = fn(patched, 'offloadedImagePrefixCount', { LlmError })
 const budget = { maxBytes: 100, maxImages: 100 }
+
+function loadRequiredOffload() {
+  // 0.3 walks a generator instead of invoking the visitImageBlocks callback.
+  const name = core.includes('function* retainedImageBlocks(') ? 'retainedImageBlocks' : 'visitImageBlocks'
+  return fn(patched, 'requiredImageOffload', {
+    base64Length: fn(core, 'base64Length'), [name]: fn(core, name), offloadedImagePrefixCount: batch,
+  })
+}
 
 // Real published functions are extracted from the pinned artifact; only framework I/O is stubbed.
 test('单文件固定版本补丁可重入，预算之外的请求及历史投影逻辑不改', () => {
@@ -82,9 +90,7 @@ test('issue #1334：最新一张图自身超预算时，requiredImageOffload 必
   // 预算 20 MiB。旧策略返回 2 -> 适配器抛 IMAGE_OFFLOAD_REQUIRED(2) -> 卸载 -> 重试成功；
   // 抛出 INVALID_REQUEST 的版本会让唯一消费方 return next() 放过，之后每一轮都失败，
   // 该会话在删掉附件之前彻底卡死。
-  const base64Length = fn(core, 'base64Length')
-  const visitImageBlocks = fn(core, 'visitImageBlocks')
-  const required = fn(patched, 'requiredImageOffload', { base64Length, visitImageBlocks, offloadedImagePrefixCount: batch })
+  const required = loadRequiredOffload()
   const big = 21 * 1024 * 1024
   const history = [{
     role: 'user',
@@ -100,9 +106,7 @@ test('issue #1334：最新一张图自身超预算时，requiredImageOffload 必
   assert.equal(count, 2, '必须返回全部 occurrence 计数（两张都卸载），实得 ' + count)
 })
 test('实际 requiredImageOffload 按每次出现计数及 Base64 后字节触发', () => {
-  const base64Length = fn(core, 'base64Length')
-  const visitImageBlocks = fn(core, 'visitImageBlocks')
-  const required = fn(patched, 'requiredImageOffload', { base64Length, visitImageBlocks, offloadedImagePrefixCount: batch })
+  const required = loadRequiredOffload()
   const content = Array.from({ length: 9 }, () => ({ type: 'image', attachment: { bytes: 3 } }))
   const history = [{ role: 'user', content: content.slice(0, 2) }, { role: 'tool', content: content.slice(2) }]
   assert.equal(required(history, { representation: 'raw', maxBytes: 40 }, () => 3), 0)

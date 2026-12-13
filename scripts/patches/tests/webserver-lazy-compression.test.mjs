@@ -89,7 +89,20 @@ async function startWebserver(t, mode, imports) {
   })
   const { WebServer } = await import(url)
   let stop
-  const ctx = { effect: async (start) => { stop = await start() } }
+  const ctx = {
+    effect: async (start) => { stop = await start() },
+    waterfall: (_service, name, _req, _res, next) => {
+      assert.equal(name, 'webserver/request')
+      return next()
+    },
+    bail: (_service, name, request, policy) => {
+      assert.equal(name, 'webserver/authorize')
+      assert.equal(request.transport, 'http')
+      assert.equal(policy, 'required')
+      return { kind: 'allow', peer: { signal: new AbortController().signal } }
+    },
+    logger: { warn(error) { throw error } },
+  }
   const server = new WebServer(ctx, {
     host: '127.0.0.1', port: 0, compression: mode, compressionLevel: 1, compressionThresholdBytes: 1024,
   })
