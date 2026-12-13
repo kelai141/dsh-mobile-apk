@@ -61,6 +61,27 @@ html [data-conversation-content][data-content-phase='hero'] > [data-conversation
   flex: 1 0 0px;
 }
 
+/* The 0.3 hero frame uses display:contents slot wrappers. They still
+   break the child combinator above, and older WebViews drop the upstream
+   :where() rule. Auto margins share free space, then collapse on short screens. */
+@supports not selector(:where(*)) {
+  html [data-conversation-content][data-content-phase='hero'] > [data-slot='conversation.hero.frame'] [data-conversation-scroll] > [data-composer-seat] {
+    margin-top: auto;
+    margin-bottom: auto;
+  }
+}
+
+/* Mirror the upstream DraftEditor inset. Without it the absolute placeholder
+   starts below the editable and is clipped by the draft scrollport. */
+@supports not (inset: 0) {
+  [data-composer-card] [data-input-scroll] [data-composer-placeholder] {
+    top: 4px;
+    right: 8px;
+    bottom: auto;
+    left: 14px;
+  }
+}
+
 /* #1782：seat 不得高过它的滚动容器，否则 sticky 贴底会把 seat 顶边顶出容器。 */
 [data-composer-seat] {
   max-height: 100%;
