@@ -68,7 +68,7 @@ object NotifyDecisionQueue {
     val expired = ArrayList<String>()
     val waiting = ArrayList<String>()
     for (d in decisions) {
-      if (d.state == State.SUBMITTED.wire || d.state == State.SETTLED.wire || d.state == State.EXPIRED.wire) continue
+      if (d.state != State.PENDING.wire && d.state != State.FAILED.wire) continue
       if (notReadyAction(d.ts, now) == WaitAction.FAIL) expired.add(d.requestId) else waiting.add(d.requestId)
     }
     return ResumePlan(expired, waiting)
@@ -79,8 +79,8 @@ object NotifyDecisionQueue {
     SUBMITTED("submitted"),
     SETTLED("settled"),
     FAILED("failed"),
+    UNCONFIRMED("unconfirmed"),
     EXPIRED("expired");
-
     companion object {
       fun of(wire: String): State = values().firstOrNull { it.wire == wire } ?: PENDING
     }
@@ -301,7 +301,7 @@ object NotifyDecisionQueue {
   /**
    * 尝试投递全部未完成决策（在**后台线程**调用）。
    * - 引擎/应答流未就绪 -> 独立退避等待，**超墙钟预算才** FAILED（引擎冷启动可 >60s）；
-   * - HTTP 失败 -> 既有 MAX_ATTEMPTS 退避，耗尽 -> FAILED（通知改「提交失败，点击重试」）。
+   * - 回执不明或业务拒绝 -> 提示用户核对，不重发；发送前连接失败 -> 既有 MAX_ATTEMPTS 退避，耗尽 -> FAILED（通知改「提交失败，点击重试」）。
    */
   fun flush(context: Context): Flush {
     val pending = load(context).filter { it.state == State.PENDING.wire || it.state == State.FAILED.wire }
@@ -337,6 +337,17 @@ object NotifyDecisionQueue {
         NotifyBridge.PostStatus.STALE -> {
           // 引擎重启导致 eventId 不在交付表：撤通知 + 明确提示，不重试、不静默
           markExpired(context, d)
+          anyFailed = true
+        }
+        NotifyBridge.PostStatus.UNCONFIRMED -> {
+          // Preserve the decision, but do not let a later ready frame silently submit it again.
+          mark(context, d, State.UNCONFIRMED)
+          NotifyCenter.postDeliveryFailure(
+            context, d.kind, d.eventId,
+            "未确认应答", "引擎未接受应答或回执不完整。请回到会话核对，应用不会自动重发。",
+            retryable = false,
+            detail = answerSummary(d),
+          )
           anyFailed = true
         }
         NotifyBridge.PostStatus.FAILED -> {

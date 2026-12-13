@@ -200,8 +200,29 @@ class NotifyDecisionQueueTest {
     assertEquals("submitted", NotifyDecisionQueue.State.SUBMITTED.wire)
     assertEquals("settled", NotifyDecisionQueue.State.SETTLED.wire)
     assertEquals("failed", NotifyDecisionQueue.State.FAILED.wire)
+    assertEquals("unconfirmed", NotifyDecisionQueue.State.UNCONFIRMED.wire)
     assertEquals("expired", NotifyDecisionQueue.State.EXPIRED.wire)
     assertEquals(NotifyDecisionQueue.State.PENDING, NotifyDecisionQueue.State.of("unknown-state"))
     assertEquals(NotifyDecisionQueue.State.SETTLED, NotifyDecisionQueue.State.of("settled"))
+  }
+
+  @Test fun eventReceiptMustMatchTheOriginalStreamAndRpc() {
+    val success = """{"type":"server-response","rpcId":"r1","result":{"ok":true}}"""
+    val failure = """{"type":"server-response","rpcId":"r1","result":{"ok":false,"error":{"code":"gateway/internal"}}}"""
+    fun status(body: String, rpc: String = "r1", client: String = "c1") = NotifyBridge.receiptStatus(body, rpc, "c1", client)
+    assertEquals(NotifyBridge.PostStatus.OK, status(success))
+    for (body in listOf(failure, "{}", "not json", success.replace("true", "\"true\""))) {
+      assertEquals(NotifyBridge.PostStatus.UNCONFIRMED, status(body))
+    }
+    assertEquals(NotifyBridge.PostStatus.UNCONFIRMED, status(success, rpc = "r2"))
+    assertEquals(NotifyBridge.PostStatus.UNCONFIRMED, status(success, client = "c2"))
+  }
+
+  @Test fun unconfirmedAnswerDoesNotRearmWhenTheStreamReturns() {
+    val d = NotifyDecisionQueue.Decision("rid", "e1", "approval", "{}", 0L, NotifyDecisionQueue.State.UNCONFIRMED.wire)
+    val restored = NotifyDecisionQueue.fold(listOf(NotifyDecisionQueue.serialize(d)))
+    assertEquals(listOf(d), restored)
+    val plan = NotifyDecisionQueue.resumePlan(restored, 1L)
+    assertTrue(plan.waiting.isEmpty() && plan.expired.isEmpty())
   }
 }
