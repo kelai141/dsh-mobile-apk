@@ -295,6 +295,19 @@ npm install --no-save --no-package-lock typescript@5 esbuild
 node -e "console.log(typeof require('./node_modules/typescript/lib/typescript.js').createSourceFile)"
 ```
 
+**PDF 预览的第二层脚本。** `@deepseek-ai/dsh-client-ui-sidebar-documentpreview/lib/client.pdf.js`
+内嵌了 PDF.js 6.3.289 的模块 Worker 源码字符串。外层 JS 通过语法检查，不代表这个字符串能在
+WebView 里解析，页面本身的兼容脚本也不会进入 Worker。`scripts/lib/pdf-worker-compat.mjs` 仅在
+该分片工厂内兼容 Map，并在打包期单独处理 Worker；不改页面全局原型，不切换到主线程解析。
+原始和输出 Worker 均核对 SHA-256。更换 PDF.js 或构建器时，先对照实际包审查两处字体缓冲区、
+Iterator 原型和所需内建方法，勿直接刷新摘要。两处字体缓冲区均是函数私有：旧环境按实际长度
+返回，等长不复制，较短时只复制已写前缀，原缓冲区随后可回收；不在其他场合模拟转移语义。
+
+复验：`node --test scripts/pdf-worker-compat.test.mjs`、语法下限自测及两版实际快照的
+`--scan`。在隔离工作区放入带唯一英文标记的 PDF，经右侧「工作区文件」点击预览。分别核对
+文字层能找到标记、画布实际有正文像素、关闭重开正常；只检查 Worker ready 或 canvas 尺寸会
+放过“纸张可见、字没画出来”的失败。桌面 Chromium 对照不能替代 Android 包侧验收。
+
 **③ 10 个包各自 `npm ci`**
 `scripts/plugin-dirs.json` 里的 `dirs` 逐个装（`dsh-host-web-compat` 无 lock，跳过）：
 ```powershell
