@@ -1,4 +1,4 @@
-// profile-seed.mjs — 出厂 profile 清单体检（纯函数，可单测；镜像面，改这里要同步 apk 侧副本）。
+// profile-seed.mjs — 仅处理构建暂存目录里的出厂 profile。
 //
 // 为什么是「体检」而不是「seed 旋钮」：0.13.8 性能 A1 曾往 dsh.profile.patchReload 写 startup
 // 以关掉 live patch reload（实测冷启动 24.9s -> 16.6s），配套引擎树补丁 N1 归一化存量设备。
@@ -9,7 +9,7 @@
 // 保留一条真实不变量：出厂清单只带上游真会读的东西（dsh.profile.bundles 非空、无死键）。
 // 死键来源不是假设——0.14.1 及更早的构建把 patchReload 写进了快照，基座 home 会被后续快照继承。
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
@@ -18,21 +18,88 @@ export const SHIPPED_PROFILES = ['web', 'headless']
 /** 上游不再读取、留在清单里只会造成误读的键。 */
 export const DEAD_PROFILE_KEYS = ['patchReload']
 
+// This is a single reviewed pnpm store entry, not a package-name prefix or a user uninstall.
+function pruneRetiredPnpmSeed(modules, { name, id, store, lockBefore, lockAfter }) {
+  if (!/^[a-z0-9_-]+$/.test(name) || !id.startsWith(name + '@') ||
+      !store.startsWith(name + '@') || !/^[a-z0-9@+_.-]+$/.test(store)) {
+    throw new Error('Invalid retired pnpm seed')
+  }
+  const stat = path => lstatSync(path, { throwIfNoEntry: false })
+  const link = join(modules, name)
+  const target = '.pnpm/' + store + '/node_modules/' + name
+  const pnpm = join(modules, '.pnpm')
+  const tree = join(pnpm, store)
+  const dir = stat(pnpm)
+  const entry = stat(link)
+  if ((dir && !dir.isDirectory()) || (entry && (!entry.isSymbolicLink() || readlinkSync(link) !== target))) {
+    throw new Error('Unexpected retired pnpm seed layout')
+  }
+
+  const mapPath = join(modules, '.package-map.json')
+  const lockPath = join(pnpm, 'lock.yaml')
+  for (const file of [mapPath, lockPath]) {
+    const info = stat(file)
+    if (info && !info.isFile()) throw new Error('Unexpected pnpm seed index: ' + file)
+  }
+  // No YAML parser is required to bootstrap the snapshot. Only transform the audited
+  // lockfile, and check the exact result before writing any changes.
+  let nextLock
+  if (existsSync(lockPath)) {
+    const lock = readFileSync(lockPath, 'utf8')
+    if (lock.includes(id)) {
+      const digest = text => createHash('sha256').update(text).digest('hex')
+      if (digest(lock) !== lockBefore) throw new Error('Unexpected pnpm seed lock')
+      const lines = lock.split('\n')
+      const drop = (heading, count) => {
+        const start = lines.indexOf(heading)
+        if (start < 0) throw new Error('Missing pnpm seed lock entry: ' + heading)
+        lines.splice(start, count)
+      }
+      drop('      ' + name + ':', 3) // importer + specifier + version
+      drop('  ' + id + ':', 4) // package + resolution + version + separator
+      drop('  ' + id + ': {}', 2) // snapshot + separator
+      nextLock = lines.join('\n')
+      if (digest(nextLock) !== lockAfter) throw new Error('Unexpected pruned pnpm seed lock')
+    }
+  }
+  if (existsSync(mapPath)) {
+    const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+    const deps = map.packages['.'].dependencies
+    if (deps[name] === id || Object.hasOwn(map.packages, id)) {
+      if (deps[name] !== id || map.packages[id]?.url !== './' + target) {
+        throw new Error('Unexpected pnpm seed package map')
+      }
+      delete deps[name]
+      delete map.packages[id]
+      writeFileSync(mapPath, JSON.stringify(map) + '\n')
+    }
+  }
+  if (nextLock) writeFileSync(lockPath, nextLock)
+  const entries = [link, tree].filter(stat)
+  for (const path of entries) rmSync(path, { recursive: true })
+  return entries.length
+}
+
 /**
  * Drop audited package trees inherited from the immutable base-dsh archive.
  * Run only in the build stage, before any factory packages are injected.
  */
-export function pruneRetiredAttachmentSeed(stageRoot, baseArchive, seed) {
+export function pruneRetiredWebSeed(stageRoot, baseArchive, seed) {
   if (createHash('sha256').update(readFileSync(baseArchive)).digest('hex') !== seed.sha256) return null
 
   const modules = join(stageRoot, 'home', '.dsh', 'profiles', 'web', 'node_modules')
+  let removed = pruneRetiredPnpmSeed(modules, seed.pnpm)
   for (const name of seed.entries) {
     if (!/^(?:@[a-z0-9_-]+\/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(name)) {
       throw new Error(`Invalid retired attachment seed entry: ${name}`)
     }
-    rmSync(join(modules, name), { recursive: true, force: true })
+    const path = join(modules, name)
+    if (lstatSync(path, { throwIfNoEntry: false })) {
+      rmSync(path, { recursive: true, force: true })
+      removed++
+    }
   }
-  return seed.entries.length
+  return removed
 }
 
 /**
