@@ -1,5 +1,6 @@
 import { statusDiagnostics } from './status-diagnostics.js'
 import type { Context } from '@deepseek-ai/cordis'
+import * as pipeline from '@deepseek-ai/dsh-tools/pipeline'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { renderNativeImage, runNativeImage, type NativeImageDelivery, type NativeImageReceipt } from './native-image-delivery.js'
@@ -7,7 +8,6 @@ import { createPhoneControlBridge, type PhoneControlBridge, type NativeControlOp
 
 export const name = 'dsh-android-phone-control'
 export const inject = ['tools', 'sessions', 'sandboxPolicy'] as const
-
 type Operation = NativeControlOperation
 type Reply = Record<string, unknown>
 type ModelResult = Record<string, JsonValue> & { ok: boolean; executed: 'yes' | 'no' | 'unknown' }
@@ -204,22 +204,46 @@ export function registerPhoneControlTools(ctx: Context, bridge: PhoneControlBrid
     return result.ok === true && Array.isArray(result.operations) &&
       (result.operations.includes(operation) || (operation === 'vdLaunchApp' && result.operations.includes('launchApp')))
   }
+  type Tool = Parameters<typeof ctx.tools.register>[0]
+  type Scope = { session: unknown }
+  type Registry = { register(tool: Tool): () => void; set(agent: Scope, names: string[]): void }
+  const operations = new Map<string, Operation>()
+  const tools = ctx.tools as typeof ctx.tools & {
+    include?: (registry: Registry) => unknown
+    setRoot?: unknown
+    register(tool: Tool, options: { when: ReturnType<typeof when> }): unknown
+  }
+  const modern = typeof tools.include === 'function' || typeof tools.setRoot === 'function'
+  const Registry = (pipeline as { AgentToolRegistry?: new () => Registry }).AgentToolRegistry
+  if (modern && (!Registry || typeof tools.include !== 'function')) {
+    throw new Error('phone-control requires a per-Agent tool registry on DSH 0.3')
+  }
+  const registry = modern && Registry ? new Registry() : undefined
+  function conditional(tool: Tool, operation: Operation) {
+    if (!registry) {
+      // DSH 0.2 awaits all conditions against a shared activation context.
+      tools.register(tool, { when: when(operation) })
+      return
+    }
+    operations.set(tool.name, operation)
+    ctx.effect(() => registry.register(tool))
+  }
   for (const [operation, name, description] of [
     ['shExec', 'android_shell_exec', '使用已授权的 Shizuku 执行只读系统查询。屏幕动作使用统一屏幕工具。'],
     ['rootExec', 'android_root_exec', '使用独立授权的 Root 通道执行命令。'],
     ['termuxExec', 'android_termux_channel_exec', '在应用自有的 Termux 环境执行命令。'],
   ] as const) {
-    ctx.tools.register(defineTool({
+    conditional(defineTool({
       name, description, output,
       parameters: { command: { type: 'string', required: true, description: '要执行的命令。' } },
       execute: async (args: { command: string }, exec) => settle(await invoke(operation, { ...args, screenId: '' }, exec as Exec)),
-    }), { when: when(operation) })
+    }), operation)
   }
-  ctx.tools.register(defineTool({
+  conditional(defineTool({
     name: 'android_env_prepare', description: '临时关闭系统动画，或恢复此前数值。',
     parameters: {restore: {type: 'boolean'}}, output,
     execute: async (args: {restore?: boolean}, exec) => settle(await invoke('prepareEnvironment', {...args, screenId: ''}, exec as Exec)),
-  }), {when: when('prepareEnvironment')})
+  }), 'prepareEnvironment')
   for (const [operation, name, description, extra] of [
     ['vdCreate', 'android_vdisplay_create', '创建或复用虚拟屏幕。', {
       width: { type: 'integer' }, height: { type: 'integer' }, densityDpi: { type: 'integer' },
@@ -230,12 +254,51 @@ export function registerPhoneControlTools(ctx: Context, bridge: PhoneControlBrid
       pkg: { type: 'string', required: true },
     }],
   ] as const) {
-    ctx.tools.register(defineTool({
+    conditional(defineTool({
       name, description, parameters: { screenId: screen, ...extra }, output,
       execute: async (args: { screenId: string } & Reply, exec) => settle(await invoke(
         operation === 'vdLaunchApp' && args.screenId === 'real' ? 'launchApp' : operation, args, exec as Exec)),
-    }), { when: when(operation) })
+    }), operation)
   }
+  if (!registry) return
+  // DSH 0.3 snapshots declarations before pre-step. Refresh at creation and
+  // policy changes too. New grants enter the next snapshot, never a running one.
+  tools.include!(registry)
+  const pending = new WeakMap<Scope, object>()
+  let closed = false
+  ctx.effect(() => () => { closed = true })
+  const refresh = async (agent: Scope, signal?: AbortSignal) => {
+    const ticket = {}
+    pending.set(agent, ticket)
+    registry.set(agent, [])
+    const context = { agent, signal: signal ?? new AbortController().signal }
+    const enabled: string[] = []
+    try {
+      for (const [name, operation] of operations) {
+        if (await when(operation)(context)) enabled.push(name)
+      }
+    } catch {
+      ctx.logger.warn('phone-control: capability lookup failed; conditional tools hidden')
+      return
+    }
+    if (!closed && !signal?.aborted && pending.get(agent) === ticket) registry.set(agent, enabled)
+  }
+  ctx.on('agent/created', async ({ agent, signal }) => { await refresh(agent, signal) })
+  ctx.on('agent/disposed', ({ agent }) => {
+    pending.delete(agent)
+    registry.set(agent, [])
+  })
+  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    await refresh(agent, signal)
+    return next()
+  })
+  const existing = () => (ctx.get('agents') as { list(): Scope[] } | undefined)?.list() ?? []
+  ctx.on('session/event', (session, event) => {
+    // Optional plugins augment the Session event union with these event types.
+    if (!['sandbox/mode', 'agent-preset/selected'].includes(event.type)) return
+    for (const agent of existing()) if (agent.session === session) void refresh(agent)
+  }, { global: true })
+  for (const agent of existing()) void refresh(agent)
 }
 
 // Never expose raw native detail, exception text, DOM selectors or privileged output

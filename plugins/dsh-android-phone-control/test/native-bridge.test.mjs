@@ -56,7 +56,7 @@ test('私有端点由 DSH_FILES_DIR 拼出，拒绝相对路径和缺目录', ()
 })
 
 test('建屏不猜不存在的代次，会话归属取可信对象而非模型参数', async () => {
-  const h = harness({ caps: { screens: [] } })
+  const h = harness({ caps: { screens: [], operations: ['vdCreate'] } })
   const reply = await h.bridge.nativeControlExecute('vdCreate', 'virtual-1',
     { width: 900, height: 1600, session: 'forged' }, h.session)
   assert.equal(reply.ok, true)
@@ -185,7 +185,7 @@ test('注入客户端与端点二选一，显式端点同样必须是私有绝�
 
 test('shared operations omit screen and generation on the wire and reject screen aliases', async () => {
   for (const op of ['webSnapshot', 'webAction', 'shExec']) {
-    const h = harness({ caps: { screens: [] } })
+    const h = harness({ caps: { screens: [], operations: [op] } })
     assert.equal((await h.bridge.nativeControlExecute(op, 'real', {}, h.session)).code, 'screen-id-invalid')
     assert.deepEqual(h.calls, [])
     await h.bridge.nativeControlExecute(op, '', {}, h.session)

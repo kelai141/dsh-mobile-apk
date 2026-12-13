@@ -171,7 +171,15 @@ export function createPhoneControlBridge(
       if (!facts.ok || !facts.response?.ok) {
         return reject(facts.response?.code ?? facts.error?.code ?? 'native-facts-unavailable')
       }
-      const { epoch, screens } = facts.response
+      // A previous step or an unscoped lookup is not authorization. Recheck
+      // the exact action after resolving real vs virtual app launch.
+      const conditional = operation.startsWith('vd') || operation === 'launchApp' ||
+        operation === 'shExec' || operation === 'rootExec' || operation === 'termuxExec' ||
+        operation === 'prepareEnvironment'
+      const { epoch, screens, operations } = facts.response
+      if (conditional && (!Array.isArray(operations) || !operations.includes(operation))) {
+        return reject('operation-unavailable')
+      }
       const screen = Array.isArray(screens)
         ? (screens as Array<{ screenId?: unknown; generation?: unknown } | null>)
           .find((row) => row?.screenId === screenId)
