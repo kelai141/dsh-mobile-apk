@@ -57,10 +57,11 @@ test('#1588 在途刷新返回时账号已被登出：不得落盘、不得复�
     let releaseRefresh
     const gate = new Promise((resolve) => { releaseRefresh = resolve })
     let saved = 0
-    const manager = managerFor(s.path, async () => { await gate; return session('2') }, () => { saved += 1 })
+    const refreshing = Promise.withResolvers()
+    const manager = managerFor(s.path, async () => { refreshing.resolve(); await gate; return session('2') }, () => { saved += 1 })
     const pending = manager.session()
     // 让 session() 真正走到 refresh 那一步。
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await refreshing.promise
     // 登出：作废在途刷新（这正是 logout 里新增的那一行），再删存储。
     manager.invalidate()
     await deleteAccountSession(PROVIDER, ACCOUNT, s.path)

@@ -398,7 +398,7 @@ export class TokenManager {
     /** The session whose refresh token the in-flight refresh is spending. */
     attempted;
     /**
-     * 登出代次（issue #1588）。每次 [invalidate] 递增；`doRefresh` 在发起刷新前记下当时的值，
+     * 登出代次（issue #1588）。每次 [invalidate] 递增；`session` 在第一次异步读取前记下当时的值，
      * 落盘前再比一次——值变了说明这期间发生过登出，本次刷新结果必须整份丢弃。
      *
      * 为什么需要代次而不是「落盘前重读 store 看账号还在不在」：登录与刷新走的是**同一个**
@@ -416,6 +416,11 @@ export class TokenManager {
      */
     invalidate() {
         this.generation += 1;
+    }
+    assertCurrent(generation) {
+        if (this.generation !== generation) {
+            throw new LlmError(`dsh-plugin-subscriptions: logged out of ${this.options.displayName}; log in again via Settings → Subscriptions`, 'MISSING_CREDENTIAL');
+        }
     }
     /**
      * Read the stored session without any refresh side effect. Catalog queries
@@ -440,7 +445,9 @@ export class TokenManager {
      *   when the refresh grant is permanently rejected.
      */
     async session(forceRefresh = false) {
+        const generation = this.generation;
         const session = await this.options.load();
+        this.assertCurrent(generation);
         if (session === undefined) {
             throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; `
                 + 'log in via Settings → Subscriptions in the dsh web app', 'MISSING_CREDENTIAL');
@@ -448,19 +455,23 @@ export class TokenManager {
         if (!forceRefresh && session.expiresAt - Date.now() > this.options.preemptMs) {
             return session;
         }
-        this.inflight ??= this.doRefresh(session).finally(() => {
+        this.inflight ??= this.doRefresh(session, generation).finally(() => {
             this.inflight = undefined;
         });
         try {
-            return await this.inflight;
+            const result = await this.inflight;
+            this.assertCurrent(generation);
+            return result;
         }
         catch (error) {
+            this.assertCurrent(generation);
             if (this.options.isPermanent(error)) {
                 // A re-login may have landed while this refresh was failing: its
                 // session carries a different refresh token, and deleting it would
                 // log out an account that just signed in. Serve it instead.
                 const attempted = this.attempted;
                 const stored = await this.options.load();
+                this.assertCurrent(generation);
                 if (stored !== undefined && attempted !== undefined && stored.refreshToken !== attempted.refreshToken) {
                     return stored;
                 }
@@ -484,10 +495,11 @@ export class TokenManager {
                 : new LlmError(`${this.options.displayName} token refresh failed`, 'AUTH', { cause: error });
         }
     }
-    async doRefresh(session) {
+    async doRefresh(session, generation) {
         // A concurrent caller may have refreshed while this one waited: re-read
         // the store and skip the round trip when the stored session is fresh.
         const current = await this.options.load();
+        this.assertCurrent(generation);
         if (current !== undefined
             && current.accessToken !== session.accessToken
             && current.expiresAt - Date.now() > this.options.preemptMs) {
@@ -495,20 +507,8 @@ export class TokenManager {
         }
         const attempted = current ?? session;
         this.attempted = attempted;
-        // issue #1588：发起刷新前记下登出代次。刷新是一次网络往返（几百 ms 到数秒），期间用户
-        // 完全可能点了登出；登出只删存储、不等也不作废在途刷新，所以这里必须自己确认这期间
-        // 没发生过登出——否则刷新结果会把刚登出的账号重新写回磁盘。
-        const generationAtStart = this.generation;
         const next = await this.options.refresh(attempted);
-        // 代次变了 = 这期间登出过。整份丢弃：不落盘，也不把会话交回给调用方。
-        //
-        // 为什么用代次而不是「重读 store 看账号还在不在」：登录与刷新走的是**同一个**
-        // saveAccountSession，重读只能看到「现在有没有」，看不到「这期间删过又建过」；而且
-        // 把判据放在 store 层会连首次登录一起拒掉（空 store 里 entry 本来就是 undefined）。
-        if (this.generation !== generationAtStart) {
-            throw new LlmError(`dsh-plugin-subscriptions: logged out of ${this.options.displayName}`
-                + ' while a token refresh was in flight; log in again via Settings → Subscriptions', 'MISSING_CREDENTIAL');
-        }
+        this.assertCurrent(generation);
         await this.options.save(next);
         return next;
     }

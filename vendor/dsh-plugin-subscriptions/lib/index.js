@@ -2661,7 +2661,7 @@ var TokenManager = class {
 	/** The session whose refresh token the in-flight refresh is spending. */
 	attempted;
 	/**
-	* 登出代次（issue #1588）。每次 invalidate() 递增；doRefresh 在发起刷新前记下当时的值，
+	* 登出代次（issue #1588）。每次 invalidate() 递增；session 在第一次异步读取前记下当时的值，
 	* 落盘前再比一次——值变了说明这期间发生过登出，本次刷新结果必须整份丢弃。
 	*
 	* 打包产物 lib/index.js 是运行期真正被加载的那一份，本类在此内联，必须与
@@ -2680,6 +2680,11 @@ var TokenManager = class {
 	*/
 	invalidate() {
 		this.generation += 1;
+	}
+	assertCurrent(generation) {
+		if (this.generation !== generation) {
+			throw new LlmError(`dsh-plugin-subscriptions: logged out of ${this.options.displayName}; log in again via Settings → Subscriptions`, 'MISSING_CREDENTIAL');
+		}
 	}
 	/**
 	* Read the stored session without any refresh side effect. Catalog queries
@@ -2704,18 +2709,24 @@ var TokenManager = class {
 	*   when the refresh grant is permanently rejected.
 	*/
 	async session(forceRefresh = false) {
+		const generation = this.generation;
 		const session = await this.options.load();
+		this.assertCurrent(generation);
 		if (session === void 0) throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; log in via Settings → Subscriptions in the dsh web app`, "MISSING_CREDENTIAL");
 		if (!forceRefresh && session.expiresAt - Date.now() > this.options.preemptMs) return session;
-		this.inflight ??= this.doRefresh(session).finally(() => {
+		this.inflight ??= this.doRefresh(session, generation).finally(() => {
 			this.inflight = void 0;
 		});
 		try {
-			return await this.inflight;
+			const result = await this.inflight;
+			this.assertCurrent(generation);
+			return result;
 		} catch (error) {
+			this.assertCurrent(generation);
 			if (this.options.isPermanent(error)) {
 				const attempted = this.attempted;
 				const stored = await this.options.load();
+				this.assertCurrent(generation);
 				if (stored !== void 0 && attempted !== void 0 && stored.refreshToken !== attempted.refreshToken) return stored;
 				await this.options.remove();
 				this.options.onRemoved?.();
@@ -2729,18 +2740,14 @@ var TokenManager = class {
 			throw error instanceof LlmError ? error : new LlmError(`${this.options.displayName} token refresh failed`, "AUTH", { cause: error });
 		}
 	}
-	async doRefresh(session) {
+	async doRefresh(session, generation) {
 		const current$2 = await this.options.load();
+		this.assertCurrent(generation);
 		if (current$2 !== void 0 && current$2.accessToken !== session.accessToken && current$2.expiresAt - Date.now() > this.options.preemptMs) return current$2;
 		const attempted = current$2 ?? session;
 		this.attempted = attempted;
-		// issue #1588：发起刷新前记下登出代次。刷新是一次网络往返，期间用户完全可能点登出；
-		// 登出只删存储、不等也不作废在途刷新，所以这里必须自己确认这期间没发生过登出，
-		// 否则刷新结果会把刚登出的账号连新 token 一起重新写回磁盘。
-		const generationAtStart = this.generation;
 		const next = await this.options.refresh(attempted);
-		// 代次变了 = 这期间登出过。整份丢弃：不落盘，也不把会话交回给调用方。
-		if (this.generation !== generationAtStart) throw new LlmError(`dsh-plugin-subscriptions: logged out of ${this.options.displayName} while a token refresh was in flight; log in again via Settings → Subscriptions`, "MISSING_CREDENTIAL");
+		this.assertCurrent(generation);
 		await this.options.save(next);
 		return next;
 	}
@@ -3160,14 +3167,9 @@ var AccountTokenManager = class {
 	*/
 	async invalidate(account) {
 		const key = await this.resolveAccount(account);
-		// 缓存里可能同时挂着归一化前后的两个键，指向同一个 manager；按 manager 去重，各作废一次。
-		const seen = /* @__PURE__ */ new Set();
-		for (const [cachedKey, cached] of this.managers) {
-			if (cachedKey !== key && !this.managers.has(key)) continue;
-			if (seen.has(cached)) continue;
-			seen.add(cached);
-			cached.invalidate();
-		}
+		// 只作废正在登出的账号（含旧别名），不打断同一提供商下的其他账号。
+		const affected = new Set([this.managers.get(key), this.managers.get(account)]);
+		for (const manager of affected) manager?.invalidate();
 	}
 	/** The TokenManager bound to one account (created lazily, then cached). */
 	tokensFor(account) {
