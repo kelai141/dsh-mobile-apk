@@ -37,6 +37,11 @@ export class NativeBrowserPlacement {
   private readonly workspaces = new Map<SessionId, NativeBrowserSession>()
   private readonly pending = new Map<SessionId, Map<string, TabId>>()
   private timer: number | undefined
+  // A synchronous tabs query waits for Android's main thread. Give input,
+  // inertial scrolling and the sheet settling animation a quiet window.
+  private lastMotion = -Infinity
+  private readonly markMotion = () => { this.lastMotion = performance.now() }
+  private readonly motionEvents = ['pointerdown', 'touchmove', 'scroll', 'focusin'] as const
   private attached = false
   private disposed = false
 
@@ -70,6 +75,9 @@ export class NativeBrowserPlacement {
   attach(): () => void {
     if (this.disposed || this.attached) return () => {}
     this.attached = true
+    for (const event of this.motionEvents) {
+      document.addEventListener(event, this.markMotion, { capture: true, passive: true })
+    }
     document.addEventListener('visibilitychange', this.onVisibilityChange)
     this.tick()
     this.schedule()
@@ -83,6 +91,7 @@ export class NativeBrowserPlacement {
     this.attached = false
     if (this.timer !== undefined) window.clearTimeout(this.timer)
     this.timer = undefined
+    for (const event of this.motionEvents) document.removeEventListener(event, this.markMotion, true)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     for (const workspace of this.workspaces.values()) workspace.dispose()
     this.workspaces.clear()
@@ -97,13 +106,19 @@ export class NativeBrowserPlacement {
    * 被切到后台的 WebView 每秒跨桥一次纯属白烧（页面不可见时落位也没有意义）。
    * 回前台由 `visibilitychange` 补一拍再恢复自排，见 [onVisibilityChange]。
    */
-  private schedule(): void {
+  private schedule(deferrals = 0): void {
     if (this.disposed || !this.attached || this.timer !== undefined) return
     this.timer = window.setTimeout(() => {
       this.timer = undefined
+      if (document.hidden || this.disposed) return
+      // Bound discovery delay to one extra polling period even during continuous motion.
+      if (deferrals < 4 && performance.now() - this.lastMotion < 300) {
+        this.schedule(deferrals + 1)
+        return
+      }
       this.tick()
       if (!document.hidden && this.needsPolling()) this.schedule()
-    }, POLL_INTERVAL_MS)
+    }, deferrals === 0 ? POLL_INTERVAL_MS : POLL_INTERVAL_MS / 4)
   }
 
   /**
