@@ -15,6 +15,7 @@
 //
 // 用法（注意：--derive-anchors 与 --only 默认 **dry-run 不落盘**，必须显式加 --write）：
 //   node scripts/check-code-map.mjs                 # 校验（默认文档 docs/AGENTS/EXECUTION-MAP.md）
+//   node scripts/check-code-map.mjs --json          # 完整诊断写到 stdout，仍按校验结果退出
 //   node scripts/check-code-map.mjs --list          # 只打印账本盘点，不判红
 //   node scripts/check-code-map.mjs --doc <path>    # 换文档（调试用）
 //   node scripts/check-code-map.mjs --self-test     # 无仓库依赖的判别力自检（含故意失败样本）
@@ -26,7 +27,7 @@
 // **误跑保护**：--derive-anchors 会整体改写受版本控制的 EXECUTION-MAP.md（实测 1246 条锚点、
 // 上千行 diff）。它默认只报告「将改动多少条、前后 sha256」，**不碰磁盘**；确认后加 --write 才落盘。
 // 这条与「禁止直接 push main」同性质：会大范围改写文件的操作必须显式表达意图。
-import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { refreshCompletenessProblem, sourceLinesDropProblem } from './lib/refresh-guard.mjs'
 import { writeAtomic } from './lib/atomic-write.mjs'
 import { dirname, join, relative, resolve as resolvePath } from 'node:path'
@@ -925,12 +926,20 @@ export function parseDoc(text) {
   }
   const anchors = []
   // 负向后顾：路径前不能是路径字符或 `:`（后者用来跳过 `coord:docs/...:12` 这类跨仓引用）
+  let docLine = 1
+  let nextBreak = text.indexOf('\n')
   for (const m of text.matchAll(ANCHOR_RE)) {
+    // 正则会吃掉路径前的分隔符（可能正是换行符）。
+    const start = m.index + m[0].indexOf(m[1] ?? m[4])
+    while (nextBreak !== -1 && nextBreak < start) {
+      docLine++
+      nextBreak = text.indexOf('\n', nextBreak + 1)
+    }
     if (m[1] !== undefined) {
-      anchors.push({ path: norm(m[1]), line: Number(m[2]), ...parseExpectation(m[3]) })
+      anchors.push({ docLine, path: norm(m[1]), line: Number(m[2]), ...parseExpectation(m[3]) })
     } else {
       anchors.push({
-        path: norm(m[4]),
+        docLine, path: norm(m[4]),
         line: m[7] === undefined ? null : Number(m[7]),
         symbol: m[5].replace(/::/g, '.'),
         symbolHash: m[6],
@@ -958,7 +967,7 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
   const doc = parseDoc(text)
   const sourceLineBaseline = anchorBaseline.sourceLines ?? anchorBaseline
   const legacyReferenceCounts = anchorBaseline.legacyReferenceCounts
-  const push = (kind, detail) => issues.push({ kind, detail })
+  const push = (kind, detail, context) => issues.push({ kind, detail, ...context })
 
   if (doc.coverage.length === 0) push('no-ledger', '文档缺少 <!-- COVERAGE --> 账本块')
   if (doc.tableIds.length === 0) push('no-table', '文档缺少 <!-- TABLE-ROW --> 主表行')
@@ -969,9 +978,9 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
   for (const f of universe) {
     if (exact.has(f)) continue
     if (globs.some((g) => g.re.test(f))) continue
-    push('uncovered', '未被任何查点覆盖：' + f)
+    push('uncovered', '未被任何查点覆盖：' + f, { path: f })
   }
-  for (const p of exact) if (!fsView.exists(p)) push('phantom-path', '覆盖账本里的路径不存在：' + p)
+  for (const p of exact) if (!fsView.exists(p)) push('phantom-path', '覆盖账本里的路径不存在：' + p, { path: p })
 
   // 2. 编号一致性
   const tableSet = new Set(doc.tableIds)
@@ -988,22 +997,25 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
   //  - 有 @hash：比对**该符号体内是否还含这行内容**。这是从 legacy 推导出来的锚点用的形式，
   //    把判据锚在推导当时的那一行上，同符号其它行改动不误伤。
   const checkSymbolReference = (path, symbol, symbolHash, hintLine, label) => {
+    const context = { path, symbol, symbolHash, line: hintLine, expected: symbolHash }
+    const report = (kind, detail) => push(kind, detail, context)
     const src = fsView.sourceLines ? fsView.sourceLines(path) : null
     if (src === null) {
-      push('bad-anchor', 'Referenced file does not exist: ' + path + '#' + symbol + ' (' + label + ')')
+      report('bad-anchor', 'Referenced file does not exist: ' + path + '#' + symbol + ' (' + label + ')')
       return
     }
     const hit = symbolAt(src, symbol)
     if (!hit.found) {
       if (hit.ambiguous) {
-        push('symbol-ambiguous', 'Symbol #' + symbol + ' in ' + path + ' has ' + hit.count
+        report('symbol-ambiguous', 'Symbol #' + symbol + ' in ' + path + ' has ' + hit.count
           + ' definitions (' + hit.sites.join(', ') + '); use #Class.method to disambiguate (' + label + ')')
       } else {
-        push('symbol-missing', 'Symbol not found in ' + path + ': #' + symbol
+        report('symbol-missing', 'Symbol not found in ' + path + ': #' + symbol
           + (hintLine === null ? '' : '（提示行 ' + hintLine + '）') + ' (' + label + ')')
       }
       return
     }
+    context.line = hit.line
     const key = path + '#' + symbol
     if (symbolHash !== undefined) {
       // #807：判据是**唯一性**，不是成员性 —— 旧实现用 Set 做 `has`，符号体内任意一行匹配就算过，
@@ -1013,15 +1025,15 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
       const { verdict, occurrences } = classifySymbolHashAnchor(hit.body, symbolHash)
       const expected = (anchorBaseline.symbolHashes ?? {})[key + '@' + symbolHash]
       if (expected === undefined) {
-        push('symbol-unbaselined', 'Symbol-hash anchor has no baseline entry (run --refresh-anchor-baseline): '
+        report('symbol-unbaselined', 'Symbol-hash anchor has no baseline entry (run --refresh-anchor-baseline): '
           + key + '@' + symbolHash)
         return
       }
       if (verdict === 'missing') {
-        push('symbol-content-drift', 'Anchored line content vanished from ' + key + '@' + symbolHash
+        report('symbol-content-drift', 'Anchored line content vanished from ' + key + '@' + symbolHash
           + '（定义行 ' + hit.line + '）; rerun --refresh-anchor-baseline after review')
       } else if (verdict === 'ambiguous') {
-        push('symbol-content-ambiguous', 'Anchored line content appears ' + occurrences
+        report('symbol-content-ambiguous', 'Anchored line content appears ' + occurrences
           + ' times in ' + key + '@' + symbolHash + '; the anchor cannot pin a single line —'
           + ' narrow the symbol or pick a unique line')
       }
@@ -1029,11 +1041,11 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
     }
     const expectedBody = (anchorBaseline.symbols ?? {})[key]
     if (expectedBody === undefined) {
-      push('symbol-unbaselined', 'Symbol anchor has no baseline body (run --refresh-anchor-baseline): ' + key)
+      report('symbol-unbaselined', 'Symbol anchor has no baseline body (run --refresh-anchor-baseline): ' + key)
       return
     }
     if (expectedBody !== hit.body) {
-      push('symbol-body-drift', 'Symbol body changed at ' + key
+      report('symbol-body-drift', 'Symbol body changed at ' + key
         + '（定义行 ' + hit.line + '）; rerun --refresh-anchor-baseline after review')
     }
     // 行号变了不判红：这正是本方案要消灭的假红。
@@ -1051,19 +1063,22 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
     if (checkedReferences.has(uniqueCheck)) return
     checkedReferences.add(uniqueCheck)
 
+    const context = { path, line, expected: expectation ?? sourceLineBaseline[key], expect: expectation, expectError: expectationError }
+    const report = (kind, detail) => push(kind, detail, context)
     const n = fsView.lineCount(path)
     if (n === null) {
-      push('bad-anchor', 'Referenced file does not exist: ' + key + ' (' + label + ')')
+      report('bad-anchor', 'Referenced file does not exist: ' + key + ' (' + label + ')')
       return
     }
     if (line < 1 || line > n) {
-      push('bad-anchor', 'Referenced line is out of range: ' + key + ' (file has ' + n + ' lines; ' + label + ')')
+      report('bad-anchor', 'Referenced line is out of range: ' + key + ' (file has ' + n + ' lines; ' + label + ')')
       return
     }
 
     const contents = fsView.lineContents ? fsView.lineContents(path, line) : []
+    context.actual = contents.map((c) => c.text)
     if (expectationError) {
-      push('bad-anchor-expectation', 'Invalid expectation for ' + key + ': ' + expectationError)
+      report('bad-anchor-expectation', 'Invalid expectation for ' + key + ': ' + expectationError)
       return
     }
     if (expectation !== undefined) {
@@ -1080,16 +1095,16 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
         // 不是「这行内容不对」—— 否则读日志的人会去改源码，而真正要改的是文档里的片段。
         const invalid = verdicts.find((v) => v.kind === 'bad-anchor-expectation')
         if (invalid !== undefined) {
-          push('bad-anchor-expectation', 'Invalid expectation for ' + key + ': ' + invalid.detail
+          report('bad-anchor-expectation', 'Invalid expectation for ' + key + ': ' + invalid.detail
             + '（#1020：片段必须是这一行的去缩进前缀，且至少 ' + MIN_EXPECT_LENGTH + ' 个字符）')
           return
         }
-        push('bad-anchor-content', 'Expected ' + JSON.stringify(expectation) + ' at ' + key + ', actual line: '
+        report('bad-anchor-content', 'Expected ' + JSON.stringify(expectation) + ' at ' + key + ', actual line: '
           + actual + '（判据是去缩进后的规范化前缀，不是子串包含）')
         return
       }
       if (matchingFiles.size !== 1) {
-        push('ambiguous-anchor', 'Expectation ' + JSON.stringify(expectation) + ' matches ' + matchingFiles.size + ' files for ' + key + '; use a repository-relative path')
+        report('ambiguous-anchor', 'Expectation ' + JSON.stringify(expectation) + ' matches ' + matchingFiles.size + ' files for ' + key + '; use a repository-relative path')
         return
       }
       // #1020 第二半：**命中不得等于放行**。
@@ -1105,7 +1120,8 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
       if (!Array.isArray(pinned) || pinned.length === 0) return
       if (!contents.some((candidate) => pinned.includes(candidate.text))) {
         const actual = contents.map((candidate) => JSON.stringify(candidate.text)).join(', ') || '<unavailable>'
-        push('anchor-content-drift', 'Referenced content changed at ' + key + '; expected one of '
+        context.expected = pinned
+        report('anchor-content-drift', 'Referenced content changed at ' + key + '; expected one of '
           + JSON.stringify(pinned) + ', actual: ' + actual
           + '（该坐标已在 sourceLines 基线里钉过：#expect 命中不会跳过基线钉）')
       }
@@ -1114,12 +1130,12 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
 
     const expected = sourceLineBaseline[key]
     if (!Array.isArray(expected) || expected.length === 0) {
-      push('missing-anchor-expectation', 'New or changed reference must include #expect=<encoded-fragment>: ' + key)
+      report('missing-anchor-expectation', 'New or changed reference must include #expect=<encoded-fragment>: ' + key)
       return
     }
     if (!contents.some((candidate) => expected.includes(candidate.text))) {
       const actual = contents.map((candidate) => JSON.stringify(candidate.text)).join(', ') || '<unavailable>'
-      push('anchor-content-drift', 'Referenced content changed at ' + key + '; expected one of ' + JSON.stringify(expected) + ', actual: ' + actual)
+      report('anchor-content-drift', 'Referenced content changed at ' + key + '; expected one of ' + JSON.stringify(expected) + ', actual: ' + actual)
     }
   }
 
@@ -1127,7 +1143,8 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
     for (const [key, count] of increasedLegacyReferences(doc.anchors, legacyReferenceCounts)) {
       if (Object.hasOwn(sourceLineBaseline, key)) {
         push('moved-anchor', 'New or moved legacy reference needs #expect=<encoded-fragment>: ' + key
-          + ' (baseline count ' + (legacyReferenceCounts[key] ?? 0) + ', current count ' + count + ')')
+          + ' (baseline count ' + (legacyReferenceCounts[key] ?? 0) + ', current count ' + count + ')',
+        { path: key.slice(0, key.lastIndexOf(':')), line: Number(key.split(':').at(-1)) })
       }
     }
   }
@@ -1184,7 +1201,8 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
       if (a.symbolHash === undefined) {
         push('anchor-too-coarse', 'Symbol anchor without @hash is too coarse: ' + a.path + '#' + a.symbol
           + '（整符号锚点 = 整个符号体的 hash，改符号内任何一行都会红；'
-          + '改成 path#Symbol@<行内容哈希>，或降级为 Markdown 链接 path#L<行号>）')
+          + '改成 path#Symbol@<行内容哈希>，或降级为 Markdown 链接 path#L<行号>）',
+        { path: a.path, symbol: a.symbol, line: a.line })
         continue
       }
       checkSymbolReference(a.path, a.symbol, a.symbolHash, a.line, 'anchor')
@@ -1207,7 +1225,7 @@ export function checkDoc(text, universe, fsView, anchorBaseline = ANCHOR_BASELIN
     const nodes = block.split('\n').filter((l) => /-->|->>|participant |\["/.test(l)).length
     if (nodes < 2) push('mermaid-empty', 'mermaid 块看不出流程（节点/边少于 2 行）')
   }
-  return { issues, stats: {
+  return { issues, anchors: doc.anchors, stats: {
     blocks: tableSet.size, coverage: doc.coverage.length, anchors: seen.size,
     couplings: doc.couplings.length, mermaid: doc.mermaid.length,
   } }
@@ -1309,6 +1327,15 @@ function makeFsView(repo, parent) {
   }
   return {
     weak,
+    // 仅供诊断展示使用。原始路径仍逐条查各自的基线，不能靠别名绕过校验。
+    canonicalPath: (rel) => {
+      const abs = locate(rel)
+      if (abs) return relative(repo, abs).replace(/\\/g, '/')
+      if (rel.includes('/')) return rel
+      if (index === null) buildIndex()
+      const candidates = index.get(rel) ?? []
+      return candidates.length === 1 ? relative(repo, candidates[0]).replace(/\\/g, '/') : rel
+    },
     sourceLines: sourceLinesOf,
     exists: (rel) => locate(rel) !== null,
     lineContents: (rel, line) => {
@@ -1343,6 +1370,56 @@ function makeFsView(repo, parent) {
       return n
     },
   }
+}
+
+// 诊断聚合在所有判据之后。同一源文件、条件与结果才合并，保留所有要修改的地图行号。
+function diagnostics(issues, anchors, fsView) {
+  const result = new Map()
+  const lines = new Map()
+  const keyOf = (a) => JSON.stringify(a.symbol
+    ? [a.path, a.symbol, a.symbolHash]
+    : [a.path, a.line, a.expect, a.expectError])
+  for (const a of anchors) {
+    const key = keyOf(a)
+    if (!lines.has(key)) lines.set(key, [])
+    lines.get(key).push(a.docLine)
+  }
+  for (const i of issues) {
+    const path = i.path ? fsView.canonicalPath(i.path) : null
+    const line = i.line ?? null
+    const expected = i.expected ?? null
+    const actual = i.actual ?? null
+    const anchor = line !== null || !!i.symbol
+    const key = anchor
+      ? JSON.stringify([i.kind, path, line, i.symbol, i.symbolHash, expected, actual, i.expect, i.expectError])
+      : result.size
+    const docLines = lines.get(keyOf(i)) ?? []
+    const suggestedFix = i.kind === 'uncovered' ? '在对应查点的 COVERAGE 账本登记该路径。'
+      : i.symbol ? '核实符号、归属与行内容的唯一性，修正地图中的符号锚点。'
+      : anchor ? '核对源码位置，修正地图行号及 #expect 前缀，不要直接覆盖基线。'
+      : '按诊断核对地图与源码并修正文档。'
+    const row = result.get(key) ?? { kind: i.kind, path, line, symbol: i.symbol ?? null,
+      expected, actual, docLines: [], suggestedFix, detail: i.detail }
+    row.docLines = [...new Set([...row.docLines, ...docLines])].sort((a, b) => a - b)
+    result.set(key, row)
+  }
+  return [...result.values()]
+}
+
+function summarizeFailures(rows) {
+  const summary = process.env.GITHUB_STEP_SUMMARY
+  if (!summary) return
+  const anchors = rows.filter((r) => r.line !== null || r.symbol)
+  const lines = ['### 执行地图校验失败：' + rows.length + ' 项，其中锚点 ' + anchors.length + ' 项', '']
+  // 只列位置，不把源文件内容、用户提供的 Markdown 或工作流命令写进摘要。
+  for (const r of rows.slice(0, 10)) {
+    const location = (r.path ?? '').slice(0, 240).replace(/[^a-zA-Z0-9._/-]/g, '_')
+    lines.push('- `' + r.kind + ' ' + location + (r.line === null ? '' : ':' + r.line) + '`'
+      + (r.docLines.length ? '，地图第 ' + r.docLines[0] + ' 行' : ''))
+  }
+  lines.push('', '完整清单见日志，或运行 `node scripts/check-code-map.mjs --json`。', '')
+  try { appendFileSync(summary, lines.join('\n')) }
+  catch (e) { console.error('执行地图摘要写入失败：' + e.message) }
 }
 
 function selfTest() {
@@ -1929,6 +2006,10 @@ function selfTest() {
 // 仅作为主程序执行时跑校验；被 import 时只暴露纯函数（便于探针/其他门禁复用）。
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
 if (isMain) {
+  if (argv.includes('--json') && (SELF_TEST || ONLY_RAW !== null || DERIVE_ANCHORS || DERIVE_DRY_RUN || REFRESH_ANCHOR_BASELINE || DERIVE_WRITE)) {
+    console.error('--json 只用于检查，不与迁移、写入或自检模式混用')
+    process.exit(2)
+  }
   if (SELF_TEST) selfTest()
 
   const docAbs = resolvePath(REPO, DOC_REL)
@@ -2452,25 +2533,27 @@ if (isMain) {
       + symbolKeys.length + ' symbol anchors, ' + couplingsNext.length + ' coupling edges')
     process.exit(0)
   }
-  const { issues, stats } = checkDoc(text, universe, fsView)
-
-  console.log('执行地图: ' + DOC_REL + '（基线 repo=' + REPO + '）')
-  console.log('盘点: 查点 ' + stats.blocks + ' · 覆盖条目 ' + stats.coverage + ' · 锚点 ' + stats.anchors
-    + ' · 耦合边 ' + stats.couplings + ' · 流程图 ' + stats.mermaid + ' · 全域文件 ' + universe.length)
-  if (LIST_ONLY) {
+  const { issues, anchors, stats } = checkDoc(text, universe, fsView)
+  const rows = diagnostics(issues, anchors, fsView)
+  if (issues.length && !LIST_ONLY) summarizeFailures(rows)
+  if (argv.includes('--json')) {
+    console.log(JSON.stringify({ doc: DOC_REL, stats, rawCount: issues.length, issues: rows }))
+  } else {
+    console.log('执行地图: ' + DOC_REL + '（基线 repo=' + REPO + '）')
+    console.log('盘点: 查点 ' + stats.blocks + ' · 覆盖条目 ' + stats.coverage + ' · 锚点 ' + stats.anchors
+      + ' · 耦合边 ' + stats.couplings + ' · 流程图 ' + stats.mermaid + ' · 全域文件 ' + universe.length)
+    const log = LIST_ONLY ? console.log : console.error
+    if (LIST_ONLY) log('盘点明细（--list 不判红）：')
+    else if (rows.length) log('CHECK-CODE-MAP FAILED（' + rows.length + ' 项）：')
+    else console.log('CHECK-CODE-MAP PASSED（覆盖完整、锚点有效、编号一致）')
     const kinds = {}
-    for (const i of issues) kinds[i.kind] = (kinds[i.kind] ?? 0) + 1
-    console.log('盘点明细（--list 不判红，最多 200 条）：')
-    for (const i of issues.slice(0, 200)) console.log('  - [' + i.kind + '] ' + i.detail)
-    if (issues.length > 200) console.log('  ... 另有 ' + (issues.length - 200) + ' 条')
-    console.log('汇总: ' + (issues.length === 0 ? '无' : JSON.stringify(kinds)))
-    process.exit(0)
+    for (const i of rows) {
+      kinds[i.kind] = (kinds[i.kind] ?? 0) + 1
+      log('  - [' + i.kind + '] ' + i.detail
+        + (i.docLines.length ? '（地图行 ' + i.docLines.join(', ') + '）' : '') + ' ' + i.suggestedFix)
+    }
+    if (LIST_ONLY) log('汇总: ' + (!rows.length ? '无' : JSON.stringify(kinds)))
   }
-  if (issues.length > 0) {
-    console.error('CHECK-CODE-MAP FAILED（' + issues.length + ' 项）：')
-    for (const i of issues.slice(0, 40)) console.error('  - [' + i.kind + '] ' + i.detail)
-    if (issues.length > 40) console.error('  ... 另有 ' + (issues.length - 40) + ' 项')
-    process.exit(1)
-  }
-  console.log('CHECK-CODE-MAP PASSED（覆盖完整、锚点有效、编号一致）')
+  // 判定只看原始检查结果，等待大报告写完再退出。
+  process.exitCode = issues.length && !LIST_ONLY ? 1 : 0
 }
