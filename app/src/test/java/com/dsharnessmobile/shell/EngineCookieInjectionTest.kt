@@ -40,21 +40,25 @@ class EngineCookieInjectionTest {
 
   @Test
   fun defaultWorkerRunsInjectionOffTheCallingThread() {
-    val called = CountDownLatch(1)
+    val posted = CountDownLatch(1)
     var injectThread: String? = null
     val main = MainQueue()
     val injection = EngineCookieInjection(
       inject = {
         injectThread = Thread.currentThread().name
-        called.countDown()
       },
-      runOnMain = { main.tasks.addLast(it) },
+      runOnMain = {
+        main.tasks.addLast(it)
+        // Publish the queue write, not just the earlier injection.
+        posted.countDown()
+      },
     )
 
     val callerThread = Thread.currentThread().name
     injection.injectThen("cookie") {}
 
-    assertTrue("注入线程必须在 2 秒内启动", called.await(2, TimeUnit.SECONDS))
+    assertTrue("注入后的导航回调必须在 2 秒内入队", posted.await(2, TimeUnit.SECONDS))
+    assertNotNull("必须先执行注入", injectThread)
     assertNotEquals("同步 CookieManager 绝不能在调用线程（主线程）执行", callerThread, injectThread)
     assertEquals("回调必须投递到主线程队列，而不是在工作线程直接导航", 1, main.tasks.size)
   }
