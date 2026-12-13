@@ -187,6 +187,14 @@ function readShift(surface: HTMLElement): number {
   return Number.parseFloat(surface.style.getPropertyValue('--dsh-mobile-popup-shift')) || 0
 }
 
+/** Older WebViews ignore right: anchor(right) but retain the model portal's fixed left inset. */
+function modelAlignment(surface: HTMLElement, trigger: DOMRect | undefined, right: number): number {
+  if (!trigger || trigger.width <= 0 || trigger.height <= 0) return 0
+  if (!surface.style.getPropertyValue('--dsh-model-anchor')) return 0
+  if (window.CSS?.supports?.('position-anchor', '--trigger') && window.CSS.supports('right', 'anchor(right)')) return 0
+  return Math.round(trigger.right - right)
+}
+
 /** Current inline vertical shift of a surface. */
 function readShiftTop(surface: HTMLElement): number {
   return Number.parseFloat(surface.style.getPropertyValue('--dsh-mobile-popup-shift-y')) || 0
@@ -359,17 +367,13 @@ export class ComposerPopupGuard {
         }
       }
 
-      const currentShift = readShift(surface)
       const rect = surface.getBoundingClientRect()
-      const shift = popupShiftLeft(rect.left - currentShift, rect.right - currentShift, viewportWidth)
-      if (shift !== currentShift) {
-        surface.style.setProperty('--dsh-mobile-popup-shift', `${shift}px`)
-      }
       // Anchor the model portal to its trigger, never its previously capped
       // bottom. Painted geometry fed back into the cap shrinks it to zero;
       // adding the shift to the viewport bound also produces a two-state cycle.
       const currentShiftTop = readShiftTop(surface)
       const trigger = modelMenus.get(popup)
+      if (trigger) measured.push(trigger)
       const triggerRect = trigger?.getBoundingClientRect()
       const anchored = triggerRect !== undefined && triggerRect.height > 0
       const anchorBottom = anchored ? triggerRect.top - POPUP_EDGE_GAP : rect.bottom - currentShiftTop
@@ -390,6 +394,14 @@ export class ComposerPopupGuard {
       // Upstream can rewrite top on scroll, but the trigger-derived target stays
       // independent of both its inline position and our previous transform.
       const sizedRect = surface.getBoundingClientRect()
+      const currentShift = readShift(surface)
+      const left = sizedRect.left - currentShift
+      const right = sizedRect.right - currentShift
+      const align = sizedRect.width > 0 ? modelAlignment(surface, triggerRect, right) : 0
+      const shift = align + popupShiftLeft(left + align, right + align, viewportWidth)
+      if (shift !== currentShift) {
+        surface.style.setProperty('--dsh-mobile-popup-shift', `${shift}px`)
+      }
       const naturalTop = sizedRect.top - currentShiftTop
       const topShift = visible === null ? 0 : anchored
         ? Math.round(Math.max(topBound, bottomBound - sizedRect.height) - naturalTop)
