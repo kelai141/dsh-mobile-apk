@@ -58,6 +58,14 @@
         "peerDependencies:@deepseek-ai/dsh-client-ui-theme@0.2.2-rc.3 || 0.3.0-rc.1",
         "peerDependencies:@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.3 || 0.3.0-rc.1"
       ]
+    },
+    {
+      "repo": "plugins/dsh-android-phone-control",
+      "reason": "手机工具分别通过 0.2 条件注册及 0.3 按 Agent 注册验证，保留原开发基线。",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+      ]
     }
   ],
   "clearedIn": {

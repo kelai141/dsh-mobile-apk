@@ -201,3 +201,91 @@ test('missing WebView gives a bounded reason for both shared tools, not a shell 
   assert.equal(shell.code, 'shell-command-denied')
   assert.ok(!Object.hasOwn(shell, 'detail'))
 })
+
+test('宿主工具列表按 Agent 隔离；撤权后旧定义也不能向原生端下发操作', async () => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { ToolRuntime } = await import('@deepseek-ai/dsh-tools')
+  const { createPhoneControlBridge } = await import('../lib/native-bridge.js')
+  const pipeline = await import('@deepseek-ai/dsh-tools/pipeline')
+  const ctx = new Context()
+  const agent = { session: { id: 'active' } }
+  const other = { session: { id: 'other' } }
+  const signal = new AbortController().signal
+  const name = 'android_vdisplay_status'
+  let mode = 'workspace-write'
+  let operations = ['vdInfo']
+  let reads = 0
+  let actions = 0
+  let hold
+  const client = {
+    async capabilities() {
+      reads++
+      const response = { ok: true, epoch: '1', operations }
+      if (hold) await hold
+      return { ok: true, response }
+    },
+    async execute() {
+      actions++
+      return { ok: true, response: { ok: true, executed: 'yes' } }
+    },
+  }
+  ctx.provide('agents', { list: () => [agent, other] })
+  ctx.provide('sessions', { get: id => id === 'active' ? agent.session : other.session })
+  ctx.provide('sandboxPolicy', { resolve: ({session}) => ({ mode: session === agent.session ? mode : 'workspace-write' }) })
+  ctx.provide('systemPrompt', { tools() {} })
+  const tools = new ToolRuntime(ctx)
+  const modern = typeof tools.setRoot === 'function'
+  if (modern) tools.setRoot(new pipeline.NativeToolRegistry())
+  try {
+    registerPhoneControlTools(ctx, createPhoneControlBridge(ctx, { client }))
+    const visible = async agent => {
+      if (modern) {
+        await ctx.serial('agent/created', { agent, signal })
+        return pipeline.ToolStep.capture(tools, agent).declarations.find(t => t.name === name)
+      }
+      const step = await tools.resolve({ agent, signal })
+      try { return tools.executable(name, agent, step) } finally { step.dispose() }
+    }
+    assert.equal(await visible(agent), undefined)
+    assert.equal(reads, 0)
+    mode = 'danger-full-access'
+    const active = await visible(agent)
+    assert.equal(active.name, name)
+    assert.equal(reads, 1)
+    assert.equal(await visible(other), undefined)
+    const snapshot = modern && pipeline.ToolStep.capture(tools, agent)
+    const executeStep = async () => {
+      const batch = await tools.execute({
+        agent, signal, toolStep: snapshot,
+        calls: [{ type: 'tool-call', id: 'observe', name, arguments: '{"screenId":"virtual-1"}' }],
+      })
+      return batch.results[0].result
+    }
+    const call = () => active.execute({ screenId: 'virtual-1' }, { agent, signal })
+    assert.equal((modern ? (await executeStep()).value : await call()).executed, 'yes')
+    operations = []
+    assert.equal((await call()).executed, 'no')
+    assert.equal(await visible(agent), undefined)
+    operations = ['vdInfo']
+    if (modern) {
+      assert.equal((await executeStep()).isError, true)
+      await ctx.waterfall('agent/pre-step', { agent, signal }, async () => ({ kind: 'enter' }))
+      assert.equal(tools.get(name, agent), active)
+      let release
+      hold = new Promise(resolve => { release = resolve })
+      const previous = ctx.serial('agent/created', { agent, signal })
+      await new Promise(resolve => setImmediate(resolve))
+      mode = 'workspace-write'
+      ctx.emit('session/event', agent.session, { type: 'sandbox/mode' })
+      assert.equal(tools.get(name, agent), undefined)
+      release()
+      await previous
+      assert.equal(tools.get(name, agent), undefined)
+    } else mode = 'workspace-write'
+    assert.equal((await call()).executed, 'no')
+    assert.equal((await active.execute({ screenId: 'virtual-1' }, { signal })).executed, 'no')
+    assert.equal(actions, 1)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
