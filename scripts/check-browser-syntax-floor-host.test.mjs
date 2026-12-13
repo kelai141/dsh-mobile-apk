@@ -19,7 +19,9 @@ function fixture(t) {
     writeFileSync(file, data)
   }
   mkdirSync(join(root, 'scripts/lib'), { recursive: true })
-  for (const file of [gate, 'lib/apk-node-runtime.cjs', 'lib/pdf-worker-compat.mjs']) copyFileSync(join(here, file), join(root, 'scripts', file))
+  for (const file of [gate, 'lib/apk-node-runtime.cjs', 'lib/pdf-worker-compat.mjs', 'lib/browser-syntax-target.mjs']) {
+    copyFileSync(join(here, file), join(root, 'scripts', file))
+  }
   // 无自动供应映射；在 Linux 模拟 linker，Windows 仅模拟无平台映射。
   put('host.cjs', "Object.defineProperty(process, 'platform', { value: 'android' })\n"
     + (process.platform === 'linux' ? "process.execPath = '/system/bin/linker64'\n" : ''))
