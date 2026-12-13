@@ -18,7 +18,8 @@ function attr(node: HTMLElement, name: string, value: string): void {
 }
 
 function px(node: HTMLElement, name: string, value: number): void {
-  const text = Math.round(value) + 'px'
+  // A header hairline can put the sticky slot on a half pixel.
+  const text = value + 'px'
   if (node.style.getPropertyValue(name) !== text) node.style.setProperty(name, text)
 }
 
@@ -170,28 +171,36 @@ export class MobileSessionPanel {
         panel.addEventListener('click', this.onPanelClick, true)
         panel.addEventListener('scroll', this.cancelReveal)
         this.shield = panel.closest('[data-chat-aside]')
-        this.shield?.setAttribute('data-dsh-panel-shield', '')
       }
       // No usable row fits while the keyboard and attachments fill the view.
       // Keep the same mounted panel and restore automatically when room returns.
       const paused = placement.height < HEIGHT
       panel.toggleAttribute('data-dsh-panel-paused', paused)
       panel.toggleAttribute('data-dsh-panel-narrow', placement.width < 280)
+      // WebViews with layout containment resolve fixed descendants against
+      // the chat frame. Keep the query containers and use the sticky slot's
+      // padding box as the shared origin for the card and its outside taps.
+      const scroll = this.shield?.closest('[data-conversation-scroll]')
+      const origin = scroll && this.shield
+        ? this.shield.getBoundingClientRect()
+        : { left: 0, top: 0, bottom: window.innerHeight }
       if (this.shield) {
-        px(this.shield, '--dsh-shield-bottom', paused ? window.innerHeight :
-          hasFooter ? Math.max(0, window.innerHeight - footer.top) : 0)
+        const limit = Math.min(scroll?.getBoundingClientRect().bottom ?? window.innerHeight,
+          hasFooter ? footer.top : window.innerHeight)
+        attr(this.shield, 'data-dsh-panel-shield', scroll ? 'scroll' : '')
+        px(this.shield, '--dsh-shield-bottom', paused ? origin.bottom - origin.top : origin.bottom - limit)
         const trigger = button.getBoundingClientRect()
-        px(this.shield, '--dsh-shield-toggle-l', trigger.left)
-        px(this.shield, '--dsh-shield-toggle-r', trigger.right)
-        px(this.shield, '--dsh-shield-toggle-t', trigger.top)
-        px(this.shield, '--dsh-shield-toggle-b', trigger.bottom)
+        px(this.shield, '--dsh-shield-toggle-l', trigger.left - origin.left)
+        px(this.shield, '--dsh-shield-toggle-r', trigger.right - origin.left)
+        px(this.shield, '--dsh-shield-toggle-t', trigger.top - origin.top)
+        px(this.shield, '--dsh-shield-toggle-b', trigger.bottom - origin.top)
       }
       px(panel, '--dsh-panel-width', placement.width)
       if (!paused) px(panel, '--dsh-panel-height', placement.height)
-      px(panel, '--dsh-panel-left', placement.left)
+      px(panel, '--dsh-panel-left', placement.left - origin.left)
       const vertical = placement.up ? 'bottom' : 'top'
       panel.style.removeProperty('--dsh-panel-' + (placement.up ? 'top' : 'bottom'))
-      px(panel, '--dsh-panel-' + vertical, placement.up ? window.innerHeight - placement.edge : placement.edge)
+      px(panel, '--dsh-panel-' + vertical, placement.up ? origin.bottom - placement.edge : placement.edge - origin.top)
       if (!paused && this.pendingRow) this.revealDetail(panel, this.pendingRow)
     } else if (this.card && !this.card.isConnected) this.releaseCard()
     return true
