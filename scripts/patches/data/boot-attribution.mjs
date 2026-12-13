@@ -117,17 +117,49 @@ if (dshMobileBootFlagExists(new URL("../../../../../../.boot-attribution", impor
     insert('\t\tawait ctx.get("loader")?.await();', `\t\t${mark('loader-settled')}`),
     insert('\t\tawait auditStartupEntries(ctx, binName);', `\t\t${mark('startup-audit-complete')}`),
   ]],
-  [packageFile('cordis-plugin-loader'), [
-    insert('\t\t\tthis._initTask = void 0;', `\t\t\t${probe}?.endInit(this);`),
-    insert('\tasync _init() {', `\t\t${marker}\n\t\tconst bootProbe = ${probe};\n\t\tconst bootRow = bootProbe?.begin(this);`),
-    ['\t\t} catch (error) {\n\t\t\tthis.ctx.logger.error(error);\n\t\t\treturn;\n\t\t}\n\t\tconst plugin = this.loader.unwrapExports(moduleNamespace);',
-      '\t\t} catch (error) {\n\t\t\tbootProbe?.imported(bootRow);\n\t\t\tthis.ctx.logger.error(error);\n\t\t\treturn;\n\t\t}\n\t\tbootProbe?.imported(bootRow);\n\t\tconst plugin = this.loader.unwrapExports(moduleNamespace);'],
-  ]],
+  [packageFile('cordis-plugin-loader'), loaderEdits],
   [packageFile('cordis'), [
     insert('\tasync _reload() {', `\t\t${marker}\n\t\tconst bootProbe = ${probe};\n\t\tconst bootRow = bootProbe?.beginInertia(this);`),
     ['\t}\n\tasync _unload() {', '\t\tbootProbe?.endInertia(bootRow);\n\t}\n\tasync _unload() {'],
   ]],
-  [packageFile('dsh-web-app'), [
+  [packageFile('dsh-web-app'), webAppEdits],
+])
+
+function loaderEdits(source) {
+  // Keep the loader's native error reporting, including location rewriting.
+  const report = source.includes('this._reportImport(error);')
+    ? 'this._reportImport(error);' : 'this.ctx.logger.error(error);'
+  const catchImport = '\t\t} catch (error) {'
+  const unwrap = '\t\tconst plugin = this.loader.unwrapExports(moduleNamespace);'
+  const failure = `\t\t\t${report}\n\t\t\treturn;\n\t\t}`
+  const imported = 'bootProbe?.imported(bootRow);'
+  return [
+    insert('\t\t\tthis._initTask = void 0;', `\t\t\t${probe}?.endInit(this);`),
+    insert('\tasync _init() {', `\t\t${marker}\n\t\tconst bootProbe = ${probe};\n\t\tconst bootRow = bootProbe?.begin(this);`),
+    [
+      [catchImport, failure, unwrap].join('\n'),
+      [catchImport, '\t\t\t' + imported, failure, '\t\t' + imported, unwrap].join('\n'),
+    ],
+  ]
+}
+
+function webAppEdits(source) {
+  const printEntries = 'for (const entry of entries) console.log(`${entry.label}: ${entry.url}`);'
+  if (source.includes(printEntries)) {
+    // Other entry providers can print their own addresses before the web URL.
+    // Keep the address out of the timing record and mark only the web handoff.
+    return [
+      ['\t\t\tif (config.printUrl) ' + printEntries, [
+        '\t\t\tif (config.printUrl) {',
+        '\t\t\t\t' + marker,
+        '\t\t\t\t' + printEntries,
+        `\t\t\t\tif (${probe} && entries.some(entry => entry.label === "dsh web")) ${mark('url-announced')}`,
+        '\t\t\t}',
+      ].join('\n')],
+      insert('\t\t\tawait auditStartupEntries(ctx[Context.root], "dsh web", () => {});', `\t\t\t${mark('web-audit-complete')}`),
+    ]
+  }
+  return [
     ['\t\t\tif (config.printUrl) console.log(`dsh web: ${authenticatedUrl}`);',
       `\t\t\tif (config.printUrl) {
 \t\t\t\t${marker}
@@ -135,13 +167,14 @@ if (dshMobileBootFlagExists(new URL("../../../../../../.boot-attribution", impor
 \t\t\t\t${mark('url-announced')}
 \t\t\t}`],
     insert('\t\t\tawait auditStartupEntries(connectionCtx.root, "dsh web", () => {});', `\t\t\t${mark('web-audit-complete')}`),
-  ]],
-])
+  ]
+}
 
 export const BOOT_ATTRIBUTION_ADDITIONAL = [...replacements.keys()].slice(1)
 
 export function patchBootAttribution(file, source) {
-  const edits = replacements.get(file)
+  const plan = replacements.get(file)
+  const edits = typeof plan === 'function' ? plan(source) : plan
   if (edits.every(([, after]) => source.includes(after))) return source
   if (source.includes(marker)) throw new Error(`${BOOT_ATTRIBUTION_MARKER}: partial patch in ${file}`)
   return edits.reduce((current, [before, after]) => replaceOnce(
