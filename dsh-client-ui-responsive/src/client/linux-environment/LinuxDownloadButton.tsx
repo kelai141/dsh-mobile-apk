@@ -9,7 +9,7 @@ import {
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { tr } from '../i18n.ts'
-import { acknowledgeInstallJob, changeInstallJob, downloadPercent, formatBytes, refreshInstallJob, useLinuxInstallJob } from './install-job.ts'
+import { acknowledgeInstallJob, changeInstallJob, downloadPercent, formatBytes, reconcileInstallJob, refreshInstallJob, useLinuxInstallJob } from './install-job.ts'
 import type { InstallJob } from './transport.ts'
 
 export function downloadStatus(job: InstallJob): string {
@@ -85,6 +85,7 @@ const POPOVER_GUTTER = 16
 
 // The header and the lazy Linux panel use the same install-job subscription.
 export const linuxDownloads = {
+  reconcileInstallJob,
   acknowledgeInstallJob,
   downloadStatus,
   formatBytes,

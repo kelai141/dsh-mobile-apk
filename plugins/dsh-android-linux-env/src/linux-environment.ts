@@ -18,6 +18,7 @@ function requestedRootfsCandidate(): string | undefined {
 }
 
 export interface BootstrapStatus {
+  upgradeError?: string
   /** Finalized Bionilux shape. */
   installed?: boolean
   version?: string | null
@@ -390,6 +391,7 @@ export function normalizeLinuxStatus(status: BootstrapStatus) {
       (status.updateAvailable === true && !updateBlocked ? status.latestReleaseVersion ?? undefined : undefined),
     busy: status.busy ?? Boolean(status.operation && status.operation !== 'idle'),
     runtime: runtimeFace,
+    ...(status.upgradeError ? { upgradeError: status.upgradeError } : {}),
     plugins,
     // A removed injection means automatic updates are off: surface it instead of a silent stop.
     injectionActivated: status.injectionActivated,
