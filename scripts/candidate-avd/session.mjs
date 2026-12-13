@@ -82,17 +82,37 @@ export function rpc(evaluate, method, args) {
   }, {method,args,rpcId:randomBytes(12).toString('hex')})
 }
 
-function point(target) {
-  const items = [...document.querySelectorAll(target === 'editor'
-    ? '[data-composer-card] [contenteditable=true], [data-composer-card] textarea'
-    : 'button,[role=button],[role=menuitem],[role=option]')]
+// Serialized into the WebView by run.mjs. Do not capture module state here.
+export function point(target) {
+  const chip = 'button[aria-haspopup=menu][aria-label="Choose workspace"],button[aria-haspopup=menu][aria-label="选择工作区"]'
+  const model = '[data-provider-id="deepseek-official"][data-model-id="deepseek-flash"]'
+  const selectors = {
+    workspace: chip,
+    selected: chip,
+    MobileSmoke: 'button[role=menuitem]',
+    model: '[data-composer-card] button[aria-haspopup=menu]',
+    flash: 'button[role=menuitemradio]',
+    editor: '[data-composer-card] [contenteditable=true], [data-composer-card] textarea',
+    send: '[data-composer-card] button'
+  }
+  const items = document.querySelectorAll(selectors[target] || 'button,[role=button]')
   for (const el of items) {
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue
     const label = (el.getAttribute('aria-label') || el.innerText || '').trim()
-    if (target !== 'editor' && label !== target) continue
+    if (!selectors[target] && label !== target) continue
+    if (target === 'send' && !['Send message','发送消息'].includes(label)) continue
+    if ((target === 'selected' || target === 'MobileSmoke') && el.innerText.trim() !== 'MobileSmoke') continue
+    if (target === 'selected' && el.getAttribute('aria-expanded') !== 'false') continue
+    if (target === 'flash' && !el.querySelector(model)) continue
+    const unset = label === 'Select model' || label === '请选择模型'
+    if (target === 'model' && ((!unset && !el.querySelector('[data-provider-id="deepseek-official"][data-model-id]')) ||
+        el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') !== 'false')) continue
     const r = el.getBoundingClientRect()
     const x = r.x + r.width / 2, y = r.y + r.height / 2
-    if (r.width && r.height && el.contains(document.elementFromPoint(x,y))) return {x,y,dpr:devicePixelRatio}
+    if (!r.width || !r.height || !el.contains(document.elementFromPoint(x,y))) continue
+    const p = {x,y,dpr:devicePixelRatio}
+    if (target === 'selected') return document.documentElement.getAttribute('data-dsh-session-id')
+    return target === 'model' ? {...p,unset} : p
   }
   return null
 }
@@ -114,24 +134,39 @@ export async function exercise({evaluate, tap, type, capture, path, stage}) {
   if (!ws.workspace?.workspaceId || !ws.workspace.path.endsWith('/MobileSmoke')) throw Error('workspace mismatch')
   await delay(1000)
   for (const label of ['Continue','Close']) await click(label)
-  stage('workspace-prompt')
-  if (!await evaluate(point,'editor') || await evaluate(() => document.body.innerText.includes('Choose a workspace to start'))) {
-    await click('Choose workspace')
-    await click('MobileSmoke')
-    await click('Open')
-    await click('Close')
+  // The file-open plugin preselects 临时工作区. Its editor can already be
+  // editable. Conversely, a missing editor may just mean the model is unset.
+  if (!await evaluate(point,'selected')) {
+    await waitFor('workspace button', () => click('workspace'))
+    await waitFor('MobileSmoke menu row', () => click('MobileSmoke'))
   }
   stage('workspace-selected')
-  await waitFor('selected workspace', () => evaluate(() => document.body.innerText.includes('MobileSmoke') &&
-    !!document.documentElement.getAttribute('data-dsh-session-id')))
-  const sid = await evaluate(() => document.documentElement.getAttribute('data-dsh-session-id'))
+  // RC1 updates the chip optimistically. Check the registry before trusting
+  // the session marker; workspace/create resolves an existing path idempotently.
+  const sid = await waitFor('mounted MobileSmoke session', async () => {
+    const current = await evaluate(point,'selected')
+    if (!current) return false
+    const {workspace} = await rpc(evaluate, 'workspace/create', {request:{path}})
+    return workspace.workspaceId === ws.workspace.workspaceId && workspace.sessionIds.includes(current) && current
+  })
+  stage('model-ready')
+  const trigger = await waitFor('local model selector', () => evaluate(point,'model'))
+  if (trigger.unset) {
+    stage('tap-model')
+    await tap(trigger)
+    await waitFor('local Flash model', () => click('flash'))
+    stage('model-selected')
+    await waitFor('selected Flash model', async () => (await evaluate(point,'model'))?.unset === false)
+  }
+  if (await evaluate(point,'selected') !== sid) throw Error('workspace changed before typing')
   await waitFor('composer', () => click('editor'))
   stage('type-draft')
   await type(marker)
   await waitFor('draft', () => evaluate(m => [...document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')].some(e=>(e.value || e.innerText || '').includes(m)),marker))
   stage('capture-draft')
   await capture('draft')
-  await waitFor('send', () => click('Send message'))
+  if (await evaluate(() => document.documentElement.getAttribute('data-dsh-session-id')) !== sid) throw Error('session changed before send')
+  await waitFor('send', () => click('send'))
   stage('visible-answer')
   await waitFor('visible answer', () => evaluate(({sid,marker,reply}) => {
     const text = [...document.querySelectorAll('[data-chat-turn],[data-message-bubble],[data-chat-history]')]
@@ -152,7 +187,10 @@ export async function exercise({evaluate, tap, type, capture, path, stage}) {
   const {items} = await rpc(evaluate,'session/list',{_request:{}})
   if (!items.some(row => row.sessionId === sid)) throw Error('session not listed')
   stage('session-events')
-  const {records} = await rpc(evaluate,'session/events',{request:{address:{kind:'session',sessionId:sid}}})
-  if (!hasRound(records,marker,reply)) throw Error('no completed durable turn in the same session')
+  // The final text can paint before turn/end reaches durable history.
+  const records = await waitFor('completed durable turn in the same session', async () => {
+    const page = await rpc(evaluate,'session/events',{request:{address:{kind:'session',sessionId:sid}}})
+    return hasRound(page.records,marker,reply) && page.records
+  })
   return {sessionId:sid, workspaceId:ws.workspace.workspaceId, records:records.length}
 }
