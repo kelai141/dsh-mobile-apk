@@ -22,6 +22,7 @@ class NativeControlDispatcherTest {
     var skipGate = false
     var throwAfterGate = false
     var failA11yBeforeGate = false
+    var rendererBusy = false
     var fallbackAvailable = false
     var secondGate: Boolean? = null
     val plan = JSONObject("""{"backend":"a11y","operation":"click","screenId":"real","displayId":0,"width":720,"height":1600,"epoch":"18446744073709551615","generation":"7"}""")
@@ -57,6 +58,8 @@ class NativeControlDispatcherTest {
       override fun implements(plan: JSONObject) = supported
       override fun execute(callId: String, plan: JSONObject, args: JSONObject, refreshFacts: () -> Boolean,
         authorize: () -> Boolean): CompletableFuture<JSONObject> {
+        if (rendererBusy && plan.getString("operation") == "webSnapshot") return CompletableFuture.completedFuture(
+          JSONObject().put("ok", false).put("executed", "no").put("code", "webview-read-timeout"))
         if (failA11yBeforeGate && plan.getString("backend") == "a11y") return CompletableFuture.completedFuture(
           JSONObject().put("ok", false).put("executed", "no").put("code", "a11y-offline"))
         if (!skipGate && !authorize()) return CompletableFuture.completedFuture(JSONObject("""{"ok":false,"code":"authorize-denied","executed":"no"}"""))
@@ -70,6 +73,17 @@ class NativeControlDispatcherTest {
     }
     val dispatcher = NativeControlDispatcher(core, { JSONObject() }, platform)
     fun run() = dispatcher.handle(request(), NativeControlSocketServer.Cancellation())
+  }
+
+  @Test fun rendererTimeoutBeforeDomSubmissionSettlesAsNotExecuted() {
+    val f = Fixture()
+    f.plan.put("backend", "webViewHost").put("operation", "webSnapshot").put("screenId", JSONObject.NULL)
+    f.rendererBusy = true
+    assertEquals("webview-read-timeout", f.run().getString("code"))
+    assertEquals("no", f.durable!!.getString("executed"))
+    assertFalse(f.durable!!.has("data"))
+    assertFalse("validateDispatch" in f.calls)
+    assertEquals(0, f.sdkCalls)
   }
 
   @Test fun appWebSnapshotOmitsSharedScreenAndJournalsNoDomEvenWhenSmall() {

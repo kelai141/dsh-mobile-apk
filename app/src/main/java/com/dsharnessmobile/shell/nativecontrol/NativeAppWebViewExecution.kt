@@ -3,6 +3,7 @@ package com.dsharnessmobile.shell.nativecontrol
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.webkit.WebView
 import com.dsharnessmobile.shell.MainActivity
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -26,24 +27,35 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
     var submitted = false // confined to the main looper
     val timeout = Runnable { result.complete(failure("webview-read-timeout", if (submitted) "unknown" else "no")) }
     main.postDelayed(timeout, budget)
-    if (!main.post {
-      if (result.isDone || SystemClock.elapsedRealtime() >= deadline) return@post
+    fun dispatch(expected: WebView? = null) {
+      if (result.isDone || SystemClock.elapsedRealtime() >= deadline) return
       val web = MainActivity.webViewRef
       if (web == null || (web.context as? MainActivity)?.pageUiActive != true) {
-        result.complete(failure("webview-unavailable", "no")); return@post
+        result.complete(failure("webview-unavailable", "no")); return
       }
-      if (!MainActivity.webFrameCommitted) {
-        result.complete(failure("webview-document-unavailable", "no")); return@post
+      if (!MainActivity.webFrameCommitted || (expected != null && web !== expected)) {
+        result.complete(failure("webview-document-unavailable", "no")); return
+      }
+      // Wait for the renderer without submitting a DOM operation. A busy
+      // renderer can then time out definitively before any refs are changed.
+      // Recheck the host, foreground and permit on the actual dispatch turn.
+      if (snapshot && expected == null) {
+        try {
+          web.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) = dispatch(web)
+          })
+        } catch (_: Exception) { result.complete(failure("webview-read-failed", "no")) }
+        return
       }
       if (!authorize()) {
-        result.complete(failure("webview-not-authorized", "no")); return@post
+        result.complete(failure("webview-not-authorized", "no")); return
       }
       val root = args.optString("root", "")
       val script = if (plan.optString("operation") == "webAction") {
         WEB_ACTION_JS.replace("__ARGS__", args.toString())
       } else WEB_SNAPSHOT_JS.replace("__ROOT__", if (root.isEmpty()) "null" else JSONObject.quote(root))
       try {
-        if (SystemClock.elapsedRealtime() >= deadline) { timeout.run(); return@post }
+        if (SystemClock.elapsedRealtime() >= deadline) { timeout.run(); return }
         submitted = true
         web.evaluateJavascript(script) { raw ->
           if (result.isDone) return@evaluateJavascript
@@ -63,7 +75,8 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
               .put("executed", value.optString("executed", "yes")).put("data", value))
         }
       } catch (_: Exception) { result.complete(failure("webview-read-failed", "unknown")) }
-    }) result.complete(failure("webview-main-unavailable", "no"))
+    }
+    if (!main.post { dispatch() }) result.complete(failure("webview-main-unavailable", "no"))
     result.whenComplete { _, _ -> main.removeCallbacks(timeout) }
     return result
   }
