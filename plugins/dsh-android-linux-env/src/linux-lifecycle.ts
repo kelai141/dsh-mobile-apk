@@ -23,7 +23,10 @@ export function createLinuxLifecycle() {
     } else if (status.enabled !== true || status.injectionActivated !== true) {
       phase = 'disabled'; detail = 'Linux 已安装但未启用；请在设置中检查激活状态。'
     } else {
-      phase = 'ready'; detail = 'Linux 运行时已就绪，使用 linux_bash / linux_session；工作区与文件工具自动共享。'
+      phase = 'ready'
+      detail = status.upgradeError
+        ? 'Linux 升级失败，旧版已通过健康检查，仍可使用。可在设置中重试。' + status.upgradeError
+        : 'Linux 运行时已就绪，使用 linux_bash / linux_session；工作区与文件工具自动共享。'
     }
   }
   return {

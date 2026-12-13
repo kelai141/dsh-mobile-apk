@@ -137,6 +137,7 @@ function statusText(status: LinuxStatus | null): string {
   if (status.updateAvailable === true) parts.push(tr('可更新至 ', 'update to ') + (status.availableVersion ?? ''))
   if (status.updateBlocked === true) parts.push(tr('已阻止降级', 'downgrades are blocked'))
   if (status.error) parts.push(status.error)
+  if (status.upgradeError) parts.push(status.upgradeError)
   return parts.join(tr('；', '; '))
 }
 
@@ -497,6 +498,9 @@ export function LinuxEnvironmentSection({ close, sidebar = false, downloads }: L
         <div className="dsh-resource-copy">
           <h2>{tr('Linux 工作环境', 'Linux workspace')}</h2>
           {showTransfer && job && !showTransferDetails ? <p role="status">{downloadStatus(job)}</p> :
+            healthy && status?.upgradeError ? <p role="status">
+              {tr('升级失败，旧版仍可用。请重试升级。', 'Upgrade failed. The previous version is available. Retry the upgrade.')}
+            </p> :
             healthy ? <p role="status">{tr('已就绪', 'Ready')}</p> :
             !installed && !showTransfer && <p>
               {tr('在手机上使用终端和开发工具。', 'Use a terminal and development tools on your phone.')}
