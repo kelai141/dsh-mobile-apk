@@ -161,13 +161,18 @@ describe('P4：抽屉开关必须有真实样式（自测抓到的缺陷类）',
     expect(broken).not.toMatch(/\.toggle\s*\{/)
   })
 
-  it('开关在 header 行里尺寸受控（不给它自绘大背景，读起来是标题行的图标之一）', () => {
+  it('keeps the 40px drawer target transparent and centred in its original header slot', () => {
     const css = readFileSync(src('mobile', 'MobileChrome.module.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     const rule = /\.toggle\s*\{([^}]*)\}/.exec(css)
-    expect(rule, '.toggle 规则必须在场').toBeTruthy()
-    expect(rule![1]).toContain('background: transparent')
-    expect(rule![1]).toMatch(/width:\s*28px/)
-    expect(rule![1]).toMatch(/height:\s*28px/)
+    const style = document.createElement('button').style
+    style.cssText = rule?.[1] ?? ''
+    expect(style.background).toBe('transparent')
+    expect(style.boxSizing).toBe('border-box')
+    expect(style.width).toBe('40px')
+    expect(style.height).toBe('40px')
+    // Preserve the old 36px inline footprint, 28px row height and 14px icon centre.
+    expect(style.getPropertyValue('margin-inline')).toBe('-6px 2px')
+    expect(style.getPropertyValue('margin-block')).toBe('-6px')
   })
 })
 
