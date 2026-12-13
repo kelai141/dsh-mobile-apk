@@ -44,11 +44,73 @@ test('两种协议均将已清理图片替换为同一稳定占位，保留文�
   }
 })
 
-test('Pi真实准备器只容忍已清理文件；解码/权限故障必须继续如实失败', async () => {
-  const collectImageRefs = extract(patched.get('pi'), 'collectImageRefs')
-  const prepare = extract(patched.get('pi'), 'prepareRequestImages', { collectImageRefs, requestImageTarget: () => ({ width: 720, height: 1600, maxBytes: 1048576 }) })
-  const history = [{ role: 'tool', content: [{ type: 'image', attachment: { attachmentId: 'old' } }, { type: 'image', attachment: { attachmentId: 'current' } }] }]
-  const store = { readImageRequest: async ref => { if (ref.attachmentId === 'old') throw Object.assign(new Error('gone'), { code: 'ATTACHMENT_NOT_FOUND' }); return { bytes: 3 } } }
-  assert.deepEqual([...await prepare(history, store, {})], [['current', { bytes: 3 }]])
-  await assert.rejects(prepare(history, { readImageRequest: async () => { throw Object.assign(new Error('broken'), { code: 'ATTACHMENT_CORRUPT' }) } }, {}), error => error.code === 'ATTACHMENT_CORRUPT')
-})
+function provider(kind, checkBudget) {
+  const source = patched.get(kind)
+  const imageRefs = content => content.filter(block => block.type === 'image').map(block => block.attachment)
+  const shared = {
+    dshProjectMissingImages: extract(source, 'dshProjectMissingImages'),
+    uniqueRequestImageRefs: messages => messages.flatMap(message => imageRefs(message.content)),
+    projectOffloadedImages: messages => messages,
+  }
+  if (kind === 'deepseek') {
+    const prepare = extract(source, 'prepareImages', {
+      ...shared, imageRefs, contentHasImage: content => imageRefs(content).length > 0,
+      resolveRequestImageTarget: () => ({}), assertImagesFit: checkBudget,
+    })
+    const connection = { models: [{ id: 'vision', inputModalities: ['image'] }] }
+    return (messages, attachments, signal) => prepare(messages, connection, 'vision', attachments, undefined, signal)
+  }
+  const requestImageTarget = () => ({})
+  const prepareRequestImages = source.includes('function prepareRequestImages(')
+    ? extract(source, 'prepareRequestImages', { collectImageRefs: extract(source, 'collectImageRefs'), requestImageTarget })
+    : undefined
+  const prepare = extract(source, 'toPiContextWithImages', {
+    ...shared, requestImageTarget, prepareRequestImages,
+    splitSystemPrompt: extract(source, 'splitSystemPrompt'),
+    assertSupportedHistory() {},
+    requiredImageOffload(messages, _budget, bytes) {
+      checkBudget(messages)
+      assert.equal(bytes(messages[0].content[1]), 3)
+      return 0
+    },
+    requestImageBudgetFailure: checkBudget,
+    appendSharedHistory: () => false,
+    userContent: (content, versions) => ({ content, versions }),
+    toolResultOf: (message, names, content) => content,
+    piContext: (system, options, messages) => ({ messages, versions: messages[0].versions }),
+  })
+  return (messages, attachments, signal) => prepare({ messages, signal }, { attachments })
+}
+
+for (const kind of ['pi', 'deepseek']) {
+  test(`${kind} projects missing files before budget checks and propagates other errors`, async () => {
+    const history = [{ role: 'tool', content: ['old', 'current'].map(attachmentId => ({
+      type: 'image', attachment: { attachmentId },
+    })) }]
+    const original = structuredClone(history)
+    const expected = [{ type: 'text', text: EXPIRED_IMAGE_TEXT }, history[0].content[1]]
+    const signal = new AbortController().signal
+    let checks = 0
+    const prepare = provider(kind, (messages, versions) => {
+      checks++
+      assert.deepEqual(messages[0].content, expected)
+      if (versions) assert.deepEqual([...versions], [['current', { bytes: 3 }]])
+    })
+    const store = {
+      async readImageRequest(ref, target, received) {
+        assert.equal(received, signal)
+        if (ref.attachmentId === 'old') throw Object.assign(new Error('gone'), { code: 'ATTACHMENT_NOT_FOUND' })
+        return { bytes: 3 }
+      },
+    }
+    const { messages, versions } = await prepare(history, store, signal)
+    assert.deepEqual(messages[0].content, expected)
+    assert.deepEqual([...versions], [['current', { bytes: 3 }]])
+    for (const code of ['ATTACHMENT_CORRUPT', 'EACCES', 'ABORT_ERR']) {
+      const error = Object.assign(new Error('read failed'), { code })
+      await assert.rejects(prepare(history, { readImageRequest: async () => { throw error } }, signal), e => e === error)
+    }
+    assert.equal(checks, 1)
+    assert.deepEqual(history, original)
+  })
+}
