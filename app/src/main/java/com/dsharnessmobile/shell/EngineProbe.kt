@@ -213,15 +213,24 @@ object EngineProbe {
    * Full, read-only health evidence for Soft promotion. A public HTTP 200 alone is deliberately
    * insufficient: require authenticated Cordis inventory, every enabled Loader fiber ACTIVE,
    * enabled preset composition fibers ACTIVE, and working
-   * session/list plus modelCatalog APIs. Provider-specific execution remains outside this proof.
+   * session/list plus model catalog APIs. Provider-specific execution remains outside this proof.
    */
   fun completeSoftHealth(context: Context, hard: PluginMounts.HardManifest): Boolean {
     return try {
-    val inventory = rpc(context, "pluginInventory/list", JSONObject()) ?: return false
-    val sessions = rpc(context, "session/list", JSONObject().put("_request", JSONObject())) ?: return false
-    val catalog = rpc(context, "session/modelCatalog", JSONObject()) ?: return false
-    completeSoftHealthEvidence(inventory, sessions, catalog, hard)
+      val inventory = rpc(context, "pluginInventory/list", JSONObject()) ?: return false
+      val sessions = rpc(context, "session/list", JSONObject().put("_request", JSONObject())) ?: return false
+      val catalog = modelCatalogForHealth { method -> rpcResponse(context, method, JSONObject(), 1_500) } ?: return false
+      if (inventory.optJSONObject("result")?.opt("ok") != true || sessions.optJSONObject("result")?.opt("ok") != true) return false
+      completeSoftHealthEvidence(inventory, sessions, catalog, hard)
     } catch (_: Throwable) { false }
+  }
+
+  /** DSH 0.3 moved the catalog out of sessionController. Only a missing route permits a 0.2 lookup. */
+  internal fun modelCatalogForHealth(fetch: (String) -> Pair<Int, JSONObject?>?): JSONObject? {
+    val primary = fetch("models/catalog") ?: return null
+    val response = if (primary.first == 404) fetch("session/modelCatalog") ?: return null else primary
+    if (response.first != 200) return null
+    return response.second?.takeIf { it.optJSONObject("result")?.opt("ok") == true }
   }
 
   internal fun completeSoftHealthEvidence(
@@ -277,25 +286,32 @@ object EngineProbe {
     } catch (_: Throwable) { false }
   }
 
-  internal fun rpc(context: Context, method: String, args: JSONObject, readTimeoutMs: Int = 1_500): JSONObject? {
+  internal fun rpc(context: Context, method: String, args: JSONObject, readTimeoutMs: Int = 1_500): JSONObject? =
+    rpcResponse(context, method, args, readTimeoutMs)?.second
+
+  private fun rpcResponse(context: Context, method: String, args: JSONObject, readTimeoutMs: Int): Pair<Int, JSONObject?>? {
     return try {
       val conn = URL("$ENGINE_URL/api/$method").openConnection(Proxy.NO_PROXY) as HttpURLConnection
-      conn.requestMethod = "POST"
-      conn.connectTimeout = 1_000
-      conn.readTimeout = readTimeoutMs
-      conn.doOutput = true
-      conn.setRequestProperty("content-type", "application/json")
-      EngineAuth.attach(context, conn)
-      val envelope = JSONObject().put("type", "client-request")
-        .put("rpcId", "soft-health-${System.currentTimeMillis()}")
-        .put("method", method)
-        .put("payload", JSONObject().put("args", args))
-      conn.outputStream.use { it.write(envelope.toString().toByteArray(Charsets.UTF_8)) }
-      if (conn.responseCode != 200) { conn.disconnect(); null }
-      else {
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
+      try {
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 1_000
+        conn.readTimeout = readTimeoutMs
+        conn.doOutput = true
+        conn.setRequestProperty("content-type", "application/json")
+        EngineAuth.attach(context, conn)
+        val rpcId = "soft-health-" + java.util.UUID.randomUUID()
+        val envelope = JSONObject().put("type", "client-request")
+          .put("rpcId", rpcId)
+          .put("method", method)
+          .put("payload", JSONObject().put("args", args))
+        conn.outputStream.use { it.write(envelope.toString().toByteArray(Charsets.UTF_8)) }
+        val status = conn.responseCode
+        if (status != 200) return status to null
+        val reply = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        if (reply.opt("type") != "server-response" || reply.opt("rpcId") != rpcId) return null
+        status to reply
+      } finally {
         conn.disconnect()
-        JSONObject(body)
       }
     } catch (_: Throwable) { null }
   }

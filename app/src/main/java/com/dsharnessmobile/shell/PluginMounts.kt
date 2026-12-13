@@ -19,7 +19,7 @@ import org.json.JSONObject
  * Soft state records per-entry `{id,name}` identities. Its composition digest binds selected bundle
  * identities and patch bytes followed by profile and optional HOME Cordis bytes in rc2 layer order. A changed digest starts Candidate; only the
  * same digest passing authenticated Cordis inventory, enabled preset fiber, `session/list`, and
- * `session/modelCatalog` checks on two separate spawned engine launches may become Stable. Manual
+ * `models/catalog` (0.2: `session/modelCatalog`) checks on two separate spawned engine launches may become Stable. Manual
  * disabled overrides remain Disabled; automatic failure quarantine adds a marked disabled override
  * and remains distinguishable as Quarantined. All original insert/config data stays in place.
  */
