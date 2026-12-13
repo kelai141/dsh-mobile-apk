@@ -266,7 +266,7 @@ function patchBodyVerdict(targetPatches, target, assetBuf, contextBytes) {
   if (ids === null) return { skipped: 'scripts/patches/apply-patches.mjs 不在场或 IMPLS 解析为空（补丁链缺席）' }
   const runnable = usable.filter((p) => ids.has(p.id))
   const unknown = usable.filter((p) => !ids.has(p.id)).map((p) => p.id)
-  if (runnable.length === 0) return { skipped: '该 target 的补丁都不在 IMPLS 里（' + unknown.join(', ') + '）——registry/IMPLS 漂移由 check-patch-mirror 负责' }
+  if (runnable.length === 0) return { skipped: '该 target 的补丁都不在 IMPLS 里（' + unknown.join(', ') + '）——registry/IMPLS 漂移由 check-patch-registry 负责' }
   const dir = mkdtempSync(join(tmpdir(), 'runtime-assets-body-'))
   try {
     const staged = join(dir, target.split('/').join(sep))
