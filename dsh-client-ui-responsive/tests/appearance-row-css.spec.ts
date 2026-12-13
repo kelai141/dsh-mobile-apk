@@ -58,6 +58,16 @@ describe('外观组压缩样式', () => {
     expect(buttonRules.length).toBeGreaterThan(0)
   })
 
+  it('外观三项均分列宽，老内核保留等宽 flex 与长标签换行', () => {
+    const grid = rules().find(rule => rule.includes('display: grid'))
+    expect(grid).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))')
+    const fallback = rules().find(rule => !rule.includes(':has(') && rule.includes('flex: 1 1 0'))
+    expect(fallback).toContain('min-width: 0')
+    expect(fallback).toContain('min-height: 40px')
+    expect(fallback).toContain('white-space: normal')
+    expect(fallback).toContain('overflow-wrap: anywhere')
+  })
+
   it('颜色与圆角走主题令牌，不硬编码', () => {
     expect(APPEARANCE_ROW_CSS).toContain('var(--dsw-radius-md)')
     expect(APPEARANCE_ROW_CSS).not.toMatch(/#[0-9a-fA-F]{3,8}/)

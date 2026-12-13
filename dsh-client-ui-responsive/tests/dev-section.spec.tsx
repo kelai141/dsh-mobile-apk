@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { DevSection } from '../src/client/dev-section/DevSection.tsx'
+import { NotifySettingsSection } from '../src/client/dev-section/notify-settings.tsx'
 import { toggleOf } from './toggle.ts'
 
 // React 18 concurrent rendering: render and unmount must be wrapped in act (otherwise the DOM is not flushed).
@@ -22,7 +23,7 @@ type Bridge = {
   setOverlayEntryStyle?: (style: 'ball' | 'strip') => 'ball' | 'strip'
 }
 
-/** 悬浮球开关（开发者选项里的第二个复选框；按标签文本定位，不依赖顺序）。 */
+/** 悬浮球开关（通知页任务面板入口；按标签文本定位，不依赖顺序）。 */
 function overlayToggle(el: HTMLElement): HTMLInputElement {
   return toggleOf(el, '悬浮球（任务面板入口）')
 }
@@ -30,13 +31,16 @@ function overlayToggle(el: HTMLElement): HTMLInputElement {
 let root: Root | undefined
 let host: HTMLElement | undefined
 
-async function render(bridge: Bridge, renderSlot?: () => React.ReactNode): Promise<HTMLElement> {
+async function render(bridge: Bridge, renderSlot?: () => React.ReactNode, page: 'dev' | 'notify' | 'both' = 'dev'): Promise<HTMLElement> {
   window.androidBridge = bridge
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
   await act(async () => {
-    root!.render(<DevSection close={() => {}} renderSlot={renderSlot as never} />)
+    root!.render(<>
+      {page !== 'notify' && <DevSection close={() => {}} renderSlot={renderSlot as never} />}
+      {page !== 'dev' && <NotifySettingsSection close={() => {}} />}
+    </>)
   })
   return host
 }
@@ -156,19 +160,31 @@ describe('DevSection（开发者选项设置页）', () => {
     expect(el.querySelector('[data-testid="dev-item"]')).toBeNull()
   })
 
+  it('悬浮球及形态只在通知页提供，开发者选项不重复挂载', async () => {
+    const read = vi.fn(() => true)
+    const el = await render({ getOverlayEnabled: read })
+    expect(read).not.toHaveBeenCalled()
+    expect(el.querySelector('[data-overlay-entry-setting]')).toBeNull()
+    expect(el.textContent).not.toContain('悬浮球（任务面板入口）')
+  })
+})
+
+const renderNotify = (bridge: Bridge) => render(bridge, undefined, 'notify')
+
+describe('通知页悬浮球', () => {
   // ── ST-02 页侧半边（F-APK-02 / F-UI-03 的页侧一半）────────────────────────
   // 壳侧真值 = 偏好 && 悬浮窗权限 && 服务实例在场；权限缺失时壳侧已回落偏好 false。
   // 因此页侧必须回读桥真值，并在可见/回前台时收敛（页面不随系统设置返回而重挂载）。
 
   it('ST-02：悬浮球开关挂载时以桥回值为准（壳侧已回落 false 就不显示「开」）', async () => {
-    const el = await render({ getOverlayEnabled: () => false })
+    const el = await renderNotify({ getOverlayEnabled: () => false })
     expect(overlayToggle(el).checked).toBe(false)
   })
 
   // P5-6：与「手机控制」页的虚拟屏浮窗去混淆。两处都叫「浮」，必须各说各是什么，
   // 且其中一处点名另一处（本页点名「虚拟屏浮窗」）。
   it('P5-6：悬浮球文案必须点名「虚拟屏浮窗」以示区分', async () => {
-    const el = await render({})
+    const el = await renderNotify({})
     const text = el.textContent ?? ''
     expect(text).toContain('悬浮球')
     expect(text, '必须点名「手机控制」页的虚拟屏浮窗是另一个东西').toContain('虚拟屏浮窗')
@@ -177,7 +193,7 @@ describe('DevSection（开发者选项设置页）', () => {
 
   it('ST-02：系统侧撤销权限后回前台不重挂载也收敛（展示值与桥回值同时收敛）', async () => {
     const state = { overlay: true }
-    const el = await render({ getOverlayEnabled: () => state.overlay, setOverlayEnabled: () => state.overlay })
+    const el = await renderNotify({ getOverlayEnabled: () => state.overlay, setOverlayEnabled: () => state.overlay })
     expect(overlayToggle(el).checked).toBe(true)
 
     // 只改真源：系统里撤销悬浮窗权限 → 壳侧 isEnabled 回落 false
@@ -197,7 +213,7 @@ describe('DevSection（开发者选项设置页）', () => {
       getDevLogEnabled: () => state.log,
       getOverlayEnabled: () => state.overlay,
       hasAllFilesAccess: () => state.allFiles,
-    })
+    }, undefined, 'both')
     const logInput = toggleOf(el, '调试日志')
     expect(logInput.checked).toBe(false)
     expect(overlayToggle(el).checked).toBe(false)
@@ -215,7 +231,7 @@ describe('DevSection（开发者选项设置页）', () => {
   })
 
   it('ST-02：权限缺失时开关回落且文案要求重新打开（不再宣称「返回后自动生效」）', async () => {
-    const el = await render({ getOverlayEnabled: () => false, setOverlayEnabled: () => false })
+    const el = await renderNotify({ getOverlayEnabled: () => false, setOverlayEnabled: () => false })
     const toggle = overlayToggle(el)
     expect(toggle.checked).toBe(false)
     await act(async () => { toggle.click() })
@@ -238,7 +254,7 @@ describe('新悬浮入口设置 / New floating entry shape', () => {
     let stored: 'ball' | 'strip' = 'ball'
     const setOverlayEnabled = vi.fn(() => false)
     const write = vi.fn((style: 'ball' | 'strip') => { stored = style; return stored })
-    const el = await render({
+    const el = await renderNotify({
       getOverlayEnabled: () => false,
       setOverlayEnabled,
       getOverlayEntryStyle: () => stored,
@@ -259,21 +275,21 @@ describe('新悬浮入口设置 / New floating entry shape', () => {
 
   it('首次挂载读取 strip 而不是覆盖成默认 ball', async () => {
     const write = vi.fn(() => 'strip' as const)
-    const el = await render({ getOverlayEntryStyle: () => 'strip', setOverlayEntryStyle: write })
+    const el = await renderNotify({ getOverlayEntryStyle: () => 'strip', setOverlayEntryStyle: write })
     expect(selector(el).value).toBe('strip')
     expect(write).not.toHaveBeenCalled()
     expect(el.querySelectorAll('[data-overlay-entry-setting]')).toHaveLength(1)
   })
 
   it('写入未生效时保留真源，不能仅相信 setter 回值或乐观置位', async () => {
-    const el = await render({ getOverlayEntryStyle: () => 'ball', setOverlayEntryStyle: () => 'strip' })
+    const el = await renderNotify({ getOverlayEntryStyle: () => 'ball', setOverlayEntryStyle: () => 'strip' })
     await choose(el, 'strip')
     expect(selector(el).value).toBe('ball')
     expect(el.querySelector('[role="status"]')?.textContent).toContain('入口形态未保存')
   })
 
   it('setter 抛错时可见失败，保留原形态且不变更悬浮开关', async () => {
-    const el = await render({
+    const el = await renderNotify({
       getOverlayEntryStyle: () => 'strip',
       setOverlayEntryStyle: () => { throw new Error('bridge gone') },
     })
@@ -289,7 +305,7 @@ describe('新悬浮入口设置 / New floating entry shape', () => {
     ['getter 抛错', { getOverlayEntryStyle: () => { throw new Error('denied') }, setOverlayEntryStyle: () => 'ball' as const }],
     ['getter 非法值', { getOverlayEntryStyle: () => 'other' as 'ball', setOverlayEntryStyle: () => 'ball' as const }],
   ] as const)('%s 时禁用，不把不可读状态当默认球', async (_label, bridge) => {
-    const el = await render(bridge)
+    const el = await renderNotify(bridge)
     expect(selector(el).disabled).toBe(true)
     expect(selector(el).value).toBe('')
     expect(el.textContent).toContain('当前应用无法读写入口形态')
@@ -297,7 +313,7 @@ describe('新悬浮入口设置 / New floating entry shape', () => {
 
   it('形态经手势/壳侧改变后回前台重读，无需重挂载或页侧偏好副本', async () => {
     let stored: 'ball' | 'strip' = 'ball'
-    const el = await render({ getOverlayEntryStyle: () => stored, setOverlayEntryStyle: (style) => style })
+    const el = await renderNotify({ getOverlayEntryStyle: () => stored, setOverlayEntryStyle: (style) => style })
     stored = 'strip'
     await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(selector(el).value).toBe('strip')
@@ -307,7 +323,7 @@ describe('新悬浮入口设置 / New floating entry shape', () => {
   })
 
   it('已挂载设置随语言即时更新，英文标签/选项/限制均可见', async () => {
-    const el = await render({ getOverlayEntryStyle: () => 'ball', setOverlayEntryStyle: (style) => style })
+    const el = await renderNotify({ getOverlayEntryStyle: () => 'ball', setOverlayEntryStyle: (style) => style })
     await act(async () => { document.documentElement.lang = 'en' })
     expect(selector(el).getAttribute('aria-label')).toBe('New floating entry shape')
     expect(selector(el).options[1].text).toBe('Free ball')
