@@ -3,6 +3,7 @@ package com.dsharnessmobile.shell.nativecontrol
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.webkit.WebView
 import com.dsharnessmobile.shell.MainActivity
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -17,27 +18,45 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
     authorize: () -> Boolean): CompletableFuture<JSONObject> {
     val result = CompletableFuture<JSONObject>()
     fun failure(code: String, executed: String) = JSONObject().put("ok", false).put("code", code).put("executed", executed)
-    val deadline = SystemClock.elapsedRealtime() + 5_000L
+    // A snapshot can queue behind rendering. Leave time for settlement inside
+    // the dispatcher's 15s default. Actions retain their original deadline.
+    val snapshot = plan.optString("operation") == "webSnapshot"
+    val budget = if (snapshot) 12_000L else 5_000L
+    val deadline = SystemClock.elapsedRealtime() + budget
     val main = Handler(Looper.getMainLooper())
-    val timeout = Runnable { result.complete(failure("webview-read-timeout", "unknown")) }
-    main.postDelayed(timeout, 5_000L)
-    if (!main.post {
-      if (result.isDone || SystemClock.elapsedRealtime() >= deadline) return@post
+    var submitted = false // confined to the main looper
+    val timeout = Runnable { result.complete(failure("webview-read-timeout", if (submitted) "unknown" else "no")) }
+    main.postDelayed(timeout, budget)
+    fun dispatch(expected: WebView? = null) {
+      if (result.isDone || SystemClock.elapsedRealtime() >= deadline) return
       val web = MainActivity.webViewRef
       if (web == null || (web.context as? MainActivity)?.pageUiActive != true) {
-        result.complete(failure("webview-unavailable", "no")); return@post
+        result.complete(failure("webview-unavailable", "no")); return
       }
-      if (!MainActivity.webFrameCommitted) {
-        result.complete(failure("webview-document-unavailable", "no")); return@post
+      if (!MainActivity.webFrameCommitted || (expected != null && web !== expected)) {
+        result.complete(failure("webview-document-unavailable", "no")); return
+      }
+      // Wait for the renderer without submitting a DOM operation. A busy
+      // renderer can then time out definitively before any refs are changed.
+      // Recheck the host, foreground and permit on the actual dispatch turn.
+      if (snapshot && expected == null) {
+        try {
+          web.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) = dispatch(web)
+          })
+        } catch (_: Exception) { result.complete(failure("webview-read-failed", "no")) }
+        return
       }
       if (!authorize()) {
-        result.complete(failure("webview-not-authorized", "no")); return@post
+        result.complete(failure("webview-not-authorized", "no")); return
       }
       val root = args.optString("root", "")
       val script = if (plan.optString("operation") == "webAction") {
         WEB_ACTION_JS.replace("__ARGS__", args.toString())
       } else WEB_SNAPSHOT_JS.replace("__ROOT__", if (root.isEmpty()) "null" else JSONObject.quote(root))
       try {
+        if (SystemClock.elapsedRealtime() >= deadline) { timeout.run(); return }
+        submitted = true
         web.evaluateJavascript(script) { raw ->
           if (result.isDone) return@evaluateJavascript
           // A late callback must not disclose the previous Activity's DOM or refs.
@@ -56,11 +75,12 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
               .put("executed", value.optString("executed", "yes")).put("data", value))
         }
       } catch (_: Exception) { result.complete(failure("webview-read-failed", "unknown")) }
-    }) result.complete(failure("webview-main-unavailable", "no"))
+    }
+    if (!main.post { dispatch() }) result.complete(failure("webview-main-unavailable", "no"))
     result.whenComplete { _, _ -> main.removeCallbacks(timeout) }
     return result
   }
-    private const val WEB_SNAPSHOT_JS = """
+  private const val WEB_SNAPSHOT_JS = """
 (function(){
   var rootSel = __ROOT__;
   var root;
@@ -75,7 +95,7 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
   }
   if (!root) return JSON.stringify({ok:false,code:rootSel ? 'webview-selector-missing' : 'webview-document-unavailable'});
   var bytes = new Uint32Array(2); crypto.getRandomValues(bytes);
-  var reg = window.__dshWebRefs = {n:0,map:{},prefix:'w'+bytes[0].toString(16)+bytes[1].toString(16)+'_'};
+  var reg = {n:0,map:{},prefix:'w'+bytes[0].toString(16)+bytes[1].toString(16)+'_'};
   var SEL = 'a,button,input,textarea,select,[role],[contenteditable="true"],[onclick],[tabindex]';
   var all = root.querySelectorAll(SEL);
   function textOf(el){
@@ -94,43 +114,44 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
     }
     return parts.join(' > ');
   }
-  var picked = [];
+  // Preserve viewport-first DOM order and the exact eligible count. Never
+  // extract text or compute selectors for entries outside the response.
+  var visible = [], rest = [], total = 0, cap = 120;
   for (var i = 0; i < all.length; i++){
     var el = all[i];
     var style = getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') continue;
     var r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
+    total++;
+    var inView = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+    var bucket = inView ? visible : rest;
+    if (bucket.length < cap) bucket.push({el:el,r:r,inView:inView});
+  }
+  var picked = visible.concat(rest).slice(0,cap), nodes = [];
+  for (var j = 0; j < picked.length; j++){
+    var item = picked[j], el = item.el, r = item.r;
     var tag = el.tagName.toLowerCase();
     var type = (el.getAttribute('type') || '').toLowerCase();
     var editable = !!el.isContentEditable || tag === 'textarea' ||
       (tag === 'input' && ['text','search','email','password','number','url','tel',''].indexOf(type) >= 0);
     var role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button'
       : tag === 'select' ? 'combobox' : editable ? 'textbox' : tag === 'input' ? (type || 'input') : '');
-    picked.push({
-      el: el, tag: tag, role: role, editable: editable,
+    var id = reg.prefix + (++reg.n);
+    reg.map[id] = el;
+    nodes.push({
+      ref:id, sel:cssPath(el), tag:tag, role:role, editable:editable,
       disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
       text: textOf(el),
       bounds: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
-      inView: r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth
+      inView: item.inView
     });
   }
-  picked.sort(function(a, b){ return a.inView === b.inView ? 0 : (a.inView ? -1 : 1); });
-  var nodes = [], cap = 120;
-  for (var j = 0; j < picked.length && nodes.length < cap; j++){
-    var item = picked[j];
-    var id = reg.prefix + (++reg.n);
-    reg.map[id] = item.el;
-    nodes.push({
-      ref: id, sel: cssPath(item.el), tag: item.tag, role: item.role,
-      text: item.text, editable: item.editable, disabled: item.disabled,
-      bounds: item.bounds, inView: item.inView
-    });
-  }
+  window.__dshWebRefs = reg;
   return JSON.stringify({
     ok: true, url: location.href, title: document.title,
     vw: innerWidth, vh: innerHeight, scrollY: Math.round(window.scrollY),
-    total: picked.length, count: nodes.length, nodes: nodes
+    total: total, count: nodes.length, nodes: nodes
   });
 })()
 """
