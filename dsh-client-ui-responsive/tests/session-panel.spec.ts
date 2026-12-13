@@ -83,6 +83,52 @@ it('keeps the same official toggle, actions, and disclosure across task changes,
   expect(document.querySelector('[data-dsh-panel-side], [data-dsh-panel-tabs], [data-dsh-panel-owner]')).toBeNull()
 })
 
+it('positions an overlay and its hit area relative to the sticky chat slot', async () => {
+  const { button, row } = header()
+  document.body.insertAdjacentHTML('beforeend',
+    '<div data-conversation-scroll><div data-chat-aside><aside data-session-panel="overlay" id="panel"></aside></div></div>')
+  const panel = document.getElementById('panel')!
+  const slot = panel.parentElement!
+  const scroll = slot.parentElement!
+  scroll.getBoundingClientRect = () => new DOMRect(12, 94.5, 520, 620)
+  slot.getBoundingClientRect = () => new DOMRect(12, 94.5, 520, 0)
+  row.getBoundingClientRect = () => new DOMRect(20, 50, 492, 44)
+  button.getBoundingClientRect = () => new DOMRect(480, 50, 44, 44)
+  button.setAttribute('aria-controls', panel.id)
+  button.setAttribute('aria-expanded', 'true')
+  await frame()
+
+  const offset = (name: string) => parseFloat(panel.style.getPropertyValue('--dsh-panel-' + name))
+  expect(slot.getBoundingClientRect().top + offset('top')).toBe(98)
+  expect(slot.getBoundingClientRect().left + offset('left') + offset('width')).toBe(524)
+  expect(slot.style.getPropertyValue('--dsh-shield-bottom')).toBe('-620px')
+  const seat = document.createElement('div')
+  seat.setAttribute('data-composer-seat', '')
+  button.closest('[data-phase]')!.append(seat)
+  let seatTop = 492
+  seat.getBoundingClientRect = () => new DOMRect(12, seatTop, 520, 100)
+  await frame()
+  expect(slot.getBoundingClientRect().bottom - parseFloat(slot.style.getPropertyValue('--dsh-shield-bottom'))).toBe(seatTop)
+  seatTop = 134
+  window.dispatchEvent(new Event('resize'))
+  await frame()
+  expect(panel.hasAttribute('data-dsh-panel-paused')).toBe(true)
+  expect(slot.style.getPropertyValue('--dsh-shield-bottom')).toBe('0px')
+  seat.remove()
+  expect(slot.style.getPropertyValue('--dsh-shield-toggle-l')).toBe('468px')
+  expect(slot.dataset.dshPanelShield).toBe('scroll')
+
+  row.getBoundingClientRect = () => new DOMRect(20, innerHeight - 90, 492, 44)
+  window.dispatchEvent(new Event('resize'))
+  await frame()
+  expect(slot.getBoundingClientRect().bottom - offset('bottom')).toBe(innerHeight - 94)
+  expect(panel.style.getPropertyValue('--dsh-panel-top')).toBe('')
+  fold.detach()
+  expect(slot.hasAttribute('data-dsh-panel-shield')).toBe(false)
+  expect(slot.style.getPropertyValue('--dsh-shield-bottom')).toBe('')
+  expect(panel.style.getPropertyValue('--dsh-panel-bottom')).toBe('')
+})
+
 it('uses only the official running counts, collapsing by actual remaining width', async () => {
   const { button, row } = header()
   for (const n of [1, 2, 0]) {

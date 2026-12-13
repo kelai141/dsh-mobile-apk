@@ -127,6 +127,12 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
   background-attachment: local, local, scroll, scroll;
   background-repeat: no-repeat;
 }
+/* The upstream sticky slot tracks the scrollport. Keep its query containers
+   intact and cover the entire transcript, including short conversations. */
+[data-dsh-panel-shield="scroll"]::before,
+[data-dsh-panel-shield="scroll"] aside[data-session-panel="overlay"][data-dsh-phone-panel] {
+  position: absolute;
+}
 
 aside[data-dsh-panel-paused] { visibility: hidden; pointer-events: none; }
 
