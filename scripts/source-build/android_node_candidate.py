@@ -81,11 +81,20 @@ def inputs(abi, cache, report):
         yield pkg, deb
 
 
+def filesystem_tar(deb):
+    # Some dpkg-deb versions compare the ar member end against stdin's
+    # st_size (zero for pipes). Supply the verified bytes as a regular file.
+    with tempfile.NamedTemporaryFile(suffix=".deb") as package:
+        package.write(deb)
+        package.flush()
+        return subprocess.check_output(["dpkg-deb", "--fsys-tarfile", package.name])
+
+
 def payload(abi, cache, report):
     result = {}
     for pkg, deb in inputs(abi, cache, report):
         # No package scripts or arbitrary extraction: just five regular ELF members.
-        data = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", "-"], input=deb)
+        data = filesystem_tar(deb)
         with tarfile.open(fileobj=io.BytesIO(data)) as package:
             if pkg == "nodejs-lts":
                 header = package.extractfile("./data/data/com.termux/files/usr/include/node/node_version.h").read()

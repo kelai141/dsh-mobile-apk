@@ -23,6 +23,26 @@ class CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "keyring source"):
                 node.payload("arm64", Path(tmp), {})
 
+    def test_verified_deb_uses_private_regular_file_even_on_failure(self):
+        paths = []
+
+        def extract(command):
+            self.assertEqual(command[:2], ["dpkg-deb", "--fsys-tarfile"])
+            path = Path(command[2])
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(path.read_bytes(), b"verified")
+            paths.append(path)
+            if len(paths) == 2:
+                raise OSError("extraction failed")
+            return b"tar contents"
+
+        with patch.object(node.subprocess, "check_output", side_effect=extract):
+            self.assertEqual(node.filesystem_tar(b"verified"), b"tar contents")
+            with self.assertRaisesRegex(OSError, "extraction failed"):
+                node.filesystem_tar(b"verified")
+        self.assertFalse(any(path.exists() for path in paths))
+
     def test_wrong_machine(self):
         with self.assertRaisesRegex(ValueError, "ELF ABI"):
             node.elf(b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00", 183)
