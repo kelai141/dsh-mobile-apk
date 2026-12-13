@@ -21,7 +21,7 @@ import {
   authorizeMobileRoute,
   sendMobileRouteRejection,
   shellControlToken,
-  type ConnectionRouteAuth,
+  mobileRouteConnection,
   type MobileRouteRequest,
   type MobileRouteResponse,
 } from '@dsh-android/dsh-android-bridge'
@@ -467,9 +467,9 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
   // `() => void` 才能走 ctx.effect——热重载/卸载必须回收路由，不留重复 handler。
   const wsvc = (ctx as unknown as { webServer?: { register(r: unknown): () => void } }).webServer
   if (wsvc) {
+    const readConnection = mobileRouteConnection(ctx)
     const authOptions = () => ({
-      token: shellControlToken,
-      connection: serviceOf<ConnectionRouteAuth>(ctx, 'connection'),
+      token: shellControlToken, connection: readConnection(),
     })
     registerLinuxEnvironmentRoutes({
       webServer: wsvc,

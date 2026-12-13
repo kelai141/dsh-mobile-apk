@@ -214,3 +214,41 @@ describe('带 sessionId 的条目不受来源改动影响（回归）', () => {
     expect(calls.attach[0]?.[0]).toBe('session-bbbb2222-server')
   })
 })
+
+describe('camera JPEG draft admission without an overlay mediaType', () => {
+  it('adds two photos to the current draft exactly once and does not infer type from the filename', async () => {
+    const session = 'session-aaaa1111-current'
+    document.documentElement.setAttribute(SESSION_ID_ATTRIBUTE, session)
+    const { runtime, calls } = makeRuntime()
+    const queue = ['first', 'second', 'not-jpeg']
+    const fetchImpl: IncomingDraftFetch = async (path, init) => {
+      if (path.endsWith('/claim')) {
+        const { entryId, sessionId } = JSON.parse(String(init?.body))
+        expect(sessionId).toBe(session)
+        return json({ ok: true, ticket: entryId, name: entryId + '.jpg' })
+      }
+      if (path.includes('/content?')) {
+        const header = path.endsWith('not-jpeg') ? [1, 2, 3] : [0xff, 0xd8, 0xff]
+        const blob = new Blob([new Uint8Array(header)])
+        // jsdom's older Blob lacks the browser's slice().arrayBuffer().
+        const slice = blob.slice.bind(blob)
+        Object.assign(blob, { arrayBuffer: async () => Uint8Array.from(header).buffer,
+          slice: (from: number, end: number) => Object.assign(slice(from, end), {
+            arrayBuffer: async () => Uint8Array.from(header.slice(from, end)).buffer,
+          }) })
+        return { ...json({}), blob: async () => blob }
+      }
+      if (path.endsWith('/complete')) return json({ ok: true })
+      const entryId = queue.shift()
+      return json({ items: entryId ? [{ entryId, origin: 'camera', state: 'received', name: entryId + '.jpg', bytes: 3 }] : [] })
+    }
+    const consumer = new IncomingDraftConsumer(fetchImpl, runtime)
+    for (let i = 0; i < 4; i++) await consumer.poll()
+    expect(calls.attach.map(([id, file]) => [id, file.name, file.type])).toEqual([
+      [session, 'first.jpg', 'image/jpeg'], [session, 'second.jpg', 'image/jpeg'],
+      [session, 'not-jpeg.jpg', 'application/octet-stream'],
+    ])
+    expect(calls.create).toEqual([])
+    expect(calls.open).toEqual([])
+  })
+})

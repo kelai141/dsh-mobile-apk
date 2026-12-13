@@ -1500,7 +1500,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
             <div className="dsh-gs-text">
               <div className="dsh-gs-title">{tr('虚拟屏浮窗（退后台自动显示）', 'Virtual screen window (shown in the background)')}</div>
               <div className="dsh-gs-desc">
-                {tr('只读浮窗：退后台时显示虚拟屏画面，前台只在侧栏可见。不是开发者选项里的「悬浮球」（那个是任务面板入口）。', 'Read-only window: it shows the virtual screen in the background and only in the sidebar in front. It is not the floating ball in developer options.')}
+                {tr('只读浮窗：退后台时显示虚拟屏画面，前台只在侧栏可见。不是通知设置里的「悬浮球」（那个是任务面板入口）。', 'Read-only window: it shows the virtual screen in the background and only in the sidebar in front. It is not the floating ball in Notifications.')}
               </div>
               {floatRead.readable ? null : (
                 <div className="dsh-dev-hint" data-code="vdisplay-float-unreadable">

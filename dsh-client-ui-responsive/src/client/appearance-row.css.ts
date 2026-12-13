@@ -25,12 +25,14 @@ html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div > button[aria-pr
   flex-direction: row;
   justify-content: center;
   align-items: center;
-  gap: 6px;
-  padding: 8px 6px;
+  gap: 4px;
+  min-height: 40px;
+  padding: 6px 2px;
   border-radius: var(--dsw-radius-md);
   font-size: 13px;
   line-height: 18px;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div > button[aria-pressed]:first-child:nth-last-child(3) > svg,
@@ -48,9 +50,12 @@ html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div:has(> div > butt
   gap: 12px;
 }
 
-html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div:has(> div > button[aria-pressed]:first-child:nth-last-child(3)) > div:has(> button[aria-pressed]) {
-  flex: 1 1 auto;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
+html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div:has(> div > button[aria-pressed]:first-child:nth-last-child(3)) > div:has(> button[aria-pressed]:first-child:nth-last-child(3)) {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: row;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 6px;
 }
 `
