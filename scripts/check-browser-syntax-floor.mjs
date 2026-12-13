@@ -55,6 +55,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join, dirname, resolve, sep } from 'node:path'
 import './lib/apk-node-runtime.cjs'
+import { lowerPdfPreview } from './lib/pdf-worker-compat.mjs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -505,6 +506,7 @@ const runScan = async (root, rels, { stopAfterFirst = false } = {}) => {
       const text = readFileSync(abs, 'utf8')
       const ast = astJudgment(rel, text)
       ast.unguardedLogger = guardLoggerFiber(rel, text) !== text
+      ast.unguardedPdf = await lowerPdfPreview(rel, text, ts, esbuild) !== text
       let diff = null
       // 已判红的文件在快速模式下不必再跑差分；门禁主模式全跑（两条判据互证）
       if (!(stopAfterFirst && ast.bad)) diff = await diffJudgment(text)
@@ -527,6 +529,7 @@ const decide = (r) => {
   if (r.total === 0) detailFailures.push('清单为空——口径漂移（路径前缀/布局变更？）')
   if (r.kinds['frontend-dist'] === 0) detailFailures.push('清单里 dsh-web-frontend/dist/**/*.js 为 0——前端产出口径失效')
   if (r.kinds['client-bundle'] === 0) detailFailures.push('清单里 lib/client.js 为 0——插件 bundle 口径失效')
+  for (const row of r.rows) if (row.unguardedPdf) detailFailures.push('内嵌 PDF Worker 未降级 ' + row.rel)
   for (const row of r.rows) if (row.unguardedLogger) detailFailures.push('WebView 83 缺 WeakRef：Cordis 日志引用未降级 ' + row.rel)
   if (r.astBad > 0) detailFailures.push('判据1：' + r.astBad + ' 个文件含 ClassStaticBlockDeclaration（Chromium 94+ 语法，老内核解析即整模块不执行）')
   if (r.diagBad > 0) detailFailures.push('判据1：' + r.diagBad + ' 个文件存在解析诊断——产物必须能被 ESNext 解析器无错解析')
@@ -617,7 +620,7 @@ if (has('degrade')) {
       // 两臂比对与判据 2 是**同一个判据**（同一份 withTarget 选项），所以跳过的一定是判据 2 本来就
       // 判绿的文件，不可能把该降的漏掉。
       const high = (await esbuild.transform(src, withTarget(TARGET_HIGH))).code
-      const guarded = guardLoggerFiber(rel, src)
+      const guarded = await lowerPdfPreview(rel, guardLoggerFiber(rel, src), ts, esbuild)
       const dst = await degradeText(guarded)
       before += Buffer.byteLength(src, 'utf8')
       if (guarded === src && dst === high) {
@@ -644,7 +647,8 @@ if (has('degrade')) {
   }
   if (!file || !existsSync(file)) die('--degrade 需要 <file>（或 --stage <dir>）：' + String(file))
   const src = readFileSync(file, 'utf8')
-  const dst = await degradeText(guardLoggerFiber(file.split(sep).join('/'), src))
+  const rel = file.split(sep).join('/')
+  const dst = await degradeText(await lowerPdfPreview(rel, guardLoggerFiber(rel, src), ts, esbuild))
   if (!out) { process.stdout.write(dst); process.exit(0) }
   writeFileSync(out, dst)
   console.log('BROWSER-SYNTAX-FLOOR DEGRADE ' + file + ' -> ' + out + ' (' + Buffer.byteLength(src, 'utf8') + ' -> ' + Buffer.byteLength(dst, 'utf8') + ' B)')
@@ -839,6 +843,16 @@ if (has('self-test')) {
     'exit=' + reverse.status + '（期望 1）')
   check('③ 正向对照：同一棵树 --degrade 到 ' + TARGET_LOW + ' 后必须全绿（判据1 0 违规 + 判据2 差分归零）', forwardOk,
     'degrade exit=' + degraded.status + ' scan exit=' + forward.status + '（期望 0/0）')
+  {
+    const rel = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/lib/client.pdf.js'
+    const changed = 'load({factory:()=>{var _dsh_pdf_worker_default="changed"}})'
+    for (const sample of ['load({factory:()=>{}})', changed]) {
+      let refused = false
+      try { await lowerPdfPreview(rel, sample, ts, esbuild) }
+      catch (err) { refused = /PDF\.js/.test(err.message) }
+      check('PDF Worker 锚点或摘要变化时拒绝套用旧适配', refused, sample)
+    }
+  }
   // 入口已通过，违规只在分片里。目录与归档都要拦截，降级时不得碰 Node 侧文件。
   {
     const chunks = [CB + '/client.terminal.js', HOME_CB + '/client.pdf.js',
@@ -1160,7 +1174,7 @@ if (has('json')) {
     diffHits: r.diffHits, targetHigh: TARGET_HIGH, targetLow: TARGET_LOW,
     esbuild: ESB.version, typescript: TS.version,
     failures: decide(r),
-    files: r.rows.map((x) => ({ rel: x.rel, staticBlocks: x.staticBlocks, unguardedLogger: x.unguardedLogger, diagnostics: x.diagnostics, differs: x.differs })),
+    files: r.rows.map((x) => ({ rel: x.rel, staticBlocks: x.staticBlocks, unguardedLogger: x.unguardedLogger, unguardedPdf: x.unguardedPdf, diagnostics: x.diagnostics, differs: x.differs })),
   }, null, 2))
   process.exit(decide(r).length === 0 ? 0 : 1)
 }
