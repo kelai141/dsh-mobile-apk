@@ -401,13 +401,13 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
 // 见 scripts/patches/README.md 的撤销段）。本步现在只剩**降级**一件事，不存在与预计算的顺序耦合；
 // 留此更正只为防止后人照旧注释去恢复一个已被实测证伪的预计算面。
 // 覆盖范围与门禁 check-browser-syntax-floor --scan **同一清单**（防口径分裂），由同一实现执行：
-//   任一 `dsh-web-frontend/dist/**/*.js`（上游前端 dist，全部）+ 任一 `lib/client.js`（含引擎树内
+//   任一 `dsh-web-frontend/dist/**/*.js` + `lib/client.js` 及其浏览器分片（含引擎树内
 //   上游包与 home/.dsh/profiles/** 下的 profile 级副本）。清单规则只此一处（门禁脚本内）。
 // 降级原语由门禁脚本自带（--degrade）：单一实现，避免构建链与门禁各写一份口径。
 // 本仓维护此构建器，本地和云端共用。
 {
   // 覆盖口径必须与门禁 check-browser-syntax-floor **逐字相同**（防两处各写一份清单而分裂）：
-  // 门禁的清单规则是「dsh-web-frontend/dist/**/*.js + 任一 lib/client.js」，故这里直接把 **stage 根**
+  // 门禁的清单规则是「前端 dist + lib/client.js + 浏览器分片」，故这里直接把 **stage 根**
   // 交给同一实现去遍历（它只收集命中该规则的文件，非浏览器面 .js 不会被读/改）。
   // 实测（built x86_64 快照）：88 个浏览器面文件里 57 个在引擎树、13 个在 home/.dsh、
   // 1 个在 usr/lib/node_modules/npm/node_modules/proggy —— 只传前两棵树会漏掉最后 1 个，
