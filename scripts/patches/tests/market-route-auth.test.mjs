@@ -47,7 +47,7 @@ try {
   check('U2 marker appears in patched marketplace artifact', patched.includes('dsh-mobile marketplace route auth (U2)'))
   check('U2 rejection responses are explicitly no-store', patched.includes('dsh-mobile marketplace no-store (U2)'))
   check('search and install routes both call the authorization guard',
-    (patched.match(/dshMobileMarketplaceRouteAuthorized\(n,e\)/g) || []).length === 2)
+    (patched.match(/dshMobileMarketplaceRouteAuthorized\(n,e,peer\)/g) || []).length === 2)
   const syntax = spawnSync(process.execPath, ['--check', target], { encoding: 'utf8' })
   check('patched artifact parses', syntax.status === 0, (syntax.stderr || '').split('\n')[0])
   const second = spawnSync(process.execPath,
@@ -73,6 +73,17 @@ try {
   check('install exact route is registered', install !== undefined)
   for (const [name, route] of [['search', search], ['install', install]]) {
     if (route === undefined) continue
+    const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
+    for (const peer of [{}, { ...owner, principal: { kind: 'guest' } }, { ...owner, signal: { aborted: true } }]) {
+      const rejected = responseRecorder()
+      await route.handler({ method: 'GET', headers: {} }, rejected, peer)
+      check(name + ' rejects a non-owner or revoked peer', rejected.out.status === 403)
+    }
+    if (route === install) {
+      const accepted = responseRecorder()
+      await route.handler({ method: 'GET', headers: {} }, accepted, owner)
+      check('owner reaches the install method guard without a second login', accepted.out.status === 405)
+    }
     const denied = responseRecorder()
     await route.handler({ method: 'POST', headers: { host: '127.0.0.1:3080' } }, denied)
     check(name + ' rejects an unauthenticated exact-route request',

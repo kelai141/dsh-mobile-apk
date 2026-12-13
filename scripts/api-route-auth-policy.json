@@ -224,7 +224,7 @@
       "endpointSource": "vendor/dsh-undo-savepoint/lib/index.js",
       "access": "protected",
       "authMarker": "dsh-mobile undo route auth (U1)",
-      "authCallMarker": "dshMobileUndoAuthorize(req)"
+      "authCallMarker": "dshMobileUndoAuthorize(req, peer)"
     },
     {
       "id": "marketplace-search",
@@ -235,7 +235,7 @@
       "endpointSource": "vendor/dshmarketplace-plugin/lib/client.js",
       "access": "protected",
       "authMarker": "dsh-mobile marketplace route auth (U2)",
-      "authCallMarker": "dshMobileMarketplaceRouteAuthorized(n,e)"
+      "authCallMarker": "dshMobileMarketplaceRouteAuthorized(n,e,peer)"
     },
     {
       "id": "marketplace-install",
@@ -246,7 +246,7 @@
       "endpointSource": "vendor/dshmarketplace-plugin/lib/client.js",
       "access": "protected",
       "authMarker": "dsh-mobile marketplace route auth (U2)",
-      "authCallMarker": "dshMobileMarketplaceRouteAuthorized(n,e)"
+      "authCallMarker": "dshMobileMarketplaceRouteAuthorized(n,e,peer)"
     },
     {
       "id": "file-incoming",
@@ -377,8 +377,8 @@
       "registration": "path: BROWSER_ROUTES.status",
       "endpointSource": "plugins/dsh-android-browser/src/contract.ts",
       "access": "protected",
-      "authMarker": "authorizeIncomingRoute(req, authOptions())",
-      "authCallMarker": "authorizeIncomingRoute(req, authOptions())"
+      "authMarker": "authorizeIncomingRoute(req, authOptions(), peer)",
+      "authCallMarker": "authorizeIncomingRoute(req, authOptions(), peer)"
     },
     {
       "id": "runtime-cache-scan",
@@ -410,8 +410,8 @@
       "registration": "path: '/api/session-delete',",
       "endpointSource": "plugins/dsh-session-delete/src/index.js",
       "access": "protected",
-      "authMarker": "authorize(req, res, ctx)",
-      "authCallMarker": "authorize(req, res, ctx)"
+      "authMarker": "authorize(req, res, ctx, peer)",
+      "authCallMarker": "authorize(req, res, ctx, peer)"
     },
     {
       "id": "session-delete-trace",
@@ -421,8 +421,8 @@
       "registration": "path: '/api/session-delete-trace',",
       "endpointSource": "plugins/dsh-session-delete/src/index.js",
       "access": "protected",
-      "authMarker": "authorize(req, res, ctx)",
-      "authCallMarker": "authorize(req, res, ctx)"
+      "authMarker": "authorize(req, res, ctx, peer)",
+      "authCallMarker": "authorize(req, res, ctx, peer)"
     },
     {
       "id": "session-delete-version",
@@ -432,8 +432,8 @@
       "registration": "path: '/api/session-delete-version',",
       "endpointSource": "plugins/dsh-session-delete/src/index.js",
       "access": "protected",
-      "authMarker": "authorize(req, res, ctx)",
-      "authCallMarker": "authorize(req, res, ctx)"
+      "authMarker": "authorize(req, res, ctx, peer)",
+      "authCallMarker": "authorize(req, res, ctx, peer)"
     }
   ],
   "upstreamRoutes": [
