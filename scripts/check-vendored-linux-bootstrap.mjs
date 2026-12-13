@@ -2,9 +2,8 @@
 /**
  * Vendored `plugins/dsh-linux-bootstrap` drift check.
  *
- * Why this exists: the experimental internal Linux bootstrap is vendored source, not a sibling
- * sub-repo, so it is not covered by `check-patch-mirror.mjs` (that gate compares two checkouts) and
- * is included in the injection set and loaded dynamically by android-linux-env.
+ * This is a vendored Bionilux package, included in the injection set and
+ * loaded dynamically by android-linux-env.
  * This additional check binds that injected code to its reviewed source bytes.
  *
  * What it asserts:

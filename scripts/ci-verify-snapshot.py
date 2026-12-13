@@ -66,68 +66,20 @@ AUTHORITATIVE_PATCH_NAME = 'profile-web.cordis.patch.yml'
 
 
 def app_id_from_gradle() -> str:
-    """Read applicationId from the APK repo's build.gradle.kts.
-
-    Covers every layout this script is actually launched from (2026-10-26: the
-    first two candidates below were the only ones and they both missed the
-    self-contained APK-repo layout, so the cloud chain read None and would have
-    rejected every build the moment this gate was wired in):
-
-      A. coordinator root with a nested APK checkout — local build-apk-013.ps1
-         <root>/scripts/ci-verify-snapshot.py + <root>/dsh-mobile-apk/app/...
-      B. self-contained APK repo root — cloud build-apk.mjs
-         <apk>/scripts/ci-verify-snapshot.py + <apk>/app/...
-      C. CI workflow root that is the APK checkout
-         <work>/dsh-mobile/scripts/ci-verify-snapshot.py + <work>/app/...
-
-    A missing applicationId is a FAILURE at the call site (no silent default):
-    the whole point of the gate is that package name and baked-in paths agree.
-    """
-    script = os.path.abspath(__file__)
-    script_dir = os.path.dirname(script)
-    root2 = os.path.dirname(script_dir)
-    root3 = os.path.dirname(root2)
-    candidates = (
-        os.path.join(root2, 'app', 'build.gradle.kts'),            # B: self-contained APK repo root
-        os.path.join(root3, 'app', 'build.gradle.kts'),            # C: CI layout <work>/app/...
-        os.path.join(root2, 'dsh-mobile-apk', 'app', 'build.gradle.kts'),  # A: <root>/dsh-mobile-apk/app/...
-    )
-    for gradle in candidates:
-        try:
-            text = open(gradle, 'r', encoding='utf-8').read()
-        except OSError:
-            continue
-        m = re.search(r'applicationId\s*=\s*"([^"]+)"', text)
-        if m:
-            return m.group(1)
-    return None
+    """Only this checkout may declare the package ID used by its snapshots."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(root, 'app', 'build.gradle.kts'), encoding='utf-8') as source:
+            match = re.search(r'applicationId\s*=\s*"([^"]+)"', source.read())
+    except OSError:
+        return None
+    return match.group(1) if match else None
 
 
 def authoritative_patch_path() -> str:
-    """Locate the authoritative profile-web.cordis.patch.yml in both layouts.
-    A missing authoritative file is a FAILURE (no silent SKIP): the gate must compare
-    against the真源, otherwise a stale/incorrect path can pass again."""
-    script = os.path.abspath(__file__)
-    script_dir = os.path.dirname(script)
-    root2 = os.path.dirname(script_dir)
-    root3 = os.path.dirname(root2)
-    candidates = (
-        os.path.join(script_dir, AUTHORITATIVE_PATCH_NAME),                                # same dir as the gate (every layout)
-        os.path.join(root2, 'scripts', AUTHORITATIVE_PATCH_NAME),                          # B: self-contained APK repo root
-        os.path.normpath(os.path.join(root2, '..', 'scripts', AUTHORITATIVE_PATCH_NAME)),  # A: coordinator root
-        os.path.join(root3, 'scripts', AUTHORITATIVE_PATCH_NAME),                          # C: CI layout
-        os.path.join(root3, 'dsh-mobile', 'scripts', AUTHORITATIVE_PATCH_NAME),
-        os.path.join(root2, 'dsh-mobile-apk', 'scripts', AUTHORITATIVE_PATCH_NAME),
-    )
-    seen = []
-    for cand in candidates:
-        cand = os.path.normpath(cand)
-        if cand in seen:
-            continue
-        seen.append(cand)
-        if os.path.isfile(cand):
-            return cand
-    return None
+    """Do not accept a profile from a parent or sibling checkout."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), AUTHORITATIVE_PATCH_NAME)
+    return path if os.path.isfile(path) else None
 
 
 def check_patch_pkg(label: str, patch_text: str, app_id: str, fail: list) -> None:
@@ -164,15 +116,12 @@ def normalize_expect_arch(expect: str):
 def scan(snapshot: str, expect: str, plugin_dirs, gradle_reader=app_id_from_gradle):
     """Gate a snapshot archive.
 
-    `gradle_reader` is injectable on purpose (issue #736): the default reads the real
-    repository's app/build.gradle.kts, which does not exist in every host that runs this
-    file -- the coordinator repo carries only a mirror copy of this script, so the self-test
-    turned red there. Tests pass a stub; production call sites keep the default.
+    Tests may inject a fixture package ID. Builds must use the local Gradle file.
     """
     # 输入前置校验（2026-10-27，issue #154 C2）。本门禁被接进两条构建链后是**硬阻断点**，
     # 输入缺失时必须给出「一眼能分清是环境问题还是真判红」的信息，不能抛 Python traceback
     # ——构建者看到 FileNotFoundError 栈看不出「我忘了先跑 build-snapshot-013.mjs」。
-    # 约定：exit 2 = 环境/用法错误（区别于 exit 1 = 判据不通过）。两仓逐字节同源。
+    # 约定：exit 2 = 环境/用法错误（区别于 exit 1 = 判据不通过）。
     raw_expect = expect
     expect = normalize_expect_arch(expect)
     if expect is None:
@@ -237,6 +186,11 @@ def scan(snapshot: str, expect: str, plugin_dirs, gradle_reader=app_id_from_grad
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:*') as tf:
         for m in tf:
             n = m.name
+            # Build artifacts only: never inspect or remove user-installed plugins.
+            # Catch the profile symlink itself and unlinked pnpm store copies.
+            if 'dsh-code-diff-viewer' in n and re.search(
+                    r'(?:^|/)node_modules/(?:\.pnpm/)?dsh-code-diff-viewer(?:@|/|$)', n):
+                fail.append(f'independent plugin in snapshot: {n}')
             if not m.isfile():
                 continue
             if n == 'usr/bin/node' and not checked_elf:
@@ -297,7 +251,7 @@ def scan(snapshot: str, expect: str, plugin_dirs, gradle_reader=app_id_from_grad
     auth_bytes = None
     if auth_path is None:
         fail.append(f'authoritative patch not found ({AUTHORITATIVE_PATCH_NAME}) — searched next to the '
-                    f'script and the coordinator scripts/ dir; 无权威真源不得放行')
+                    f'script; 无权威真源不得放行')
     else:
         with open(auth_path, 'rb') as f:
             auth_bytes = f.read()

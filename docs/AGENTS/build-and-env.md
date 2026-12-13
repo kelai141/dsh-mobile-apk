@@ -25,7 +25,7 @@ FileProvider path classification decodes XML attribute references exactly once b
 **FileProvider 宽映射调用点门禁**：`scripts/check-manifest-hardening.mjs` 从 manifest 的 `FILE_PROVIDER_PATHS` metadata 读取实际 paths XML；当任一路径映射回到 provider 基目录、越出基目录或使用 `root-path` 时，递归扫描 Java/Kotlin 源码，并要求 `getUriForFile` 标识符命中的相对路径与数量逐项匹配登记表。源码注释或字符串中的示例也计入命中数。移动、增加或删除调用点时，更新脚本中的清单和用途说明。本地可先跑 `node scripts/check-manifest-hardening.mjs --self-test`，再跑真实树判据 `node scripts/check-manifest-hardening.mjs`；本仓 PR static 不再运行这两条。
 
 ```powershell
-# 一键双 ABI（协调仓库根；快照→注入→门禁→gradle→out/）：
+# 一键双 ABI（本仓根；快照→注入→门禁→Gradle→out/）：
 pwsh -File scripts\build-apk-013.ps1 -Suffix ""          # 产物 out\v<版本>\dsh-mobile-apk-v<ver>-<abi>.apk
 # dev 快速档（单 ABI 缺省 x86_64 + 注入 preset 1；产物仅 dev 装机，禁发布资产）：
 pwsh -File scripts\build-apk-013.ps1 -Fast
@@ -33,8 +33,8 @@ pwsh -File scripts\build-apk-013.ps1 -Fast
 node scripts\build-snapshot-013.mjs <arm64|x86_64>
 # 插件单测/冒烟：
 node scripts\smoke-bridge.mjs                             # bridge 冒烟（现 22 断言，grep -c assert 现数）
-cd ..\dsh-client-ui-responsive && npm test && npm run build
-cd ..\plugins\dsh-android-<pkg> && npm run build
+npm --prefix dsh-client-ui-responsive test && npm --prefix dsh-client-ui-responsive run build
+npm --prefix plugins\dsh-android-<pkg> run build
 ```
 
 > **多线程/并行优先铁律（2026-09-08 用户定例，改任何构建脚本都适用）**：编译、构建、打包、归档、解压**一律使用多线程脚本**，不得用单线程等价命令替代——目的就是省掉一切可以省掉的构建时间。现行落点：
@@ -108,7 +108,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 
 **APK 三方案签名核验**：最终 APK 必须通过 `scripts/check-apk-signatures.mjs`，并断言 JAR/v1、APK v2、APK v3 均为 true，且签名证书指纹匹配**独立锚** `scripts/fixtures/apk-expected-cert.sha256`（期望证书的唯一真源，与 keystore 解耦；脚本内另存同一摘要作不变量常量，二者不一致即判红并点名「期望证书锚被改动」）。实际 APK 验证必须传 `--keystore`，但它只参与**交叉核对**（keystore 与锚不一致同样判红），不再产生期望值；锚缺失或格式非法一律判红，不得退化成「无期望值」而放行。**keystore 的 alias 与口令没有任何内置默认值**（issue #1031 后半）：检查器要求显式 `--keystore-alias`/`--keystore-pass` 或环境变量 `DSH_APK_KEYSTORE_ALIAS`/`DSH_APK_KEYSTORE_PASS`，两者都缺席即判红并点名缺哪一项、用哪个开关补。此前的 `|| 'androiddebugkey'`/`|| 'android'` 只对仓库自带 debug keystore 成立，换成任何一把真实发布钥都会让合法签名假红（实测 exit 1，补上环境变量才 exit 0）。仓库那份 debug keystore 的公开凭据（`androiddebugkey`/`android`，与 `app/build.gradle.kts` 的 `signingConfigs.repoDebug` 同源）集中在 `build-apk-engine.mjs` 的 `REPO_DEBUG_KEYSTORE_CREDENTIALS`，由它显式传给检查器——配对关系写在一处可读见，不是散落的猜测；换钥调用方用 CLI 参数或环境变量覆盖，不必改代码。`build-apk-source.yml` 的 `expected_signing_certificate` 经 `--print-expected-cert` 读同一份夹具，消除第二份真源。共享 `build-apk-engine.mjs verify` 默认传仓库固定的 `keystore/debug.keystore`，本地、portable 与发布终端链因此共用同一身份判据；直接调用检查器的 workflow 显式传入该路径。核验命令显式传 `apksigner verify --min-sdk-version 18`：APK 的 `minSdk=26`，而默认核验会按 26 判断老系统兼容性，可能把只供旧系统使用的 v1 SHA-256 签名报告为 false；API 18 起支持此 v1 摘要算法。此参数只选择核验兼容性下限，不改 APK 内容或签名。仍要求 apksigner 返回码为 0，并保留原始输出、scheme 判定与退出码。
 
-**APK 根目录传递约定**：云端 workflow 与本地来源链都显式传 `DSH_APK_DIR`；`check-runtime-assets.mjs` 必须优先使用该绝对根目录，不能仅凭 `ROOT/dsh-mobile-apk` 猜测协调仓布局。`--require` 仍严格要求该根下 `app/src/main/assets/patched`、快照和 registry 在场；缺件不得 SKIP 或自动生成。 `build-apk-013.ps1` 同样保留前置布局自检测得到的 `$apkDir`，不得在版本解析后重新硬编码 `Root\dsh-mobile-apk`。 发布链临时文件也不得假设 `$env:TEMP` 在所有 PowerShell runner 上存在；跨平台脚本使用 `[IO.Path]::GetTempPath()`。
+**APK 根目录传递约定**：云端 workflow 与本地来源链都显式传 `DSH_APK_DIR`；`check-runtime-assets.mjs` 必须优先使用该绝对根目录，默认根为本仓。`--require` 仍严格要求该根下 `app/src/main/assets/patched`、快照和 registry 在场；缺件不得 SKIP 或自动生成。 `build-apk-013.ps1` 同样保留前置布局自检测得到的 `$apkDir`，不得在版本解析后重新硬编码 `Root\dsh-mobile-apk`。 发布链临时文件也不得假设 `$env:TEMP` 在所有 PowerShell runner 上存在；跨平台脚本使用 `[IO.Path]::GetTempPath()`。
 
 **来源审计构建（ARM64）**：固定官方Harness 639ed015397290b3745d163aafe02ffee4aa3f84 / 0.2.0-rc.2，workflow检查packageManager pnpm11.7.0及Node范围 ^22.19.0 || >=24.0.0（来源runner使用Node24）。不启用LFS、不读旧base快照；第一方产物由固定源码构建并记录manifest/commit/hash。Electron桌面bundle不属于Android CLI部署闭包，构建脚本临时排除并留provenance；Cordis依赖按本次官方源码，不回退旧版源码伪装新pin。Termux bootstrap固定SHA认证、官方InRelease验签与逐deb哈希仍执行；node-pty源码/NDK与上游原生二进制输入分别披露，不声称全部本地编译。固定debug签名与apksigner自证沿用，真实APK/hash/provenance待构建后记录；source后缀与artifact名不代表另一签名。
 
@@ -197,7 +197,7 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
 
 ## 3. 环境无关的开发/维护流程（新人先读此节再动手）
 
-> 本节与协调仓库根 `AGENTS.md` §2-4 对齐，但以壳子仓库为落点；**下列命令均在协调仓库根执行（除非注明「壳内」）**，shell 引用路径用 `scripts/` 前缀。
+> 本节命令从 APK 仓库根目录执行。插件目录、脚本与 Android 工程属于同一检出。
 
 ### 3.1 环境矩阵（先对号入座）
 
@@ -211,7 +211,7 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
 
 ### 3.2 新环境起步流程（克隆 → 首包 → 装机验证）
 
-1. **取代码**：clone 协调仓库（主分支 `main`）；壳子仓库 `dsh-mobile-apk/` 是**独立 git**（主分支亦 `main`），按需 clone/关联；上游 `dsh/` 只读。
+1. **取代码**：检出 `kelai141/dsh-mobile-apk`，准备 Git LFS 基座与只读上游，按 `scripts/contract.json` 固定版本与提交。
 2. **构建快照**（仅 Windows 需 WSL）：`node scripts\build-snapshot-013.mjs <arm64|x86_64>`——Termux 源装配 + TARGETS 预装 + pnpm + 权威 cordis patch 覆盖 + 瘦身 + 归档（产物 snapshot.tar.xz + snapshot.sha256）。
 3. **一键打包**：`pwsh -File scripts\build-apk-013.ps1 -Suffix ""` → `out\v<版本>\dsh-mobile-apk-v<ver>-<abi>.apk`；门禁失败会中断并提示（清单见第 2 节）。
 4. **ABI 核对（坑 18）**：`aapt dump badging <apk>` 看 native-code，或解快照 tar 读 `usr/bin/node` 的 ELF e_machine（**62=x86_64，183=arm64**）——与目标设备一致再装。
@@ -223,7 +223,7 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
    装法（registry 已配 `registry.npmmirror.com`，各目录 `npm install` 即可）：
 
    ```powershell
-   # 协调仓根与 dsh-mobile-apk/ 两棵树各自独立，都要装
+   # 在本仓各插件目录安装构建依赖
    Get-ChildItem plugins -Directory | ForEach-Object { Push-Location $_.FullName; npm install; Pop-Location }
    Push-Location dsh-shell-termux; npm install; Pop-Location
    ```
@@ -234,13 +234,13 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
 
 | 改动面 | 落点 | 约束 |
 |---|---|---|
-| 壳层（桥/服务/看门狗/快照/权限） | 壳内 `app/src/main/java/com/dsharnessmobile/shell/` | 提交在壳子仓库独立 git |
+| 壳层（桥/服务/看门狗/快照/权限） | 壳内 `app/src/main/java/com/dsharnessmobile/shell/` | 提交本仓 PR |
 | 快照内容 / assets | 壳内 `app/src/main/assets/` | `snapshot.tar.xz` + `snapshot.sha256` **必须成对换**（坑 18） |
-| 构建链 / 门禁 | 协调根 `scripts/` | 改后跑完整门禁；命令变更须同步本文档 |
-| 安卓能力插件 | 协调根 `plugins/dsh-android-*` | `npm run build` 通过；重装配须「权威 patch 覆盖 + 冷启动」（坑 19） |
-| UI 注入层 | 协调根 `dsh-client-ui-responsive/` | `npm test && npm run build` |
+| 构建链 / 门禁 | 本仓 `scripts/` | 改后跑完整门禁；命令变更须同步本文档 |
+| 安卓能力插件 | 本仓 `plugins/dsh-android-*` | `npm run build` 通过；重装配须「权威 patch 覆盖 + 冷启动」（坑 19） |
+| UI 注入层 | 本仓 `dsh-client-ui-responsive/` | `npm test && npm run build` |
 | 执行器 / 页面兼容 | `dsh-shell-termux/`、`dsh-host-web-compat/` | 装配进快照 |
-| 上游引擎 | 协调根 `dsh/` | **禁改**（只读参考）；一律以补丁/插件/壳侧适配（vendor/ + PATCHES.md） |
+| 上游引擎 | `scripts/contract.json` 中的只读上游 | **禁改**（只读参考）；一律以补丁/插件/壳侧适配（vendor/ + PATCHES.md） |
 
 **每次改动关闭前必做三件事**：
 1. **文档同步**：本文件描述失真处当场更新 + 文末「更新记录表」登记（时间/版本/内容/更新者）。
@@ -257,7 +257,7 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
 | run-as 限制 | run-as 裸环境无 termux-exec 钩子 → `not executable: 64-bit ELF` / `CANNOT LINK` 是**假错误**；验证快照内二进制须带全套引擎 env（`LD_PRELOAD` + `TERMUX_EXEC__*` + `LD_LIBRARY_PATH` + `OPENSSL_CONF`） | 坑 22 |
 | PowerShell 转义 | 双引号内 `$var` 本地展开（引号地狱）；二进制经 `adb exec-out`/push 传输 | 坑 8 |
 | ABI 匹配 | debug 包默认 x86_64 快照，装 arm64 真机必崩；构建/安装前核对（3.2 步 4） | 坑 18 |
-| 工作树行尾噪声 | `git status` 的 ` M` 与 `check-patch-mirror` 的「仅行尾差异」WARN 常来自 autocrlf（一侧检出为 CRLF），**不是**内容漂移。先逐字节复核（`cmp a b` / `git diff --ignore-cr-at-eol`）再决定要不要动文件，别按噪声改内容 | 铁律 5/6 |
+| 工作树行尾噪声 | 先核对 `git diff --ignore-space-at-eol` 和 `.gitattributes`；不要改动有摘要约束的原始资产。 |
 
 ### 3.5 Windows + WSL 本地全链前置（2026-10-31 实测补齐）
 
@@ -306,14 +306,8 @@ foreach ($d in $dirs) {
 ```
 注意：第 138-149 行（3.2 步 7）写的是 `npm install`；有 lock 的包用 `npm ci` 更稳（不会改写 lock）。
 
-**④ 上游树必须带 `.git`，且必须是 `dsh-v0.2.1-rc.3`**
-`check-contract` 比对的不是 `package.json` 版本，而是 `git describe` / `HEAD`。两条硬要求：
-- **用 `D:\coding\dsh-mobile\dsh`**（`describe=dsh-v0.2.1-rc.3`、`HEAD=1f81c047…`），**不要**用主工作区那份 `.deploy-tmp/deepseek-harness`（是 `rc.2`，必红）；
-- **robocopy 不要加 `/XD .git`**，否则 `describe` 会回退到套壳仓的 tag 而判红：
-```powershell
-robocopy "D:\coding\dsh-mobile\dsh" ".deploy-tmp\deepseek-harness" /E /NFL /NDL /NJH /NJS /NP
-git -C .deploy-tmp\deepseek-harness describe --tags   # 必须打印 dsh-v0.2.1-rc.3
-```
+**④ 上游引擎是独立输入**
+以 `scripts/contract.json` 中的 `upstream.tag`、`upstream.commit` 和 `upstream.adaptationSourceRepo` 为准。源码适配须保留上游的 Git 元数据以核对版本；不要复制旧协调仓的工作树。
 
 **⑤ 官方快照要校大小**
 `gh release download` 会静默截断（实测首轮下到 4.4MB / 2.9MB）。必须核对字节数：

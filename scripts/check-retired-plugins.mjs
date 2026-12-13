@@ -71,7 +71,7 @@ export const JSON_ENTRY = 'scripts/plugin-dirs.json'
 export const SCAN_ENTRIES = [...TEXT_ENTRIES, JSON_ENTRY]
 
 /** 退役 token：插件包名 + 它独有的构建期产物名（catalog-snapshot.json 只被这个插件消费）。 */
-export const RETIRED_TOKENS = ['dsh-model-capability', 'catalog-snapshot']
+export const RETIRED_TOKENS = ['dsh-model-capability', 'catalog-snapshot', 'dsh-code-diff-viewer']
 
 /** plugin-dirs.json 里必须干净的三个数组（dirs/externals 参与注入，retiredExternals 只是历史位置表）。 */
 export const JSON_ARRAYS = ['dirs', 'externals', 'retiredExternals']
@@ -361,6 +361,9 @@ const selfTest = (silent) => {
       res.violations.length === 1 && res.violations[0].line === ps1Line
         && fmt(res.violations[0]).startsWith('scripts/build-apk-013.ps1:' + ps1Line + ': '),
       JSON.stringify(res.violations))
+
+    res = evaluate(makeRoot(files => { files['scripts/build-apk.mjs'] += '\nimport "dsh-code-diff-viewer"\n' }))
+    t('独立 diff viewer 不得由 APK 打包入口引入', exitCodeOf(res) === 1, 'code=' + exitCodeOf(res))
 
     // 6 负控：恢复目录快照生成段（catalog-snapshot token）
     const snapText = CLEAN['scripts/build-snapshot-013.mjs']

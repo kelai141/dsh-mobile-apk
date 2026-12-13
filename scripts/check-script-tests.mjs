@@ -46,7 +46,7 @@ const SCRIPT_DIR = join(ROOT, 'scripts')
  * 否则「豁免」会变成「永久静默」。
  */
 export const INLINED = [
-  { file: 'build-hard-manifest.test.mjs', coveredBy: 'build-apk.mjs / check-patch-mirror.mjs', since: '2026-10' },
+  { file: 'build-hard-manifest.test.mjs', coveredBy: 'build-apk.mjs', since: '2026-10' },
   { file: 'build-injection-staging.test.mjs', coveredBy: 'check-inject-completeness.mjs', since: '2026-10' },
   { file: 'check-api-route-auth-artifact.test.mjs', coveredBy: 'check-api-route-auth.mjs', since: '2026-10' },
   { file: 'check-inject-completeness.test.mjs', coveredBy: 'check-inject-completeness.mjs', since: '2026-10' },

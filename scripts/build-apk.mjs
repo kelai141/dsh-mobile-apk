@@ -2,7 +2,7 @@
 //
 // 对应本地 scripts/build-apk-013.ps1（PowerShell + wsl，仅 Windows）。本脚本是「可移植版」：
 // 在云端的 GHA ubuntu（原生 Linux）跑，也可在本地 Windows 跑（gate 脚本自带平台感知）。
-// 两树逐字节镜像（scripts/build-apk.mjs ⇄ dsh-mobile-apk/scripts/build-apk.mjs，check-patch-mirror 守）。
+// Local and cloud builds consume the same checkout and plugin manifest.
 //
 // 0.13.8-b ST-06 / F-ENV-04 真源化（此前是本链的三处陈旧字面量）：
 //   ① 版本 = app/build.gradle.kts 的 versionName（此前写死 0.13.0 → 产物名与输出目录恒错）；
@@ -32,16 +32,12 @@ import './lib/apk-node-runtime.cjs'
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 /** Python 命令名：Windows 用 python，Linux/WSL 用 python3，与 build-snapshot-013.mjs 一致。 */
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
-// apk 仓库目录：默认 ROOT/dsh-mobile-apk（协调仓布局）；云端 workflow 宿主若=apk 仓库（GITHUB_WORKSPACE），
-// 用 DSH_APK_DIR 覆盖（此时 ROOT 指向作为依赖签出的协调库子目录）。
-const apkDir = process.env.DSH_APK_DIR
-  || (existsSync(join(ROOT, 'dsh-mobile-apk')) ? join(ROOT, 'dsh-mobile-apk') : ROOT)
+const apkDir = process.env.DSH_APK_DIR || ROOT
 
 // ---- 真源 ①：版本（app/build.gradle.kts 的 versionName；与本地链 `build-apk-013.ps1` 同源）----
 const gradleCandidates = [
   join(apkDir, 'app', 'build.gradle.kts'),
   join(ROOT, 'app', 'build.gradle.kts'),
-  join(ROOT, 'dsh-mobile-apk', 'app', 'build.gradle.kts'),
 ]
 let VER = null
 let VER_SRC = null
@@ -70,7 +66,7 @@ const market = externalNamed('dshmarketplace-plugin')
 
 // 门禁集（唯一声明处；check-release-gates.mjs 断言与 build-apk-013.ps1 的差集 = 0）
 const GATE_SCRIPTS = [
-  'check-patch-mirror.mjs',
+  'check-patch-registry.mjs',
   // 0.14.2 T6：补丁测试夹具必须与 contract.baseline 同代（夹具停在上一代 = 补丁回归结构性假绿）。
   'check-patch-fixtures.mjs',
   // 0.14.5 C-1：夹具同代不等于断言被跑过——把 26 个补丁回归全部纳入执行，已知失败用带理由白名单记账。
@@ -237,8 +233,8 @@ try {
   requires('vendor market', join(market, 'package.json'))
 
   // ---- 2. 门禁（注入前；与 build-apk-013.ps1 同一份门禁集，0.13.8-b ST-06）----
-  log('门禁：补丁镜像一致性…')
-  run('node', [gate('check-patch-mirror.mjs')])
+  log('门禁：补丁登记与实现一致性…')
+  run('node', [gate('check-patch-registry.mjs')])
   log('门禁：补丁测试夹具随版（夹具代 == contract.baseline）…')
   run('node', [gate('check-patch-fixtures.mjs')])
   // 0.14.5 C-1：夹具同代**不等于**断言被跑过（26 个补丁回归此前只有 6 个有入口）。此处真的串行执行。
@@ -352,7 +348,7 @@ try {
     //   · `vendor/**/lib/` 是**入库跟踪**的（.gitignore 显式 `!vendor/...` 例外）→ 原地降级会写脏
     //     工作树，绊停发布链自身的 dirty 门禁，并让「产物可追溯到已提交源码」失效；
     //   · `plugins/*/lib/` 在 .gitignore 内，但原地降级会改写 lib/ 与包内 node_modules 副本 →
-    //     与 apk 仓镜像产生无意义漂移，把 check-patch-mirror 判红（本地链实测踩到）。
+    //     使后续构建误用临时降级结果。
     // 故：需要产物级降级的 vendor 三源先复制到 work 下的**暂存副本**再降级，并把暂存路径交给
     // combo 预计算与 inject-all（两处必须同一份，否则 combo 键与注入内容不一致）。
     // 我方 3 个带 client bundle 的包已在自己构建源里钉了 chrome87（tsdown.client.ts / build-client.mjs），
