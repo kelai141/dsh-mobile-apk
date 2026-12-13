@@ -481,7 +481,7 @@ class AndroidBridge(
   @JavascriptInterface
   fun openNativePath(path: String): Boolean = trusted { onOpenNativePath(path) }
 
-  /** 悬浮球开关态（持久化；开发者选项 → 悬浮球）。 */
+  /** 悬浮球开关态（持久化；通知 → 悬浮球）。 */
   @JavascriptInterface
   fun getOverlayEnabled(): Boolean = trusted { onGetOverlayEnabled() }
 

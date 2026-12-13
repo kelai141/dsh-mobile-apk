@@ -26,31 +26,6 @@ import { openSettingsDocument } from '../mobile/settings-document.ts'
  *  developer-options child seat (adb authorization panel et al) this section declares. */
 export type DevSectionProps = PropsRuntime<'settings.section'> & Partial<PropsRenderSlots<'settings.dev.item'>>
 
-/** 壳侧悬浮球开关真值回读（桥不可用/抛错 → false）。
- *  ST-02（页侧半边）：壳侧 getOverlayEnabled() = 偏好 && 悬浮窗权限 && 服务实例在场，
- *  权限缺失时偏好已回落 false —— 展示值只能以该回读为准，不得沿用上次的 UI 值。 */
-function readOverlayEnabled(): boolean {
-  try {
-    return window.androidBridge?.getOverlayEnabled?.() ?? false
-  } catch {
-    return false
-  }
-}
-
-type OverlayEntryShape = 'ball' | 'strip'
-
-/** An unreadable/missing bridge is not a default-ball preference or a successful write. */
-function readOverlayEntryStyle(): OverlayEntryShape | undefined {
-  try {
-    const bridge = window.androidBridge
-    if (typeof bridge?.getOverlayEntryStyle !== 'function' || typeof bridge.setOverlayEntryStyle !== 'function') return undefined
-    const stored = bridge.getOverlayEntryStyle()
-    return stored === 'ball' || stored === 'strip' ? stored : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
  * 破坏性/中断性操作的二次确认文案（0.14.1 批 9 / S3-14）。
  *
@@ -97,12 +72,6 @@ export function DevSection({ renderSlot }: DevSectionProps) {
       return false
     }
   })
-  // 0.13.2 W7：悬浮球开关（壳侧持久化 + overlay 权限引导；未授权返回 false 并自动跳系统设置）。
-  // ST-02：展示值一律以桥回读为准（壳侧 = 偏好 && 权限 && 服务在场），不做乐观置位。
-  const [overlayOn, refreshOverlay] = useShellState<boolean>(readOverlayEnabled)
-  const [overlayMsg, setOverlayMsg] = useState<string | null>(null)
-  const [entryStyle, refreshEntryStyle] = useShellState(readOverlayEntryStyle)
-  const [entryStyleFailed, setEntryStyleFailed] = useState(false)
   const [restarting, setRestarting] = useState(false)
   /** 重启/刷新等动作的失败回执（S3-15：旧实现在桥缺席时显示「重启中…」两秒后自己变回去）。 */
   const [actionMsg, setActionMsg] = useState<Notice | null>(null)
@@ -252,44 +221,6 @@ export function DevSection({ renderSlot }: DevSectionProps) {
     refreshDevLog()
   }, [refreshDevLog])
 
-  // 0.13.2 W7：悬浮球开关（实时查看 AI 工具调用 + 停止）。
-  const toggleOverlay = useCallback((enabled: boolean) => {
-    setOverlayMsg(null)
-    try {
-      const started = window.androidBridge?.setOverlayEnabled?.(enabled) ?? false
-      // ST-02：开关以桥回读为准（权限缺失时壳侧偏好已回落 false），不再乐观置位；
-      // 「返回后自动生效」因此不再成立——必须回前台重读 + 用户重新打开开关。
-      refreshOverlay()
-      if (enabled && !started) {
-        setOverlayMsg(tr('已打开系统授权页；授予后请重新打开本开关', 'The system permission page is open; turn this switch on again after granting.'))
-      } else if (enabled) {
-        setOverlayMsg(tr('悬浮球已开启：任意界面可拖拽；点开面板实时查看工具调用，可一键停止', 'The floating ball is on: drag it anywhere and tap it to watch tool calls and stop them.'))
-      } else {
-        setOverlayMsg(tr('悬浮球已关闭', 'The floating ball is off'))
-      }
-    } catch {
-      setOverlayMsg(tr('应用内连接不可用（悬浮球仅安卓应用内支持）——请重新打开应用后重试', 'The bridge is unavailable; the floating ball only works inside the Android app. Reopen it and try again.'))
-    }
-  }, [refreshOverlay])
-
-  const changeEntryStyle = useCallback((requested: string) => {
-    if (requested !== 'ball' && requested !== 'strip') return
-    setEntryStyleFailed(false)
-    try {
-      const bridge = window.androidBridge
-      if (readOverlayEntryStyle() === undefined || bridge?.setOverlayEntryStyle === undefined) {
-        setEntryStyleFailed(true)
-      } else {
-        bridge.setOverlayEntryStyle(requested)
-        // Read after writing, including refusal/mismatch; never show an optimistic shape.
-        setEntryStyleFailed(readOverlayEntryStyle() !== requested)
-      }
-    } catch {
-      setEntryStyleFailed(true)
-    }
-    refreshEntryStyle()
-  }, [refreshEntryStyle])
-
   // 0.13.1 W4：配置导入/导出（安全手改通道——引擎读私有目录，外部改共享副本无效）。
   const [configMsg, setConfigMsg] = useState<string | null>(null)
 
@@ -367,41 +298,6 @@ export function DevSection({ renderSlot }: DevSectionProps) {
           <Switch checked={devLog} onChange={(next) => toggleLog(next)} label={tr('调试日志', 'Debug log')} />
         </div>
       </div>
-
-      {/* 0.13.2 W7：悬浮球（实时工具流 + 停止）。
-          P5-6：与「手机控制」页的虚拟屏浮窗去混淆——旧文案两处都只说「浮窗/浮球」，
-          用户分不清哪个是任务面板入口、哪个是虚拟屏画面。此处点名各自是什么。 */}
-      <div className="dsh-gs-row">
-        <div className="dsh-gs-text">
-          <div className="dsh-gs-title">{tr('悬浮球（任务面板入口）', 'Floating ball (task panel)')}</div>
-          <div className="dsh-gs-desc">
-            {tr('点开可看工具调用并随时停止；它不是手机控制页的虚拟屏浮窗。', 'Tap it to watch tool calls and stop them. It is not the virtual screen window in Phone control.')}
-          </div>
-        </div>
-        <div className="dsh-gs-control">
-          <Switch checked={overlayOn} onChange={(next) => toggleOverlay(next)} label={tr('悬浮球（任务面板入口）', 'Floating ball (task panel)')} />
-        </div>
-      </div>
-      {overlayMsg !== null && <p className="dsh-dev-hint">{overlayMsg}</p>}
-      <label className="dsh-screen-scope-row" data-overlay-entry-setting>
-        <span>
-          <strong>{tr('新悬浮入口形态', 'New floating entry shape')}</strong>
-          <small>{tr('仅对新悬浮界面生效；此设置不会启用新界面或开启悬浮窗，旧版入口保持不变。', 'Requires the new overlay UI. This setting does not enable it or turn on the overlay; the legacy entry is unchanged.')}</small>
-          <small>{tr('自由球可拖动；贴边后继续向外滑可收成细条，细条向屏内拉出恢复球。', 'Drag the free ball; after reaching either edge, slide farther outward to make a strip. Pull the strip inward to restore the ball.')}</small>
-          {entryStyle === undefined && <small>{tr('当前应用无法读写入口形态，请更新或重新打开应用后重试。', 'The entry shape is unavailable in this app. Update or reopen the app and try again.')}</small>}
-        </span>
-        <select
-          aria-label={tr('新悬浮入口形态', 'New floating entry shape')}
-          disabled={entryStyle === undefined}
-          value={entryStyle ?? ''}
-          onChange={(event) => changeEntryStyle(event.target.value)}
-        >
-          <option value="" disabled>{tr('不可用', 'Unavailable')}</option>
-          <option value="ball">{tr('自由悬浮球', 'Free ball')}</option>
-          <option value="strip">{tr('边缘细条', 'Edge strip')}</option>
-        </select>
-      </label>
-      {entryStyleFailed && <p role="status" className="dsh-dev-hint">{tr('入口形态未保存，请重新打开应用后重试。', 'The entry shape was not saved. Reopen the app and try again.')}</p>}
 
       {/* 0.13.1 W4：配置导入/导出（安全手改通道；引擎读私有目录，改共享目录副本无效） */}
       <div className="dsh-gs-row dsh-gs-stacked">

@@ -49,8 +49,20 @@ html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div:has(> div > butt
 }
 
 html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div:has(> div > button[aria-pressed]:first-child:nth-last-child(3)) > div:has(> button[aria-pressed]) {
-  flex: 1 1 auto;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: row;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 6px;
+}
+
+html[data-dsh-mobile-form] [data-shortcut-modal='settings'] div:has(> button[aria-pressed]:first-child:nth-last-child(3)) > button[aria-pressed] {
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 2px;
+  gap: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 `
