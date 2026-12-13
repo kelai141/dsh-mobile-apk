@@ -29,12 +29,12 @@ class DeviceControlService : AccessibilityService() {
     /** 设置页展示用的状态 JSON（不含令牌本身）。 */
     fun statusJson(context: Context): String {
       val enabled = connected()
-      val restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+      val systemEnabled = systemAccessibilityEnabled(context)
       return JSONObject()
         .put("enabled", enabled)
         .put("label", UiText.t(context, UserCopy.A11Y_SERVICE_NAME, UserCopy.A11Y_SERVICE_NAME_EN))
-        .put("sdk", Build.VERSION.SDK_INT)
-        .put("restrictedSettingsApplies", restricted)
+        .put("sdk", Build.VERSION.SDK_INT).put("systemEnabled", systemEnabled ?: JSONObject.NULL)
+        .put("restrictedSettingsApplies", systemEnabled == false && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
         .put(
           "hint",
           if (enabled) {
@@ -42,8 +42,8 @@ class DeviceControlService : AccessibilityService() {
           } else {
             UiText.t(
               context,
-              "未开启：到 系统设置 → 无障碍 → 已下载的服务 里开启「" + UserCopy.A11Y_SERVICE_NAME + "」",
-              "Off: open Settings → Accessibility → Downloaded services and turn on " + UserCopy.A11Y_SERVICE_NAME_EN,
+              "服务未连接：请到 系统设置 → 无障碍 → 已下载的服务 检查「" + UserCopy.A11Y_SERVICE_NAME + "」",
+              "Not connected: open Settings → Accessibility → Downloaded services and check " + UserCopy.A11Y_SERVICE_NAME_EN,
             )
           },
         )
@@ -121,4 +121,16 @@ class DeviceControlService : AccessibilityService() {
     }
   }
 
+}
+
+/** This is the system switch, not evidence of a live service or a restricted setting. */
+internal fun systemAccessibilityEnabled(context: Context): Boolean? = try {
+  val expected = android.content.ComponentName(context, DeviceControlService::class.java)
+  val services = android.provider.Settings.Secure.getString(
+    context.contentResolver,
+    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+  )
+  services.orEmpty().split(':').any { android.content.ComponentName.unflattenFromString(it) == expected }
+} catch (_: Exception) {
+  null
 }

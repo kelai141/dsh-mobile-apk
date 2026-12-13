@@ -99,7 +99,7 @@ tier-2（`isolationTier=process-suffix`）把浏览器视图放在 `:browser` �
 
 ## 0.13.5 W4 桥协议增量（设备控制授权面）
 
-- `a11yStatus()`：无障碍控制通道状态 JSON `{enabled,label,sdk,restrictedSettingsApplies,hint,tokenConfigured}`（壳侧 `DeviceControlService.statusJson`）。
+- `a11yStatus()`：无障碍控制通道状态 JSON `{enabled,systemEnabled,label,sdk,restrictedSettingsApplies,hint,tokenConfigured}`（壳侧 `DeviceControlService.statusJson`）。`enabled` 沿用既有含义，指应用当前持有服务连接；`systemEnabled` 指系统允许列表是否包含本服务，查询异常为 null，旧桥不提供此字段。设置页可见时每 3 秒刷新无障碍状态。已允许但未连接不等于被系统限制或崩溃；`restrictedSettingsApplies` 只表示可能需要设置指引，不代表已探测到限制。
 - `openA11ySettings()`：官方 Intent `Settings.ACTION_ACCESSIBILITY_SETTINGS` 跳系统无障碍页（失败回退 `ACTION_SETTINGS` + Toast 引导）。
 - `unlockRestrictedSettings()`：Android 13+ 一键解锁受限设置（`appops set <pkg> ACCESS_RESTRICTED_SETTINGS allow`，**0.14.0 起走 Shizuku 特权 shell**——内置 adb 已退役，旧文写的「壳侧 ADB 通道」是遗留措辞；未授权/未就绪失败关闭，返回 `{ok,message}`）。
 - 引擎侧只读状态端点 `/api/android/privilege/status` 新增 `control:{a11yEnabled,queue,tokenConfigured}` 与工具 `android_privilege_status` 的 `gates`/`control` 字段。
