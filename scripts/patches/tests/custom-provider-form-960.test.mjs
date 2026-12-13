@@ -11,7 +11,8 @@
 //
 // 做法：从**上游原始字节**（夹具，与快照引擎树逐字节同源）出发施加补丁，再把产物真的跑起来。
 // 不拿 vendor/ 已入库产物当输入——那是补丁链的输出，拿它当夹具测不出补丁是否真的起作用。
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -72,6 +73,13 @@ export const getAllBuiltinModels = (id) => (id === provider.id ? provider.models
     '@earendil-works/pi-ai/api/openai-completions.lazy': 'export const openAICompletionsApi = {}',
     '@earendil-works/pi-ai/api/openai-responses.lazy': 'export const openAIResponsesApi = {}',
     '@earendil-works/pi-ai/utils/overflow': 'export const isContextOverflow = () => false',
+    '@earendil-works/pi-ai/utils/estimate': `
+export function estimateTextAndImageContentTokens() { throw new Error('Discovery must not estimate prompt tokens') }
+`,
+    '@deepseek-ai/dsh-llm/message': `
+function unexpectedMessage() { throw new Error('Discovery must not process message content') }
+export { unexpectedMessage as extractTextContent, unexpectedMessage as requestImageBudgetFailure, unexpectedMessage as uniqueRequestImageRefs }
+`,
     '@deepseek-ai/dsh-llm': `
 export class LlmError extends Error { constructor(message, code, opts) { super(message); this.code = code; if (opts?.cause) this.cause = opts.cause } }
 export const attributionHeaders = () => ({})
@@ -79,6 +87,7 @@ export const assertUsableApiKey = (value) => value
 export const normalizeApiKey = (value) => ({ ok: true, value })
 export const contentHasImage = () => false
 export const offloadedImageText = () => ''
+export function textOnlyImageText() { throw new Error('Discovery must not process images') }
 export const projectOffloadedImages = (value) => value
 export const requestImageHandleText = () => ''
 export const requiredImageOffload = () => false
@@ -95,56 +104,83 @@ export const IMAGE_OFFLOAD_REQUIRED_CODE = 'image-offload-required'
 export const INVALID_CREDENTIAL_CODE = 'invalid-credential'
 export const QUOTA_EXCEEDED_CODE = 'quota-exceeded'
 `,
+    '@deepseek-ai/cordis': `
+export class Service {
+  constructor(ctx, name) {
+    this.ctx = ctx
+    this.name = name
+    ctx.reflect.provide(name, this)
+  }
+}
+`,
     '@deepseek-ai/dsh-launch-environment': 'export const launchEnvironmentOf = () => ({ get: () => undefined })',
     '@deepseek-ai/dsh-util-values': 'export const deepEqualJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)',
     '@deepseek-ai/dsh-timeout': 'export const MAX_TIMER_DELAY_MS = 1000; export const idleWatchdog = () => ({}); export const timeoutOf = () => ({})',
     '@deepseek-ai/dsh-brand': 'export const brandString = (value) => value',
     '@deepseek-ai/dsh-attachment': 'export const requestImageDimensions = () => undefined',
     '@deepseek-ai/schemastery': 'const chain = new Proxy(function () {}, { get: () => chain, apply: () => chain, construct: () => chain }); export default chain',
-    '@deepseek-ai/dsh-credentials': 'export const credentialKey = () => ""; export const credentialKeyId = () => ""; export const credentialKeyScope = () => ""; export const credentialRef = () => ""; export const isCredentialKeySegment = () => true; export const isCredentialRefName = () => true',
+    '@deepseek-ai/dsh-credentials': `
+export { normalizeApiKey } from '@deepseek-ai/dsh-llm'
+export const credentialKey = () => ""
+export const credentialKeyId = () => ""
+export const credentialKeyScope = () => ""
+export const credentialRef = () => ""
+export const isCredentialKeySegment = () => true
+export const isCredentialRefName = () => true
+`,
   }
 }
 
-/**
- * 把施加过补丁的适配器真的跑起来，取出它注册进 llm 服务的 discover 闭包。
- * @param source 施加过补丁的适配器源码
- * @returns 注册进 llm 服务的 discover 闭包
- */
-async function loadDiscovery(source) {
+function discoveryFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-960-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  // The adapter imports both dsh-llm and dsh-llm/message. Publish the root
+  // and all supported subpaths together, regardless of declaration order.
+  const packages = new Map()
   for (const [specifier, code] of Object.entries(stubDependencies())) {
-    // 形如 '@earendil-works/pi-ai/providers/all' 的是**子路径导出**：必须按包名建包，
-    // 再用 exports 通配映射到对应文件，否则 Node 会把整个子路径当目录去解析。
-    // 包名 = 首个 / 之前（含 scope 的第二个 /）；其后全是子路径。
     const parts = specifier.split('/')
-    const nameParts = specifier.startsWith('@') ? 2 : 1
-    const isSubpath = parts.length > nameParts
-    const packageName = parts.slice(0, nameParts).join('/')
-    const subpath = isSubpath ? '.' + specifier.slice(packageName.length) : '.'
-    const dir = join(root, 'node_modules', packageName)
-    mkdirSync(dir, { recursive: true })
-    const file = isSubpath ? subpath.slice(2) + '.js' : 'index.js'
-    mkdirSync(join(dir, dirname(file)), { recursive: true })
-    writeFileSync(join(dir, file), code)
-    // exports 的键必须带通配，Node 才会把具体子路径映射过来。
-    const exportsMap = {}
-    for (const key of Object.keys(stubDependencies())) {
-      if (!key.startsWith(packageName + '/')) continue
-      exportsMap['./*'] = './*.js'
-    }
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({
-      name: packageName, version: '0.0.0', type: 'module',
-      ...(isSubpath ? { exports: exportsMap } : { main: 'index.js' }),
-    }))
+    const packageName = parts.splice(0, specifier.startsWith('@') ? 2 : 1).join('/')
+    const subpath = parts.length ? './' + parts.join('/') : '.'
+    const file = parts.length ? subpath + '.js' : './index.js'
+    const target = join(root, 'node_modules', packageName, file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, code)
+    if (!packages.has(packageName)) packages.set(packageName, {})
+    packages.get(packageName)[subpath] = file
   }
-  const file = join(root, 'adapter.mjs')
+  for (const [name, exports] of packages) {
+    const manifest = { name, version: '0.0.0', type: 'module', exports }
+    writeFileSync(join(root, 'node_modules', name, 'package.json'), JSON.stringify(manifest))
+  }
+  return join(root, 'adapter.mjs')
+}
+
+test('A: discovery exposes the package root and message subpath without aliases', (t) => {
+  const { resolve } = createRequire(discoveryFixture(t))
+  const llm = '@deepseek-ai/dsh-llm'
+  assert.notEqual(resolve(llm), resolve(llm + '/message'))
+  assert.throws(() => resolve(llm + '/index'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+  assert.throws(() => resolve(llm + '/message.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+})
+
+// Run the patched adapter and capture the callback it registers with the LLM service.
+async function loadDiscovery(t, source) {
+  const file = discoveryFixture(t)
   writeFileSync(file, source)
   const module = await import(pathToFileURL(file).href)
   let discovery
+  const services = new Map()
   const ctx = {
     effect: (fn) => { const dispose = fn(); return () => (typeof dispose === 'function' ? dispose() : undefined) },
     on: () => () => {},
-    get: () => undefined,
+    get: (name) => services.get(name),
+    reflect: {
+      provide(name, service) {
+        assert.equal(name, 'piAiProviders')
+        assert.ok(!services.has(name), 'Duplicate provider registry')
+        services.set(name, service)
+      },
+    },
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
     inject: (_deps, fn) => { fn(ctx) },
     fiber: { entry: { options: { id: 'llm-pi-ai' } } },
@@ -196,8 +232,8 @@ test('A: 补丁幂等，半补丁与锚点漂移都拒绝写回', () => {
   assert.throws(() => patchCustomEndpointDiscovery('no anchor here'), /锚点未命中/)
 })
 
-test('A: 带 baseURL 的请求真的向 {baseURL}/models 取列表', async () => {
-  const discovery = await loadDiscovery(patchCustomEndpointDiscovery(PIAI()))
+test('A: 带 baseURL 的请求真的向 {baseURL}/models 取列表', async (t) => {
+  const discovery = await loadDiscovery(t, patchCustomEndpointDiscovery(PIAI()))
   const calls = []
   const restore = stubFetch((url) => {
     calls.push(url)
@@ -212,8 +248,8 @@ test('A: 带 baseURL 的请求真的向 {baseURL}/models 取列表', async () =>
   }
 })
 
-test('A: 端点失败时明确报错，绝不回落内置目录', async () => {
-  const discovery = await loadDiscovery(patchCustomEndpointDiscovery(PIAI()))
+test('A: 端点失败时明确报错，绝不回落内置目录', async (t) => {
+  const discovery = await loadDiscovery(t, patchCustomEndpointDiscovery(PIAI()))
   const restore = stubFetch(() => jsonResponse({ error: 'nope' }, 500))
   try {
     await assert.rejects(
@@ -228,8 +264,8 @@ test('A: 端点失败时明确报错，绝不回落内置目录', async () => {
   }
 })
 
-test('A: 没给 baseURL 时仍读内置目录（保住原有行为）', async () => {
-  const discovery = await loadDiscovery(patchCustomEndpointDiscovery(PIAI()))
+test('A: 没给 baseURL 时仍读内置目录（保住原有行为）', async (t) => {
+  const discovery = await loadDiscovery(t, patchCustomEndpointDiscovery(PIAI()))
   const calls = []
   const restore = stubFetch((url) => {
     calls.push(url)
@@ -244,12 +280,12 @@ test('A: 没给 baseURL 时仍读内置目录（保住原有行为）', async ()
   }
 })
 
-test('A 负控：退回 provider 优先后，端点一次都没被请求，结果变成内置目录 193 条', async () => {
+test('A 负控：退回 provider 优先后，端点一次都没被请求，结果变成内置目录 193 条', async (t) => {
   // 负控 = 把本补丁的那一处判断改回去，其它字节完全不动。
   const broken = patchCustomEndpointDiscovery(PIAI())
     .replace('if (!endpointGiven && request.provider !== void 0) {', 'if (request.provider !== void 0) {')
   assert.notEqual(broken, patchCustomEndpointDiscovery(PIAI()), '负控必须真的改到字节')
-  const discovery = await loadDiscovery(broken)
+  const discovery = await loadDiscovery(t, broken)
   const calls = []
   const restore = stubFetch((url) => {
     calls.push(url)
