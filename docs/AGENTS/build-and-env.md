@@ -379,6 +379,14 @@ Windows 优先用 rustc 1.99.0 的 GNU host toolchain（默认 MSVC 常缺 `link
 
 本机 GNU host toolchain 已通过 `rustup run stable-x86_64-pc-windows-gnu cargo test --locked --offline --manifest-path native/phone-control-core/Cargo.toml`（94 项）；GNU 宿主链接可用。Android 交叉编译和 Gradle 任务图验证由主线程在 Cargo 稳定后批量执行。
 
+## WebView 浏览器脚本目标
+
+`scripts/lib/browser-syntax-target.mjs` 同时供响应式入口及延迟分片、Android 桥接的浏览器包、语法下限门禁使用。
+Node 侧编译目标与此无关。注入前上游目录通过不等于 APK 内的脚本可解析：本仓构建的插件随后才加入。
+请对注入后的快照执行 `node scripts/check-browser-syntax-floor.mjs --scan <快照路径>`，
+核对 web 和 headless 两套副本，并用目标内核验证入口及 `client.linux-environment.js` 都能注册。
+单看 TypeScript 或确认静态块已经消失，会漏掉旧内核无法解析的逻辑赋值。
+
 ## 多文件运行时资产校验
 
 `check-runtime-assets.mjs` 从同一快照一次提取主文件、registry声明的配套文件和所属包清单。正文检查仍以候选asset为主文件，不允许用快照副本覆盖候选。多文件补丁缺配套、身份不符或任一正文漂移均拒绝；`--self-test` 包含真实CLI正控和负控。启动旧资产覆盖现象及本轮证据见 `docs/contrib/kelai141/2026-11-01-image-preview-and-manual-reclaim.md`。

@@ -82,7 +82,7 @@ const argOf = (f, d = null) => { const i = argv.indexOf('--' + f); return i >= 0
 // 同一份快照和同一份引擎补丁；预期两版原始入口都有差分、降级后归零。
 // --scan 检查的是文件；HTML 解析以及旧内核的首次导航仍须单独实测。
 // 不得只靠门禁通过就宣称 WebView 整体可用。
-const TARGET_LOW = 'chrome83'
+import { BROWSER_TARGET as TARGET_LOW } from './lib/browser-syntax-target.mjs'
 const TARGET_HIGH = 'esnext'    // 对照臂（当前出厂口径）
 /**
  * 对 esbuild 兼容表的**逐项纠偏**：只登记「esbuild 认为 TARGET_LOW 不支持、但真实 Chromium 83 支持」

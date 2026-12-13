@@ -1,6 +1,7 @@
 // PDF.js 6.3.289 is bundled as a JS *string*. The host syntax pass cannot see
 // it; the WebView's tapIndex polyfills do not reach a module Worker's realm.
 import { createHash } from 'node:crypto'
+import { BROWSER_TARGET } from './browser-syntax-target.mjs'
 
 const upstream = '8ab0e5e30031b4a06ecfddd5ae9562f0227f830ee7ec9ed1a968b134243d2386'
 // Pinned alongside the input: detect a missed, partial or double transform.
@@ -96,7 +97,7 @@ export async function lowerPdfPreview(rel, text, ts, esbuild) {
     .replaceAll('return o.transferToFixedLength(c)', 'return finishFont(o,c)')
   const license = source.slice(0, source.indexOf('const e='))
   const result = await esbuild.transform('(' + installWorkerBuiltins + ')();\n' + finishFont + '\n' + code, {
-    target: 'chrome83', format: 'esm', minify: true, legalComments: 'none',
+    target: BROWSER_TARGET, format: 'esm', minify: true, legalComments: 'none',
   })
   const worker = license + result.code
   if (digest(worker) !== lowered) throw new Error('Unexpected lowered PDF.js Worker digest: ' + digest(worker))
