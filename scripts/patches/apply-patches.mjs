@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ENV_MARKER as PTC_ENV_MARKER, LAUNCH_MARKER as PTC_LAUNCH_MARKER, assertChildClearing, patchEnvironment, patchRuntimeIndex, planPatch } from './ptc-android-native-A1.mjs'
 import { PI_STREAMING_FILES, planPiStreaming } from './pi-upstream-streaming-020.mjs'
+import { PINNED_PI_AI } from './engine-versions.mjs'
 import { MIMO_PI_FILE, planMimoThinking } from './mimo-thinking-toggle-056.mjs'
 import { REASONING_FILES, planReasoning } from './data/reasoning-envelope-1304.mjs'
 import { TYPERT_SCAN_MARKER, planTypertRegistryScan } from './data/registry-scan-c4.mjs'
@@ -53,6 +54,18 @@ import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const registry = JSON.parse(readFileSync(join(HERE, 'registry.json'), 'utf8'))
 const compat = JSON.parse(readFileSync(join(HERE, 'data', 'compat-map.json'), 'utf8'))
+
+// G2 wraps the signed upstream mapping. Keep its legacy-reasoning decoder
+// tied to the package pin in both the original and the guarded mapping.
+function toolCallSignatureGuard() {
+  let decoder
+  switch (PINNED_PI_AI) {
+    case '1.3.0': decoder = 'parseLegacyEncryptedReasoningDetail'; break
+    case '1.9.0': decoder = 'decodeLegacyToolCallReasoningDetail'; break
+    default: throw new Error(`pi-toolcall-G2: unsupported pi-ai@${PINNED_PI_AI}`)
+  }
+  return `const geminiThoughtSignature = tc.thoughtSignature && !${decoder}(tc.thoughtSignature)`
+}
 
 // issue #507 的语义版本标记：勾选「仅移动端可用」时只放行 compat==="ok"，且过滤状态走独立的
 // mobile=1 查询参数（不再编码进搜索词）。marker 进**产物字节**，作为 check() 的判据——只认旧 marker
@@ -3027,8 +3040,11 @@ const IMPLS = {
   'pi-toolcall-G2': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js',
     scope: 'engine',
-    check: (s) => s.includes('dsh-mobile tool_call guard (G2)') && s.includes('dsh-mobile continuation guard (G2)'),
+    check: (s) => s.includes('dsh-mobile tool_call guard (G2)') &&
+      s.includes('dsh-mobile continuation guard (G2)') &&
+      s.split(toolCallSignatureGuard()).length === 2,
     apply: (s) => {
+      const signatureGuard = toolCallSignatureGuard()
       const DECL_OLD = '    const params = [];\n    const normalizeToolCallId = (id) => {'
       const DECL_NEW = '    const params = [];\n'
         + '    // dsh-mobile tool_call guard (G2): ids of tool calls dropped from this request.\n'
@@ -3036,7 +3052,7 @@ const IMPLS = {
         + '    const normalizeToolCallId = (id) => {'
       // pi-ai 1.3.0 official streaming patch inserts the Gemini thought_signature passthrough
 // lines inside this block; this patch runs after it, so they are part of the anchor.
-const MAP_OLD = [
+      const MAP_OLD = [
         '            if (toolCalls.length > 0) {',
         '                assistantMsg.tool_calls = toolCalls.map((tc) => {',
         '                    const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);',
@@ -3050,7 +3066,7 @@ const MAP_OLD = [
         '                            },',
         '                        };',
         '                    }',
-        '                    const geminiThoughtSignature = tc.thoughtSignature && !parseLegacyEncryptedReasoningDetail(tc.thoughtSignature)',
+        '                    ' + signatureGuard,
         '                        ? tc.thoughtSignature',
         '                        : undefined;',
         '                    return {',
@@ -3094,7 +3110,7 @@ const MAP_OLD = [
         '                        // 官方 streaming 补丁的 hunk#2 在这里声明 geminiThoughtSignature，下面 extra_content 要用它。',
         '                        // MAP_OLD 把它连同上下文一起匹配掉了，MAP_NEW 必须原样写回——否则 G2 施加后',
         '                        // 该标识符未定义（运行期 ReferenceError；check 轮表现为 hunk#2 产物凭空消失）。',
-        '                        const geminiThoughtSignature = tc.thoughtSignature && !parseLegacyEncryptedReasoningDetail(tc.thoughtSignature)',
+        '                        ' + signatureGuard,
         '                            ? tc.thoughtSignature',
         '                            : undefined;',
         '                        return {',
