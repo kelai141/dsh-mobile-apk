@@ -1,4 +1,4 @@
-"""Trust only one immutable preview-test2 artifact from a successful same-main build."""
+"""Trust only one immutable preview-test2 artifact from a successful main build with no intervening product changes."""
 import hashlib
 import json
 import os
@@ -20,6 +20,47 @@ LOCK = Path(__file__).resolve().parents[1] / 'source-build/android-node-candidat
 def check(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+# Explicit, not a directory glob: adding a file requires a fresh build.
+SMOKE_FILES = {
+    '.github/workflows/candidate-avd.yml',
+    'scripts/candidate-avd/emulator.sh',
+    'scripts/candidate-avd/verify.py',
+    'scripts/candidate-avd/verify_test.py',
+    'scripts/candidate-avd/run.mjs',
+    'scripts/candidate-avd/provider.mjs',
+    'scripts/candidate-avd/session.mjs',
+    'scripts/candidate-avd/session.test.mjs',
+    'scripts/candidate-avd/Smoke.java',
+    'scripts/candidate-avd/AndroidManifest.xml',
+}
+
+
+def verify_lineage(producer, smoke, cwd=None):
+    def git(*args):
+        cmd = ['git', '--no-replace-objects', *args]
+        return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.PIPE).decode('utf-8')
+
+    check(all(re.fullmatch('[0-9a-f]{40}', sha) for sha in (producer, smoke)), 'invalid commit')
+    check(git('rev-parse', 'HEAD').strip() == smoke, 'unexpected smoke checkout')
+    if producer == smoke:
+        return []
+    check(git('rev-parse', '--is-shallow-repository').strip() == 'false', 'incomplete history')
+    git('merge-base', '--is-ancestor', producer, smoke)
+    # Inspect every edge, including merged branches and changes later reverted.
+    changed = set()
+    visited = {producer}
+    for row in git('rev-list', '--reverse', '--topo-order', '--parents', producer + '..' + smoke).splitlines():
+        commit, *parents = row.split()
+        check(parents and visited.issuperset(parents), 'incomplete or divergent history')
+        for parent in parents:
+            diff = git('diff-tree', '-r', '--no-renames', '--name-only', '-z', parent, commit)
+            changed.update(filter(None, diff.split(chr(0))))
+            check(changed <= SMOKE_FILES, 'non-smoke change since build: rebuild required')
+        visited.add(commit)
+    check(smoke in visited and changed, 'no verifiable smoke changes')
+    return sorted(changed)
 
 
 def validate_source(run, art, sha, build_id, artifact_id):
@@ -83,7 +124,11 @@ def main():
 
     run = json.loads(api(f'runs/{build}'))
     art = json.loads(api(f'artifacts/{artifact}'))
-    validate_source(run, art, sha, build, artifact)
+    producer = run['head_sha']
+    validate_source(run, art, producer, build, artifact)
+    changed = verify_lineage(producer, sha)
+    identity = dict(commit=producer, buildSha=producer, smokeSha=sha, changedFiles=changed)
+    print(json.dumps(identity))
     folder = Path('.deploy-tmp/avd')
     folder.mkdir(parents=True, exist_ok=False)
     archive, apk = folder / 'input.zip', folder / 'candidate.apk'
@@ -92,7 +137,7 @@ def main():
     check('sha256:' + digest(archive) == art['digest'], 'archive SHA-256 mismatch')
     with zipfile.ZipFile(archive) as z:
         proof, = [f for f in z.infolist() if Path(f.filename).name == 'rc1-proof.json']
-        verify_proof(json.loads(z.read(proof)), sha, expected)
+        verify_proof(json.loads(z.read(proof)), producer, expected)
         member, = [f for f in z.infolist() if f.filename.endswith('.apk')]
         with z.open(member) as src, apk.open('xb') as dst:
             shutil.copyfileobj(src, dst)
@@ -103,7 +148,7 @@ def main():
     check_runtime(apk)
     output = folder / 'evidence'
     output.mkdir()
-    (output / 'identity.json').write_text(json.dumps(dict(commit=sha, run=build, artifact=artifact,
+    (output / 'identity.json').write_text(json.dumps(dict(**identity, run=build, artifact=artifact,
         apkSha256=expected, archiveSha256=art['digest'], engine='0.3.0-rc.1', versionName=VERSION,
         versionCode=87, abi='x86_64', node='24.23.0'), indent=2))
 
