@@ -177,6 +177,19 @@ supportedOps 形状为 {"state":"unknown"} 或
 }
 ~~~
 
+**可用性不是探活承诺。** `availability.kind = policy-snapshot` 时，
+`observedAtMs` 是 facts 快照时间，`plannedBackends` 列出每个操作在各候选目标上
+当前被策略选中的后端并集。`operations` 仍表示存在获准候选，不保证任意目标、
+参数或页面状态均可执行。`a11y.enabled` 是系统设置，`online` 是本进程的服务
+引用，`shizuku.bound` 是最近的绑定观测，均非即时探活。A11y 离线时，snapshot
+也可能走 Shizuku。实际派发会重新核验；读取状态不会执行 shell 或弹出授权。
+
+**诊断不改变执行状态。** `ledger` 在能力快照和容量错误中给出当前记录数、上限、
+后端是否支持回收已完成记录，以及各阶段与操作的计数。容量也受字节和在途结算预留影响。
+`operation-unknown` 的 `blockingCall` 指向同一指纹的原调用，不返回命令或指纹。
+准入时间与操作名仅在本进程中记忆；重启恢复的记录计入 `unattributed`，不推测时间。
+插件只显示格式正确的随机 UUID。不得靠超时、重启或更换 ID 猜测原调用未执行。
+
 ## prepare 与 execute
 
 坐标点击与长按传 `args:{x,y}`。节点点击、长按、文本读取使用

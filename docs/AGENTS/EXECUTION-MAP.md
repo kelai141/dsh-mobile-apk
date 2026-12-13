@@ -1180,6 +1180,8 @@ flowchart TD
 
 #### P02 手机控制插件（dsh-android-phone-control）
 
+- `status-diagnostics.ts` 仅投影计划候选与账本摘要，不做探活、授权、重派或清空。
+
 - **一句话**：一个独立薄插件：注册手机工具、校验会话完全权限、读取壳侧原生能力，并按返回的 `epoch/generation` 发一次 execute。工具名不决定通道，TS 也不实现屏幕范围或回退。
 - **入口/触发**：`apply` 调 `registerPhoneControlTools`；注册失败即拒绝启动，不注册裸工具。每次模型调用取 `exec.agent.session`，交给 `createPhoneControlBridge`。专属工具按每轮 `nativeControlCapabilities` 的动态可见集进入模型列表。
 - **运行顺序**：
@@ -1974,6 +1976,7 @@ plugins/dsh-android-phone-control/src/index.ts
 plugins/dsh-android-phone-control/src/native-bridge.ts
 plugins/dsh-android-phone-control/src/native-client.ts
 plugins/dsh-android-phone-control/src/native-image-delivery.ts
+plugins/dsh-android-phone-control/src/status-diagnostics.ts
 glob:plugins/dsh-android-phone-control/test/*.mjs
 scripts/build-phone-control-native.mjs
 scripts/build-phone-control-native.test.mjs

@@ -57,6 +57,51 @@ fn controller() -> Controller<MemoryJournal> {
 }
 
 #[test]
+fn capability_snapshot_distinguishes_fallback_from_an_online_accessibility_service() {
+    let mut core = controller();
+    let mut input = facts("all", 0, "no");
+    input["facts"]["shizuku"] = json!({"installed":"yes","running":"yes","granted":"yes",
+        "bound":"yes","functionalReady":"yes","serverUid":{"kind":"shell2000"},
+        "supportedOps":{"state":"known","ops":["snapshot","shExec"]},
+        "displaySupport":{"state":"known","values":{"41":true}}});
+    assert_eq!(call(&mut core, input.clone())["ok"], true);
+    let caps = call(&mut core, json!({"protocolVersion":1,"kind":"capabilities"}));
+    assert_eq!(caps["channels"]["a11y"]["online"], "no");
+    assert_eq!(caps["availability"]["kind"], "policy-snapshot");
+    assert_eq!(caps["availability"]["plannedBackends"]["snapshot"], json!(["shizuku"]));
+    assert_eq!(caps["availability"]["plannedBackends"]["shExec"], json!(["shizuku"]));
+    input["facts"]["shizuku"]["bound"] = json!("no");
+    input["facts"]["a11y"]["online"] = json!("yes");
+    assert_eq!(call(&mut core, input)["ok"], true);
+    let caps = call(&mut core, json!({"protocolVersion":1,"kind":"capabilities"}));
+    assert_eq!(caps["availability"]["plannedBackends"]["snapshot"], json!(["a11y"]));
+    assert!(caps["availability"]["plannedBackends"].get("shExec").is_none());
+    assert!(!caps["operations"].as_array().unwrap().contains(&json!("shExec")));
+}
+
+#[test]
+fn capacity_error_reports_only_phase_and_operation_totals() {
+    let mut core = controller();
+    publish_default(&mut core);
+    // MemoryJournal intentionally cannot retire completed calls.
+    for i in 0..=512 {
+        let reply = call(&mut core, json!({"protocolVersion":1,"kind":"prepare","epoch":"900",
+            "callId":format!("test-{i}"),"operation":"webSnapshot","args":{"root":format!("private-{i}")}}));
+        if i < 512 {
+            assert_eq!(reply["code"], "prepared", "{reply}");
+        } else {
+            assert_eq!(reply["code"], "capacity-exhausted", "{reply}");
+            assert_eq!(reply["ledger"]["count"], 512);
+            assert_eq!(reply["ledger"]["limit"], 512);
+            assert_eq!(reply["ledger"]["byPhase"]["prepared"], 512);
+            assert_eq!(reply["ledger"]["byOperation"]["webSnapshot"], 512);
+            assert!(!reply.to_string().contains("private-"));
+            assert!(reply.get("plan").is_none());
+        }
+    }
+}
+
+#[test]
 fn native_shell_admission_separates_root_and_checks_live_scope_and_termux() {
     let mut core = controller();
     let mut input = facts("virtual-only", 0, "no");
@@ -759,6 +804,13 @@ fn click_args_are_strict_and_unknown_cannot_bypass_by_dropping_unused_args() {
         }),
     );
     assert_eq!(duplicate["code"], "operation-unknown", "{duplicate}");
+    assert_eq!(duplicate["blockingCall"]["callId"], "unknown-click");
+    assert_eq!(duplicate["blockingCall"]["operation"], "click");
+    assert!(duplicate["blockingCall"]["admittedAtMs"].as_u64().unwrap() > 0);
+    let caps = call(&mut controller, json!({"protocolVersion":1,"kind":"capabilities"}));
+    assert_eq!(caps["ledger"]["byPhase"]["unknown"], 1);
+    assert!(!caps.to_string().contains("unknown-click"));
+    assert_eq!(prepare(&mut controller, "unknown-click")["code"], "operation-unknown");
 }
 
 #[test]
