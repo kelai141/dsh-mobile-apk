@@ -14,13 +14,7 @@
 // 用法：node scripts/check-i18n-parity.mjs [--root <仓库根>] [--self-test] [--require]
 // 退出码：0 = 通过；1 = 命中不一致；2 = 根定位失败（显式 --root 给了但目录不存在）。
 //
-// ── 双仓同源（2026-10-27，issue #156 / PR #157）──────────────────────────────
-// **权威源在 apk 仓**（本文件的判据输入 app/src/main/res 与 dsh-client-ui-responsive
-// 都在 apk 仓布局里）。协调仓没有 Android 树，但它的门禁聚合清单 check-release-gates.mjs
-// 是双仓逐字节镜像的，因此也必须声明本门禁——两边要么都声明要么都不声明，不能单边演进。
-//
-// 于是本文件同时存在于两仓，并已登记进 scripts/check-patch-mirror.mjs 的 MIRROR_TOP：
-// **两仓必须逐字节一致**，任一侧单边改判据都会被镜像门禁拦下。
+// Android string resources and responsive UI dictionaries are both tracked in this checkout.
 //
 // 在协调仓（无 app/src/main/res）下，本门禁走**具名 SKIP 并计入 SKIP 计数**（照
 // check-engine-heap-floor.mjs 的范式），而不是静默跳过、也不是判红：

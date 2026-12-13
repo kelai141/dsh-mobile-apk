@@ -54,6 +54,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/kelai141/dsh-mobile.git"
+    "url": "https://github.com/kelai141/dsh-mobile-apk.git",
+    "directory": "plugins/dsh-android-bridge"
   }
 }

@@ -47,7 +47,7 @@ function log0(msg) { console.log(`[build-013/${ABI}] ${msg}`) }
 /** Python 命令名：Windows 用 python，Linux/WSL 用 python3（0.13.5 W5 起构建在 WSL 内跑）。 */
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
 
-// ── 数据模块（Phase 2b 外置：scripts/snapshot-config/，双仓同版——雷点 10）──
+// ── 数据模块：scripts/snapshot-config/ ──
 // 清单/模板与编排逻辑分离：预装包、镜像链、剥离清单、瘦身清单、seed 模板、apt.conf、
 // install-clang.sh 均在本目录维护；编排器只读数据 + 走流程。@@PREFIX@@ 为模板占位
 // （构建期替换为设备端前缀，本地 stage 路径不可烧入）。
@@ -207,7 +207,6 @@ const U = join(STAGE, 'root', 'usr')
 //   pins        = @earendil-works/pi-ai 精确 pin（P2 目录漂移防护，升级须跑 pi-catalog-diff）
 //   keepUnpublished = 未重发布包（树内保留旧版原样）
 // tgz 经 npm 镜像链拉取 + sha512 校验，缓存 .deploy-tmp/engine-overlay/（幂等）。
-// ⚠️ 双份构建脚本（协调仓 + apk 仓云端副本）必须同改，禁止单边演进（AGENTS.md 雷点 10）。
 /* 0.14.2 rc.2 追版实修：此处原为硬编码 '0.1.2-rc.1'——追版三次都没人改，构建日志里永远打印
  * 一个与本次构建无关的版本号（rc.2 构建时日志仍写 0.1.2-rc.1），排查时会把归因带错。
  * 版本号一律取登记表，不写死。 */
@@ -311,7 +310,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
 // build-apk-013.ps1（vendor 目录），两处 scope 互不越界。
 // 0.13.5 起复查改为**登记表驱动**：每个 engine 补丁的 marker 都必须在其 target 文件内
 // （防「exit 0 但补丁缺席」的半成品，也防新增补丁被漏检）。
-// ⚠️ 双份构建脚本必须同改（雷点 10）。
+// 本仓维护此构建器，本地和云端共用。
 {
   const stageRoot = join(STAGE, 'root')
   const registry = JSON.parse(readFileSync(join(ROOT, 'scripts', 'patches', 'registry.json'), 'utf8'))
@@ -405,7 +404,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
 //   任一 `dsh-web-frontend/dist/**/*.js`（上游前端 dist，全部）+ 任一 `lib/client.js`（含引擎树内
 //   上游包与 home/.dsh/profiles/** 下的 profile 级副本）。清单规则只此一处（门禁脚本内）。
 // 降级原语由门禁脚本自带（--degrade）：单一实现，避免构建链与门禁各写一份口径。
-// ⚠️ 双份构建脚本必须同改（雷点 10）。
+// 本仓维护此构建器，本地和云端共用。
 {
   // 覆盖口径必须与门禁 check-browser-syntax-floor **逐字相同**（防两处各写一份清单而分裂）：
   // 门禁的清单规则是「dsh-web-frontend/dist/**/*.js + 任一 lib/client.js」，故这里直接把 **stage 根**
@@ -1047,7 +1046,6 @@ try {
 // binding 是 N-API/Bionic 预编译，真机实测可用（#96 报告人 createCanvas 绘制 OK）。
 // 手工装配（ripgrep 同款）：拉 npm tarball 解入 profiles/web/node_modules + package.json 登记
 // dependencies——manifest 可达后，设备端 pnpm 操作不再把它当孤儿清除。
-// ⚠️ 双份构建脚本（协调仓 + apk 仓云端副本）必须同改，禁止单边演进（AGENTS.md 雷点）。
 if (ABI === 'arm64') {
   const CANVAS_VERSION = PREINSTALL.canvas.version
   const canvasPkgs = PREINSTALL.canvas.pkgs.map((name) => ({ name, tgz: `${name.split('/')[1]}-${CANVAS_VERSION}.tgz` }))

@@ -36,7 +36,7 @@ const DOC_PATH = resolve(flagValue('--doc') ?? join(root, 'docs', 'UPSTREAM-CONT
 const SLOTS_SOURCE = flagValue('--slots-source')
 const issues = []
 const REQUIRE = argv.includes('--require')
-let skipped = 0, hardSkip = 0
+let skipped = 0
 /** 仓库相对路径（仅用于报错文案）。0.14.2 rc.2 追版实修：§9 的两处报错此前调用了**从未定义**的
  *  `rel()` —— rc.1 时文档含基线字样，该分支从未走到；换基线后第一次判红即 `ReferenceError` 崩溃，
  *  把「该判红」变成「门禁自己炸」，判据在追版路径上不可读。 */
@@ -44,23 +44,10 @@ const rel = (p) => { const r = resolve(p).slice(root.length + 1); return r.split
 const ok = (msg) => console.log('  OK  ' + msg)
 const fail = (msg) => { issues.push(msg); console.log('  FAIL ' + msg) }
 const skip = (msg) => {
-  skipped += 1; hardSkip += 1
+  skipped += 1
   if (REQUIRE) issues.push('SKIP: ' + msg)
   console.log('  SKIP(#' + skipped + ')  ' + msg + (REQUIRE ? ' —— --require 档不得 SKIP' : ''))
 }
-/** 自包含树（apk 仓单人检出）里，**协调仓独有**的输入合法缺席。
- *  此时 SKIP 不计入 --require，但必须显式打印原因并单独计数——与 check-release-gates 的
- *  「apk 树不在场 ⇒ 显式 SKIP、绝不回落自证」同一纪律：判据只在**它能看见输入**的那一侧负责。
- *  真实 run 36359806116 就是这条：apk 自包含树没有 docs/UPSTREAM-CONTRACT.md，
- *  而链以 --require 跑 ⇒ 合法缺席被当成判红，整链在最后一段 §9 停下。 */
-const APK_SELF_CONTAINED = !existsSync(join(root, 'dsh-mobile-apk'))
-const softSkip = (msg) => {
-  // 计入 skipped 只为让 SKIP 编号连续（check-gate-skips 要求每个 SKIP 打印行都是「已计数行」）；
-  // 关键差别是**不 push 到 issues** ⇒ 严格档下也不算失败。
-  skipped += 1
-  console.log('  SKIP(#' + skipped + ')  ' + msg + ' —— 自包含树合法缺席，不计入 --require（协调仓布局下必须真跑）')
-}
-
 /* --self-test：新加的每一条判据都要「故意造反例必判红」的自证（AGENTS 反证要求）。
  * 反例走临时副本（--contract / --profile），不改仓库文件——半途被杀也不会留下一棵脏树。 */
 if (argv.includes('--self-test')) runContractSelfTest()
@@ -912,10 +899,8 @@ console.log('== 9. 人读契约文档与登记表同源（G-8：它会误导开�
    * 现在它是「只讲语义」的文档，但仍会误导 ⇒ 至少把它与登记表的可锚定字段钉死：基线字样 + 非权威源声明。 */
   const docPath = DOC_PATH
   if (!existsSync(docPath)) {
-    if (APK_SELF_CONTAINED) softSkip('docs/UPSTREAM-CONTRACT.md 不在场（协调仓独有文档）—— 文档同源性未执行')
-    else skip('docs/UPSTREAM-CONTRACT.md 不在场 —— 文档同源性未执行（协调仓布局下必须存在）')
-  }
-  else {
+    fail('缺少契约说明 docs/UPSTREAM-CONTRACT.md（本仓必备，不能跳过）')
+  } else {
     const doc = readFileSync(docPath, 'utf8')
     if (!doc.includes(contract.baseline)) {
       fail(rel(docPath) + ' 不含当前基线 ' + contract.baseline
@@ -947,8 +932,6 @@ if (skipped > 0) console.log('SKIP=' + skipped)
  * 三态必须可区分（与 check-dead-tokens.mjs 同口径）：
  *   0 = 判据跑了且通过；1 = 判据跑了且不通过；2 = 判据没跑（依赖缺席）。
  *
- * 例外：`softSkip` 记的是**自包含树里协调仓独有输入**的合法缺席（APK_SELF_CONTAINED），
- * 那类不计入 hardSkip —— 它是「这一侧本来就不负责这条判据」，不是「该验却没验」。
  */
 if (issues.length > 0) {
   console.error('')
@@ -956,17 +939,17 @@ if (issues.length > 0) {
   for (const i of issues) console.error('  - ' + i)
   process.exit(1)
 }
-if (hardSkip > 0) {
+if (skipped > 0) {
   if (!ALLOW_MISSING) {
     console.error('')
-    console.error('CONTRACT DEPENDENCY-ABSENT (' + hardSkip + ' 处判据未执行):')
-    console.error('  上游树（' + contract.upstreamRepo + '）不在场，' + hardSkip + ' 个槽位声明面没被核对。')
+    console.error('CONTRACT DEPENDENCY-ABSENT (' + skipped + ' 处判据未执行):')
+    console.error('  上游树（' + contract.upstreamRepo + '）不在场，' + skipped + ' 个槽位声明面没被核对。')
     console.error('  这不是通过，也不是被测对象有缺陷 —— 是「本次没验」。')
     console.error('  请先拉取上游树，或在确实无法拉取的场合显式传 --allow-missing 声明接受。')
     process.exit(2)
   }
   console.error('')
-  console.error('CONTRACT SKIPPED（--allow-missing：调用方已显式接受 ' + hardSkip + ' 处判据未执行）')
+  console.error('CONTRACT SKIPPED（--allow-missing：调用方已显式接受 ' + skipped + ' 处判据未执行）')
 }
 console.log('')
 console.log('CONTRACT PASS（SKIP=' + skipped + '）')
@@ -980,8 +963,7 @@ function runContractSelfTest() {
   const gateFile = fileURLToPath(import.meta.url)
   const pristineContract = JSON.parse(readFileSync(join(root, 'scripts', 'contract.json'), 'utf8'))
   const pristineProfile = readFileSync(join(root, 'scripts', 'profile-web.cordis.patch.yml'), 'utf8')
-  const pristineDoc = existsSync(join(root, 'docs', 'UPSTREAM-CONTRACT.md'))
-    ? readFileSync(join(root, 'docs', 'UPSTREAM-CONTRACT.md'), 'utf8') : null
+  const pristineDoc = readFileSync(join(root, 'docs', 'UPSTREAM-CONTRACT.md'), 'utf8')
   const scratch = mkdtempSync(join(tmpdir(), 'contract-selftest-'))
   const dropSlot = (c) => { c.clientSlots.upstreamUniverse.entries = c.clientSlots.upstreamUniverse.entries.filter(e => e.slot !== 'shell.overlay') }
   const fakeSlot = (c) => { c.clientSlots.upstreamUniverse.entries.push({ slot: 'zzz.selftest.not.upstream', kind: 'list', scope: 'root', file: 'nowhere' }) }
@@ -1017,6 +999,7 @@ function runContractSelfTest() {
     /* 反证要钉在「未来的运行时」上没有意义（抬版后它就变成现状）；这里装一个任何 peer
      * 都不可能满足的版本，判据必须逐行判红——这才与追版进度无关。 */
     { label: '§7 静默禁用判红：运行时装成不可满足的 0.0.1-rc.1（每行 peer 都必须被拒）', extra: ['--runtime', '0.0.1-rc.1'], expect: /会被\*\*静默禁用\*\*/ },
+    { label: '§9 缺少本仓契约说明，即使 --allow-missing 也判红', extra: ['--doc', join(scratch, 'missing.md')], expect: /缺少契约说明/ },
     { label: '§9 文档同源判红：文档里的基线字样被抹掉', doc: t => t.split(contract.baseline).join('0.0.0-stale'), expect: /不含当前基线/ },
     { label: '§9 文档同源判红：文档删掉「非权威源」声明（漂移比缺席更危险的那种）', doc: t => t.replace(/非权威源/g, '参考'), expect: /必须显式声明/ },
     /* ── G-P4b：§4 双向判据的自证（本轮门禁盲区，两个方向各一例）──────────────────
@@ -1065,13 +1048,12 @@ function runContractSelfTest() {
   const NA_REASONS = {
     compat: /运行期兼容门禁缺输入/,
     tree: /上游树 |上游声明文件不在场|上游 bundle patch 不在场|槽位全集反向断言未执行|行面不变量未执行|上游树身份未执行/,
-    doc: /文档同源性未执行/,
   }
   /* 用例可显式声明 kind：§4 的双向判据只依赖**我方源码**，不依赖上游 checkout，
    * 故必须显式 kind:null —— 否则会被按 label 归到 tree 类，在缺 checkout 的布局里
    * 被当成「本布局未执行」而静默不计自证（新判据反而失去自证，属假绿方向）。 */
   const needKind = (kase) => kase.kind !== undefined ? kase.kind : (kase.label.startsWith('§7') ? 'compat'
-    : kase.label.startsWith('§9') ? 'doc' : /^§[048]/.test(kase.label) ? 'tree' : null)
+    : /^§[048]/.test(kase.label) ? 'tree' : null)
   for (const [i, kase] of cases.entries()) {
     const c = structuredClone(pristineContract)
     if (kase.mutate !== undefined) kase.mutate(c)
@@ -1079,7 +1061,7 @@ function runContractSelfTest() {
     const pPath = join(scratch, 'profile-' + i + '.yml')
     writeFileSync(cPath, JSON.stringify(c, null, 2) + '\n')
     writeFileSync(pPath, kase.profile === undefined ? pristineProfile : kase.profile(pristineProfile))
-    const dPath = kase.doc === undefined || pristineDoc === null ? null : join(scratch, 'doc-' + i + '.md')
+    const dPath = kase.doc === undefined ? null : join(scratch, 'doc-' + i + '.md')
     if (dPath !== null) writeFileSync(dPath, kase.doc(pristineDoc))
     // G-P4b：§4 双向判据的取面改道缝——把「我方消费面」写成临时文件（内容由 kase.slotsSource(c) 生成），
     // 于是「消费了未登记」这类反例不需要动仓库源码。

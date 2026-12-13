@@ -7,7 +7,7 @@ This repository is the Android shell for DeepSeek Harness. Read [`AGENTS.md`](AG
 ## Repository scope
 
 - This repository owns shell Kotlin, the bridge protocol, accessibility and virtual display, the Shizuku channel, build gates and the release chain.
-- Engine-side plugins, injection layers and snapshot configuration live in the private coordination repository `kelai141/dsh-mobile`. External contributors only need this repository; maintainers mirror coordination-side changes.
+- Edit bundled plugins, injection, snapshot configuration and patches here. See `scripts/plugin-dirs.json` for source locations. Submit PRs to this repository. Preserve provenance and license checks for external packages.
 - Upstream `deepseek-harness` is read-only. Adapt through patches, plugins or the shell.
 
 ## Branches and commits

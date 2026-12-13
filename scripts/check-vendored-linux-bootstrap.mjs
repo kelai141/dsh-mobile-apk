@@ -2,9 +2,8 @@
 /**
  * Vendored `plugins/dsh-linux-bootstrap` drift check.
  *
- * Why this exists: the experimental internal Linux bootstrap is vendored source, not a sibling
- * sub-repo, so it is not covered by `check-patch-mirror.mjs` (that gate compares two checkouts) and
- * is included in the injection set and loaded dynamically by android-linux-env.
+ * This is a vendored Bionilux package, included in the injection set and
+ * loaded dynamically by android-linux-env.
  * This additional check binds that injected code to its reviewed source bytes.
  *
  * What it asserts:
@@ -42,7 +41,7 @@ const MANIFEST = {
   'test/rollback-trace-1528.test.mjs': 'ac891c9a72e73a94464181298e7c2a98451f24866139eb1dbe6ec61185e0cf23',
   'test/asset-bundle-rollback.test.mjs': '33371c99e467e6ae9a23b879ede6e0383fe6c6f6abb5d25669592eb636edf967',
   'test/install-offline-and-error-persist.test.mjs': 'ad95f659af088b00868224c7c4f03e2efee5922e70f8ea0f9af752691f413294',
-  'test/upgrade-cleanup-and-data-preserve.test.mjs': 'c181c62dd42d1c9d427cfc05d73b25c8eabdaeaee574b2ff76bbc15af92fa242',
+  'test/upgrade-cleanup-and-data-preserve.test.mjs': '146836f51fa0c6be225ddd6823b236c970679ec977bca86e44409ea46a619d16',
   'README.md': 'e5e4814d9d5026861b5ea592c96660026feb64cfd3e49f0650c0efe4469e95eb',
   'client/api.js': 'e53e3a05f6c9922a9186101a88430fea231880356045289439434e61089ccc38',
   'client/assets.js': '9cbb67716f7d0b7d433d5e3a4d324b16f5121fd7eea64f77f71a4cc02708bc5c',
@@ -51,7 +50,7 @@ const MANIFEST = {
   'src/asset-bundle.js': '8997aba03d2d33efa5d0d8b152084a81506a1da697027e4b7c8b8b4b5bf3a614',
   'src/github.js': 'eb94f71c3cb1199a9f87dda94f7cd4642dec5c90e158f188dca8ff3d1cd85caf',
   // The mobile copy also re-verifies the active runtime when queried.
-  'src/index.js': '06e3ec4591dc4138f0850aadd31bfb7eb7badb29071e95f20928ad30fae5c5d2',
+  'src/index.js': '4864d69af3b3a83e05584c2843e9d96b8ac4c4c5bbff4c4a88fcd27c6319269f',
   'src/manifest.js': '169dc63151ad1deab8a73a2e1086be048f145cc59eea58280caf48d72471f2d4',
   'src/routes.js': '5a975edf454e38b1dfcd9537c20c279ed2a32154bc8fc59f995a0c0932343795',
   'src/status.js': '494238e39094999e44105d1c56ca562f88ce3e65146bd3070806d4c82dd98f7b',

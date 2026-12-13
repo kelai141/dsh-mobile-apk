@@ -16,39 +16,14 @@ $env:npm_config_cache = Join-Path $root ".npm-cache"
 $relRoot = Join-Path $root "release"
 $pluginSrcs = @('dsh-shell-termux','dsh-client-ui-responsive','dsh-host-web-compat','plugins/dsh-linux-bootstrap')
 
-# 0a) git dirty-state gate (Review 2026-08-18 R5): release artifacts must trace back to committed source.
-#     Abort if any repo has uncommitted changes — otherwise tgz/APK ship uncommitted code that can't be diffed for troubleshooting.
-$gitRepos = @('dsh-shell-termux','dsh-client-ui-responsive','dsh-host-web-compat','dsh-mobile-apk')
+# The plugin directories and build scripts live in this Git tree.
 if (-not $SkipGitCheck) {
-  $checked = 0
-  foreach ($repo in $gitRepos) {
-    $dirty = & git -C (Join-Path $root $repo) status --porcelain 2>$null
-    if ($LASTEXITCODE -ne 0) { throw ("git 不可用或仓库缺失: " + $repo) }
-    if ($dirty) {
-      throw ("发布中止：$repo 有未提交改动（共 " + ($dirty.Count) + " 项）——请先提交或显式 -SkipGitCheck。`n" +
-        ($dirty | Select-Object -First 5 | ForEach-Object { "  " + $_ }) -join "`n")
-    }
-    $checked += 1
+  $dirty = @(& git -C $root status --porcelain)
+  if ($LASTEXITCODE -ne 0) { throw "Cannot inspect APK working tree" }
+  if ($dirty.Count -gt 0) {
+    throw ("Uncommitted changes in APK checkout: " + (($dirty | Select-Object -First 5) -join "; "))
   }
-  # 协调仓根（0.14.1 §1.1b 决策 1 / §2.4 前置项 2）：上面四个子仓**漏掉了协调仓根自身**——
-  # plugins/** 与 scripts/** 有未提交改动不会绊停发布链，而这两处正是注入集与门禁的实现面
-  # （漏掉 = 发布产物可追溯到未提交的门禁/插件源码，正是本门禁要防的那种不可 diff 交付）。
-  # 布局判定：只有**协调仓布局**（根下存在 dsh-mobile-apk 子仓）才做本检查；apk 自包含树里
-  # 根本身就是 apk 仓（已在上面列表中，`dsh-mobile-apk` 子目录不存在）——不做本检查，避免重复。
-  # pathspec 限定到**喂给发布产物的目录**：根级未跟踪草稿（.tmp-*、临时截图、研究目录）不属发布面，
-  # 不该拦发布；用全仓 status 会把它们当脏（实测根仓有数十项此类未跟踪文件）。
-  $coordRoot = Test-Path (Join-Path $root "dsh-mobile-apk")
-  if ($coordRoot) {
-    $releasePaths = @('plugins','scripts','vendor','LICENSES')
-    $dirtyRoot = & git -C $root status --porcelain -- @releasePaths 2>$null
-    if ($LASTEXITCODE -ne 0) { throw "git 不可用或协调仓根不是 git 仓库" }
-    if ($dirtyRoot) {
-      throw ("发布中止：协调仓根有未提交改动（发布面 " + ($releasePaths -join '/') + "，共 " + ($dirtyRoot.Count) + " 项）——请先提交或显式 -SkipGitCheck。`n" +
-        ($dirtyRoot | Select-Object -First 5 | ForEach-Object { "  " + $_ }) -join "`n")
-    }
-    $checked += 1
-  }
-  Write-Output ("== git 工作区干净（" + $checked + " 个仓库面）")
+  Write-Output "== APK checkout is clean"
 }
 
 # 0b) 门禁聚合入口（0.13.8-b 批 B2 FX-208.E2 发布链 / F-ENV-13）：发布组装必须跑与打包**同源**的
@@ -66,13 +41,13 @@ if ($LASTEXITCODE -ne 0) { throw "发布门禁接线断言失败，中止组装"
 if ($GatesOnly) {
   # -GatesOnly 是「只跑门禁、不打包」的验收档，此时 2f) 不会执行，故本档仍需在此跑一次。
   Write-Output "== 发布门禁集执行（-GatesOnly 档，与打包同源）=="
-  node $gateAgg --run --require --snapshot-dir (Join-Path $root "dsh-mobile-apk\snapshot")
+  node $gateAgg --run --require --snapshot-dir (Join-Path $root "snapshot")
   if ($LASTEXITCODE -ne 0) { throw "发布门禁未通过，中止组装" }
   Write-Output "== -GatesOnly：门禁段结束（未做插件构建与打包）=="; exit 0
 }
 
 # 0) Version (default: the APK versionName)
-$apkVer = (Select-String -Path (Join-Path $root "dsh-mobile-apk\app\build.gradle.kts") -Pattern 'versionName = "([^"]+)"').Matches.Groups[1].Value
+$apkVer = (Select-String -Path (Join-Path $root "app\build.gradle.kts") -Pattern 'versionName = "([^"]+)"').Matches.Groups[1].Value
 $versionArgs = @('--base', $apkVer)
 if ($Version) { $versionArgs += @('--version', $Version) }
 if ($VersionSuffix) { $versionArgs += @('--suffix', $VersionSuffix) }
@@ -94,21 +69,28 @@ Get-ChildItem $apkDir -Filter '*.apk' -File -Recurse | Remove-Item -Force
 Write-Output ("== release v" + $Version + " -> " + $outDir)
 
 # 1) Plugin build + npm pack (artifacts reused for host injection)
-foreach ($p in @($pluginSrcs[0], $pluginSrcs[1])) {
-  Write-Output ("== build " + $p)
-  Push-Location (Join-Path $root $p)
-  npm run build 2>$null | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw ($p + " build failed") }
-  npm pack --pack-destination $plugDir 2>$null | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw ($p + " pack failed") }
-  Pop-Location
+$releasePlugins = @()
+foreach ($p in $pluginSrcs) {
+  $dir = Join-Path $root $p
+  $pkg = Get-Content (Join-Path $dir "package.json") -Raw | ConvertFrom-Json
+  if ($pkg.name -notmatch '^@dsh-android/([\w-]+)$') { throw ("Unexpected plugin name: " + $p) }
+  $name = $Matches[1]
+  Push-Location $dir
+  try {
+    if ($pkg.scripts.build) {
+      npm run build | Out-Host
+      if ($LASTEXITCODE -ne 0) { throw ($p + " build failed") }
+    }
+    $packed = npm pack --json --pack-destination $plugDir
+    if ($LASTEXITCODE -ne 0) { throw ($p + " pack failed") }
+    $file = (@(($packed -join [Environment]::NewLine) | ConvertFrom-Json))[0].filename
+    if (-not $file) { throw ($p + " did not produce a package") }
+    $releasePlugins += @{ name=$name; archive=(Join-Path $plugDir $file) }
+  } finally { Pop-Location }
 }
-Push-Location (Join-Path $root $pluginSrcs[2])
-npm pack --pack-destination $plugDir 2>$null | Out-Null
-Pop-Location
 
 # 2) Snapshot input + host injection (same plugin artifacts) + gates
-$snapSrc = Join-Path $root "dsh-mobile-apk\snapshot"
+$snapSrc = Join-Path $root "snapshot"
 $armSnap = Join-Path $snapSrc "snapshot-arm64.tar.xz"
 $x86Snap = Join-Path $snapSrc "snapshot-x86_64.tar.xz"
 $ABIS = @(@{n='arm64'; f=$armSnap; expect='aarch64'}, @{n='x86_64'; f=$x86Snap; expect='x86_64'})
@@ -194,15 +176,16 @@ $tmp2 = Join-Path $env:TEMP "snap-plugins-check"
 Remove-Item $tmp2 -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $tmp2 | Out-Null
 tar -xf $armSnap -C $tmp2 "home/.dsh/profiles/web/node_modules/@dsh-android" 2>$null
-foreach ($p in $pluginSrcs) {
-  $inSnap = Get-ChildItem (Join-Path $tmp2 ("home\.dsh\profiles\web\node_modules\@dsh-android\" + $p + "\lib")) -File -ErrorAction SilentlyContinue | Select-Object -First 1
-  $tgz = Get-ChildItem (Join-Path $plugDir ("*" + $p + "*.tgz")) | Select-Object -First 1
+foreach ($plugin in $releasePlugins) {
+  $p = $plugin.name
+  $inSnap = Get-ChildItem (Join-Path $tmp2 ("home\.dsh\profiles\web\node_modules\@dsh-android\" + $p + "\lib")) -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+  $tgz = Get-Item $plugin.archive -ErrorAction Stop
   if (-not $inSnap -or -not $tgz) { throw ("  " + $p + ": 快照缺插件或 tgz 缺失"); }
   $tgzTmp = Join-Path $env:TEMP ("tgz-" + $p)
   Remove-Item $tgzTmp -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $tgzTmp | Out-Null
   tar -xzf $tgz.FullName -C $tgzTmp 2>$null
-  $inTgz = Get-ChildItem (Join-Path $tgzTmp "package\lib") -File -ErrorAction SilentlyContinue | Select-Object -First 1
+  $inTgz = Get-Item (Join-Path $tgzTmp ("package\lib\" + $inSnap.Name)) -ErrorAction Stop
   $h1 = (Get-FileHash $inSnap.FullName -Algorithm SHA256).Hash
   $h2 = (Get-FileHash $inTgz.FullName -Algorithm SHA256).Hash
   if ($h1 -ne $h2) { throw ("快照内插件与发布 tgz 不一致（" + $p + "）——宿主注入失败，中止") }
@@ -222,6 +205,8 @@ $externDirsAll = @($pluginManifestAll.externals | ForEach-Object { Join-Path $ro
 node (Join-Path $root "scripts\check-patch-mounts.mjs") (Join-Path $root "scripts\profile-web.cordis.patch.yml") @pluginDirsAll @externDirsAll 2>&1 | Select-Object -Last 3
 if ($LASTEXITCODE -ne 0) { throw "注入后 patch 挂载集校验失败，中止组装" }
 foreach ($s in @(@{n='arm64'; f=$armSnap}, @{n='x86_64'; f=$x86Snap})) {
+  python (Join-Path $root "scripts\ci-verify-snapshot.py") $s.f $s.n @pluginDirsAll
+  if ($LASTEXITCODE -ne 0) { throw ("Final snapshot validation failed: " + $s.n) }
   node (Join-Path $root "scripts\check-engine-overlay.mjs") $s.f 2>&1 | Select-Object -Last 2
   if ($LASTEXITCODE -ne 0) { throw ("注入后引擎 overlay 抽验失败: " + $s.n) }
   node (Join-Path $root "scripts\check-snapshot-file-modes.mjs") $s.f 2>&1 | Select-Object -Last 2
@@ -242,7 +227,7 @@ foreach ($abi in @(@{n='arm64-v8a'; f=$armSnap}, @{n='x86_64'; f=$x86Snap})) {
   $engineArgs = @(
     (Join-Path $root "scripts\build-apk-engine.mjs"), "assemble",
     "--snapshot", $abi.f,
-    "--apk-dir", (Join-Path $root "dsh-mobile-apk"),
+    "--apk-dir", $root,
     "--output-dir", $apkDir,
     "--artifact-name", ("dsh-mobile-apk-v" + $Version + "-" + $abi.n + ".apk"),
     "--gradle", $gradleCommand

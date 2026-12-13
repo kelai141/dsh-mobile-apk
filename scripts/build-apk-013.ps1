@@ -27,10 +27,7 @@ if ($Fast) {
     $env:DSH_INJECT_PRESET = '1'
     Write-Host "== Fast 档：OnlyAbi=$OnlyAbi，DSH_INJECT_PRESET=1（产物体积增大，禁止用于发布资产）=="
 }
-# 根自检测：协调仓布局（apk 子仓在 $Root\dsh-mobile-apk）与 apk 仓自包含布局（$Root 即 apk 仓根）
-# 共用同一份脚本——双仓字节级同版，杜绝雷点 10 单边演进。
-$apkDir = Join-Path $Root "dsh-mobile-apk"
-if (-not (Test-Path $apkDir)) { $apkDir = $Root }
+$apkDir = $Root
 Write-Host "== APK scheme / version suffix regression tests =="
 node --test (Join-Path $Root "scripts\check-apk-signatures.test.mjs") (Join-Path $Root "scripts\resolve-version-suffix.test.mjs") (Join-Path $Root "scripts\build-apk-engine.test.mjs") (Join-Path $Root "scripts\check-third-party.test.mjs")
 if ($LASTEXITCODE -ne 0) { throw "APK scheme/version regression tests failed" }
@@ -69,12 +66,10 @@ foreach ($rel in $buildable) {
     Write-Host "  已重建 $rel"
 }
 
-# 补丁镜像一致性门禁（0.13.8 PR-A1 / apk #171 残留）：scripts/patches 是双仓镜像面
-# （云端自包含构建用 apk 仓副本），单边演进 = 云端快照静默缺引擎补丁（幽灵缺陷）。
-# registry / apply-patches / README 逐字节 + tests 清单，差异即拒打包。
-Write-Host "== 补丁镜像一致性门禁 =="
-node (Join-Path $Root "scripts\check-patch-mirror.mjs") 2>&1
-if ($LASTEXITCODE -ne 0) { Write-Host "补丁镜像不一致，拒绝打包（先同步镜像 scripts/patches 到对端树）"; exit 1 }
+# 验证真实 runner 与登记表，包括动态注册的补丁实现。
+Write-Host "== 补丁登记一致性门禁 =="
+node (Join-Path $Root "scripts\check-patch-registry.mjs") 2>&1
+if ($LASTEXITCODE -ne 0) { throw "补丁登记与实现不一致，拒绝打包" }
 
 # 补丁测试夹具随版门禁（0.14.2 T6）：夹具停在上一代引擎时，「补丁回归」证明的是补丁对旧字节
 # 仍成立——rc.1 实锤：真树断 9 条而补丁测试全绿。夹具代必须等于 contract.baseline。
@@ -299,7 +294,7 @@ foreach ($staleName in @(Get-ChildItem $Out -Filter '*.apk' -File -Recurse)) {
 Write-Host ("== 预清理：本次产出 ABI = " + ($abisThisRun -join ', ') + "（其它 ABI 的既有产物保留）==")
 
 # 注入集单一常量（0.13.8-b ST-06 / F-ENV-04）：dirs/externals 都在 scripts/plugin-dirs.json，
-# 与云端链 dsh-mobile-apk/scripts/build-apk.mjs 共用同一份——此前两条链各写一份，云端
+# 与云端链 scripts/build-apk.mjs 共用同一份——此前两条链各写一份，云端
 # pluginDirs 曾少一个「权威 patch 已挂载」的包且无门禁能发现；那个包 dsh-model-capability 已于 0.14.8 退役，
 # 其残留引用改由 scripts/check-retired-plugins.mjs 守（重新引入必须先过那道门）。
 # 注入四件套的历史背景（2026-08-23 修复 C3）：此前快照仅有 3 个 @dsh-android 包，而权威 patch
@@ -411,8 +406,7 @@ foreach ($abi in @('arm64', 'x86_64')) {
         # **不降级我方 plugin**（原实现会 `--degrade --stage <plugin>` 就地改写）：
         #   · 它们已在自己**构建源**里钉了 chrome87（tsdown.client.ts / build-client.mjs），实测
         #     「只扫本包自己的 lib/client.js」为 0 违规（判据1 0 / 判据2 0）→ 再降一次是**多余的**；
-        #   · 就地降级会改写 lib/ 与包内 node_modules 副本 → 与 apk 仓镜像产生**无意义的漂移**，
-        #     把 check-patch-mirror 判红（实测踩到），发布链断在无关门禁上。
+        #   · 原地降级会让后续构建误用临时改写的 lib/ 与 node_modules。
         #   · 真正需要产物级降级的是 **vendor/**（无构建源），已由上面「暂存副本」分支覆盖。
         # 注入后的权威判据是下方 `check-browser-syntax-floor.mjs --scan <注入后 tar>`——它扫全清单，
         # 一旦有包没降到位就判红；不需要在这里「顺手再降一遍」。

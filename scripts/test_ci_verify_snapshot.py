@@ -10,9 +10,7 @@ import tarfile
 import tempfile
 import unittest
 
-# 本文件在镜像面内（check-patch-mirror.mjs 的 MIRROR_TOP），协调仓只有一份镜像副本，
-# 那里没有 app/build.gradle.kts。门禁的 applicationId 读取因此必须可注入（issue #736）：
-# 不注入就要读宿主真实文件，宿主一换这套自测必红，而两侧又必须逐字节相同 —— 无法本地绕过。
+# Use an injected ID so fixture tests do not depend on the local Gradle checkout.
 TEST_APP_ID = 'com.dsharnessmobile.shell'
 
 SCRIPT = Path(__file__).with_name('ci-verify-snapshot.py')
@@ -92,6 +90,16 @@ class SnapshotGateNegativeControlTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn('SNAPSHOT_GATE_PASSED', result)
 
+    def test_independent_viewer_must_not_ship_in_fresh_snapshots(self):
+        prefix = 'home/.dsh/profiles/web/node_modules/'
+        for entry in ['dsh-code-diff-viewer', '.pnpm/dsh-code-diff-viewer@https+++example/package.json']:
+            with self.subTest(entry=entry):
+                result, status = self.run_gate(self.snapshot(extra_members={prefix + entry: b'plugin'}))
+                self.assertEqual(status, 1)
+                self.assertIn('independent plugin in snapshot', result)
+        similar = self.snapshot(extra_members={prefix + 'dsh-code-diff-viewer-tools/lib.js': b'unrelated'})
+        self.assertEqual(self.run_gate(similar)[1], 0)
+
     def test_assembly_profile_package_mismatch_still_rejects(self):
         archive = self.snapshot(assembly_payload_override=(
             'home/.dsh/profiles/headless/node_modules/@dsh-android/dsh-shell-termux/lib/index.js',
@@ -106,6 +114,20 @@ class SnapshotGateNegativeControlTests(unittest.TestCase):
         result, status = self.run_gate(archive)
         self.assertEqual(status, 1)
         self.assertIn('negative-control profile "headless-bad" was overwritten', result)
+
+    def test_does_not_borrow_provenance_from_another_checkout(self):
+        for target in (self.root, self.root / 'checkout' / 'dsh-mobile-apk', self.root / 'dsh-mobile'):
+            (target / 'app').mkdir(parents=True)
+            (target / 'app' / 'build.gradle.kts').write_text('applicationId = "another.checkout"', encoding='utf-8')
+            (target / 'scripts').mkdir()
+            (target / 'scripts' / GATE.AUTHORITATIVE_PATCH_NAME).write_bytes(self.authoritative_patch)
+        original = GATE.__file__
+        try:
+            GATE.__file__ = str(self.root / 'checkout' / 'scripts' / SCRIPT.name)
+            self.assertIsNone(GATE.app_id_from_gradle())
+            self.assertIsNone(GATE.authoritative_patch_path())
+        finally:
+            GATE.__file__ = original
 
     def test_missing_application_id_still_rejects(self):
         # 注入化之后必须仍然守得住「读不到 applicationId 就判红」这条判据：

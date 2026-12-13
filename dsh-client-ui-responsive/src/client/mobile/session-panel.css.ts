@@ -1,0 +1,150 @@
+/** Only the 0.3 phone header is marked. Keep the original slot tree and focus targets intact. */
+export const SESSION_PANEL_CSS = `
+[data-dsh-panel-title] {
+  position: relative;
+  z-index: 2;
+}
+/* Keep remaining legacy actions (preset, savepoint and third parties) in the
+   title cluster. The title, not the actions, takes the ellipsis. */
+[data-dsh-panel-title] > :first-child {
+  mask-image: none !important;
+  overflow: visible !important;
+  -webkit-mask-image: none !important;
+}
+[data-dsh-panel-title] > :first-child > :has(> [data-slot="conversation.session.header.actions"]) {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+[data-dsh-panel-title] [data-slot="conversation.session.header.actions"] > [data-slot-item] > span[title] {
+  display: inline-flex;
+  max-width: 6em;
+}
+[data-dsh-panel-tabs] {
+  box-sizing: border-box;
+  min-height: 44px;
+  align-items: center !important;
+  padding-inline-end: 54px;
+  column-gap: 10px !important;
+}
+[data-dsh-panel-tabs] [data-conversation-tabs] { column-gap: 20px; }
+[data-dsh-panel-title] button[data-dsh-panel-side] {
+  position: absolute;
+  top: var(--dsh-toggle-top);
+  right: var(--dsh-toggle-right);
+  min-width: 44px;
+  min-height: 44px;
+  width: max-content;
+  padding-inline: 3px 5px;
+  box-sizing: border-box;
+  touch-action: manipulation;
+  border-radius: var(--dsw-radius-md, 10px);
+}
+button[data-dsh-panel-side]::after {
+  content: '';
+  pointer-events: none;
+  width: 0;
+  height: 0;
+  border-inline: 4px solid transparent;
+  border-top: 5px solid currentColor;
+}
+button[data-dsh-panel-side="up"][aria-expanded="false"]::after,
+button[data-dsh-panel-side="down"][aria-expanded="true"]::after { transform: rotate(180deg); }
+
+/* Preserve the genuine running icons and numbers while the card is open.
+   Hide the optional source name even in wide phone landscape. */
+button[data-dsh-counted] > :first-child { display: none; }
+button[data-dsh-counted] > [data-dsh-running-part] {
+  display: flex;
+  grid-template-columns: none;
+}
+button[data-dsh-counted] > [data-dsh-running-part] > span {
+  visibility: visible;
+  opacity: 1;
+  padding-inline: 6px;
+  transition: none;
+}
+button[data-dsh-counted] > [data-dsh-running-part] > span > :nth-child(2) { display: none; }
+button[data-dsh-running-total] > [data-dsh-running-part] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+button[data-dsh-running-total]::before {
+  content: attr(data-dsh-running-total);
+  margin-inline-end: 5px;
+  padding-inline: 5px;
+  border-radius: 1em;
+  line-height: 1.55;
+  background: var(--dsw-alias-interactive-bg-hover, rgb(128 128 128 / 22%));
+  font-variant-numeric: tabular-nums;
+}
+
+/* Phones always use the official overlay, not the desktop dock preference.
+   Neither the transcript width nor the user's pinned setting should change. */
+[data-dsh-panel-owner] [data-session-panel-probe] { max-width: 0 !important; }
+[data-dsh-panel-owner] [data-conversation-content] { --dsh-chat-end-reserve: 0px !important; }
+[data-dsh-panel-owner] [data-chat-aside] {
+  container-type: normal;
+  z-index: 24;
+}
+/* Keep outside taps off the transcript while leaving the upstream pointer
+   dismiss listener in charge. No synthetic click, focus target or scroll lock. */
+[data-dsh-panel-shield]::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 var(--dsh-shield-bottom, 0px) 0;
+  pointer-events: auto;
+  touch-action: none;
+  /* Cut out only the toggle, not its title row: an upward card can cover it. */
+  clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0,
+    var(--dsh-shield-toggle-l) var(--dsh-shield-toggle-t), var(--dsh-shield-toggle-r) var(--dsh-shield-toggle-t),
+    var(--dsh-shield-toggle-r) var(--dsh-shield-toggle-b), var(--dsh-shield-toggle-l) var(--dsh-shield-toggle-b),
+    var(--dsh-shield-toggle-l) var(--dsh-shield-toggle-t));
+}
+aside[data-session-panel="overlay"][data-dsh-phone-panel] {
+  position: fixed;
+  box-sizing: border-box;
+  inset: var(--dsh-panel-top, auto) auto var(--dsh-panel-bottom, auto) var(--dsh-panel-left);
+  width: var(--dsh-panel-width);
+  max-height: var(--dsh-panel-height);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  overflow-wrap: anywhere;
+  /* The two local covers travel with the list. At either end they obscure
+     only that edge's hint, and both are hidden on a short list. No scroll
+     listener / hit target, and text paints above the background. */
+  --dsh-edge-cover: linear-gradient(var(--dsw-alias-bg-layer-1), var(--dsw-alias-bg-layer-1));
+  background-image:
+    var(--dsh-edge-cover), var(--dsh-edge-cover),
+    radial-gradient(ellipse at top, currentColor -240%, transparent 70%),
+    radial-gradient(ellipse at bottom, currentColor -240%, transparent 70%);
+  background-size: 100% 12px, 100% 12px, 76% 12px, 76% 12px;
+  background-position: center top, center bottom, center top, center bottom;
+  background-attachment: local, local, scroll, scroll;
+  background-repeat: no-repeat;
+}
+
+aside[data-dsh-panel-paused] { visibility: hidden; pointer-events: none; }
+
+/* A desktop row is 28px tall. Leave more room between adjacent touch targets.
+   On a split screen, elapsed time otherwise leaves just a couple of glyphs. */
+[data-dsh-phone-panel] [data-activity-row],
+[data-dsh-phone-panel] [data-activity-fold] { min-height: 36px; }
+[data-dsh-panel-narrow] [data-activity-row] > :first-child {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 6px;
+}
+[data-dsh-panel-narrow] [data-activity-text] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-dsh-panel-narrow] [data-activity-time] { grid-column: 2; }
+`

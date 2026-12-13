@@ -123,6 +123,7 @@ function statusShape(state, mobileVersion, operation, packageVersion, arch) {
       bootstrap: state.availableManifest?.plugins?.bootstrap?.pluginReleaseUrl ?? state.pinnedManifest?.plugins?.bootstrap?.pluginReleaseUrl ?? null,
       runtime: state.availableManifest?.plugins?.runtime?.pluginReleaseUrl ?? state.pinnedManifest?.plugins?.runtime?.pluginReleaseUrl ?? null,
     },
+    ...(state.upgradeError ? { upgradeError: state.upgradeError } : {}),
     error: state.lastError,
     lastError: state.lastError,
     checkError: state.lastCheckError ?? null,
@@ -231,10 +232,16 @@ export function createMobileBootstrap(options = {}) {
   let tail = Promise.resolve()
   const listeners = new Set()
 
+  // The warning is valid only for the exact instance that passed a fresh probe.
+  let recoveredInstance
   const statusValue = (verified) => {
     const runtime = verified ?? (operation === 'idle' && state.injectionActivated && typeof manager?.status === 'function'
       ? manager.status() : state.runtime)
-    return statusShape({ ...state, runtime }, mobileVersion, operation, options.version ?? BOOTSTRAP_VERSION, hostArch)
+    const recovered = operation === 'idle' && state.lastError && recoveredInstance &&
+      runtime?.instanceId === recoveredInstance && runtime.healthy === true && !runtime.pendingInstallId &&
+      runtime.version === state.installedLinuxVersion && runtime.runtimeId === state.runtimeId &&
+      state.enabled && state.injectionActivated
+    return statusShape({ ...state, runtime, ...(recovered ? { upgradeError: state.lastError, lastError: null } : {}) }, mobileVersion, operation, options.version ?? BOOTSTRAP_VERSION, hostArch)
   }
   const emit = (verified) => {
     lastStatus = statusValue(verified)
@@ -508,6 +515,7 @@ export function createMobileBootstrap(options = {}) {
       if (comparison < 0) throw new Error(`Refusing to downgrade Linux runtime ${state.installedLinuxVersion} to ${manifest.version}`)
       if (comparison === 0 && !reinstall) throw new Error(`Linux runtime ${manifest.version} is already installed; use reinstall()`)
     }
+    recoveredInstance = undefined
     operation = reinstall ? 'reinstalling' : 'installing'
     state.lastError = null
     emit()
@@ -650,6 +658,20 @@ export function createMobileBootstrap(options = {}) {
         else if (!state.installedLinuxVersion) manager = managerBeforeActivation
       }
       state.lastError = safeError(error)
+      const previousId = stateBeforeActivation?.runtime?.instanceId
+      if (previousId && state.enabled && state.injectionActivated && !error.rollbackError &&
+          !error.assetRollbackError && !error.recoveryError && !state.pendingInstall &&
+          typeof manager?.verify === 'function') {
+        try {
+          const fallback = await manager.verify({ force: true })
+          if (fallback?.healthy === true && fallback.instanceId === previousId &&
+              fallback.version === state.installedLinuxVersion && fallback.runtimeId === state.runtimeId &&
+              !fallback.pendingInstallId) {
+            recoveredInstance = previousId
+            state.runtime = fallback
+          }
+        } catch { /* Keep the original failure and do not advertise availability. */ }
+      }
       // Persist before rethrowing: the route surfaces the message once, then the
       // settings page reloads from disk. Without this write the cause existed only
       // in memory and vanished on the next poll, so a failed install left

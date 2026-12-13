@@ -101,7 +101,7 @@
 
 ## 面向开发者
 
-- **自己构建**：构建与快照链在协调仓库 [dsh-mobile](https://github.com/kelai141/dsh-mobile) 完成，本仓库是壳子仓库；环境要求见 [`CONTRIBUTING.md`](CONTRIBUTING.md) 与 `docs/AGENTS/build-and-env.md`。
+- **自己构建**：本仓含壳、插件、快照和构建脚本。见 [贡献指南](CONTRIBUTING.md) 和 [构建环境](docs/AGENTS/build-and-env.md)。
 - **桥协议**（`window.androidBridge`）：见 [`docs/AGENTS/BRIDGE-API.md`](docs/AGENTS/BRIDGE-API.md)。
 - **模型可见工具面**：见 [`docs/AGENTS/modules.md`](docs/AGENTS/modules.md)（以当前代码为准）。
 - **参与贡献**：见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。

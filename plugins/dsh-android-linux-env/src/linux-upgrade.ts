@@ -1,11 +1,12 @@
-import { cp, lstat, readFile, realpath, mkdir } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { chmod, copyFile, link, lstat, mkdir, readdir, readFile, readlink, realpath, symlink, unlink, utimes } from 'node:fs/promises'
+import { join, sep, relative as relativePath } from 'node:path'
 
 interface Paths { rootfs: string; backend: string; node: string; launcher: string; preload: string; nativeLibDir?: string }
 interface Runtime {
   dataDir: string
   nativeLibDir?: string
   status(): { paths?: Paths }
+  _preserveGuestHome?(previous: string, next: string): Promise<void>
   _nodePath(key: string): string
   _prepareAndroidRootfs(instance: { backend: string; rootfs: string }, signal?: AbortSignal): Promise<void>
   _executionEnvironment(paths: Paths, options: { guestCwd: string; hostPaths: string[] }): Record<string, string>
@@ -29,19 +30,68 @@ async function inside(root: string, relative: string): Promise<string> {
   return path
 }
 
-async function mergeTree(previous: string, next: string, relative: string) {
-  const source = join(previous, relative)
-  const info = await lstat(source).catch(error => {
-    if (error.code !== 'ENOENT') throw error
-    return undefined
-  })
-  if (!info?.isDirectory()) return
-  const from = await inside(previous, relative)
-  const to = join(next, relative)
-  const parent = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : undefined
-  if (parent) await inside(next, parent)
-  await mkdir(to, { recursive: true })
-  await cp(from, await inside(next, relative), { recursive: true, verbatimSymlinks: true, preserveTimestamps: true })
+async function inspect(path: string) {
+  try { return await lstat(path, { bigint: true }) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
+// Never follow a destination symlink or overwrite an existing hard link in place.
+// The active root is read-only. Any failed merge aborts before activation.
+async function mergeTree(previous: string, next: string, relative: string,
+  links: Map<string, string>, copied: boolean, signal?: AbortSignal) {
+  const parent = relative.includes('/') ? relative.split('/')[0] : undefined
+  if (parent) {
+    const src = await inspect(join(previous, parent))
+    if (!src) return
+    if (!src.isDirectory() || !(await inspect(join(next, parent)))?.isDirectory()) {
+      throw new Error('Unsafe Linux migration parent: ' + parent)
+    }
+  }
+  const visit = async (name: string): Promise<void> => {
+    signal?.throwIfAborted()
+    const from = join(previous, name)
+    const to = join(next, name)
+    const info = await inspect(from)
+    if (!info || info.isSocket()) return
+    const target = await inspect(to)
+    if (info.isDirectory()) {
+      if (target && !target.isDirectory()) throw new Error('Linux directory conflict: ' + name)
+      if (!target) await mkdir(to)
+      for (const child of await readdir(from)) await visit(join(name, child))
+      if (!copied || !target) await chmod(to, Number(info.mode & 0o7777n))
+      await utimes(to, info.atime, info.mtime)
+      return
+    }
+    if (target?.isDirectory()) throw new Error('Linux file conflict: ' + name)
+    if (info.isSymbolicLink()) {
+      const raw = await readlink(from)
+      // Rewrite only host-absolute references into the retired instance.
+      const text = raw === previous || raw.startsWith(previous + sep)
+        ? join(next, relativePath(previous, raw)) : raw
+      if (target?.isSymbolicLink() && await readlink(to) === text) return
+      if (target) await unlink(to)
+      await symlink(text, to)
+      return
+    }
+    if (!info.isFile()) {
+      if (copied) return // Bionilux owns its special-file policy for home and root.
+      throw new Error('Unsupported Linux migration entry: ' + name)
+    }
+    const key = info.dev + ':' + info.ino
+    const first = links.get(key)
+    if (info.nlink > 1n && !first) links.set(key, to)
+    if (!first && copied && target?.isFile()) return
+    if (target) await unlink(to)
+    if (first) await link(first, to)
+    else {
+      await copyFile(from, to)
+      await chmod(to, Number(info.mode & 0o7777n))
+      await utimes(to, info.atime, info.mtime)
+    }
+  }
+  if ((await inspect(join(previous, relative)))?.isDirectory()) await visit(relative)
 }
 
 /** Replay guest additions into the staged instance before Bionilux probes or changes its active record. */
@@ -55,10 +105,19 @@ export function prepareRuntimeInstallation(value: unknown, manifest: { runtimes?
   if (!digest || !/^[0-9a-f]{64}$/.test(digest)) throw new Error('The replacement Linux runtime has no verified Node asset')
   const runtime = manager as Runtime
   const prepare = runtime._prepareAndroidRootfs
+  const preserve = runtime._preserveGuestHome
+  let preserved = false
+  if (preserve) runtime._preserveGuestHome = async (source, target) => {
+    await preserve.call(runtime, source, target)
+    // Bionilux promotes the staging directory before the Android preparation hook.
+    preserved = source === previous
+  }
   runtime._prepareAndroidRootfs = async (instance, signal) => {
     const before = await packages(previous)
+    const links = new Map<string, string>()
     for (const relative of ['home', 'root', 'opt', 'usr/local', 'etc/apt']) {
-      await mergeTree(previous, instance.rootfs, relative)
+      await mergeTree(previous, instance.rootfs, relative, links,
+        preserved && (relative === 'home' || relative === 'root'), signal)
     }
     await prepare.call(runtime, instance, signal)
     const after = await packages(instance.rootfs)
@@ -81,5 +140,8 @@ export function prepareRuntimeInstallation(value: unknown, manifest: { runtimes?
     })
     if (result.exitCode !== 0) throw new Error('Could not restore installed Linux packages: ' + (result.stderr?.toString().trim().slice(-1500) ?? ''))
   }
-  return () => { runtime._prepareAndroidRootfs = prepare }
+  return () => {
+    runtime._prepareAndroidRootfs = prepare
+    if (preserve) runtime._preserveGuestHome = preserve
+  }
 }

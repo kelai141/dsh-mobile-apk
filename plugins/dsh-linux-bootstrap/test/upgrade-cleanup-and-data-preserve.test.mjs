@@ -398,7 +398,7 @@ test('overwrite upgrade prunes old runtime slots, old staging dirs, and .part le
 })
 
 test('failed upgrade rolls back and never prunes the active previous version or staging', async (t) => {
-  const f = await createUpgradeFixture({ managerInstallShouldFail: true })
+  const f = await createUpgradeFixture({ managerInstallShouldFail: true, transactional: true })
   t.after(() => rm(f.filesRoot, { recursive: true, force: true }))
 
   await stagePluginInHostStaging(f.stagingRoot, f.pluginV1)
@@ -416,6 +416,12 @@ test('failed upgrade rolls back and never prunes the active previous version or 
 
   await assert.rejects(f.bootstrap.install({ confirmed: true, activate: true }), /simulated manager upgrade failure/)
 
+  const fallback = await f.bootstrap.status()
+  assert.equal(fallback.runtime.healthy, true)
+  assert.match(fallback.upgradeError, /simulated manager upgrade failure/)
+  assert.equal(fallback.lastError, null)
+  f.manager.verify = async () => ({ healthy: false })
+  assert.match((await f.bootstrap.status()).lastError, /simulated manager upgrade failure/)
   // Negative assertion: active v1 files and staging must remain intact when upgrade fails.
   assert.equal(await exists(path.join(f.pluginRoot, f.pluginV1.sha256, 'lib', 'index.js')), true)
   assert.equal(await exists(path.join(f.stagingRoot, f.digestsV1.backend, 'asset.tar.xz')), true)

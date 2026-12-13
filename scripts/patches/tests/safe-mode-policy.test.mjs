@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -9,27 +9,8 @@ import { spawnSync } from 'node:child_process'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const input = readFileSync(join(HERE, 'fixtures/safe-mode-policy.yml'), 'utf8')
 const expected = readFileSync(join(HERE, 'fixtures/safe-mode-policy.expected.yml'), 'utf8')
-// 本文件在协调仓与 APK 仓是逐字节镜像，但两仓的相对层级不同：
-//   协调仓 <root>/scripts/patches/tests  → <root>/vendor/... 与 <root>/dsh-mobile-apk/vendor/...
-//   APK 仓  <root>/scripts/patches/tests  → <root>/vendor/...（再往上没有第二个仓）
-// 所以这里**向上逐层探测**，而不是写死三段 ../。写死会让 APK 侧在加载期直接抛错——
-// 整个文件被判失败，连它本可以覆盖的那一份实现都测不到（实测：APK 侧 1 个文件、0 通过）。
-const vendorCores = (() => {
-  const found = []
-  let dir = HERE
-  for (let depth = 0; depth < 6; depth += 1) {
-    for (const rel of ['vendor/dsh-undo-savepoint/lib/core.mjs', 'dsh-mobile-apk/vendor/dsh-undo-savepoint/lib/core.mjs']) {
-      const candidate = join(dir, rel)
-      if (existsSync(candidate) && !found.includes(candidate)) found.push(candidate)
-    }
-    dir = dirname(dir)
-  }
-  return found
-})()
-if (vendorCores.length === 0) throw new Error('no vendor Safe Mode implementation found from ' + HERE)
-if (vendorCores.length === 2 && !readFileSync(vendorCores[0]).equals(readFileSync(vendorCores[1]))) {
-  throw new Error('root and APK vendor Safe Mode implementations diverged: ' + vendorCores.join(' vs '))
-}
+// Test the shipped implementation only, not another copy in a parent directory.
+const vendorCores = [join(HERE, '../../../vendor/dsh-undo-savepoint/lib/core.mjs')]
 const vendorPolicies = await Promise.all(vendorCores.map(async (path) => ({
   path,
   filter: (await import(pathToFileURL(path).href)).safeModeFilterInserts,

@@ -54,9 +54,9 @@
 | 0.14.1 文件写工具链路 | `write` 工具在 Android 上**建不了新文件**（`createIfAbsent` 的 `link(2)` 无回退，apk issue #246）→ fs-local 重新入册 + 构建期 `fs-local-link-F8`。教训：退役理由「上游已原生覆盖」必须**逐站点**核对，不能按文件整体判定——上游把回退加在替换路径上，而新增的独占创建路径又裸用了 `link(2)` |
 | 目标包缺席语义 | 上游裁包（如某版本依赖图变动）时跳过而非报错/硬写，避免死覆盖（:440-446） |
 
-## 6. 与协调仓 scripts/patches/ 的分工边界
+## 6. 与本仓 scripts/patches/ 的分工边界
 
-**协调仓 `scripts/patches/`（apply-patches.mjs + registry.json + data/compat-map.json）是快照注入链的构建期补丁框架**，按 `scope` 分两路：
+**本仓 `scripts/patches/`（apply-patches.mjs + registry.json + data/compat-map.json）是快照注入链的构建期补丁框架**，按 `scope` 分两路：
 - `scope: vendor` 打 vendor 固化插件（dshmarketplace-plugin B/D + **U2 exact-route browser-session 鉴权**；dsh-undo-savepoint E1-E8 + **S1 safe 保留自有插件** + **U1 `/api/undo` connection/token 鉴权与 no-store**），在 `build-apk-013.ps1` 阶段施加；对应行为回归在 `scripts/patches/tests/{undo-route-auth,market-route-auth}.test.mjs`。
   - **2026-09-26 追版**：两个插件都追到上游新版（marketplace 0.1.5→0.1.7、undo 0.3.8→0.4.9）。已退役：marketplace A（上游 0.1.7 原生修 next 兜底）、marketplace C（上游 0.1.7 用 `installCheck==="passed"` 过滤掉不可安装条目）；新增 undo S1（safe 生成对齐壳侧 `SafeMode.kt`：只摘第三方、保留 `@dsh-android/*` 与全部 `disable` 行——上游原实现整份覆写会重开无鉴权的 `client-hmr` SSE）。详见各 vendor 的 `PATCHES.md` 与 `registry.json` 的 `retired` 段。undo 0.4.9 另有安全收益：`settings.yaml` 纳入脱敏（0.3.8 时代在快照范围内却不脱敏 ⇒ 明文进包）。
 - `scripts/check-api-route-auth.mjs` 与 `api-route-auth-policy.json` 不属于运行时 asset：它们扫描所有 mobile-owned WebServer registration source，要求 protected guard 或窄公开白名单，并在本地/云端/CI/发布链接线。file-incoming 的 queue、claim、content、complete、clean 五个 exact route 均属于 protected 面；content 只接受进程内 ticket，不能返回源绝对路径。
@@ -135,6 +135,7 @@
 | `custom-endpoint-discovery-960` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js` |
 | `custom-first-model-row-960` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js` |
 | `model-catalog-section-labels-960` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js` |
+| `chat-tail-metrics` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 
 已退役登记：`market-A`、`market-C`、`atomic-stale-lock-F4`、`sidebar-keep-wide-B2`、`client-registry-scan-C4`。历史章节保留退役前语义；活动状态以本表和 registry 为准。
 <!-- generated:active-registry:end -->
@@ -149,7 +150,7 @@ S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectI
 
 ## 7. 0.13.7 重出（引擎 0.1.5-rc.1，2026-09-10）
 
-约定不变（§3-2）：**从对应版本包文件改起，不从旧 asset 迭代**。生成器：协调仓
+约定不变（§3-2）：**从对应版本包文件改起，不从旧 asset 迭代**。生成器：本仓
 `.tmp-upgrade/rebuild-runtime-patches-015.mjs`（锚点缺失即抛错，绝不写半成品）。
 
 | asset | 目标 | 本次 delta（相对 0.1.5-rc.1 原文件） |
@@ -227,9 +228,7 @@ A1只适配native启动，不提供process confinement provider，不改policy/a
 
 三条runtime asset当前仍为历史目标的完整文件；0.14.3尺寸/hash/同源结论留空待实际重出与终包对账，不虚构测量。所有新增补丁文件、官方patch与0.2 fixture均登记于 [执行地图覆盖账本](<dsh-mobile-apk/docs/AGENTS/EXECUTION-MAP.md>)。
 
-镜像纪律（0.13.8 PR-A1 起）：本仓 `scripts/patches/**` 是协调仓权威源的**逐字节镜像**（云端
-自包含构建检出本仓），`scripts/check-patch-mirror.mjs` 在两仓 CI 与构建链强制比对——
-改补丁必须双树同批，单边演进即拒打包/拒合并（apk #171 的教训）。
+本仓 `scripts/patches/**` 是唯一登记位置。`node scripts/check-patch-registry.mjs` 调用实际 runner 比对补丁 ID；`node scripts/check-patch-fixtures.mjs` 与 `node scripts/check-patch-test-manifest.mjs` 分别检查同代夹具和行为回归。发布仍须核验注入后各 ABI 快照。
 
 F3/F4 只影响引擎内部（无 WebView/壳侧定制面），快照固化即可，无需运行时 asset 每次启动重写；F2 的
 运行时侧由既有 attachment asset 承担——**两处必须同源**。
@@ -474,7 +473,7 @@ node scripts/patches/apply-patches.mjs <stage> --check --scope engine   # 24/24 
 
 复算/重出的唯一合法方式（禁止手改资产）：把夹具 `<fixture>/lib/index.js` 放到 stage 里该文件的目标路径，按 registry 顺序施加该文件全部 engine 补丁，逐字节比对 `assets/patched/` 同名文件；随后仍需 `node scripts/check-runtime-assets.mjs x86_64 --require` 与最终快照对账（§7.3 三件套，不因本轮换代放宽）。
 
-**配置联动（跨仓）**：A1/L1 的锚点依赖 profile 侧新 schema——协调仓 `scripts/profile-web.cordis.patch.yml` 的 `- id: ptc-runtime` 已由 `nodeExecutable:` 改为 `launch: { kind: node-script, executable: <快照内包装脚本> }`。补丁与 profile 必须同批落地；只改一侧会让 PTC 行配置失效或锚点失配。
+**配置联动**：A1/L1 的锚点依赖 profile 侧新 schema——本仓 `scripts/profile-web.cordis.patch.yml` 的 `- id: ptc-runtime` 已由 `nodeExecutable:` 改为 `launch: { kind: node-script, executable: <快照内包装脚本> }`。补丁与 profile 必须同批落地；只改一侧会让 PTC 行配置失效或锚点失配。
 
 ### 7.8 追上游 0.2.2-rc.3（2026-11-15 实测，服务端/根包 4 条）
 

@@ -31,7 +31,6 @@ const BACKTICK = '\u0060'
 const BUILDER = join(ROOT, 'scripts', 'build-snapshot-013.mjs')
 const SLIM = join(ROOT, 'scripts', 'snapshot-config', 'slim.json')
 const APK_CHAIN = join(ROOT, 'scripts', 'build-apk-013.ps1')
-const MIRROR_CHAIN = join(ROOT, 'dsh-mobile-apk', 'scripts', 'build-apk-013.ps1')
 const PORTABLE_CHAIN = join(ROOT, 'scripts', 'build-apk.mjs')
 const RUNTIME_ASSET_GATE_LOCAL = 'node (Join-Path $Root "scripts\\check-runtime-assets.mjs") $abi --require --snapshot $snapIn'
 const RUNTIME_ASSET_GATE_PORTABLE = "run('node', [gate('check-runtime-assets.mjs'), ABI, '--require', '--snapshot', snapIn])"
@@ -173,11 +172,6 @@ function runChecks() {
     check('运行时资产门禁显式读取注入后的最终快照（portable）',
       portable.includes(RUNTIME_ASSET_GATE_PORTABLE),
       '必须把当前 ABI 的 snapIn 传给 --snapshot；默认值会错误读取旧 stage tar')
-  }
-  // 2026-10-28 政策：构建 / 门禁脚本以 dsh-mobile-apk 为准，协调仓副本只作历史回退。
-  // 两树字节差异不再判红；本门禁继续守构建器产出面、配置键闭合与路径同源。
-  if (existsSync(MIRROR_CHAIN)) {
-    console.log('APK-CANONICAL  构建脚本以 dsh-mobile-apk 为准（2026-10-28 政策）；两树字节差异不计为失败')
   }
 }
 

@@ -2,7 +2,7 @@
 
 [English README](README.md)
 
-> **dsh-mobile 生态** · [dsh-mobile-apk](https://github.com/kelai141/dsh-mobile-apk)（壳 APK）· [dsh-shell-termux](https://github.com/kelai141/dsh-shell-termux)（shell）· [dsh-host-web-compat](https://github.com/kelai141/dsh-host-web-compat)（浏览器兼容）· [dsh-mobile](https://github.com/kelai141/dsh-mobile)（协调仓库，private）
+> **dsh-mobile 生态** · [dsh-mobile-apk](https://github.com/kelai141/dsh-mobile-apk)（壳 APK）· [dsh-shell-termux](../dsh-shell-termux/)（shell）· [dsh-host-web-compat](../dsh-host-web-compat/)（浏览器兼容）
 
 DeepSeek Harness Web UI 的 **Android 移动适配层**。
 
