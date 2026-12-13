@@ -1,7 +1,7 @@
 // check-contract.mjs — adapter-layer contract point check (core M1.4 adapter chain check).
 // Consumes scripts/contract.json; any broken point → non-zero exit + report.
 // 用法：node scripts/check-contract.mjs [--require]
-//         [--self-test]                        反证夹具：13 例「故意造反例必判红」自证（只读临时副本，不动仓库文件）
+//         [--self-test]                        Run isolated controls without editing the checkout.
 //         [--runtime <ver>]                    只用于反证：把目标运行时装成下一版，验 §7 会不会判红
 //         [--capture-slots --accept-slot-diff <理由>] / [--capture-rows --accept-row-diff <理由>]
 //                                              换树后重新登记 §4c / §8 的上游面集合（改范围必须给理由，不给即红）
@@ -13,6 +13,7 @@
 import { readFileSync, existsSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -540,22 +541,23 @@ const uncovered = pluginManifest.dirs.filter(d => !insertedRepos.has(d))
 if (uncovered.length > 0) fail('注入集未登记进 contract.inserted（版本钉无覆盖面）: ' + uncovered.join(', '))
 else ok('注入集 ' + pluginManifest.dirs.length + ' 个包全部登记在 contract.inserted')
 
-// 版本钉两面（devDependencies + peerDependencies）都要钉：只看 dev 会漏掉「发布面钉旧版」。
-// 说明符允许 ^/~ 前缀（区间语义仍指向同一版本），其余严格等值。
-const norm = (spec) => String(spec).replace(/^[\^~]/, '')
-const expectedPin = (dep) => dep === '@deepseek-ai/cordis' ? contract.cordis
-  : dep === '@deepseek-ai/schemastery' ? contract.schemastery
-  : contract.baseline // @deepseek-ai/dsh-*
-const isPinnedDep = (dep) => dep.startsWith('@deepseek-ai/dsh-')
-  || dep === '@deepseek-ai/cordis' || dep === '@deepseek-ai/schemastery'
-const deviations = (repo) => {
-  const pkg = JSON.parse(readFileSync(join(root, repo, 'package.json'), 'utf8'))
-  const out = new Set()
-  for (const [dep, spec] of Object.entries({ ...(pkg.peerDependencies ?? {}), ...(pkg.devDependencies ?? {}) })) {
-    if (!isPinnedDep(dep)) continue
-    if (norm(spec) !== norm(expectedPin(dep))) out.add(dep + '@' + norm(spec))
+// Build and host requirements can name the same package with different ranges.
+// An exception covers only one field and its full specifier.
+function pinDeviations(pkg, pins) {
+  const normalize = spec => String(spec).replace(/^[\^~]/, '')
+  const deviations = []
+  for (const field of ['peerDependencies', 'devDependencies']) {
+    for (const [dep, spec] of Object.entries(pkg[field] ?? {})) {
+      let expected
+      if (dep === '@deepseek-ai/cordis') expected = pins.cordis
+      else if (dep === '@deepseek-ai/schemastery') expected = pins.schemastery
+      else if (dep.startsWith('@deepseek-ai/dsh-')) expected = pins.baseline
+      else continue
+
+      if (normalize(spec) !== normalize(expected)) deviations.push(field + ':' + dep + '@' + spec)
+    }
   }
-  return out
+  return deviations.sort()
 }
 // 未对齐的显式声明（scripts/contract-pin-gaps.json）：§8.4 要求先对齐基线再扩门禁，
 // 声明期内在场 = 红-able；对齐后条目变 stale 也会红，必须删除。
@@ -563,7 +565,8 @@ const gapsPath = join(root, 'scripts', 'contract-pin-gaps.json')
 const pinGaps = existsSync(gapsPath) ? (JSON.parse(readFileSync(gapsPath, 'utf8')).gaps ?? []) : []
 for (const ins of contract.inserted) {
   if (!existsSync(join(root, ins.repo, 'package.json'))) continue // 仓库缺失已在第 2 节报过
-  const actual = [...deviations(ins.repo)].sort()
+  const pkg = JSON.parse(readFileSync(join(root, ins.repo, 'package.json'), 'utf8'))
+  const actual = pinDeviations(pkg, contract)
   const gap = pinGaps.find(g => g.repo === ins.repo)
   if (gap === undefined) {
     if (actual.length > 0) {
@@ -1088,9 +1091,29 @@ function runContractSelfTest() {
     if (inert) inertCount += 1
   }
   rmSync(scratch, { recursive: true, force: true })
+  const dep = '@deepseek-ai/dsh-client-ui-theme'
+  const pin = pristineContract.baseline
+  const range = pin + ' || 8.8.8'
+  const peerGap = 'peerDependencies:' + dep + '@' + range
+  const devGap = 'devDependencies:' + dep + '@' + range
+  const pinCases = [
+    { label: 'matching floors', peer: '^' + pin, dev: '~' + pin, expected: [] },
+    { label: 'peer drift', peer: range, dev: pin, expected: [peerGap] },
+    { label: 'development drift', peer: pin, dev: range, expected: [devGap] },
+    { label: 'identical drift in both fields', peer: range, dev: range, expected: [devGap, peerGap] },
+    { label: 'changed range prefix', peer: '^' + range, dev: pin, expected: ['peerDependencies:' + dep + '@^' + range] },
+  ]
+  for (const { label, peer, dev, expected } of pinCases) {
+    const pkg = { peerDependencies: { [dep]: peer }, devDependencies: { [dep]: dev } }
+    const actual = pinDeviations(pkg, pristineContract)
+    const hit = isDeepStrictEqual(actual, expected)
+    console.log((hit ? 'PASS  ' : 'FAIL  ') + '§6 ' + label + (hit ? '' : ' -> ' + JSON.stringify(actual)))
+    if (!hit) bad += 1
+  }
+  const total = cases.length + pinCases.length
   console.log(bad === 0
-    ? '\nCONTRACT SELFTEST PASS（判红自证 ' + (cases.length - inertCount) + ' 例全中'
+    ? '\nCONTRACT SELFTEST PASS（判红自证 ' + (total - inertCount) + ' 例全中'
       + (inertCount > 0 ? '；另 ' + inertCount + ' 例本布局未执行，未计自证' : '') + '）'
-    : '\nCONTRACT SELFTEST FAILED ' + bad + '/' + cases.length)
+    : '\nCONTRACT SELFTEST FAILED ' + bad + '/' + total)
   process.exit(bad === 0 ? 0 : 1)
 }
