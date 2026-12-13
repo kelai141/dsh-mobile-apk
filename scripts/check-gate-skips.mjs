@@ -384,15 +384,9 @@ export function countStaticSkipSites(text) {
  * 到期后本门禁判红（auditStrict 的 stale 分支），避免豁免变成永久静默。
  */
 const SKIP_LINE_EXEMPT = new Map([
-  // check-combo-cache / check-patch-mirror：两条门禁的 SKIP 是**合法缺输入**（无快照 / 单仓 checkout），
-  // 且它们的严格档语义由各自的专用开关承担（--require-peer / 显式 <snapshot.tar.xz> 参数），
-  // 不是聚合器的 --require。这里登记为显式豁免，而不是让它们静默绿。
+  // 组合缓存必须从实际快照校验；独立无快照运行另有豁免。
   ['check-combo-cache.mjs', {
     reason: '缺快照时以 SKIP 结案是设计内行为；发布链以显式 <snapshot.tar.xz> 参数强制真检（见脚本头注释）',
-    until: '2026-12-31',
-  }],
-  ['check-patch-mirror.mjs', {
-    reason: '单仓 checkout 下对端镜像面缺席是设计内行为；CI/发布链以 --require-peer 判红（见脚本头注释）',
     until: '2026-12-31',
   }],
   // check-boot-budget（issue #1568）：本轮新判据（严格档审计）**首次**看见的既有缺口，不是新增放宽。
@@ -698,7 +692,7 @@ check('声明集合非空', declared.length > 0, 'gates=' + declared.length)
 const missingFiles = declared.filter((g) => !existsSync(join(SCRIPTS, g)))
 check('声明集合里的门禁全部在场', missingFiles.length === 0, '缺: ' + missingFiles.join(', '))
 
-const CHAINS = ['scripts/build-apk-013.ps1', 'dsh-mobile-apk/scripts/build-apk.mjs']
+const CHAINS = ['scripts/build-apk-013.ps1', 'scripts/build-apk.mjs']
 const declaredSet = new Set(declared)
 for (const rel of CHAINS) {
   const invoked = invokedIn(rel)
@@ -884,7 +878,7 @@ if (auditNotRun > 0) {
 }
 
 // ── 4. 发布链 SKIP=0 ───────────────────────────────────────────────────────
-for (const rel of ['scripts/build-release.ps1', 'dsh-mobile-apk/scripts/build-release.ps1']) {
+for (const rel of ['scripts/build-release.ps1']) {
   const text = readIf(rel)
   if (text === null) { check('发布链在场: ' + rel, false); continue }
   check(rel + ' 以 --run --require 调聚合入口（发布链 SKIP=0）',

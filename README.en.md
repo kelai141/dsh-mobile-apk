@@ -100,7 +100,7 @@ Not supported yet — requests are welcome at the issue tracker.
 
 ## For developers
 
-- **Build it yourself**: snapshots and packaging happen in the coordination repo [dsh-mobile](https://github.com/kelai141/dsh-mobile); this repository is the shell. Environment requirements: [`CONTRIBUTING.md`](CONTRIBUTING.md) and `docs/AGENTS/build-and-env.md`.
+- **Build it yourself**: the shell, bundled plugins and snapshot tooling live here. See [Contributing](CONTRIBUTING.en.md) and the [build guide](docs/AGENTS/build-and-env.md).
 - **Bridge protocol** (`window.androidBridge`): see [`docs/AGENTS/BRIDGE-API.md`](docs/AGENTS/BRIDGE-API.md).
 - **Model-visible tool surface**: see [`docs/AGENTS/modules.md`](docs/AGENTS/modules.md) (the current code is the authority).
 - **Contributing**: see [`CONTRIBUTING.md`](CONTRIBUTING.md).

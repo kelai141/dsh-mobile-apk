@@ -149,19 +149,5 @@ check('wrapper 导出的堆标志落在 exec 之前（否则对本次进程无�
   wrapperBlock.indexOf('export NODE_OPTIONS=') >= 0 &&
     wrapperBlock.indexOf('export NODE_OPTIONS=') < wrapperBlock.indexOf('exec /system/bin/linker64'))
 
-// ④ 双仓镜像：apk 侧同一文件必须含同一 wrapper 落点（防单边演进）
-const apkBuild = join(repoRoot, 'dsh-mobile-apk', 'scripts', 'build-snapshot-013.mjs')
-if (existsSync(apkBuild)) {
-  const ab = readFileSync(apkBuild, 'utf8')
-  check('apk 侧 build-snapshot 含同一 wrapper 段', ab.includes('PTC node wrapper'))
-  check('apk 侧 build-snapshot 与 coord 逐字节一致（镜像面）', ab === build)
-  const apkProfile = join(repoRoot, 'dsh-mobile-apk', 'scripts', 'profile-web.cordis.patch.yml')
-  if (existsSync(apkProfile)) {
-    check('apk 侧 profile 指向同一 wrapper', readFileSync(apkProfile, 'utf8') === profile)
-  }
-} else {
-  console.log('SKIP(#1)  apk 侧树不在场（单仓检出）——镜像两条跳过')
-}
-
 console.log(failures.length === 0 ? '\nALL PASS' : '\nFAILED ' + failures.length + ': ' + failures.join('; '))
 process.exit(failures.length === 0 ? 0 : 1)

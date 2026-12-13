@@ -1,5 +1,5 @@
 <!-- dsh-mobile PR 模板：状态登记制（计划 §4.5 ST-25）。任何「新增/修改跨层状态」的改动必须填全四栏；
-     登记表 = scripts/state-registry.json（本仓同源副本，check-patch-mirror 守）；门禁 = node scripts/check-state-registry.mjs -->
+     登记表 = scripts/state-registry.json；门禁 = node scripts/check-state-registry.mjs -->
 
 ## 变更摘要
 
@@ -39,7 +39,7 @@
 
 ## 验证
 
-- [ ] `node scripts/check-state-registry.mjs`（登记表与 PR 四栏一致性；本仓 script 与协调仓逐字节同源）
+- [ ] `node scripts/check-state-registry.mjs`（登记表与 PR 四栏一致性）
 - [ ] 相关门禁（`node scripts/check-release-gates.mjs`）与行为回归全绿
 - [ ] 反向验证：故意注入违规/撤掉修复后，对应门禁或测试确实变红
 

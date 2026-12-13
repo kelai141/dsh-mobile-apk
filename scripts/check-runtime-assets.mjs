@@ -92,7 +92,7 @@ const skip = (msg) => {
 if (!existsSync(ASSETS)) { skip(`无运行时资产目录（${ASSETS}）——协调仓或未注入的树`); process.exit(0) }
 if (!existsSync(SNAP)) { skip(`快照不在场（${SNAP}，abi=${ABI}）——先构建快照再跑本门禁`); process.exit(0) }
 if (!existsSync(join(ROOT, 'scripts', 'patches', 'registry.json'))) {
-  skip('registry.json 不在场（apk 仓自包含树请用协调仓跑本门禁）')
+  skip('registry.json 不在场（请检查本仓 scripts/patches 是否完整）')
   process.exit(0)
 }
 

@@ -56,27 +56,11 @@ if (ONLY_SET !== null && !RUN) {
   process.exit(2)
 }
 
-/**
- * 2026-10-28 政策：构建脚本以 dsh-mobile-apk 为准，协调仓副本只作历史回退，字节差异属正常。
- * 本判据只守三件事：
- *   1. 协调仓布局下父入口真的委派 APK canonical（参数 / 退出码透传）；
- *   2. canonical 仍保留 #677 的 Kotlin 单测前置；
- *   3. canonical 不得回退到 --allow-missing。
- * 父副本与 canonical 的字节差异不再判红（旧实现正是因此让主线 Fast 恒红）。
- */
-const evaluateBuildCanonicalPolicy = ({ parentPs1 = '', parentMjs = '', canonicalPs1 = null, requireDelegation = true }) => {
+// A comment is not a Kotlin test invocation.
+const evaluateBuildCanonicalPolicy = ({ canonicalPs1 }) => {
   const failures = []
-  const norm = (s) => String(s ?? '').replace(/\\/g, '/')
-  if (requireDelegation) {
-    const ps1 = norm(parentPs1)
-    if (!ps1.includes('dsh-mobile-apk/scripts/build-apk-013.ps1')) failures.push('build-apk-013.ps1 未委派 APK canonical 入口')
-    if (!ps1.includes('LASTEXITCODE')) failures.push('build-apk-013.ps1 委派未透传退出码')
-    const mjs = norm(parentMjs)
-    if (!mjs.includes("'dsh-mobile-apk'") || !mjs.includes('build-apk.mjs')) failures.push('build-apk.mjs 未委派 APK canonical 入口')
-    if (!mjs.includes('process.exit')) failures.push('build-apk.mjs 委派未透传退出码')
-  }
   if (canonicalPs1 !== null) {
-    const canonical = norm(canonicalPs1)
+    const canonical = canonicalPs1.split(/\r?\n/).filter(line => !/^\s*#/.test(line)).join('\n')
     if (!canonical.includes(':app:testDebugUnitTest')) failures.push('APK canonical 缺 #677 单测前置（:app:testDebugUnitTest）')
     // 只认真正的调用行：canonical 的注释里会解释「此前带 --allow-missing」，那不是回退。
     const allowMissingCall = canonical.split(/\r?\n/).find((line) => (
@@ -87,18 +71,13 @@ const evaluateBuildCanonicalPolicy = ({ parentPs1 = '', parentMjs = '', canonica
   return failures
 }
 
-// L1 门禁自证：政策正控（脚本差异正常）与负控（委派缺失 / #677 前置回退）各两例。
 if (argv.includes('--self-test')) {
-  const delegatePs1 = "if (Test-Path $canonical) { & pwsh -File dsh-mobile-apk/scripts/build-apk-013.ps1; exit $LASTEXITCODE }"
-  const delegateMjs = "const c = join(ROOT, 'dsh-mobile-apk', 'scripts', 'build-apk.mjs'); process.exit(r.status)"
   const canonical = "& $gradlew ':app:testDebugUnitTest' --no-daemon; node scripts/check-kotlin-test-count.mjs"
   const cases = [
-    { name: '正控：父入口委派 + canonical 保留 #677', input: { parentPs1: delegatePs1, parentMjs: delegateMjs, canonicalPs1: canonical }, want: 0 },
-    { name: '正控：父副本与 canonical 字节不同（政策允许）', input: { parentPs1: delegatePs1 + '\n# 本仓历史副本差异', parentMjs: delegateMjs + '\n// historical copy drift', canonicalPs1: canonical }, want: 0 },
-    { name: '负控：父 PowerShell 入口缺委派', input: { parentPs1: 'node scripts\\check-x.mjs', parentMjs: delegateMjs, canonicalPs1: canonical }, want: 1 },
-    { name: '负控：父 Node 入口缺委派', input: { parentPs1: delegatePs1, parentMjs: 'const GATE_SCRIPTS = []', canonicalPs1: canonical }, want: 1 },
-    { name: '负控：canonical 缺 #677 单测前置', input: { parentPs1: delegatePs1, parentMjs: delegateMjs, canonicalPs1: 'node scripts/check-kotlin-test-count.mjs' }, want: 1 },
-    { name: '负控：canonical 回退 --allow-missing', input: { parentPs1: delegatePs1, parentMjs: delegateMjs, canonicalPs1: canonical + '\nnode scripts/check-kotlin-test-count.mjs --allow-missing' }, want: 1 },
+    { name: '正控：APK 打包前运行 Kotlin 单测', input: { canonicalPs1: canonical }, want: 0 },
+    { name: '负控：注释不等于运行 Kotlin 单测', input: { canonicalPs1: '# ' + canonical }, want: 1 },
+    { name: '负控：canonical 缺 #677 单测前置', input: { canonicalPs1: 'node scripts/check-kotlin-test-count.mjs' }, want: 1 },
+    { name: '负控：canonical 回退 --allow-missing', input: { canonicalPs1: canonical + '\nnode scripts/check-kotlin-test-count.mjs --allow-missing' }, want: 1 },
   ]
   let bad = 0
   for (const c of cases) {
@@ -119,94 +98,93 @@ if (argv.includes('--self-test')) {
  * 也不把这些门禁搬到另一个阻断 job。compile 仅在 .kt 路径变更时执行；维护提示与推理回归不变。
  *   - `ciApk`：仅 compile 保留的 snapshot-decode / native-linux-loader 自证；
  *     Kotlin 数量门禁仍由 compile 真检，以 releaseSink:false + sink=apk-ci 单独核验执行点。
- *   - `ciCoord`：协调仓现有 CI 归属，不受本次 APK PR 政策调整影响。
  *   - 两者皆 false 不代表门禁退役：ALL_GATES 仍要求本地/云端两条构建链逐项接线，
  *     RELEASE_GATES 及其严格档执行规则不变；移出发布 --run 段的项必须有真实 sink。
  * 跨仓/快照/最终 APK 的真检只在拥有对应输入的构建与发布阶段执行；PR 自证不代替产物验收。
  */
 const GATES = [
-  { script: 'check-patch-mirror.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-patch-registry.mjs', ciApk: false, needsSnapshot: false },
   // 0.14.2 D3/B6：死 token 防漂移——我们自己 CSS 引用的 --dsw-* 必须在上游现存令牌集合里
   // （引用不存在的令牌 ⇒ var(--dsw-x, 亮色回退) 整条声明失效 ⇒ 深色主题白底白字，D3 实锤）。
-  // 输入在协调仓（我们的 CSS + 上游样式目录）⇒ 由协调仓 CI 与两条构建链跑；上游树不在场时 SKIP 计数。
-  { script: 'check-dead-tokens.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  // 比较本仓 CSS 与实际只读上游样式。缺树不能当成已验证。
+  { script: 'check-dead-tokens.mjs', ciApk: false, needsSnapshot: false },
   // 0.14.2 T6：补丁测试的夹具必须与 contract.baseline 同代——夹具停在上一代时「补丁回归」是结构性假绿
   // （rc.1 实测：真树断 9 条而 16 个补丁测试全绿）。
-  { script: 'check-patch-fixtures.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-patch-fixtures.mjs', ciApk: false, needsSnapshot: false },
   // 0.14.5（上游对齐审计 C-1）：夹具同代**不等于**断言被跑过——26 个补丁回归里此前只有 6 个有入口，
   // 其余只被 node --check 解析过。本门禁把全部 26 个真的串行跑起来，并对已知失败采用**带理由的显式白名单**：
   // 存量失败如实记账，任何**新增**失败立刻判红。实测它当场逮到 ptc-android-native-A1 读 fixture 里不存在的 src/*.ts。
-  { script: 'check-patch-test-manifest.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-patch-test-manifest.mjs', ciApk: false, needsSnapshot: false },
   // 0.14.8 堆下限：引擎 V8 老生代下限有**两个注入点**（壳侧 shellEnv() 的 NODE_OPTIONS +
   // 快照内启动器 usr/libexec/dsh-node），两处必须表达同一个 clamp 区间。单边漂移会造出
   // 「引擎起来了、code run 却仍 OOM」这类最难查的形态（启动器要覆盖被过滤 env 的调用方）。
   // 输入均在 apk 仓（EngineManager.kt + build-snapshot-013.mjs），由构建与发布链真检；
   // 自身带 --self-test（1 正样本 + 8 受控负控），证明每条判据仍会判红。
-  { script: 'check-engine-heap-floor.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-manifest-hardening.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-input-config-changes.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-bounded-io.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-engine-heap-floor.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-manifest-hardening.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-input-config-changes.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-bounded-io.mjs', ciApk: false, needsSnapshot: false },
   // #222：所有 mobile-owned /api exact/prefix 路由必须在登记表中，并有本地 auth guard 或窄公开白名单。
-  { script: 'check-api-route-auth.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-snapshot-fingerprint.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-api-route-auth.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-snapshot-fingerprint.mjs', ciApk: false, needsSnapshot: true },
   // 0.14.7 / task-9 D-4：内嵌快照「真的能解压」门禁。输入 = APK 树内嵌 assets/snapshot.tar.xz（构建期就位），
   // 判据 = 用与设备同一套 streaming 解码器完整解压一遍（两条构建链在 assemble 之后真跑；CI 无 jar 缓存时
   // 显式 SKIP 计数，发布链 --require 判红）。needsSnapshot=false：它读的是 APK 树内嵌资产，不是 .deploy-tmp 的 tar。
   // releaseSink=false：**不能**放在发布链的 2f 段（--run）——那一段跑在注入后快照上，而内嵌资产要等
   // build-apk-engine.mjs assemble 复制进 APK 树才有；在 2f 跑它验的是上一次构建的残留甚至缺席。
   // 真实执行点是本地链 assemble 之后的 per-ABI 段（见 scripts/build-apk-013.ps1），sink 断言会核验它确实被调用。
-  { script: 'check-snapshot-decode.mjs', ciApk: true, ciCoord: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
+  { script: 'check-snapshot-decode.mjs', ciApk: true, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
   // issue #1705：glibc loader 的**每 ABI 分档 + 产物断言**。input 是 loader 源文件（由操作者/CI
   // 从 bionilux Release 取得）与最终 APK 的 lib/<abi>/，两者都不在发布段「注入后快照」的输入面上
   // ⇒ releaseSink:false，真执行点是两条打包链的终端阶段（build-apk-engine.mjs 里紧跟验签，
   // 与 #1077 同一「最终产物」关口），由 local-chain / cloud-chain 的 sink 断言核验。
   // 为什么必须登记：不登记 = 没人调它 = 这条防线静默消失（check-gate-skips 会要求两条链逐项调用）。
-  { script: 'check-native-linux-loader.mjs', ciApk: true, ciCoord: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
+  { script: 'check-native-linux-loader.mjs', ciApk: true, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
   // G.3 下沉：输入是 plugins/*/lib（源码面产物），不是发布 tar，故不进发布 --run 段。
   // APK PR static 移除业务门禁后，由已真实执行该门的本地构建链接管 sink；云端链同样保留调用。
   // releaseSink:false 与声明集合不变，接管方断言仍要求真实执行点（不能只在注释里提名）。
-  { script: 'check-tool-output-schema.mjs', ciApk: false, ciCoord: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
-  { script: 'check-protocol-v2.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-control-ops.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-tool-output-schema.mjs', ciApk: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
+  { script: 'check-protocol-v2.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-control-ops.mjs', ciApk: false, needsSnapshot: false },
   // 「会读设备屏的 op」两份清单的跨语言对等（0.14.1）：引擎 `REAL_SCREEN_CONTROL_OPS` 与壳侧
   // `REAL_SCREEN_OPS` 必须逐条相同。设备实测缺陷 B4 的根因就是它们不一致——壳侧那份是
   // `A11Y_OPS` 后端能力清单的陈旧拷贝，多带 `state`/`webSnapshot`/`webAction` 三条**不读设备屏**的 op，
   // 于是这三条在缺省范围 virtual-only 下被壳侧范围门拦死：android_web_dump、WebView ref 路径、
   // 以及点击生效校验（verifyClick 读 `state`）在缺省范围下全不可用，而引擎侧毫无察觉。
-  { script: 'check-op-registry-parity.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-op-registry-parity.mjs', ciApk: false, needsSnapshot: false },
   // 镜像前缀表双真源一致性（本轮调查发现）：壳侧 UpdateChecker.MIRROR_PREFIXES 与下载站
   // webpages/src/assets/release.js 的 MIRROR_TEMPLATES 必须逐条同序。两份表曾漂移成 3 条 vs 4 条
   // （壳侧缺 ghproxy.net），后果是「应用内下载」与「浏览器下载」走不同的线路集合，而没有任何一层
   // 为不一致负责。顺序即回退优先级，故判据**不排序**：位置对调也算差异。
-  { script: 'check-mirror-parity.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-runtime-assets.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-mirror-parity.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-runtime-assets.mjs', ciApk: false, needsSnapshot: true },
   // 机密门禁（review C3）：归档不可读/成员为空 = 硬失败（旧实现垃圾文件也 PASS 的假绿）；严格档 --require。
-  { script: 'check-snapshot-secrets.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-snapshot-secrets.mjs', ciApk: false, needsSnapshot: true },
   // 适配层契约（review C6）：上游 bundle 行引用 / 注入包构建产物 / 客户端槽位 / 版本钉台账。
   // 上游 `dsh/` 与基线 node_modules 是 gitignore 的本机只读产物——CI 与云端自包含树跑不全
   // （SKIP 计数），由两条构建链与发布链（--run --require，强制 SKIP=0）实际执行。
-  { script: 'check-contract.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-contract.mjs', ciApk: false, needsSnapshot: false },
   // 0.13.8-b B2（ST-25/26/31 + §7.2 度量）：制度性门禁与性能度量入口一并进声明集合，
   // 由本聚合入口保证两条构建链逐项接线；PR CI 仅核验本轮明确保留的子集。
-  { script: 'check-state-registry.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-bridge-symmetry.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-gate-skips.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
-  { script: 'check-workflow-input-injection.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-perf-instrumentation.mjs', ciApk: false, ciCoord: true, needsSnapshot: true },
+  { script: 'check-state-registry.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-bridge-symmetry.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-gate-skips.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-workflow-input-injection.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-perf-instrumentation.mjs', ciApk: false, needsSnapshot: true },
   // 注入面成员完整性（P0：包内新增文件曾被静默丢弃 → ERR_MODULE_NOT_FOUND/引擎启动即死）：
   // 需要「注入后」tar，故 CI 不跑，由两条构建链在注入步骤之后调用 + 发布链按快照面跑。
-  { script: 'check-inject-completeness.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-inject-completeness.mjs', ciApk: false, needsSnapshot: true },
   // profile 层共享依赖解析（0.15.x）：vendored 订阅插件把 undici 声明为 peer，靠共享农场的相对链
   // 解析到引擎树。判据作用于构建链的 **stage 树**（软链已就位、尚未归档），故 needsSnapshot:false——
   // 本门禁自己按 .deploy-tmp/snapshot-013/<abi>/stage/root 发现根，找不到记计数 SKIP（--require 判红）。
-  { script: 'check-profile-undici-resolution.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-profile-undici-resolution.mjs', ciApk: false, needsSnapshot: false },
   // Kotlin 块注释嵌套静态检查（KDoc 里写 node_modules/** 会吞掉整个文件；dev-shell 实测）。
-  { script: 'check-kotlin-comments.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
-  { script: 'check-i18n-parity.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-kotlin-comments.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-i18n-parity.mjs', ciApk: false, needsSnapshot: false },
   // 构建链中止语义（任一 ABI 被拒 = 整链非 0；0.13.8-b 实锤：arm64 被拒后仍 exit 0 交付单 ABI 产物）。
-  { script: 'check-build-chain-abort.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-build-chain-abort.mjs', ciApk: false, needsSnapshot: false },
   // 剥离清单后置断言（ST-16）：清单项在产物里必须不存在 + 反 no-op（基座命中的必须消失）。
-  { script: 'check-strip-noop.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-strip-noop.mjs', ciApk: false, needsSnapshot: true },
   // 快照内 node 入口 shim（真机实证 2026-10-31，实例跑在 Android 多用户 user 10 上）：
   //   缺陷 1：usr/bin/pnpm 的 shim 把构建期前缀 /data/user/0/<包名>/files/usr 烧死在 exec 行里，
   //     而 user 10 的运行前缀是 /data/user/10/... ⇒ 设备上 pnpm exit 127，市场安装全废；
@@ -214,27 +192,27 @@ const GATES = [
   //     passThruToNpm spawnSync('npm') 经它落地 ENOENT，npm 通道整条断掉。
   // 两类缺陷构建期全绿、只有产物面能看出来（成员类型 / tar 模式 / shim 内容），故 needsSnapshot=true：
   // 两条构建链传注入后 tar 真检，发布链按快照面 --require 跑；APK PR static 不再执行本门禁自证。
-  { script: 'check-snapshot-node-shims.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-snapshot-node-shims.mjs', ciApk: false, needsSnapshot: true },
   // #1716 回归面：首启脚本清单必须落在 usr/.dsh-shebang-scripts.txt（壳侧唯一读点）。
   // 清单缺席不会报错——壳侧静默回落全树遍历（慢设备实测 527 秒 vs 21 秒），
   // 而构建日志照样打印「清单已生成」。判据只存在于产物 tar 成员上，故 needsSnapshot=true。
-  { script: 'check-shebang-manifest.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-shebang-manifest.mjs', ciApk: false, needsSnapshot: true },
   // combo 缓存覆盖（0.14.0 启动性能 P1-2 / 引擎树补丁 combo-cache-A3）：注入后快照的每条
   // client.js 必须有 sha256 命中的缓存条目，否则运行期回退现场生成会吞掉全部启动收益。
-  { script: 'check-combo-cache.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-combo-cache.mjs', ciApk: false, needsSnapshot: true },
   // 模型面工具 wire 预算（0.14.0 §4.1 渐进披露）：注册集（解锁后上限）+ 初始可见集（模型第一眼）
   // 双口径。掩蔽组名单从 capability-gate 实现导出，门禁不另写一份（防清单漂移假绿）。
   // 离线可跑（真跑各插件 apply()，只需 plugins/*/lib 构建产物），由构建与发布链执行。
-  { script: 'check-tool-surface-budget.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-tool-surface-budget.mjs', ciApk: false, needsSnapshot: false },
   // 工具名「承诺 vs 实现」（0.14.1）：指引里提到的 `android_*` 工具名必须真有声明位。
   // 设备实测缺陷 B2 的原形是 `android_vdisplay_input` 被三处模型可见文案与 Skill 文档承诺，却从未
   // `defineTool`——模型照指引调用只拿到 `unknown tool`，且会把这当成自己参数写错而反复重试。
   // 判据零启发式：声明位字面量集合 ⊇ 全仓 `android_*` 提及集合（白名单为空，加任何一条都要被质疑）。
-  { script: 'check-tool-name-promises.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-tool-name-promises.mjs', ciApk: false, needsSnapshot: false },
   // 插件单测：曾出现「脚本存在、没有入口真跑」的假绿，故声明集合与真实执行点都必须保留。
   // 输入是 plugins/*/lib，与发布 tar 无关；releaseSink:false 只移出发布 --run 段，不删除门禁。
   // APK PR static 不再安装/构建插件或跑单测；sink 转交已执行此门的本地链，云端链调用也不变。
-  { script: 'check-plugin-tests.mjs', ciApk: false, ciCoord: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
+  { script: 'check-plugin-tests.mjs', ciApk: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
   // 冷启动预算 C1~C6（0.14.1 块F P0-2）：把口径从「LISTEN 达标」换成「首个 HTTP 响应 + 无 >2s
   // 同步块」——只判 LISTEN 会系统性假绿（设备实测 LISTEN 2981ms 达标而 compose 2795ms 挡住首个响应）。
   // 判据全部为数值算术断言 + 自带反向对照（--self-test）。
@@ -247,20 +225,20 @@ const GATES = [
   //      拉取真产物再真检（自动化半边，免人手导出）。
   //   c. `--require-real`（发布前设备门禁）——产物缺席即判红，禁止「无产物 = 通过」。
   //   此前四处调用点一律传 `--self-test`，真检**永不执行**（判据真会红却被结构性绕开）；现全部改默认档。
-  { script: 'check-boot-budget.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-boot-budget.mjs', ciApk: false, needsSnapshot: false },
   // 快照构建器**产出面**结构断言（0.14.1 P0 反回归）：0849579 曾把 §8 归档整段删掉，构建器跑到
   // 瘦身就 exit 0、**从不产出 tar**，而打包链只判「tar 是否存在」→ 静默复用陈旧快照、全链零报错。
   // 判据 = 产出面构造在场 + slim.json 配置键消费者闭合（死键即某步被删的第一手信号）+ 与打包链路径同源。
-  // 离线可跑（只读源码与配置），由构建与发布链执行；协调仓 CI 的现有归属不变。
-  { script: 'check-snapshot-builder-output.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  // 输入全在本仓库内，由构建与发布链执行。
+  { script: 'check-snapshot-builder-output.mjs', ciApk: false, needsSnapshot: false },
   // 浏览器语法下限（0.14.1 块C G-1）：老设备（WebView <94）白屏的产物级真因——入口 chunk 带
   // ES2022 类静态块 `static{}`，解析期语法错误 → 整模块不执行 → 纯白无字。判据为**真实解析器 AST**
   // + esbuild 双 arm 逐字节差分（禁 grep 文本在场），自带四向自证；真检需快照/构建树，由链上执行。
-  { script: 'check-browser-syntax-floor.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-browser-syntax-floor.mjs', ciApk: false, needsSnapshot: true },
   // 构建并发上限（0.14.1 用户拍板的系统级约束）：构建期压缩/解压不得吃满全部逻辑核（原为 `xz -T0`
   // = 16 线程），否则开发机被撑满 → MuMu 模拟器卡顿/系统不稳（「模拟器优先」是铁律 2，两者常并行）。
   // 判据 = 上限来自单一常量且默认 8 + 构建链真的消费它 + 设备侧同受限 + 注释不自伤。离线可跑。
-  { script: 'check-build-parallel-cap.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-build-parallel-cap.mjs', ciApk: false, needsSnapshot: false },
   // Kotlin 单测数量反回归（0.14.1 P0）：审计发现两处同源缺口——① CI 从不跑 Kotlin 单测
   // （pr-gate 只跑 compileDebugKotlin）→ 417 例契约断言只在本地手动跑过；② 即使跑起来，
   // 只按退出码判也分不清「全绿」与「一个用例都没跑」（测试类被删/改名/漏编译时 exit 仍 0）。
@@ -268,11 +246,10 @@ const GATES = [
   // 真执行点在 APK compile 的 testDebugUnitTest 之后（结果已就位），本地/云端构建链也保留调用，
   // 不能回退 --allow-missing。本次只收窄 static，compile 不动，故 sink=apk-ci 继续成立。
   // ciApk:false + releaseSink:false 是既有声明口径：不进发布 --run 段，sink 断言单独核验真检。
-  { script: 'check-kotlin-test-count.mjs', ciApk: false, ciCoord: false, needsSnapshot: false, releaseSink: false, sink: 'apk-ci' },
+  { script: 'check-kotlin-test-count.mjs', ciApk: false, needsSnapshot: false, releaseSink: false, sink: 'apk-ci' },
   // Execution-map coverage and anchor checks (0.14.2 D7) read APK source and docs only.
   // Both APK build chains and the release run retain this gate; APK PR static no longer runs it.
-  // The shared script remains in MIRROR_TOP so coordinated builds use the same expectations.
-  { script: 'check-code-map.mjs', ciApk: false, ciCoord: false, needsSnapshot: false },
+  { script: 'check-code-map.mjs', ciApk: false, needsSnapshot: false },
   // APK 产物形态门禁（0.14.11）：最终产物 badging 不得含独立行 `application-debuggable`。
   // 缺的判据（0.14.9 实测）：整条链跑 `:app:assembleDebug`，而 app/build.gradle.kts 里 debug/release
   // **共用** signingConfigs.repoDebug —— 发布产物本质是 debug 变体（badging 第 112 行即
@@ -285,23 +262,22 @@ const GATES = [
   // releaseSink:false —— 发布链的 2f 段（--run --require）跑在 APK 构建**之前**，那时 out/ 里还没有
   // 本次产物；在那里跑它验的是上一次构建的残留甚至空集（与 check-snapshot-decode.mjs 同一时序陷阱）。
   // 真实执行点是两条构建链的「最终产物」关口（build-apk-engine.mjs verify 的形态段），sink 断言会核验它。
-  { script: 'check-apk-form.mjs', ciApk: false, ciCoord: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
+  { script: 'check-apk-form.mjs', ciApk: false, needsSnapshot: false, releaseSink: false, sink: 'local-chain' },
   // MCP client 运行期依赖闭包（0.14.2-fx-2 H-1）：真实用户诊断包 engine.log:138 六世代全崩在
   // `Cannot find package '@modelcontextprotocol/client'`——它**不在我们装配的行面上**（用户自己挂的
   // entry），故 check-engine-overlay 的正向闭包结构性看不见它。判据 = 宿主包运行期依赖的**闭包**
   // 在快照内全部可解析；上游再换包名/加依赖即判红。输入在快照面 ⇒ needsSnapshot=true。
-  { script: 'check-mcp-client-deps.mjs', ciApk: false, ciCoord: false, needsSnapshot: true },
+  { script: 'check-mcp-client-deps.mjs', ciApk: false, needsSnapshot: true },
   // vendored 目录的字节绑定（issue #1285）：vendor/dsh-plugin-subscriptions 此前只按版本字符串
   // 钉住，PROVENANCE 记的 tarball shasum/sha512 无任何门禁消费 ⇒ 手改一个 lib/*.js 也能出厂。
   // 判据 = 逐文件 sha256 + 字节数与 scripts/vendor-provenance.json 相符（另含目录自述数字）。
-  // 输入全在仓库内（不读网络、不需要快照），构建与发布链真检，协调仓 CI 归属保持不变。
-  { script: 'check-vendor-provenance.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
-  { script: 'check-retired-plugins.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  // 本地与云端都检验仓库内的源文件。
+  { script: 'check-vendor-provenance.mjs', ciApk: false, needsSnapshot: false },
+  { script: 'check-retired-plugins.mjs', ciApk: false, needsSnapshot: false },
   // 0.2.2-rc.1 适配：引擎首次声明 engines.node>=24.9.0，快照 node 由 Termux nodejs-lts 决定、
   // 仓内不钉版本 ⇒ 把「声明下限 vs 快照实测」绑成判据（取证在 scripts/snapshot-config/snapshot-runtime.json）。
-  { script: 'check-snapshot-node-floor.mjs', ciApk: false, ciCoord: true, needsSnapshot: false },
+  { script: 'check-snapshot-node-floor.mjs', ciApk: false, needsSnapshot: false },
 ]
-const CI_COORD_GATES = GATES.filter((g) => g.ciCoord).map((g) => g.script)
 const CI_APK_GATES = GATES.filter((g) => g.ciApk).map((g) => g.script)
 const ALL_GATES = GATES.map((g) => g.script)
 // ── G.3（0.14.2-fx-2）发布路径最小充分集 ──────────────────────────────────────
@@ -346,16 +322,11 @@ const REQUIRE_CAPABLE_GATES = new Set([
   // RELEASE_GATES 里），而「无漏项」断言只对 RELEASE_GATES 生效，故不登记同样不会漏判。
 ])
 const RELEASE_EXCLUDED = GATES.filter((g) => g.releaseSink === false)
-/**
- * sink 类型表（下沉门的接管方在哪、是否依赖 apk 树）。
- *   apkSide=true  ⇒ 路径相对 **apk 仓树根**解析（协调仓布局下可能整树缺席 ⇒ 降级 SKIP）
- *   needsApkTree  ⇒ 该 sink 的证据只存在于 apk 仓，apk 树缺席时不得判红、也不得回落取证
- */
+// 门禁下沉后，必须在本仓对应文件找到真实执行点。
 const SINK_KINDS = {
-  'apk-ci': { rel: join('.github', 'workflows', 'pr-gate.yml'), apkSide: true, needsApkTree: true },
-  'coord-ci': { rel: join('.github', 'workflows', 'pr-gate.yml'), apkSide: false, needsApkTree: false },
-  'cloud-chain': { rel: join('scripts', 'build-apk.mjs'), apkSide: true, needsApkTree: true },
-  'local-chain': { rel: join('scripts', 'build-apk-013.ps1'), apkSide: false, needsApkTree: false },
+  'apk-ci': { rel: join('.github', 'workflows', 'pr-gate.yml') },
+  'cloud-chain': { rel: join('scripts', 'build-apk.mjs') },
+  'local-chain': { rel: join('scripts', 'build-apk-013.ps1') },
 }
 
 /** 来源审计链（`.github/workflows/build-apk-source.yml`）的**专有**门禁。
@@ -377,10 +348,7 @@ if (argv.includes('--list')) {
     const note = g.script === 'check-boot-budget.mjs' ? '  [真检需 --require-real + 设备产物；见详档 §5.1]' : ''
     // G.3：下沉门在清单里显式标出「不进发布 --run 段」及其接管方，避免「看着在清单里其实没人跑」。
     const sink = g.releaseSink === false ? '  [下沉->' + g.sink + '；不进发布 --run]' : ''
-    // issue #1052 ⑥：此前读的是不存在的 g.ci（38/38 条目只有 ciApk/ciCoord），于是 38 行全部
-    // 打印「仅构建/发布」，而实际 29 个 ciApk:true —— AGENTS.md §5.2 说「门禁项数一律用 --list 现数」，
-    // 这一列此前不可用。现按真实字段分档，并标出协调仓侧覆盖。
-    const ciLabel = g.ciApk && g.ciCoord ? 'CI(apk+coord)' : g.ciApk ? 'CI(apk)' : g.ciCoord ? 'CI(coord)' : '仅构建/发布'
+    const ciLabel = g.ciApk ? 'CI(apk)' : '仅构建/发布'
     console.log(g.script.padEnd(34) + ciLabel.padEnd(15) + (g.needsSnapshot ? ' 需要快照' : '') + note + sink)
   }
   console.log('-- 发布链 --run 段实际执行: ' + RELEASE_GATES.length + ' / 声明 ' + GATES.length + ' 项；下沉 ' + RELEASE_EXCLUDED.length + ' 项')
@@ -399,14 +367,10 @@ const check = (label, ok, detail) => {
   console.log((ok ? 'PASS  ' : 'FAIL  ') + label + (ok || detail === undefined ? '' : ' -> ' + detail))
   if (!ok) failures.push(label)
 }
-/** 布局无关解析：协调仓根用 `dsh-mobile-apk/...`；apk 仓自包含根落到同名相对路径。 */
-const resolveRel = (p) => {
-  const cands = p.startsWith('dsh-mobile-apk/') ? [p, p.slice('dsh-mobile-apk/'.length)] : [p]
-  return cands.find((c) => existsSync(join(ROOT, c)))
-}
+const resolveRel = p => existsSync(join(ROOT, p)) ? p : null
 const readOrFail = (p) => {
   const hit = resolveRel(p)
-  if (!hit) { check('接线面存在: ' + p, false, '文件缺席（协调仓根与 apk 仓根布局均未命中）'); return null }
+  if (!hit) { check('接线面存在: ' + p, false, '本仓文件缺席'); return null }
   return readFileSync(join(ROOT, hit), 'utf8')
 }
 
@@ -453,62 +417,12 @@ check('声明集合里的门禁脚本全部在场（' + ALL_GATES.length + ' 项
 // ── 1. 接线面（§8.3 C 的五位置 + apk 仓同版）────────────────────────────────
 const POSITIONS = [
   { id: 'local-chain', file: 'scripts/build-apk-013.ps1', gates: ALL_GATES, kind: 'gate-names' },
-  { id: 'cloud-chain', file: 'dsh-mobile-apk/scripts/build-apk.mjs', gates: ALL_GATES, kind: 'gate-names' },
-  // 归属口径：ci-coord 只见于协调仓布局（apk 自包含树里该文件就是本仓自己的 workflow，
-  // 拿它去满足 ciCoord 集合等于自我循环，故布局缺席时**显式 SKIP 并计数**）。
-  { id: 'ci-coord', file: '.github/workflows/pr-gate.yml', gates: CI_COORD_GATES, kind: 'gate-names', onlyWithCoordLayout: true },
-  // apk 侧两态：协调仓布局看 `dsh-mobile-apk/.github/workflows/pr-gate.yml`；apk 自包含布局看本仓同名文件
-  // （resolveRel 已处理）。协调仓布局下 apk 树可能不在场（净检出/自包含 CI）——那时**显式 SKIP 并计数**，
-  // 绝不回落到本仓自己的 workflow 去满足 ciApk 集合（那是自我循环，会让断言失去判别力）。
-  { id: 'ci-apk', file: 'dsh-mobile-apk/.github/workflows/pr-gate.yml', gates: CI_APK_GATES, kind: 'gate-names', needsApkTree: true },
-  // 第三条链：来源审计链有自己的专有门禁（含它临时接管 overlay 门禁用的适配器）。与 ci-apk 同源
-  // 理由——该 workflow 只存在于 apk 仓，协调仓布局下 apk 树不在场时显式 SKIP 并计数（绝不回落到
-  // 别的 workflow 去满足集合，那会变成自我循环、让断言失去判别力）。
-  { id: 'source-chain', file: 'dsh-mobile-apk/.github/workflows/build-apk-source.yml', gates: SOURCE_GATES, kind: 'gate-names', needsApkTree: true },
-  { id: 'release-coord', file: 'scripts/build-release.ps1', gates: ALL_GATES, kind: 'aggregator' },
-  { id: 'release-apk', file: 'dsh-mobile-apk/scripts/build-release.ps1', gates: ALL_GATES, kind: 'aggregator' },
+  { id: 'cloud-chain', file: 'scripts/build-apk.mjs', gates: ALL_GATES, kind: 'gate-names' },
+  { id: 'ci-apk', file: '.github/workflows/pr-gate.yml', gates: CI_APK_GATES, kind: 'gate-names' },
+  { id: 'source-chain', file: '.github/workflows/build-apk-source.yml', gates: SOURCE_GATES, kind: 'gate-names' },
+  { id: 'release-apk', file: 'scripts/build-release.ps1', gates: ALL_GATES, kind: 'aggregator' },
 ]
-const coordLayout = existsSync(join(ROOT, 'dsh-mobile-apk'))
-/** apk 自包含布局判定：只有 apk 仓有 app/src/main/AndroidManifest.xml（协调仓没有）。 */
-const apkSelfContained = existsSync(join(ROOT, 'app', 'src', 'main', 'AndroidManifest.xml'))
-/**
- * apk 仓树根（显式解析，**不经过 resolveRel 的回落候选**）。
- *
- * 为什么必须显式：`resolveRel('dsh-mobile-apk/.github/...')` 在协调仓布局下会回落到
- * `.github/workflows/pr-gate.yml`（**协调仓自己的** workflow）——用它去满足 apk 侧集合是**自我循环**，
- * 断言会恒真。apk 侧证据只能来自 apk 仓。
- *   · apk 自包含布局（ROOT 就是 apk 仓）      ⇒ apk 树根 = ROOT；
- *   · 协调仓布局                            ⇒ apk 树根 = <root>/dsh-mobile-apk（CI 里常整个缺席）。
- * `--apk-tree <dir>` 供「两方向实测」把对端指到受控位置（不存在 ⇒ 验降级；指向改过的副本 ⇒ 验判别力）。
- */
-const apkTreeArg = argOf('apk-tree')
-const APK_TREE = apkSelfContained ? ROOT : (apkTreeArg ? resolve(apkTreeArg) : join(ROOT, 'dsh-mobile-apk'))
-/** apk 树是否在场：以 apk 仓自己的 pr-gate workflow 为锚（协调仓布局缺席时为 false）。 */
-const apkTreePresent = existsSync(join(APK_TREE, '.github', 'workflows', 'pr-gate.yml'))
-/**
- * 布局降级 SKIP 计数器（静态档）。
- *
- * 为什么要有它：协调仓是**独立布局**，`dsh-mobile-apk/` 是独立 git 仓且在协调仓里被 gitignore
- * ⇒ 协调仓 CI 的检出里**根本没有 apk 树**。凡「需要 apk 树才能核验」的断言，在该布局下都不能硬判红，
- * 必须**显式 SKIP 并计数**（可见、不冒充绿）；且**不得**回落到协调仓自己的同名文件去「找到」证据
- * ——那会让断言恒真、失去判别力（CI 实测：PR #68 因为漏了这条降级而必红）。
- */
-let staticSkipTotal = 0
-const skipStatic = (what, why) => {
-  staticSkipTotal += 1
-  console.log('SKIP(#' + staticSkipTotal + ')  ' + what + '：' + why)
-}
 for (const pos of POSITIONS) {
-  if (pos.onlyWithCoordLayout && !coordLayout) {
-    skipStatic(pos.id + ' 门禁集', '本布局无协调仓侧 workflow（apk 自包含树）；跨仓面由链上守')
-    continue
-  }
-  if (pos.needsApkTree && !apkTreePresent) {
-    // 协调仓布局且 apk 树不在场：`.github/workflows/pr-gate.yml` 会解析到**本仓自己的** workflow，
-    // 拿它去满足 ciApk 集合是自我循环 ⇒ 显式 SKIP 并计数（apk 侧由 apk 仓 CI 自检，链上另有全量）。
-    skipStatic(pos.id + ' 门禁集', '协调仓布局下 apk 树不在场（自包含 CI）')
-    continue
-  }
   const text = readOrFail(pos.file)
   if (text === null) continue
   if (pos.kind === 'aggregator') {
@@ -548,37 +462,14 @@ check('release-plugin-src-gaps.json 无过期条目', staleGap.length === 0,
   '已不再缺失却仍声明: ' + staleGap.map((g) => g.plugin).join(', '))
 
 // ── 3. 构建脚本 canonical 路由（2026-10-28 政策）────────────────────────────
-// 两仓构建脚本不再要求逐字节同版：dsh-mobile-apk 是 canonical，协调仓只留历史副本。
-// 这里改守「父入口委派 + canonical 的 #677 前置仍在」，避免副本回退被静默接受。
 {
-  const canonicalPs1 = apkSelfContained
-    ? join(ROOT, 'scripts', 'build-apk-013.ps1')
-    : join(APK_TREE, 'scripts', 'build-apk-013.ps1')
-  if (apkSelfContained) {
-    const failuresForCanonical = evaluateBuildCanonicalPolicy({
-      canonicalPs1: readFileSync(canonicalPs1, 'utf8'),
-      requireDelegation: false,
-    })
-    check('APK canonical build-apk-013.ps1 保留 #677 单测前置（无 --allow-missing 回退）',
-      failuresForCanonical.length === 0, failuresForCanonical.join('；'))
-  } else if (existsSync(canonicalPs1)) {
-    const failuresForRouting = evaluateBuildCanonicalPolicy({
-      parentPs1: readFileSync(join(ROOT, 'scripts', 'build-apk-013.ps1'), 'utf8'),
-      parentMjs: readFileSync(join(ROOT, 'scripts', 'build-apk.mjs'), 'utf8'),
-      canonicalPs1: readFileSync(canonicalPs1, 'utf8'),
-    })
-    check('父构建入口委派 APK canonical，且 canonical 保留 #677 单测前置（脚本差异不判红）',
-      failuresForRouting.length === 0, failuresForRouting.join('；'))
-    console.log('APK-CANONICAL  构建脚本以 ' + rel(canonicalPs1) + ' 为准；本仓 scripts/build-apk-013.ps1 / build-apk.mjs 副本差异属正常')
-  } else {
-    skipStatic('构建脚本 canonical 路由', '协调仓布局下 apk 树不在场（自包含 CI 各自核 canonical）')
-  }
+  const failuresForCanonical = evaluateBuildCanonicalPolicy({ canonicalPs1: buildPs1 })
+  check('APK 本地链保留 #677 单测前置（无 --allow-missing 回退）',
+    failuresForCanonical.length === 0, failuresForCanonical.join('；'))
 }
 
 // ── 3a. 构建/门禁脚本必须可被 node 解析（0.14.2 补线）─────────────────────
-// 真因（本轮实锤）：`check-patch-mirror` 只判**逐字节相等**，一份语法坏掉的 build-snapshot
-// 会「镜像一致 PASSED」地同步到两棵树，而所有静态门禁都不解析它——直到真正跑构建才炸，
-// 于是本地一次、CI 一次、发布链一次，三处都白等。语法是最廉价的判据，放在这里当自动挡。
+// 语法错误必须在构建前拦截。
 {
   // 扫描面**递归**覆盖 scripts/ 全树：旧实现只列 scripts/ 与 scripts/lib 两层，
   // 于是 scripts/source-build/（来源链 24 个）、patches/、perf/、golden/、tests/
@@ -609,7 +500,7 @@ check('release-plugin-src-gaps.json 无过期条目', staleGap.length === 0,
 // 上线两个版本无人发现，因为「模块自带测试全绿」看起来与「模块在起作用」没有区别。
 //
 // 为什么现在才查出来（两个盲区叠加）：
-//   · check-patch-mirror 的 MIRROR_TOP 只断言「两仓同版」，不断言「有人用」——0 消费者的模块照样 PASS；
+//   · 只检查脚本存在不能证明它真的被消费；
 //   · 唯一的「门禁被调用」断言（3a-2 / 3b）覆盖的是 GATES/RELEASE_GATES 里的**门禁脚本**，
 //     scripts/lib/** 这类**被 import 的基础设施**不在任何断言面上。
 //
@@ -676,14 +567,6 @@ const LIB_NO_CONSUMER_ALLOW = {
 // 移出发布链 --run 段的门禁**必须**在其声明的 sink 里被真实调用，否则就是「防线静默消失」。
 // 这是下沉动作的安全绳：任何 releaseSink:false 项若没人接管，本断言立刻判红。
 //
-// 【协调仓布局降级（CI 实修，PR #68 事故）】本断言第一版漏了布局降级：协调仓是**独立布局**，
-// `dsh-mobile-apk/` 是独立 git 仓且在协调仓被 gitignore ⇒ 协调仓 CI 检出里没有 apk 树，而
-// apk-ci / cloud-chain 两类 sink 的证据**只在 apk 仓里**。第一版直接硬判红（CI 三条 FAIL）。
-// 正确纪律与上面 `ci-apk` 位置断言完全一致：
-//   · apk 树不在场 ⇒ **显式 SKIP 并计数**（可见、不冒充绿）；
-//   · **绝不**回落到协调仓自己的同名文件去「找到」调用点——那是自我循环，断言会恒真、失去判别力
-//     （协调仓的 workflow 满足不了「apk 侧 CI 接管」这个命题）。
-// apk 树在场时（本地 / apk 自包含布局 / apk 仓 CI）断言**保持全判别力**，会真的判红。
 {
   for (const g of RELEASE_EXCLUDED) {
     if (!g.sink || !SINK_KINDS[g.sink]) {
@@ -691,19 +574,11 @@ const LIB_NO_CONSUMER_ALLOW = {
       continue
     }
     const kind = SINK_KINDS[g.sink]
-    // 需要 apk 树的 sink：apk 树不在场 ⇒ 降级 SKIP（不得回落、不得判红）。
-    if (kind.needsApkTree && !apkTreePresent) {
-      skipStatic('下沉门接管方断言: ' + g.script + ' @ ' + g.sink,
-        '协调仓布局下 apk 树不在场（' + rel(APK_TREE) + ' 无 apk 仓）——该 sink 的证据只在 apk 仓里；'
-        + '不在协调仓内回落取证（自我循环），由 apk 仓 CI/链自检')
-      continue
-    }
-    // 解析 sink 文件：apk 侧一类**一律从 APK_TREE 出发**（不经过 resolveRel 的跨布局回落）。
-    const sinkPath = kind.apkSide ? join(APK_TREE, kind.rel) : join(ROOT, kind.rel)
+    const sinkPath = join(ROOT, kind.rel)
     if (!existsSync(sinkPath)) {
       // 契约要求在场的文件却缺席 ⇒ 判红（这不是布局降级，是真缺口）。
       check('下沉门接管方文件在场: ' + g.script + ' @ ' + g.sink, false,
-        '缺文件: ' + rel(sinkPath) + '（apkTreePresent=' + apkTreePresent + '）')
+        '缺文件: ' + rel(sinkPath))
       continue
     }
     const text = readFileSync(sinkPath, 'utf8')
@@ -727,13 +602,13 @@ const parseGateSetFromMjs = (text) => {
   const j = text.indexOf(']', i)
   return new Set([...text.slice(i, j).matchAll(/'([a-z0-9-]+\.mjs)'/g)].map((m) => m[1]))
 }
-const mjsRel = resolveRel('dsh-mobile-apk/scripts/build-apk.mjs')
+const mjsRel = resolveRel('scripts/build-apk.mjs')
 const mjsText = mjsRel ? readFileSync(join(ROOT, mjsRel), 'utf8') : null
 const ps1Gates = parseGateSetFromPs1(buildPs1)
 const mjsGates = mjsText ? parseGateSetFromMjs(mjsText) : null
 if (!mjsGates) {
-  check('云端编排器门禁集可解析（dsh-mobile-apk/scripts/build-apk.mjs 的 GATE_SCRIPTS）', false,
-    mjsRel ? 'GATE_SCRIPTS 数组缺席' : '文件在两仓布局下均未命中')
+  check('云端编排器门禁集可解析（scripts/build-apk.mjs 的 GATE_SCRIPTS）', false,
+    mjsRel ? 'GATE_SCRIPTS 数组缺席' : '本仓文件缺席')
 } else {
   const onlyPs1 = [...ps1Gates].filter((g) => !mjsGates.has(g)).sort()
   const onlyMjs = [...mjsGates].filter((g) => !ps1Gates.has(g)).sort()
@@ -762,15 +637,7 @@ if (!RUN) {
     console.error('CHECK-RELEASE-GATES FAILED（' + failures.length + ' 项接线缺口）：' + failures.join('；'))
     process.exit(1)
   }
-  // SKIP 纪律（issue #1026）：静态档也会打印 SKIP(#n)（布局降级），必须给出合计；
-  // 且严格档（--require）下这些 SKIP 必须判红 —— 否则「发布链 SKIP=0」对静态档完全失效
-  // （实测：`check-release-gates.mjs --require` 会打印 SKIP(#1) 并 exit 0）。
-  console.log('SKIP=' + staticSkipTotal + ' 合计（静态档：布局降级计数）')
-  if (argv.includes('--require') && staticSkipTotal > 0) {
-    console.error('CHECK-RELEASE-GATES FAILED：--require 档下不得以 SKIP 结案（静态档降级 ' + staticSkipTotal + ' 处）')
-    process.exit(1)
-  }
-  console.log('CHECK-RELEASE-GATES PASSED（静态接线断言；声明门禁集 ' + ALL_GATES.length + ' 项；SKIP=' + staticSkipTotal + '）')
+  console.log('CHECK-RELEASE-GATES PASSED（静态接线断言；声明门禁集 ' + ALL_GATES.length + ' 项；SKIP=0）')
   process.exit(0)
 }
 

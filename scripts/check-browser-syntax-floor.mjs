@@ -47,7 +47,7 @@
 //     正向对照 → 全绿：96/96 用 --target=chrome87 降级后，AST 0 违规、双 arm 差分逐字节归零；
 //     载荷对照 → 字符串/模板串/注释内的同类文本一律不触发（4 用例，判据 1 天然满足，判据 2 实测无差）。
 //
-// ⚠️ 双份构建脚本（协调仓 + apk 仓云端副本）必须同改，禁止单边演进（AGENTS.md 雷点 10）。
+// 同时检查本仓云端与本地构建入口。
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync,
 } from 'node:fs'

@@ -10,12 +10,12 @@
 
 ## 构建与设备验收
 
-构建命令从协调仓根执行，模式说明见协调仓 `AGENTS.md`。
+从本仓根目录执行。环境见 [构建指南](docs/AGENTS/build-and-env.md)，正式流程见 [发布说明](release/README.md)。
 
 ```powershell
 pwsh -File scripts\build-apk-013.ps1 -Suffix ""   # release，双 ABI 全链
 pwsh -File scripts\build-apk-013.ps1 -Fast         # Fast，单 ABI x86_64，全门禁
-node dsh-mobile-apk\scripts\build-apk-dev-fast.mjs # dev，本地测试包
+node scripts\build-apk-dev-fast.mjs # dev，本地测试包
 adb -s <serial> install -r -t out\v<版本>\dsh-mobile-apk-v<版本>-arm64.apk
 ```
 
@@ -52,18 +52,18 @@ MuMu 竖屏设备为 `127.0.0.1:16416`，横屏设备为 `127.0.0.1:16384`。发
 ## 工程约束
 
 1. 一个 PR 对应一批可独立回退的改动。禁止直接推送 `main`。发布计划确定时完成双 ABI 全链、冷启动矩阵和真机补充验收。
-2. 插件镜像变更按协调仓镜像清单同步 `src`、`package.json` 与 `lib/`。禁止对 `scripts/` 等目录整体执行 `/MIR`。
-3. `scripts/patches/**` 双仓逐字节同步，先合 APK 仓镜像 PR，再合协调仓权威源 PR。其他构建、门禁与校验脚本以 APK 仓为准。
+2. 内置插件目录见 `scripts/plugin-dirs.json`。在本仓修改源码和包元数据，按各包规则构建、测试；上游 Harness 只读。
+3. `scripts/patches/**` 以本仓为准。改动后运行 `node scripts/check-patch-registry.mjs`、夹具与补丁回归；不再比对其他仓库。
 4. 新增或改写的界面提供中英文文案。PR、issue 与发布文本使用中文或中英双语。禁止 emoji。
 5. issue/PR 评论只在结论确定、答复或关单、或必须向维护者请求解阻时发送。过程记录留在内部汇报。误发内容修改原评论或补一条更正后停止。
-6. 每轮交付后按协调仓脚本规则清理 `.deploy-tmp`，保留已注册 worktree 与近期活动目录。
+6. 每轮交付只清理本轮创建的临时文件，保留已注册 worktree 与其他任务的活动目录。
 7. 代码职责或执行路径变化时更新对应 `docs/AGENTS/` 详档。个人经验先记录到 `docs/contrib/<github-account>/`，稳定后再汇总。
 
-聚合门禁以 `scripts/check-release-gates.mjs` 为入口。关键检查包括 API 路由鉴权、控制操作登记、插件测试、工具面预算、补丁镜像、执行地图和引擎/壳侧 op 清单一致性。执行地图变更后运行 `node scripts/check-code-map.mjs`，桥方法改动运行 `node scripts/check-bridge-symmetry.mjs`。具体触发规则按门禁脚本与专题文档执行。
+聚合门禁以 `scripts/check-release-gates.mjs` 为入口。关键检查包括 API 路由鉴权、控制操作登记、插件测试、工具面预算、补丁登记与真实夹具、执行地图和引擎/壳侧 op 清单一致性。执行地图变更后运行 `node scripts/check-code-map.mjs`，桥方法改动运行 `node scripts/check-bridge-symmetry.mjs`。具体触发规则按门禁脚本与专题文档执行。
 
 ## 用户观察与经验记录
 
-用户记录统一维护在协调仓根 `AGENTS.md` 的「用户观察与经验记录」区域。Agent 仅可对该区域进行 Markdown 排版。
+用户的私人工作记录不入库。只提交可公开复用的技术结论和脱敏后的复现步骤。
 
 ## Agent 工作作风八条
 

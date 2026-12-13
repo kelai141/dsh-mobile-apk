@@ -115,6 +115,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/kelai141/dsh-client-ui-responsive.git"
+    "url": "https://github.com/kelai141/dsh-mobile-apk.git",
+    "directory": "dsh-client-ui-responsive"
   }
 }

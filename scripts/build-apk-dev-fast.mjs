@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { assertBioniluxDebugApk, readBioniluxDebugNative } from './lib/bionilux-debug-native.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const apkDir = existsSync(join(root, 'dsh-mobile-apk')) ? join(root, 'dsh-mobile-apk') : root
+const apkDir = root
 const snapshot = join(apkDir, 'app/src/main/assets/snapshot.tar.xz')
 const localSdk = process.env.LOCALAPPDATA
   ? join(process.env.LOCALAPPDATA, 'Android', 'Sdk')
