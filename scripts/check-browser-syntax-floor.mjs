@@ -53,7 +53,8 @@ import {
 } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { join, dirname, sep } from 'node:path'
+import { join, dirname, resolve, sep } from 'node:path'
+import './lib/apk-node-runtime.cjs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -200,6 +201,7 @@ const ESBUILD_CANDIDATES = [
   'node_modules/esbuild',
 ]
 
+const installHint = '在 APK 仓根运行 npm ci --prefix plugins/dsh-android-bridge --include=dev --include=optional，或改用 Linux / CI 构建。'
 const failures = []
 const notes = []
 const check = (label, ok, detail) => {
@@ -259,7 +261,7 @@ const provisionEsbuild = async () => {
     : process.platform === 'linux' ? '@esbuild/linux-' + process.arch
       : process.platform === 'darwin' ? '@esbuild/darwin-' + process.arch : null
   if (!platformPkg) die('无 esbuild 平台包映射：' + process.platform + '/' + process.arch
-    + '。请用 --esbuild <node_modules/esbuild/lib/main.js> 显式指定一个本平台可用的 esbuild@' + ESBUILD_PIN + '。')
+    + '。' + installHint + '请用 --esbuild <node_modules/esbuild/lib/main.js> 显式指定一个本平台可用的 esbuild@' + ESBUILD_PIN + '。')
   let mirrors = ['https://registry.npmjs.org']
   try { mirrors = JSON.parse(readFileSync(join(ROOT, 'scripts', 'snapshot-config', 'preinstall.json'), 'utf8')).npmMirrors ?? mirrors } catch { /* 用默认镜像 */ }
   mkdirSync(dest, { recursive: true })
@@ -330,13 +332,32 @@ function esbuildUsable(main, version) {
     + 'if(m.version!==' + JSON.stringify(version) + ')process.exit(3);'
     + 'const r=m.transformSync("export const a = 1",{loader:"js"});'
     + 'process.exit(r&&typeof r.code==="string"?0:4)}catch(e){process.exit(5)}'
-  const r = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8' })
+  const r = spawnSync(process.execPath, ['-e', probe], {
+    encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL',
+  })
+  if (r.error) die('esbuild 探针启动失败或超过 30 秒：' + r.error.message + '。' + installHint)
   return r.status === 0
 }
-let TS = resolveTypeScript()
-let ESB = resolveEsbuild()
+const TS = resolveTypeScript()
 if (!TS) die('typescript 缺席（候选路径全未命中：' + TS_CANDIDATES.join(' / ') + '）。'
-  + '本门禁的判据 1 依赖真实解析器，不得以文本判据替代；请先安装插件依赖（npm ci）。')
+  + '本门禁的判据 1 依赖真实解析器，不得以文本判据替代。' + installHint)
+
+// #1962：显式路径必须先于自动准备。Android 没有自动映射，旧顺序连指定路径都走不到。
+function explicitEsbuild() {
+  const raw = argOf('esbuild')
+  if (!raw || raw.startsWith('--')) die('--esbuild 需要本平台 node_modules/esbuild/lib/main.js 路径')
+  const main = resolve(raw)
+  if (!existsSync(main)) die('--esbuild 指定的路径不存在: ' + main)
+  const dir = dirname(dirname(main))
+  const pkgPath = join(dir, 'package.json')
+  if (!existsSync(pkgPath)) die('--esbuild 路径旁无 package.json，无法确认版本: ' + main)
+  let manifest
+  try { manifest = JSON.parse(readFileSync(pkgPath, 'utf8')) }
+  catch (e) { die('--esbuild 无法读取 ' + pkgPath + '：' + e.message) }
+  if (manifest?.name !== 'esbuild') die('--esbuild 指定的不是 esbuild 包：' + main)
+  return { rel: raw, dir, main, version: manifest.version }
+}
+let ESB = has('esbuild') ? explicitEsbuild() : resolveEsbuild()
 if (!ESB) {
   ESB = await provisionEsbuild()
   if (ESB) notes.push('esbuild 不在仓内可用副本中，已按固定版本 ' + ESBUILD_PIN + ' 准备到 ' + ESB.main)
@@ -351,18 +372,14 @@ if (!ESB) {
     + '请显式声明并固定 esbuild@' + ESBUILD_PIN + '（两条构建链），或用 --esbuild <node_modules/esbuild/lib/main.js> 指定。'
     + '绝不静默跳过——跳过等于把这条门禁变成永绿。')
 }
-if (has('esbuild')) {
-  const p = argOf('esbuild')
-  if (!existsSync(p)) die('--esbuild 指定的路径不存在: ' + p)
-  const pkgPath = join(dirname(dirname(p)), 'package.json')
-  if (!existsSync(pkgPath)) die('--esbuild 路径旁无 package.json，无法确认版本: ' + p)
-  ESB = { rel: p, dir: dirname(dirname(p)), main: p, version: JSON.parse(readFileSync(pkgPath, 'utf8')).version }
-  if (!esbuildUsable(ESB.main, ESB.version)) die('--esbuild 指定的安装对本平台不可用（平台二进制不匹配）: ' + p)
-}
 if (ESB.version !== ESBUILD_PIN) {
   die('esbuild 版本漂移：解析到 ' + ESB.version + '（' + ESB.rel + '），本门禁固定 ' + ESBUILD_PIN
     + '。判据 2 的口径完全由 esbuild 兼容表决定，版本漂移即口径漂移（详档 §6 未确证第 5 项）。'
     + '修法：在构建链里显式声明 esbuild@' + ESBUILD_PIN + '，或用 --esbuild <node_modules/esbuild/lib/main.js> 显式指定。')
+}
+
+if (has('esbuild') && !esbuildUsable(ESB.main, ESB.version)) {
+  die('--esbuild 指定的安装对本平台不可用（平台二进制不匹配或 transform 失败）: ' + ESB.main + '。' + installHint)
 }
 
 const tsMod = await import(pathToFileURL(TS.main).href)
@@ -701,7 +718,8 @@ const checkChainWiring = () => {
 if (has('self-test')) {
   const spawnSelf = (extra) => {
     try {
-      const stdout = execFileSync(process.execPath, [SELF, ...extra], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+      const tool = has('esbuild') ? ['--esbuild', ESB.main] : []
+      const stdout = execFileSync(process.execPath, [SELF, ...extra, ...tool], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
       return { status: 0, stdout }
     } catch (e) {
       return { status: e.status ?? -1, stdout: (e.stdout ?? '') + (e.stderr ?? '') }
@@ -1079,7 +1097,7 @@ if (has('self-test')) {
 }
 
 // ── 模式：--scan（门禁主模式）──────────────────────────────────────────────
-const scanInput = argOf('scan') ?? argv.find((a) => !a.startsWith('--'))
+const scanInput = argOf('scan') ?? argv.find((a, i) => !a.startsWith('--') && argv[i - 1] !== '--esbuild')
 if (!scanInput) {
   die('用法: node scripts/check-browser-syntax-floor.mjs --scan <stageRoot|tar.xz>'
     + ' | --degrade --stage <dir> | --self-test [--as-shipped <path>]')
