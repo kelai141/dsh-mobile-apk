@@ -35,7 +35,7 @@ it('WebView 83 能解析键盘开合两态的外框与设置页规则，并固�
   for (const target of ['[data-dsh-frame]', '[data-dsh-settings-dialog]']) {
     expect(COMPOSER_INSETS_CSS).toContain(`html[data-dsh-ime] ${target},\nhtml[data-dsh-ime-transition] ${target} {`)
   }
-  expect(COMPOSER_INSETS_CSS).toMatch(/@supports not selector\(:where\(\*\)\)\s*\{\s*html\[data-dsh-ime\] \[data-conversation-scroll\] > \[data-composer-seat\]:focus-within\s*\{\s*position: sticky;\s*top: 0;\s*bottom: 0;/)
+  expect(COMPOSER_INSETS_CSS).toMatch(/@supports not selector\(:where\(\*\)\)\s*\{[\s\S]*?html\[data-dsh-ime\] \[data-conversation-scroll\] > \[data-composer-seat\]:focus-within\s*\{\s*position: sticky;\s*top: 0;\s*bottom: 0;/)
 })
 
 it('欢迎区的上下留白按同一比例随可视区收放', () => {
@@ -54,4 +54,11 @@ it('表达式仍是一条可解析的 max(...)，无空参数', () => {
   const m = /padding-bottom:\s*max\(([\s\S]*?)\);/.exec(COMPOSER_INSETS_CSS)
   expect(m, '必须仍是一条 max(...) 表达式').not.toBeNull()
   expect(m[1]).not.toMatch(/,\s*,/)
+})
+
+it('旧内核在键盘关闭时仍为长会话正文分配实际高度，并将确认框保留在视口内', () => {
+  expect(COMPOSER_INSETS_CSS).toContain("[data-slot='conversation.session'] > [class$='_viewArea'] {\n    flex: 1 0 auto;")
+  expect(COMPOSER_INSETS_CSS).toContain("[data-content-phase='active'] [data-conversation-scroll] > [data-composer-seat],")
+  expect(COMPOSER_INSETS_CSS).toContain("body > div[role='presentation'][class$='_root'],")
+  expect(COMPOSER_INSETS_CSS).toMatch(/\[class\$='_mask'\]\s*\{\s*top: 0;\s*right: 0;\s*bottom: 0;\s*left: 0;/)
 })

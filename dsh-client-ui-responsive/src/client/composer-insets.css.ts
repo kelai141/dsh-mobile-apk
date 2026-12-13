@@ -139,14 +139,32 @@ html[data-dsh-ime-transition] [data-dsh-settings-dialog] {
   max-height: max(0px, calc(100% - var(--dsh-visible-ime-overlap, 0px)));
 }
 
-/* The upstream sticky seat uses :where(). Keep the active editor inside
-   the reduced scrollport even when its height equals the seat cap. */
+/* On legacy WebViews the active transcript can overflow a zero-basis
+   flex item. Give it its content height so the sticky seat follows the
+   last message even before the user can focus the editor. */
 @supports not selector(:where(*)) {
+  [data-content-phase='active'] [data-conversation-scroll] > [data-slot='conversation.session'] > [class$='_viewArea'] {
+    flex: 1 0 auto;
+  }
+
+  [data-content-phase='active'] [data-conversation-scroll] > [data-composer-seat],
   html[data-dsh-ime] [data-conversation-scroll] > [data-composer-seat]:focus-within {
     position: sticky;
     top: 0;
     bottom: 0;
     z-index: 2;
+  }
+}
+
+/* The upstream confirmation portal and its mask use inset: 0. Without
+   physical edges the fixed portal starts below the entire app. */
+@supports not (inset: 0) {
+  body > div[role='presentation'][class$='_root'],
+  body > div[role='presentation'][class$='_root'] > [aria-hidden='true'][class$='_mask'] {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
   }
 }
 `;
