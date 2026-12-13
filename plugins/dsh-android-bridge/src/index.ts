@@ -39,7 +39,7 @@ export type { AppendBatcher, ShellAdbPrefs, SharedNotificationBridge } from './s
 export {
   CONTROL_TOKEN_HEADER,
   FALLBACK_LOOPBACK_HOSTS,
-  authorizeMobileRoute,
+  authorizeMobileRoute, mobileRouteConnection,
   authorizePublicReadOnlyRoute,
   controlTokenFrom,
   enginePortFromEnv,

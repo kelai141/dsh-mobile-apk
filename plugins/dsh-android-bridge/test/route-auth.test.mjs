@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { Context, Service } from '@deepseek-ai/cordis'
 import {
   authorizeMobileRoute,
+  mobileRouteConnection,
   authorizePublicReadOnlyRoute,
   sendMobileRouteRejection,
 } from '../lib/route-auth.js'
@@ -92,4 +94,37 @@ test('0.2 connection exposing both methods still honors requestRejection', () =>
   assert.equal(authorizeMobileRoute(req, { token: () => token, connection })?.code, 403)
   connection.requestRejection = () => 401
   assert.equal(authorizeMobileRoute(req, { token: () => token, connection }), undefined)
+})
+
+test('a Cordis plugin calls admit inside the injected authentication scope, including late providers', async () => {
+  const ctx = new Context()
+  try {
+    const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    class Connection extends Service {
+      constructor(root) { super(root, 'connection') }
+      admit(req) { return this.authentication.authenticate(req) }
+    }
+    class Auth extends Service {
+      constructor(root) { super(root, 'connection.authentication') }
+      authenticate(req) { return req.headers.cookie === 'session' ? { peer: owner } : { rejection: 401 } }
+    }
+    let read, direct
+    await ctx.plugin({ name: 'route-test', apply(scope) {
+      read = mobileRouteConnection(scope)
+      direct = () => scope.get('connection')
+    } })
+    assert.equal(read(), undefined)
+    await ctx.plugin({ name: 'connection-test', apply(scope) { new Connection(scope) } })
+    const req = request({ ...localHeaders, cookie: 'session' })
+    const options = read => ({ token: () => token, connection: read() })
+    assert.ok(authorizeMobileRoute(req, options(read)))
+    await ctx.plugin({ name: 'auth-test', apply(scope) { new Auth(scope) } })
+    // A root-only probe passes even though an unscoped plugin fails.
+    assert.equal(ctx.get('connection').admit(req).peer, owner)
+    assert.throws(() => direct().admit(req), /without inject/)
+    assert.equal(authorizeMobileRoute(req, options(read)), undefined)
+    assert.equal(authorizeMobileRoute(request(localHeaders), options(read))?.code, 401)
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })

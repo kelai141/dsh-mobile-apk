@@ -1,3 +1,5 @@
+import type { Context } from '@deepseek-ai/cordis'
+
 /** Control-token HTTP header shared by Android-owned loopback routes. */
 export const CONTROL_TOKEN_HEADER = 'x-dsh-control-token'
 
@@ -89,6 +91,23 @@ export interface MobileRouteResponse {
 export interface ConnectionRouteAuth {
   requestRejection?(request: MobileRouteRequest): 401 | 403 | undefined
   admit?(request: MobileRouteRequest): { peer: { principal: { kind: string }; signal: { aborted: boolean } } } | { rejection: 401 | 403 | 503 }
+}
+
+/**
+ * Read Connection through a scope allowed to call its admission service.
+ * Cordis traces `connection.admit()` back to the calling plugin. Root access
+ * alone does not grant that plugin access to `connection.authentication`.
+ * The child scope is optional: 0.2 has no such service and must still load.
+ */
+export function mobileRouteConnection(ctx: Context): () => ConnectionRouteAuth | undefined {
+  let owner = ctx
+  if ('inject' in ctx && typeof ctx.inject === 'function') {
+    ctx.inject(['connection.authentication'], scope => {
+      owner = scope
+      scope.effect(() => () => { if (owner === scope) owner = ctx })
+    })
+  }
+  return () => owner.get('connection') as ConnectionRouteAuth | undefined
 }
 
 /** 0.3 returns a Peer or an explicit rejection. Never treat missing/invalid admission as success. */
