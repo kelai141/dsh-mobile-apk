@@ -377,3 +377,79 @@ it('respects the side inset and releases a still-mounted menu on leaving phone l
     expect(menu.style.bottom).toBe('12px')
   } finally { root.style.removeProperty('--dsh-android-system-right') }
 })
+
+function wideEnvironment() {
+  const fixture = openEnvironment()
+  const root = document.documentElement
+  root.removeAttribute('data-dsh-mobile-form')
+  root.setAttribute('data-dsh-device-form', 'desktop-landscape')
+  const panel = document.getElementById('panel')!
+  panel.getBoundingClientRect = () => new DOMRect(665, 88, 280, 74)
+  fixture.trigger.getBoundingClientRect = () => new DOMRect(911, 124, 24, 24)
+  return { ...fixture, panel }
+}
+
+it('anchors the wide Environment menu without applying phone layout to the session panel', async () => {
+  const { panel, menu, trigger, read } = wideEnvironment()
+  await frame()
+  expect(read('left')).toBe('791px')
+  expect(read('top')).toBe('152px')
+  expect(menu.parentElement).toBe(document.body)
+  expect(panel.hasAttribute('data-dsh-phone-panel')).toBe(false)
+  expect(panel.style.cssText).toBe('')
+  expect(document.querySelector('[data-dsh-panel-owner]')).toBeNull()
+  expect(document.getElementById('other')!.style.cssText).toBe('')
+
+  trigger.getBoundingClientRect = () => new DOMRect(790, innerHeight - 44, 24, 24)
+  panel.dispatchEvent(new Event('scroll'))
+  await frame()
+  expect(read('left')).toBe('670px')
+  expect(read('bottom')).toBe('48px')
+
+  trigger.setAttribute('aria-expanded', 'false')
+  await frame()
+  expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+  expect(menu.style.bottom).toBe('12px')
+  trigger.setAttribute('aria-expanded', 'true')
+  await frame()
+  expect(read('bottom')).toBe('48px')
+  panel.remove()
+  await frame()
+  expect(read('bottom')).toBe('')
+  expect(menu.style.bottom).toBe('12px')
+})
+
+it('ignores an unlinked wide panel and releases its menu on detach', async () => {
+  const { menu, read } = wideEnvironment()
+  const toggle = document.querySelector('[data-session-panel-toggle]')!
+  toggle.setAttribute('aria-controls', 'other')
+  await frame()
+  expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+  toggle.setAttribute('aria-controls', 'panel')
+  await frame()
+  expect(read('left')).toBe('791px')
+  fold.detach()
+  expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+  expect(read('left')).toBe('')
+  expect(menu.style.bottom).toBe('12px')
+})
+
+it('leaves wide panels unmeasured with native anchors or a closed Environment menu', async () => {
+  const { panel, menu, trigger } = wideEnvironment()
+  const rect = vi.spyOn(panel, 'getBoundingClientRect')
+  vi.stubGlobal('CSS', { supports: () => true })
+  try {
+    await frame()
+    expect(menu.hasAttribute('data-dsh-env-menu')).toBe(false)
+    trigger.setAttribute('aria-expanded', 'false')
+    vi.stubGlobal('CSS', { supports: () => false })
+    await frame()
+    expect(rect).not.toHaveBeenCalled()
+    trigger.setAttribute('aria-expanded', 'true')
+    await frame()
+    expect(menu.hasAttribute('data-dsh-env-menu')).toBe(true)
+  } finally {
+    rect.mockRestore()
+    vi.unstubAllGlobals()
+  }
+})

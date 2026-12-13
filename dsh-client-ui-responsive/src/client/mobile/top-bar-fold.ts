@@ -1,5 +1,5 @@
 import { HeaderPopups, SESSION_MENU_TRIGGER, sessionHeaderMenu } from './header-popups.ts'
-import { MobileSessionPanel } from './session-panel.ts'
+import { MobileSessionPanel, SESSION_PANEL_TRIGGERS } from './session-panel.ts'
 import { tr } from '../i18n.ts'
 
 export { SESSION_PANEL_CSS } from './session-panel.css.ts'
@@ -36,6 +36,7 @@ const OWN_POSITION_VARS = ['position', 'left', 'right', 'top', 'bottom', 'z-inde
 
 /** 手机形态判据（与 form-marker.ts 的 767px 单一来源一致）。 */
 const MOBILE_QUERY = '(max-width: 767px)'
+const MENU_TRIGGERS = `${SESSION_MENU_TRIGGER}, ${SESSION_PANEL_TRIGGERS}`
 
 /** 折叠状态挂在容器上的属性；CSS 按它切换两种呈现。 */
 const FOLD_ATTR = 'data-dsh-topbar-fold'
@@ -175,10 +176,10 @@ export class TopBarFold {
     this.media = typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_QUERY) : null
     this.observer = new MutationObserver(records => {
       if (records.some(record => (record.type === 'childList' && !this.sessionPanel.ignoresContentChange(record)) ||
-        (record.target instanceof Element && record.target.matches(SESSION_MENU_TRIGGER)))) this.schedule()
+        (record.target instanceof Element && record.target.matches(MENU_TRIGGERS)))) this.schedule()
     })
     this.observer.observe(document.body, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'],
+      childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-controls'],
     })
     this.formObserver = new MutationObserver(() => { this.schedule() })
     this.formObserver.observe(document.documentElement, {
@@ -242,7 +243,9 @@ export class TopBarFold {
     const target = phone ? this.resolve() : null
     // Prefer the real SessionPanelToggle, if installed. Never replace it or
     // hide the other header contributions behind a second disclosure.
-    if (this.sessionPanel.sync(target?.container.closest('header') ?? null) || !mobile) {
+    if (!phone) this.sessionPanel.syncWideMenu()
+    const hasPhonePanel = phone && this.sessionPanel.sync(target?.container.closest('header') ?? null)
+    if (hasPhonePanel || !mobile) {
       if (this.container) this.restore()
       return
     }
