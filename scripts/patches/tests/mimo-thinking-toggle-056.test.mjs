@@ -25,6 +25,57 @@ test('patch marker and selector expose only closed plus one canonical enabled va
   assert.equal(patchDshThinkingProfile(patched), patched)
 })
 
+function profileFunctions(patched) {
+  const start = patched.indexOf('function profileOptions(')
+  const end = patched.indexOf('function requestHeaderDiagnostic(', start)
+  const selection = patched.match(/const defaultLevel = .*describableReasoningLevel\(resolvedModel, profile\.reasoning\);/g)
+  assert.ok(start >= 0 && end > start)
+  assert.equal(selection?.length, 1)
+  const create = new Function('ReasoningEffortId', 'brandString', 'getSupportedThinkingLevels', `
+    ${patched.slice(start, end)}
+    return {
+      describe(resolvedModel, profile) {
+        ${selection[0]}
+        return reasoningInfo(resolvedModel, defaultLevel)
+      },
+      request(model, effort) {
+        return profileOptions({}, resolveReasoningLevel(model, effort), undefined, model)
+      },
+    }
+  `)
+  return create(value => value, value => value, () => ['off', 'low', 'high'])
+}
+
+test('the selected default matches the toggle sent for missing, explicit and historical efforts', () => {
+  const { describe, request } = profileFunctions(patchDshThinkingProfile(dshFixture))
+  const model = { api: 'openai-completions', reasoning: true, compat: { thinkingFormat: 'mimo' } }
+  for (const [effort, expected] of [[undefined, 'low'], ['off', 'off'], ['low', 'low'], ['high', 'low']]) {
+    const { reasoning } = describe(model, { reasoning: effort })
+    assert.deepEqual(reasoning.efforts.map(item => item.id), ['off', 'low'])
+    assert.equal(reasoning.defaultEffort, expected)
+    assert.equal(request(model, effort).reasoning, effort === undefined ? undefined : expected)
+  }
+  const ordinary = { ...model, compat: { thinkingFormat: 'zai' } }
+  assert.equal(describe(ordinary, { reasoning: 'high' }).reasoning.defaultEffort, 'high')
+  assert.equal(describe(ordinary, {}).reasoning.defaultEffort,
+    dshFixture.includes('function impliedReasoningLevel(') ? 'off' : undefined)
+  assert.equal(request(ordinary, 'off').reasoning, undefined)
+  assert.equal(request(ordinary, 'high').reasoning, 'high')
+  assert.deepEqual(describe({ ...model, reasoning: false }, {}), {})
+})
+
+test('provider drift and incomplete MiMo installations fail closed', () => {
+  const selection = dshFixture.match(/const defaultLevel = .*describableReasoningLevel\(resolvedModel, profile\.reasoning\);/)[0]
+  for (const replacement of ['', selection + selection]) {
+    assert.throws(() => patchDshThinkingProfile(dshFixture.replace(selection, replacement)), /default selection/)
+  }
+  const patched = patchDshThinkingProfile(dshFixture)
+  assert.throws(() => patchDshThinkingProfile(patched.replace('defaultLevel === "off"', 'false')), /Incomplete/)
+  if (dshFixture.includes('function impliedReasoningLevel(')) {
+    assert.throws(() => patchDshThinkingProfile(patched.replace('if (isMimoToggleModel(model)) return "low";', '')), /Incomplete/)
+  }
+})
+
 test('version preflight accepts only the pinned pair and rejects the previous or an unknown engine', () => {
   const dsh = readFileSync(versionedFixture('dsh-llm-pi-ai', 'lib', 'index.js'), 'utf8')
   const pi = readFileSync(versionedFixture('pi-ai', 'dist', 'api', 'openai-completions.js'), 'utf8')
@@ -88,7 +139,12 @@ test('Completions serializer sends only the boolean thinking.type for MiMo', () 
 test('assistant reasoning_content survives multi-turn replay and missing turns receive the required empty field', () => {
   const patched = patchPiAiMimoThinking(piFixture)
   // The SSE parser retains the incoming field name on its thinking block.
-  assert.match(patched, /const reasoningFields = \["reasoning_content", "reasoning", "reasoning_text"\]/)
+  if (patched.includes('from "./openai-completions-reasoning.js"')) {
+    assert.match(patched, /import \{ [^\n]*OPENAI_COMPLETIONS_REASONING_FIELDS[^\n]*from "\.\/openai-completions-reasoning\.js";/)
+    assert.match(patched, /for \(const field of OPENAI_COMPLETIONS_REASONING_FIELDS\)/)
+  } else {
+    assert.match(patched, /const reasoningFields = \["reasoning_content", "reasoning", "reasoning_text"\]/)
+  }
   assert.match(patched, /const thinkingSignature = model\.provider === "opencode-go" && foundReasoningField === "reasoning"[\s\S]*?\? "reasoning_content"[\s\S]*?: foundReasoningField/)
 
   // Execute the serializer from the real patched artifact. Stub only imported
@@ -97,12 +153,14 @@ test('assistant reasoning_content survives multi-turn replay and missing turns r
   const end = patched.indexOf('\nfunction convertTools(', start)
   assert.ok(start >= 0 && end > start)
   const convertSource = patched.slice(start, end).replace('export function', 'function')
+  const isField = field => ['reasoning', 'reasoning_content', 'reasoning_text'].includes(field)
   const convertMessages = new Function(
     'resolveTranscript', 'transformMessages', 'resolveTranscriptTools',
     'getSystemMessageText', 'renderSystemMessageUpdate', 'sanitizeSurrogates',
     'convertTools', 'isTextContentBlock', 'isThinkingContentBlock',
     'isToolCallBlock', 'parseOpenAIReasoningDetails',
     'parseLegacyEncryptedReasoningDetail', 'isOpenAICompletionsReasoningField',
+    'decodeThinkingSignature', 'decodeLegacyToolCallReasoningDetail',
     `${convertSource}; return convertMessages;`,
   )(
     (context) => context,
@@ -117,7 +175,9 @@ test('assistant reasoning_content survives multi-turn replay and missing turns r
     (block) => block.type === 'toolCall',
     () => undefined,
     () => undefined,
-    (field) => ['reasoning', 'reasoning_content', 'reasoning_text'].includes(field),
+    isField,
+    field => isField(field) ? { kind: 'field', field } : undefined,
+    () => undefined,
   )
   const replay = convertMessages(
     { provider: 'mimo', reasoning: true },
