@@ -410,3 +410,9 @@ npm ci --prefix plugins/dsh-android-bridge
 仅当 Node 把 Android 的 linker 当作自身路径时，构建入口才在本次进程树中修正 Node 路径，优先用显式的 NODE_BIN（须为可执行绝对路径），否则查 argv0 和 PATH。不要把 NODE_BIN 指向 linker。调试自检会真正运行隔离测试，dry-run 只核对编排参数。上面的 npm 命令用于准备语法门禁所需的 TypeScript 和 esbuild，不能替代其他插件的依赖安装。依赖缺失、平台不兼容仍会阻止构建。
 
 单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。
+
+## 执行地图失败时定位源码与地图（#1960）
+
+在 APK 仓运行 `node scripts/check-code-map.mjs --json > code-map.json`。通过返回 0，发现问题仍返回 1；默认日志展开完整清单。GitHub Actions 失败时在步骤摘要列出总数、锚点问题数和前十处位置。
+
+JSON 的 `rawCount` 是合并别名前的失败数。`issues` 里 `path`、`line` 指向源码，`docLines` 是需核对的地图行号；`expected` 是前缀、基线候选或符号哈希，`actual` 是实际行内容数组，无对应值时用 null。按 `suggestedFix` 核对后再修改，不要把现有源码直接刷成基线。只有解析到同一文件且判据、结果相同的锚点才合并展示；不改变任何原始判据。
