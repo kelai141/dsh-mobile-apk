@@ -68,6 +68,9 @@ try {
   apply()
   check('再施加零改动（幂等）', readFileSync(target, 'utf8') === patched)
   const oldProbe = patched
+    .replace('dshMobileComboProbeEmptyGraph(this.release)', 'dshMobileComboProbeEmptyGraph()')
+    .replace('function dshMobileComboProbeEmptyGraph(release)', 'function dshMobileComboProbeEmptyGraph()')
+    .replace(')), release, entries, batches };', ')), entries, batches };')
     .replace(/^.*clearInterval\(dshMobileComboProbeLoopTimer\).*\n/m, '')
     .replace(/\tif \(name === "loader-settle-wait"\) \{\n(?:.*__dshMobileBootAttribution.*\n){2}\t\}\n/, '')
   check('升级基线确实缺少新挂点和停表', !oldProbe.includes('clearInterval(dshMobileComboProbeLoopTimer)')
@@ -76,6 +79,15 @@ try {
   const upgrade = apply()
   check('已打旧版 P1 的产物可原位升级，结果与干净安装一致',
     upgrade.status === 0 && readFileSync(target, 'utf8') === patched, upgrade.stdout + upgrade.stderr)
+  const partial = patched.replace('dshMobileComboProbeEmptyGraph(this.release)', 'dshMobileComboProbeEmptyGraph()')
+  writeFileSync(target, partial)
+  check('a mixed helper and call site cannot pass the probe check', apply().status === 1
+    && readFileSync(target, 'utf8') === partial)
+  const missingRelease = pristine.replace('release: this.release,', '')
+  writeFileSync(target, missingRelease)
+  check('an unknown upstream graph shape fails without modifying its source', apply().status === 1
+    && readFileSync(target, 'utf8') === missingRelease)
+  writeFileSync(target, patched)
 
   // ③ 解析契约：三行各自的字段集合（壳侧 LogCollector 与 scripts/perf/count-compose.mjs 按此解析）
   const composeLine = (patched.match(/console\.log\(`\[perf\] compose [^\n]*/) || [''])[0]
@@ -143,6 +155,7 @@ try {
   const errors = []
   const ctx = {
     loader: { entries: () => entries, await: () => loaderWait },
+    effect: (setup) => setup(),
     logger: { warn: (error) => errors.push(error), error: (error) => errors.push(error) },
     on: (name, listener) => { const rows = listeners.get(name) ?? []; rows.push(listener); listeners.set(name, rows) },
     inject: () => {},
@@ -162,6 +175,10 @@ try {
   }
   try {
     const registryInstance = new ClientModuleRegistry(ctx)
+    const initial = registryInstance.graph()
+    check('the empty graph carries the registry release before any activation',
+      initial.release === registryInstance.release
+        && initial.release?.version === JSON.parse(readFileSync(FIXTURE_PKG, 'utf8')).version)
     const emptyHash = createHash('sha1').update(JSON.stringify({ entries: [], batches: [] })).digest('hex').slice(0, 12)
     check('初始空图保持原 compose shape/hash，构造期间 compose 次数为0',
       registryInstance.graph().rev === emptyHash && Array.isArray(registryInstance.graph().entries)
@@ -180,10 +197,18 @@ try {
         dsh: { client: { platform: 'web' } },
       }))
       writeFileSync(join(pkg, 'client.js'), `export const plugin${n} = ${n};\n`)
-      const entry = { options: { name }, fiber: {}, disabled: false, parent: { tree: { ctx: { baseUrl: pathToFileURL(join(appRoot, 'entry.mjs')).href } } } }
+      const entry = { options: { name }, disabled: false, parent: { tree: { ctx: { baseUrl: pathToFileURL(join(appRoot, 'entry.mjs')).href } } } }
+      const fiber = { entry, uid: n, parent: { fiber: {} }, state: 1 }
+      if (n === 1 && pristine.includes('new SyncedConfigPublisher(')) {
+        const field = { type: 'string', meta: { volatile: true } }
+        fiber.runtime = { Config: { type: 'object', dict: { theme: field }, toJSON: () => ({}) } }
+        fiber.effectiveConfig = { theme: 'custom' }
+        fiber.resolveConfig = () => ({ theme: 'default' })
+      }
+      entry.fiber = { ctx: { fiber } }
       entries.push(entry)
       active.push(entry)
-      ctx.emit('internal/plugin', { entry })
+      ctx.emit('internal/plugin', fiber)
     }
     const readyOrder = []
     registryInstance.onGraphChanged(() => readyOrder.push(`graph:${registryInstance.graph().entries.length}`))
@@ -205,13 +230,26 @@ try {
     check('首次 TOTAL 与 compose 同步出现并带有效 C4 哨兵/快照字段',
       totalLines.length === 1 && /calls=1 .*loopP99Ms=(-1|\d+(?:\.\d+)?) loopSamples=(-1|\d+)/.test(totalLines[0]),
       totalLines.at(-1))
+    check('the settled graph keeps the original release', registryInstance.graph().release === initial.release)
+    if (pristine.includes('new SyncedConfigPublisher(')) {
+      const theme = kind => registryInstance.graphFor({ kind }).entries
+        .find(row => row.id === 'fixture-plugin-1')?.config?.theme
+      check('the first flush preserves separate owner and guest projections',
+        theme('owner') === 'custom' && theme('guest') === 'default')
+      active[0].fiber.ctx.fiber.effectiveConfig.theme = 'updated'
+      ctx.emit('internal/status', active[0].fiber.ctx.fiber)
+      check('a synced update republishes without exposing the owner value',
+        theme('owner') === 'updated' && theme('guest') === 'default')
+    }
     const beforeAdd = registryInstance.graph().entries.length
     addFiber(4)
     await new Promise((resolve) => setTimeout(resolve, 0))
     check('settle 后运行期 add 仍在下个 microtask 即时可见且 TOTAL 同步',
       beforeAdd === 3 && registryInstance.graph().entries.length === 4 && totalLines.length === composeLines.length)
     entries.splice(entries.indexOf(active[0]), 1)
-    ctx.emit('internal/plugin', { entry: active[0] })
+    const removed = active[0].fiber.ctx.fiber
+    removed.uid = null
+    ctx.emit('internal/plugin', removed)
     await new Promise((resolve) => setTimeout(resolve, 0))
     check('settle 后运行期 remove 仍即时可见且 TOTAL 同步',
       registryInstance.graph().entries.length === 3 && totalLines.length === composeLines.length)
