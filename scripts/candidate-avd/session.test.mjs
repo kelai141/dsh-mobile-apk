@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {required,assertPlugins,hasRound,command,coldUi,companionStatus} from './session.mjs'
+import {runInNewContext} from 'node:vm'
+import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus} from './session.mjs'
 import {modelFixture} from './provider.mjs'
 
 test('an inactive plugin, or replacing the upstream mobile service, blocks the test',()=>{
@@ -58,4 +59,39 @@ test('diagnostics separate extraction from visible UI and never echo arbitrary f
   assert.deepEqual(companionStatus('INSTRUMENTATION_RESULT: failed=SocketTimeoutException\nINSTRUMENTATION_CODE: 0'),
     {failure:'SocketTimeoutException',code:'0',processCrashed:false})
   assert.equal(companionStatus('INSTRUMENTATION_RESULT: failed=SecretValue').failure,'other')
+})
+
+test('RC1 workspace and model probes distinguish the chip, its popup and the selected session', () => {
+  // Run as a standalone function, just as the WebView receives it over CDP.
+  function probe(target, text, attrs, {covered=false, child='', sid='session-a'} = {}) {
+    const button = {
+      innerText:text, getAttribute:key=>attrs[key] ?? null,
+      getBoundingClientRect:()=>({x:10,y:20,width:50,height:40}),
+      contains:node=>node === button, querySelector:selector=>child && selector.includes(child)
+    }
+    const document = {
+      documentElement:{getAttribute:key=>key === 'data-dsh-session-id' ? sid : null},
+      querySelectorAll:selector=>{
+        if (target === 'MobileSmoke') assert.match(selector,/role=menuitem/)
+        if (target === 'flash') assert.match(selector,/role=menuitemradio/)
+        return [button]
+      },
+      elementFromPoint:()=>covered ? null : button
+    }
+    return runInNewContext('('+point.toString()+')(target)',{document,target,devicePixelRatio:3})
+  }
+  const chip = {'aria-label':'Choose workspace','aria-expanded':'false'}
+  assert.ok(probe('workspace','临时工作区',chip))
+  assert.equal(probe('workspace','临时工作区',chip,{covered:true}),null)
+  assert.equal(probe('selected','临时工作区',chip),null)
+  assert.equal(probe('selected','MobileSmoke',{...chip,'aria-expanded':'true'}),null)
+  assert.ok(probe('MobileSmoke','MobileSmoke',{}))
+  assert.equal(probe('MobileSmoke','MobileSmoke2',{}),null)
+  assert.equal(probe('selected','MobileSmoke',chip),'session-a')
+  const trigger = {'aria-label':'Select model','aria-expanded':'false'}
+  assert.equal(probe('model','Select mod…',trigger).unset,true)
+  assert.equal(probe('model','Select model',{...trigger,'aria-busy':'true'}),null)
+  assert.equal(probe('flash','DeepSeek-V4.1-Flash',{}, {child:'deepseek-account'}),null)
+  assert.ok(probe('flash','DeepSeek-V4.1-Flash',{}, {child:'deepseek-flash'}))
+  assert.equal(probe('model','Flash',{'aria-expanded':'false'}, {child:'deepseek-official'}).unset,false)
 })
