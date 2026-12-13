@@ -1,0 +1,141 @@
+"""Verify the complete, review-pinned RC overlay before seeding the snapshot cache."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256, sha512
+import json
+from pathlib import Path
+import re
+import sys
+import tarfile
+import time
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[2]
+DSH = "@deepseek-ai/dsh"
+
+
+def require(test, message):
+    if not test:
+        raise ValueError(message)
+
+
+def inventory(overlay):
+    specs = [(DSH, overlay["engineVersion"])]
+    for source in [overlay["packages"], overlay["vendorTop"], overlay["pins"], *overlay["nested"].values()]:
+        specs.extend(source.items())
+    inventory = {}
+    for name, version in specs:
+        filename = f"{name.lstrip('@').replace('/', '-')}-{version}.tgz"
+        require(inventory.setdefault(filename, (name, version)) == (name, version), "asset name collision")
+    return inventory
+
+
+def fetch(job):
+    target, (name, version) = job
+    require(re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9._-]+", name)
+            and re.fullmatch(r"[0-9][0-9a-z.-]+", version), f"invalid package spec: {name}@{version}")
+    url = f"https://registry.npmjs.org/{name}/-/{name.split('/')[-1]}-{version}.tgz"
+    for delay in (1, 3, None):
+        try:
+            with urlopen(url, timeout=60) as response:
+                payload = response.read()
+            break
+        except OSError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+    with target.open("xb") as stream:
+        stream.write(payload)
+
+
+def stage(assets, expected, approved, cache):
+    # Materialize only in a fresh cache. Verify the set digest before parsing
+    # even one tar member or writing cache-hit sidecars.
+    cache.mkdir()
+    hashes = {}
+    for file in sorted(expected):
+        data = (assets / file).read_bytes()
+        hashes[file] = sha256(data).hexdigest()
+        (cache / file).write_bytes(data)
+    digest = sha256("".join(f"{f} {h}\n" for f, h in hashes.items()).encode()).hexdigest()
+    require(digest == approved, f"npm asset set changed: {digest}")
+    return hashes
+
+
+def inspect(cache, expected, source, lock):
+    packages, roots, evidence = {}, set(), {}
+    for file, (name, version) in expected.items():
+        with tarfile.open(cache / file) as tar:
+            member = next(m for m in tar if m.name.count("/") == 1 and m.name.endswith("/package.json"))
+            pkg = json.load(tar.extractfile(member))
+            require((pkg["name"], pkg["version"]) == (name, version), f"wrong asset identity: {file}")
+            packages[name, version] = pkg
+            if name == DSH:
+                require(pkg["engines"]["node"] == "^24.22.3 || >=26.13.1", "wrong DSH Node requirement")
+            if name in (DSH + "-web-app", DSH + "-base"):
+                bundle = name.removeprefix(DSH + "-")
+                payload = tar.extractfile("package/cordis.patch.yml").read()
+                require(payload == (source / "packages/bundle" / bundle / "cordis.patch.yml").read_bytes(),
+                        f"{bundle}: official package and source do not match")
+                evidence[bundle] = sha256(payload).hexdigest()
+                refs = set(re.findall(r"@deepseek-ai/dsh-[a-z0-9-]+", payload.decode()))
+                require(refs, f"empty {bundle} profile")
+                roots.update(refs)
+            if name == DSH + "-client-ui-react":
+                for suffix in ["", ".react", ".react-dom", ".react-dom-client", ".react-jsx-runtime",
+                               ".react-virtual", ".rolldown-runtime"]:
+                    key = f"package/lib/client{suffix}.js"
+                    asset = tar.extractfile(key).read()
+                    require(asset, f"missing React asset: {key}")
+                    evidence[key] = sha256(asset).hexdigest()
+            if name == DSH + "-web-frontend":
+                index = tar.extractfile("package/dist/index.html").read()
+                files = set(re.findall(rb"assets/[\w.-]+\.(?:js|css)", index))
+                require(any(f.endswith(b".js") for f in files), "no frontend entry")
+                for key in files:
+                    data = tar.extractfile("package/dist/" + key.decode()).read()
+                    require(data, f"empty frontend asset: {key}")
+                    evidence[key.decode()] = sha256(data).hexdigest()
+    require("base" in evidence and "web-app" in evidence, "incomplete profiles")
+    # Resolve all direct + transitive DSH dependencies from actual npm manifests,
+    # not just the production row list. No 0.2 fallback from the base image.
+    queue = roots | {DSH, DSH + "-web-frontend", DSH + "-client-ui-react"}
+    visited = set()
+    while queue:
+        name = queue.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        pkg = packages.get((name, lock["version"]))
+        require(pkg, f"missing first-party profile dependency: {name}")
+        for dep, version in pkg.get("dependencies", {}).items():
+            if dep.startswith(DSH + "-"):
+                require(version == lock["version"], f"cross-version dependency: {name} -> {dep}@{version}")
+                queue.add(dep)
+    return {"mounts": len(roots), "dshPackages": len(visited), "assets": evidence}
+
+
+def main():
+    lock = json.loads((ROOT / "scripts/source-build/harness-rc1.json").read_text())
+    overlay = json.loads((ROOT / "scripts/snapshot-config/engine-overlay.json").read_text())
+    require(overlay["engineVersion"] == lock["version"], "isolated candidate only")
+    contract = json.loads((ROOT / "scripts/contract.json").read_text())
+    expected = inventory(overlay)
+    assets = Path(sys.argv[1])
+    if not assets.exists():
+        assets.mkdir()
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(fetch, [(assets / f, spec) for f, spec in expected.items()]))
+    cache = ROOT / ".deploy-tmp/engine-overlay"
+    hashes = stage(assets, expected, lock["assetsSha256"][sys.argv[2]], cache)
+    report = inspect(cache, expected, ROOT / contract["upstreamRepo"], lock)
+    for file in expected:
+        digest = base64.b64encode(sha512((cache / file).read_bytes()).digest())
+        (cache / (file + ".sha512")).write_bytes(digest)
+    print("Verified RC packages:", len(hashes), "profile references:", report["mounts"],
+          "first-party closure:", report["dshPackages"])
+    (cache.parent / "rc1-assets.json").write_text(json.dumps({**report, "sha256": hashes}, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

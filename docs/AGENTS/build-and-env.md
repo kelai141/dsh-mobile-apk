@@ -435,3 +435,44 @@ done
 离线复核可追加 `--cache <目录>`，存放 `bootstrap-aarch64.zip`、`InRelease`、`main+binary-<aarch64 或 x86_64>+Packages.gz` 与所列三个原名 deb；仍需验签。快照构建后用同一报告和 `--check-apk <APK>` 代替 `--stage`，从 APK 的 `assets/snapshot.tar.xz` 复核运行文件、目标架构、依赖及关键符号，不能拿中间 tar 当最终交付。构建机上的静态检查不能证明 Android linker 或原生扩展实际可用。
 
 批准生产替换前须在两种原生架构的隔离设备上检查冷启动、Node 版本与模块 ABI 137、Intl、PTY、koffi、现有 DSH 会话和升级回滚。此候选用于验证运行时，不是新引擎适配完成；新引擎还须单独走合同校验和端到端回归。
+
+### 隔离的 Harness 0.3 完整测试包（非发布）
+
+从已合入的 main 手动运行 `build-apk`：选择目标 ABI、`harness_rc1=true`、`suffix=-test2`、`version_code=87`。
+不要同时打开 Node-only 或来源审计。产物 `dsh-mobile-apk-<abi>-preview-test2` 只包含一份 APK 和
+`rc1-proof.json`。重跑仍是 `0.15.0-preview-test2 (87)`，以 `source` 和 `apkSha256` 区分。
+只在候选检出中要求 Android 9/API 28（Koffi 依赖 LIBC_P）；正式版仍为 API 26，不能据此声称旧机已适配。
+不签发正式版、不上传 Release、不切生产引擎。
+
+1. 独立目录从 Git HEAD 创建。生产合同仍为 0.2.2-rc.3。精确验证官方 tag、commit、
+   pnpm lock、Pi 1.9.0 补丁及两个 Android 基座。九个插件构建锁不重算；只允许登记的旧版开发依赖，
+   运行时仍逐条核对 peer。市场和订阅只变两份已核对的 package.json，改前改后都检查 provenance。
+2. `scripts/source-build/harness-rc1.json` 登记与生产相比的行、槽位、依赖和摘要差异。
+   通过既有生成器从官方树和 npm 重新列出第一方包，保留 Android 覆盖项，其他行沿用上游默认启停。
+   新 session 指向 session-store；两个执行入口改为 tool-registry；原本响应式行与 Android 行分开。
+   Koffi 3.2.1 由已审查的 Android 同版配套包提供，不用桌面二进制；Sharp 0.35.5 配套 WASM。
+   只在候选中裁掉两条已删除的设置行及 8 个已不可达的旧 AWS/Smithy 包，不加依赖缺失豁免。
+3. `check-rc1-assets.py` 先检查每个 ABI 的整个归档集合摘要（按文件名排序，逐行
+   `<filename> <sha256>\n` 再取 SHA-256）。核对实际发布包身份、base/web-app 与官方行面逐字节一致、
+   第一方传递闭包、前端与共享 React 资产。清单、上游源码、签名源或归档改变时，必须重审来源，
+   不能凭一次下载结果重写锁。准备完成只写 `.deploy-tmp/rc1-inputs.json`，不是 APK 成功证明。
+4. 继续原 Kotlin、插件、快照、合同、引擎与签名门禁。Koffi 做静态核验。最终从 APK 读取版本、
+   Node 与库摘要、引擎身份、React 和前端实际资产；`engine` 为最终快照证据，
+   `upstreamAssets` 为语法降级前的 npm 资产，二者不可混用。设备验证单列：至少确认旧 WebView
+   是否能画出正文、插件是否实际启用、SQLite 与附件操作能否执行。编译通过不代表设备通过。
+
+本地复核（Linux，需要已物化两份 LFS 基座和 Git 仓库，`$work`、`$candidate` 均在仓外，后者不存在）：
+
+```sh
+set -eu
+node --test scripts/source-build/prepare-harness-rc1.test.mjs
+git clone --depth 1 --branch dsh-v0.3.0-rc.1 https://github.com/deepseek-ai/deepseek-harness.git "$work/upstream"
+for abi in arm64 x86_64; do
+  python3 scripts/source-build/android_node_candidate.py "$abi" "$work/$abi.json" --stage "$work/staged-$abi.tar.xz"
+done
+node scripts/source-build/prepare-harness-rc1.mjs --abi x86_64 --out "$candidate" --upstream "$work/upstream" --assets "$work/npm-x64" --bases "$work"
+```
+
+`--assets` 缺席目录时从官方 npm 获取，不接受不完整的既有目录。可选 `--publication-map` 只接受
+登记摘要对应的生成器版本缓存。继续装配时按 workflow 将原始 base-dsh.tar.xz 放入候选，必须用
+候选检出作为工作目录和 DSH_APK_DIR，不能在普通工作树里执行候选覆盖。

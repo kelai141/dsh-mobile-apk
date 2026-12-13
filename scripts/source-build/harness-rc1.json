@@ -1,0 +1,609 @@
+{
+  "version": "0.3.0-rc.1",
+  "commit": "bb6cdc38265d7e445b9ae6e18ff025cc918a9b87",
+  "lockSha256": "9eeaab5e5bb6e15775b2443cd54ae63f679e6ce9980b346d34c715911b64d831",
+  "packagesSha256": "ea71181c34a1f6d967b5fdc614aca8b74f18bc19788d293c2ae0c9c3fc0a1260",
+  "patchSha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
+  "nodeBases": {
+    "arm64": "56f3584f43b0f59cad5f4f7c14d1fc854559502cde88be000ba8dad2206744dc",
+    "x86_64": "afa3b226245570af3504d2baab596b8935be2deae7a88edbe063464d573681cd"
+  },
+  "devPins": {
+    "dsh-shell-termux": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-bash-local@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-sandbox@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-settings@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-shell@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-timeout@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/schemastery@3.19.0"
+    ],
+    "dsh-client-ui-responsive": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-api-session-controller@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-api-workspace-controller@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-locale@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-resources@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-shortcuts@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-store@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-conversation@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-dockkit@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-layout@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-primitives@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-renderer@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-session@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-sidebar-documentpreview@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-sidebar-right@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-sidebar@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-theme@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-session@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-util-code-language@0.2.2-rc.3"
+    ],
+    "plugins/dsh-android-bridge": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-util-values@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/schemastery@3.19.0"
+    ],
+    "plugins/dsh-android-phone-control": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-util-values@0.2.2-rc.3"
+    ],
+    "plugins/dsh-android-linux-env": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-system-prompt@0.2.2-rc.3",
+      "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3"
+    ],
+    "plugins/dsh-android-file-open": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3"
+    ],
+    "plugins/dsh-android-browser": [
+      "devDependencies:@deepseek-ai/cordis@4.1.0",
+      "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3"
+    ]
+  },
+  "rows": {
+    "sha256": "3685117b851eae788bfeae99da5434ad49cfa43c265156f2b9436acf04c2d57a",
+    "remove": [
+      "cordis-inspect-providers",
+      "tool-executor-native",
+      "tool-executor-ptc",
+      "tool-working-directory",
+      "ui-settings-plugin-inventory",
+      "ui-settings-plugins"
+    ],
+    "upsert": [
+      {
+        "key": "action-cards",
+        "name": "@deepseek-ai/dsh-action-cards",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "agent-preset-registry",
+        "name": "@deepseek-ai/dsh-agent-preset-registry",
+        "upstreamDisabled": true,
+        "bundle": "base"
+      },
+      {
+        "key": "authentication-token",
+        "name": "@deepseek-ai/dsh-host-authentication-token",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "cli-account",
+        "name": "@deepseek-ai/dsh-cli-account",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "client-ui-action-cards",
+        "name": "@deepseek-ai/dsh-client-ui-action-cards",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "client-ui-creation-recommendations",
+        "name": "@deepseek-ai/dsh-client-ui-creation-recommendations",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "client-ui-plugin-recommendations",
+        "name": "@deepseek-ai/dsh-client-ui-plugin-recommendations",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "creation-recommendations",
+        "name": "@deepseek-ai/dsh-creation-recommendations",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "deepseek-auth",
+        "name": "@deepseek-ai/dsh-deepseek-auth",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "deepseek-chat-import",
+        "name": "@deepseek-ai/dsh-deepseek-chat-import",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "device-hub",
+        "name": "@deepseek-ai/dsh-device-hub",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "mcp-account",
+        "name": "@deepseek-ai/dsh-mcp-account",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "plugin-recommendations",
+        "name": "@deepseek-ai/dsh-plugin-recommendations",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "remote-connection",
+        "name": "@deepseek-ai/dsh-client-remote-connection",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "script-realm",
+        "name": "@deepseek-ai/dsh-client-script-realm",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "script-realm-iframe",
+        "name": "@deepseek-ai/dsh-client-script-realm-iframe",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "session",
+        "name": "@deepseek-ai/dsh-session-store",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "session-data-persisted",
+        "name": "@deepseek-ai/dsh-session-data-persisted",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "shared-texture",
+        "name": "@deepseek-ai/dsh-shared-texture",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "tool-registry-native",
+        "name": "@deepseek-ai/dsh-tool-registry-native",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "tool-registry-ptc",
+        "name": "@deepseek-ai/dsh-tool-registry-ptc",
+        "upstreamDisabled": true,
+        "bundle": "base"
+      },
+      {
+        "key": "tool-session-control",
+        "name": "@deepseek-ai/dsh-tool-session-control",
+        "upstreamDisabled": true,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-connector-account",
+        "name": "@deepseek-ai/dsh-client-ui-connector-account",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-device-info",
+        "name": "@deepseek-ai/dsh-client-ui-device-info",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-directory-picker-browse",
+        "name": "@deepseek-ai/dsh-client-ui-directory-picker-browse",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-directory-picker-native",
+        "name": "@deepseek-ai/dsh-client-ui-directory-picker-native",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-dockkit",
+        "name": "@deepseek-ai/dsh-client-ui-dockkit",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-primitives",
+        "name": "@deepseek-ai/dsh-client-ui-primitives",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-react",
+        "name": "@deepseek-ai/dsh-client-ui-react",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-responsive",
+        "name": "@deepseek-ai/dsh-client-ui-responsive",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-session-panel",
+        "name": "@deepseek-ai/dsh-client-ui-session-panel",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-session-status",
+        "name": "@deepseek-ai/dsh-client-ui-session-status",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-slots",
+        "name": "@deepseek-ai/dsh-client-ui-slots",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "upstream-skills",
+        "name": "@deepseek-ai/dsh-upstream-skills",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "working-directory-context",
+        "name": "@deepseek-ai/dsh-working-directory-context",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      }
+    ]
+  },
+  "slots": {
+    "sha256": "332557b52882ec276551d854db69442b8d65d5fa7dca8bea2768e34be1ca7fe1",
+    "remove": [
+      "conversation.session.header.actions.subagent.footer",
+      "settings.plugins.tab"
+    ],
+    "upsert": [
+      {
+        "slot": "conversation.chat.aside",
+        "kind": "single",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-chat/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "conversation.chat.user-actions",
+        "kind": "list",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-chat/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "conversation.input.model.pane",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-model-selection/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.input.placeholder",
+        "kind": "chain",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-conversation/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.activity.icon",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.actions",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.content",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.details",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.status",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.environment.row",
+        "kind": "list",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.section",
+        "kind": "list",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "conversation.session.panel.section.actions",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-session-panel/src/client/slots.ts"
+      },
+      {
+        "slot": "settings.general.group",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.general.group.data.item",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.general.group.display.item",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.general.group.interaction.item",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.general.group.notifications.item",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.general.group.updates.item",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.notice",
+        "kind": "single",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-settings/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "settings.remoteConnection.content",
+        "kind": "single",
+        "scope": "root",
+        "file": "upstream/packages/client/remote-connection/src/client/slots.ts"
+      },
+      {
+        "slot": "settings.remoteConnection.extensions",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/remote-connection/src/client/slots.ts"
+      },
+      {
+        "slot": "sidebar.panellist.trailing",
+        "kind": "list",
+        "scope": "root",
+        "file": "upstream/packages/client/ui-sidebar/src/client/contract/slots.ts"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.native",
+        "kind": "single",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.native.action",
+        "kind": "single",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.spreadsheet",
+        "kind": "keyed",
+        "scope": "session",
+        "file": "upstream/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+      }
+    ]
+  },
+  "publicationMapSha256": "6c10b0912564a814a32fa0242bdf5504bcb6e56205b1431ce6ba39034873b95d",
+  "components": {
+    "@deepseek-ai/cordis-plugin-group": "1.2.0",
+    "@deepseek-ai/cordis-plugin-hmr": "1.2.0",
+    "@deepseek-ai/cordis-plugin-include": "1.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/cordis-plugin-timer": "1.3.0",
+    "node-addon-require-builtin": "0.1.10"
+  },
+  "vendor": {
+    "@deepseek-ai/cosmokit": "1.10.0",
+    "@earendil-works/pi-telemetry": "1.9.0",
+    "openai": "7.59.0",
+    "undici": "8.12.4",
+    "@earendil-works/pi-schema": "1.9.0",
+    "@isaacs/fs-minipass": "4.0.1",
+    "chownr": "3.0.0",
+    "minipass": "7.1.3",
+    "minizlib": "3.1.0",
+    "yallist": "5.0.0",
+    "pend": "1.2.0",
+    "@modelcontextprotocol/server": "2.2.0",
+    "fuzzysort": "4.0.2",
+    "sherpa-onnx-node": "1.13.8",
+    "smol-toml": "1.9.0",
+    "ssh-config": "5.3.0",
+    "tar": "7.5.22",
+    "yauzl": "3.4.0",
+    "@aws-sdk/credential-provider-node": "3.972.82",
+    "@google/genai": "3.6.1",
+    "@aws-sdk/client-bedrock-runtime": "3.1127.0",
+    "@smithy/node-http-handler": "4.12.1",
+    "http-proxy-agent": "9.1.0",
+    "https-proxy-agent": "9.1.0",
+    "agent-base": "9.0.0",
+    "@smithy/core": "3.35.0",
+    "@smithy/types": "4.19.0",
+    "@aws-sdk/credential-provider-env": "3.972.72",
+    "@aws-sdk/credential-provider-http": "3.972.74",
+    "@aws-sdk/credential-provider-ini": "3.973.17",
+    "@aws-sdk/credential-provider-process": "3.972.72",
+    "@aws-sdk/credential-provider-sso": "3.973.16",
+    "@aws-sdk/credential-provider-web-identity": "3.972.78",
+    "@aws-sdk/types": "3.974.6",
+    "@smithy/credential-provider-imds": "4.5.2",
+    "@aws-sdk/core": "3.978.1",
+    "@aws-sdk/nested-clients": "3.997.46",
+    "@aws-sdk/signature-v4-multi-region": "3.996.47",
+    "@smithy/fetch-http-handler": "5.8.0",
+    "@smithy/signature-v4": "5.7.4",
+    "@aws-sdk/xml-builder": "3.972.41",
+    "@aws-sdk/token-providers": "3.1127.0",
+    "@aws-sdk/credential-provider-login": "3.972.79",
+    "@aws-sdk/eventstream-handler-node": "3.972.35",
+    "@aws-sdk/middleware-eventstream": "3.972.30",
+    "@aws-sdk/middleware-websocket": "3.972.54",
+    "node-addon-native-custom-loader": "0.1.10",
+    "proxy-agent-negotiate": "1.1.0",
+    "@aws/lambda-invoke-store": "0.3.0",
+    "bowser": "2.14.1",
+    "sharp": "0.35.5",
+    "@img/sharp-wasm32": "0.35.5",
+    "@img/colour": "1.1.0",
+    "detect-libc": "2.1.2",
+    "@emnapi/runtime": "1.11.3",
+    "tslib": "2.8.1"
+  },
+  "licenses": {
+    "@earendil-works/pi-schema": "MIT",
+    "@isaacs/fs-minipass": "ISC",
+    "chownr": "BlueOak-1.0.0",
+    "minipass": "BlueOak-1.0.0",
+    "minizlib": "MIT",
+    "yallist": "BlueOak-1.0.0",
+    "pend": "MIT",
+    "@modelcontextprotocol/server": "MIT",
+    "fuzzysort": "MIT",
+    "sherpa-onnx-node": "Apache-2.0",
+    "smol-toml": "BSD-3-Clause",
+    "ssh-config": "MIT",
+    "tar": "BlueOak-1.0.0",
+    "yauzl": "MIT",
+    "@aws-sdk/credential-provider-node": "Apache-2.0",
+    "@google/genai": "Apache-2.0",
+    "@aws-sdk/client-bedrock-runtime": "Apache-2.0",
+    "@smithy/node-http-handler": "Apache-2.0",
+    "http-proxy-agent": "MIT",
+    "https-proxy-agent": "MIT",
+    "agent-base": "MIT",
+    "@smithy/core": "Apache-2.0",
+    "@smithy/types": "Apache-2.0",
+    "@aws-sdk/credential-provider-env": "Apache-2.0",
+    "@aws-sdk/credential-provider-http": "Apache-2.0",
+    "@aws-sdk/credential-provider-ini": "Apache-2.0",
+    "@aws-sdk/credential-provider-process": "Apache-2.0",
+    "@aws-sdk/credential-provider-sso": "Apache-2.0",
+    "@aws-sdk/credential-provider-web-identity": "Apache-2.0",
+    "@aws-sdk/types": "Apache-2.0",
+    "@smithy/credential-provider-imds": "Apache-2.0",
+    "@aws-sdk/core": "Apache-2.0",
+    "@aws-sdk/nested-clients": "Apache-2.0",
+    "@aws-sdk/signature-v4-multi-region": "Apache-2.0",
+    "@smithy/fetch-http-handler": "Apache-2.0",
+    "@smithy/signature-v4": "Apache-2.0",
+    "@aws-sdk/xml-builder": "Apache-2.0",
+    "@aws-sdk/token-providers": "Apache-2.0",
+    "@aws-sdk/credential-provider-login": "Apache-2.0",
+    "@aws-sdk/eventstream-handler-node": "Apache-2.0",
+    "@aws-sdk/middleware-eventstream": "Apache-2.0",
+    "@aws-sdk/middleware-websocket": "Apache-2.0",
+    "node-addon-native-custom-loader": "MIT",
+    "proxy-agent-negotiate": "MIT",
+    "@aws/lambda-invoke-store": "Apache-2.0",
+    "bowser": "MIT",
+    "sharp": "Apache-2.0",
+    "@img/sharp-wasm32": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+    "@img/colour": "MIT",
+    "detect-libc": "Apache-2.0",
+    "@emnapi/runtime": "MIT",
+    "tslib": "0BSD"
+  },
+  "assetsSha256": {
+    "arm64": "7d309c750b9831a3206cda9c26a06a7b6cda29b1b96109acc9ee12fe3ea0c4cc",
+    "x86_64": "8ce98204b5f25831fe07f7e22162b355b81d4de59af105f3b3fdfcebd0a9c0f6"
+  },
+  "nested": {
+    "@aws-sdk/client-bedrock-runtime": {
+      "@aws-sdk/credential-provider-node": "3.972.84"
+    },
+    "@aws-sdk/credential-provider-sso": {
+      "@aws-sdk/token-providers": "3.1138.0"
+    },
+    "http-proxy-agent": {
+      "debug": "4.4.3",
+      "ms": "2.1.3"
+    },
+    "https-proxy-agent": {
+      "debug": "4.4.3",
+      "ms": "2.1.3"
+    }
+  },
+  "stale": {
+    "@deepseek-ai/dsh-client-ui-settings-plugin-inventory": "0.1.1-rc.2",
+    "@deepseek-ai/dsh-client-ui-settings-plugins": "0.1.1-rc.2",
+    "@smithy/is-array-buffer": "2.2.0",
+    "@smithy/util-utf8": "2.3.0",
+    "@smithy/util-buffer-from": "2.2.0",
+    "@aws-sdk/util-locate-window": "3.965.10",
+    "@aws-crypto/sha256-browser": "5.2.0",
+    "@aws-crypto/supports-web-crypto": "5.2.0",
+    "@aws-crypto/util": "5.2.0",
+    "@aws-crypto/sha256-js": "5.2.0"
+  }
+}
