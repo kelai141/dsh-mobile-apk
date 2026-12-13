@@ -1,25 +1,57 @@
+import { replaceOnce } from '../lib/replace-once.mjs'
+
 export const CLIENT_INDEX_LOADER_BARRIER_MARKER = 'dsh-mobile client index Loader barrier (G2)'
 
-/**
- * 0.2.2-rc.1 起 host-frontend-static 把 renderIndex 从包内闭包改成 apply() 里的箭头参数，
- * fallback 注册行压成一整行长表达式，原锚点（多行 const renderIndex = async () => {...}）
- * 逐字符消失。补丁要达成的语义没变：在「渲染 index.html 之前」等一次 Loader settle，
- * 让 clientModules 延迟到该 Loader settle 续延上的启动 flush 先跑完，
- * 这样 renderIndex 快照到的 client graph 是完整的。
- *
- * 新挂点：serveStatic 的 index 分支。它是 async 函数，而 renderIndex 回调本身是同步签名
- * （body = renderIndex(html)），所以只能在调用它的地方等。挂在这里与原来的闭包内等待等价：
- * 同一个请求、同一次渲染之前，且静态资源走 else 分支不参与。
- *
- * 为什么给 serveStatic 加一个参数而不是在里面读 ctx：serveStatic 是模块级函数，没有 ctx。
- * 把 loader 作为第 6 个参数从 apply() 传进去，作用域干净，也不改变调用点语义。
- */
+const PEER_RESOURCE = 'resource: (request, peer) => {'
+const ASYNC_PEER_RESOURCE = 'resource: async (request, peer) => {'
+const ASSET_RETURN = 'if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex);'
+const PEER = 'const pagePeer = peer;'
+const INDEX_RETURN = 'return serveStatic(request, distRoot, distIndex, render);'
+const WAIT = 'if (loader !== void 0) await loader.await();'
+const PEER_BARRIER = [
+	'/* ' + CLIENT_INDEX_LOADER_BARRIER_MARKER + ': publish the settled graph for this peer. */',
+	'const loader = ctx.get("loader");',
+	WAIT,
+	'request.signal.throwIfAborted();',
+	'pagePeer.signal.throwIfAborted();',
+	INDEX_RETURN,
+].join('\n\t\t\t')
+
+export function hasClientIndexLoaderBarrier(source) {
+	if (source.split(CLIENT_INDEX_LOADER_BARRIER_MARKER).length !== 2) return false
+	if (source.includes(INDEX_RETURN)) {
+		const resource = source.indexOf(ASYNC_PEER_RESOURCE)
+		const assets = source.indexOf(ASSET_RETURN)
+		const peer = source.indexOf(PEER)
+		return resource >= 0 && assets > resource && peer > assets && source.indexOf(PEER_BARRIER) > peer
+			&& source.split(INDEX_RETURN).length === 2
+	}
+	return source.includes('authorizeIndex, renderIndex, loader) {')
+		&& source.includes(WAIT + '\n\t\t\tbody = renderIndex(await readFile(distIndex, "utf8"));')
+		&& source.includes('const dshMobileLoader = ctx.get("loader");')
+		&& source.includes('dshMobileLoader) }), "frontend-static: fallback seat");')
+}
+
 export function planClientIndexLoaderBarrier(source) {
-	if (source.includes(CLIENT_INDEX_LOADER_BARRIER_MARKER)) return source
+	if (hasClientIndexLoaderBarrier(source)) return source
+	if (source.includes(CLIENT_INDEX_LOADER_BARRIER_MARKER)) {
+		throw new Error('client-index Loader barrier: incomplete installation')
+	}
+	// The peer-aware fallback already separates index authorization from static
+	// reads. Wait outside the filesystem error handler and keep the admitted peer.
+	if (source.includes(INDEX_RETURN)) {
+		const resource = replaceOnce(source, PEER_RESOURCE, ASYNC_PEER_RESOURCE, 'peer resource')
+		const patched = replaceOnce(resource, INDEX_RETURN, PEER_BARRIER, 'peer index response')
+		if (!hasClientIndexLoaderBarrier(patched)) {
+			throw new Error('client-index Loader barrier: unexpected peer or asset route')
+		}
+		return patched
+	}
+
+	// The earlier fallback authorizes inside serveStatic and receives the
+	// loader as its last argument. Leave the generated output byte-compatible.
 	const SIG_OLD = 'async function serveStatic(request, distRoot, distIndex, authorizeIndex, renderIndex) {'
 	const SIG_NEW = 'async function serveStatic(request, distRoot, distIndex, authorizeIndex, renderIndex, loader) {'
-	const CALL_OLD = 'serveStatic(request, distRoot, distIndex, () => peer === void 0 ? authorizeIndex(request) : void 0,'
-	const CALL_NEW = 'serveStatic(request, distRoot, distIndex, () => peer === void 0 ? authorizeIndex(request) : void 0,'
 	const BODY_OLD = '\t\t\tbody = renderIndex(await readFile(distIndex, "utf8"));'
 	const BODY_NEW = [
 		'\t\t\t/* ' + CLIENT_INDEX_LOADER_BARRIER_MARKER + ': clientModules defers its startup flush',
