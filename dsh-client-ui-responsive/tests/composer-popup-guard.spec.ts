@@ -530,6 +530,72 @@ describe('ComposerPopupGuard', () => {
     expect(menu.hasAttribute('data-dsh-android-model-menu')).toBe(false)
   })
 
+  function mountModelAnchor(viewportWidth: number, triggerRight: number) {
+    document.body.innerHTML = `
+      <div data-composer-card>
+        <button aria-haspopup="menu" aria-expanded="true" aria-controls="model"></button>
+      </div>
+      <div id="model" role="menu" data-menu-material="translucent"></div>`
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: viewportWidth })
+    const trigger = document.querySelector('button')!
+    const menu = document.getElementById('model')!
+    menu.style.setProperty('--dsh-model-anchor', '--trigger')
+    let width = 240
+    trigger.getBoundingClientRect = () => new DOMRect(triggerRight - 100, 446, 100, 28)
+    menu.getBoundingClientRect = () => {
+      const shift = parseFloat(menu.style.getPropertyValue('--dsh-mobile-popup-shift')) || 0
+      return new DOMRect(12 + shift, 328, width, 110)
+    }
+    return { menu, resize: (next: number) => { width = next; window.dispatchEvent(new Event('resize')) } }
+  }
+
+  it.each([
+    { viewport: 540, right: 461 },
+    { viewport: 960, right: 797 },
+  ])('keeps the root menu and nested picker over the trigger at $viewport px without CSS anchors', async ({ viewport, right }) => {
+    const { menu, resize } = mountModelAnchor(viewport, right)
+    guard = new ComposerPopupGuard()
+    guard.attach()
+    await flush()
+    expect(menu.getBoundingClientRect().right).toBe(right)
+    menu.setAttribute('role', 'group')
+    for (const width of [300, 300, 240]) {
+      resize(width)
+      await flush()
+      expect(menu.getBoundingClientRect().right).toBe(right)
+    }
+    guard.detach()
+    expect(menu.getBoundingClientRect().left).toBe(12)
+  })
+
+  it('keeps the left inset when a model trigger cannot fit a right-aligned menu', async () => {
+    const { menu } = mountModelAnchor(360, 128)
+    guard = new ComposerPopupGuard()
+    guard.attach()
+    await flush()
+    expect(menu.getBoundingClientRect().left).toBe(8)
+  })
+
+  it('preserves native anchor placement and portals positioned by script', async () => {
+    const { menu, resize } = mountModelAnchor(960, 797)
+    const previous = Object.getOwnPropertyDescriptor(window, 'CSS')
+    try {
+      Object.defineProperty(window, 'CSS', { configurable: true, value: { supports: () => true } })
+      guard = new ComposerPopupGuard()
+      guard.attach()
+      await flush()
+      expect(menu.getBoundingClientRect().left).toBe(12)
+      menu.style.removeProperty('--dsh-model-anchor')
+      Object.defineProperty(window, 'CSS', { configurable: true, value: { supports: () => false } })
+      resize(300)
+      await flush()
+      expect(menu.getBoundingClientRect().left).toBe(12)
+    } finally {
+      if (previous) Object.defineProperty(window, 'CSS', previous)
+      else Reflect.deleteProperty(window, 'CSS')
+    }
+  })
+
   /** Cap and transform both feed back into measured geometry, as on WebView. */
   function mountFeedbackMenu(naturalHeight = 368) {
     document.body.innerHTML = '<header><span data-conversation-header-leading></span></header><div data-composer-card><button aria-haspopup="menu" aria-expanded="true" aria-controls="feedback-menu"></button></div><div id="feedback-menu" role="group" data-menu-material="translucent"></div>'
