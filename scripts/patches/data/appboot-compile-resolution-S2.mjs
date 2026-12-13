@@ -26,7 +26,7 @@ const RESULT_HEAD = [
   '		installationPaths: [...new Set(resolution.entries.filter((entry) => entry.scope === "installation").flatMap((entry) => prefixes(entry.packageDir)))],',
   '		linkedPaths: resolution.linkedRoots.flatMap((root) => prefixes(root.realPath)),',
 ].join('\n')
-const CACHED_COMPILE = [
+const CACHE = [
   COMPILE,
   '	/* ' + MARKER + ' */',
   '	const canonicalPaths = new Map();',
@@ -38,20 +38,29 @@ const CACHED_COMPILE = [
   '		}',
   '		return canonical;',
   '	};',
-  RESULT_HEAD
+].join('\n')
+
+// The bundle-aware loader adds one routing map between entries and profiles.
+// Accept both reviewed layouts and preserve the mapping byte for byte.
+const PROFILES = '\t\tprofilesDir: resolution.profilesDir,'
+const BUNDLES = '\t\tbundlePlugins: new Map((resolution.bundlePlugins ?? []).map((plugin) => [plugin.name, plugin.bundleDir])),'
+const COMPILE_VARIANTS = [RESULT_HEAD, RESULT_HEAD.replace(PROFILES, BUNDLES + '\n' + PROFILES)].map((head) => ({
+  original: COMPILE + '\n' + head,
+  cached: CACHE + '\n' + head
     .replace('canonicalPath(entry.packageDir)', 'canonicalize(entry.packageDir)')
     .replace('prefixes(resolution.profilesDir)', 'prefixes(resolution.profilesDir, canonicalize)')
     .replace('prefixes(resolution.profileDir)', 'prefixes(resolution.profileDir, canonicalize)')
     .replace('prefixes(entry.packageDir)', 'prefixes(entry.packageDir, canonicalize)')
     .replace('prefixes(root.realPath)', 'prefixes(root.realPath, canonicalize)'),
-].join('\n')
+}))
 
 const unique = (source, anchor) => source.split(anchor).length === 2
 const hasUniqueFunctions = (source) => unique(source, 'function prefixes(')
   && unique(source, 'function compileResolution(')
 
 export function hasAppbootCompileResolution(source) {
-  return hasUniqueFunctions(source) && source.includes(CACHED_PREFIXES) && source.includes(CACHED_COMPILE)
+  return hasUniqueFunctions(source) && source.includes(CACHED_PREFIXES)
+    && COMPILE_VARIANTS.some(({ cached }) => source.includes(cached))
 }
 
 export function patchAppbootCompileResolution(source) {
@@ -61,5 +70,7 @@ export function patchAppbootCompileResolution(source) {
     throw new Error('appboot-compile-resolution-S2: expected one prefixes and one compileResolution definition')
   }
   const patched = replaceOnce(source, PREFIXES, CACHED_PREFIXES, 'app-boot prefixes')
-  return replaceOnce(patched, COMPILE + '\n' + RESULT_HEAD, CACHED_COMPILE, 'app-boot compileResolution')
+  const variant = COMPILE_VARIANTS.find(({ original }) => source.includes(original))
+  if (!variant) throw new Error('anchor mismatch: app-boot compileResolution')
+  return replaceOnce(patched, variant.original, variant.cached, 'app-boot compileResolution')
 }

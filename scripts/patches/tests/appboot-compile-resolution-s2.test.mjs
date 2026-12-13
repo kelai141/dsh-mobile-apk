@@ -48,6 +48,28 @@ function directory(t) {
   return dir
 }
 
+test('S2 preserves bundle plugin routes and rejects unreviewed mappings', (t) => {
+  const field = '\t\tbundlePlugins: new Map((resolution.bundlePlugins ?? []).map((plugin) => [plugin.name, plugin.bundleDir])),'
+  const next = '\t\tprofilesDir: resolution.profilesDir,'
+  const original = source.includes(field) ? source : source.replace(next, field + '\n' + next)
+  const optimized = patchAppbootCompileResolution(original)
+  assert.ok(hasAppbootCompileResolution(optimized))
+  assert.equal(patchAppbootCompileResolution(optimized), optimized)
+  const before = loadCompile(original)
+  const after = loadCompile(optimized)
+  const profilesDir = directory(t)
+  const base = { entries: [], profilesDir, linkedRoots: [], localPackageNames: [] }
+  const plugin = { name: 'search', bundleDir: join(profilesDir, 'bundle') }
+  for (const input of [base, { ...base, bundlePlugins: [plugin] }]) {
+    const actual = after.compileResolution(input)
+    assert.deepEqual(actual, before.compileResolution(input))
+    assert.equal(actual.bundlePlugins.get('search'), input.bundlePlugins ? plugin.bundleDir : undefined)
+  }
+  const drift = field.replace('plugin.bundleDir', 'plugin.packageDir')
+  assert.throws(() => patchAppbootCompileResolution(original.replace(field, drift)), /anchor mismatch/)
+  assert.equal(hasAppbootCompileResolution(optimized.replace(field, drift)), false)
+})
+
 test('S2 preserves the full result and eliminates 760 repeated realpathSync calls', (t) => {
   const upstream = loadCompile(source)
   const optimized = loadCompile(patched)

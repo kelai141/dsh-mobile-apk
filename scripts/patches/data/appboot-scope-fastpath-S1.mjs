@@ -114,13 +114,35 @@ const CLOSURE_ENTRY_REPLACEMENT = 'function dependencyClosure(anchors, reserved,
   + '\tconst links = /* @__PURE__ */ new Map();\n'
   + '\tconst visited = new Set(reserved);'
 
-/** Both BFS bodies contain these calls with only indentation differing. */
-const BFS_PACKAGE_DIR_CALL_ANCHOR = 'packageDirFromAnchor(next.anchor, dep);'
-const BFS_PACKAGE_DIR_CALL_REPLACEMENT = 'packageDirFromAnchor(next.anchor, dep, dshMobileScan);'
-const BFS_REAL_DIRECTORY_CALL_ANCHOR = 'realModuleDirectory(dir)'
-const BFS_REAL_DIRECTORY_CALL_REPLACEMENT = 'realModuleDirectory(dir, dshMobileScan)'
+// Bundle conflict detection also resolves directories, but owns no scan cache.
+// Match each lookup together with the traversal that supplies its scan.
+const PACKAGE_LOOKUP = 'packageDirFromAnchor(next.anchor, dep)'
+const MANIFEST_LOOKUP = 'const manifestPath = join(realModuleDirectory(dir), "package.json");'
+const CACHED_PACKAGE = 'packageDirFromAnchor(next.anchor, dep, dshMobileScan)'
+const CACHED_DIRECTORY = 'realModuleDirectory(dir, dshMobileScan)'
+const SCAN_LOOKUPS = [
+  [
+    'if (links.has(dep)) continue;',
+    'const dir = ' + PACKAGE_LOOKUP + ';',
+    'if (dir === void 0) continue;',
+    MANIFEST_LOOKUP,
+  ].join('\n\t\t'),
+  [
+    'if (visited.has(dep)) continue;',
+    'const dir = ' + PACKAGE_LOOKUP + ';',
+    'if (dir === void 0) continue;',
+    'visited.add(dep);',
+    'links.set(dep, dir);',
+    'declarers?.set(dep, next.anchor);',
+    MANIFEST_LOOKUP,
+  ].join('\n\t\t\t'),
+].map((lookup) => [
+  lookup,
+  lookup.replace(PACKAGE_LOOKUP, CACHED_PACKAGE).replace('realModuleDirectory(dir)', CACHED_DIRECTORY),
+  'dependency lookup after ' + lookup.split('\n')[0],
+])
 
-/** 是否已施加。marker 与四处替换形态同时在场才算，防「marker 在、函数体被改回」的假绿。 */
+/** Both traversals must use their own cache, with no partial or extra scan lookups. */
 export function hasAppbootScopeFastpath(source) {
   return source.includes(APPSCOPE_FASTPATH_MARKER)
     && source.includes('function dshMobileRealDirectory(path, scan) {')
@@ -128,8 +150,10 @@ export function hasAppbootScopeFastpath(source) {
     && source.includes(PACKAGE_DIR_REPLACEMENT)
     && (source.includes(COLLECT_ENTRY_REPLACEMENT) || source.includes(COLLECT_ENTRY_WITH_ATTRIBUTION))
     && source.includes(CLOSURE_ENTRY_REPLACEMENT)
-    && source.split(BFS_PACKAGE_DIR_CALL_REPLACEMENT).length - 1 === 2
-    && source.split(BFS_REAL_DIRECTORY_CALL_REPLACEMENT).length - 1 === 2
+    && SCAN_LOOKUPS.every(([, cached]) => source.includes(cached))
+    && !source.includes(PACKAGE_LOOKUP) && !source.includes(MANIFEST_LOOKUP)
+    && source.split(CACHED_PACKAGE).length - 1 === SCAN_LOOKUPS.length
+    && source.split(CACHED_DIRECTORY).length - 1 === SCAN_LOOKUPS.length
 }
 
 /**
@@ -151,15 +175,10 @@ const REPLACE_GROUPS = [
   [PACKAGE_DIR_ANCHOR, PACKAGE_DIR_REPLACEMENT, 'packageDirFromAnchor'],
   [COLLECT_ENTRY_ANCHOR, COLLECT_ENTRY_REPLACEMENT, 'collectInstallationScopePackages'],
   [CLOSURE_ENTRY_ANCHOR, CLOSURE_ENTRY_REPLACEMENT, 'dependencyClosure'],
+  ...SCAN_LOOKUPS,
 ]
 
-/**
- * 施加补丁（幂等）。
- *
- * 三组锚点各必须**恰好命中一次**：任何一组命中 0 次（上游形态已变）或多次（冒出了第二个定义，
- * 只改一处会得到「一半走记忆化、一半不走」的混合语义）都直接抛错，绝不写半成品。
- * 全部锚点先整体校验、再统一替换：中途失败不会留下已改了一半的字符串。
- */
+/** Require one occurrence of every reviewed block before editing any of them. */
 export function patchAppbootScopeFastpath(source) {
   if (hasAppbootScopeFastpath(source)) return source
   if (source.includes(APPSCOPE_FASTPATH_MARKER)) {
@@ -176,18 +195,8 @@ export function patchAppbootScopeFastpath(source) {
       throw new Error('S1 ' + label + ': 期望恰好命中 1 处，实际 ' + count + '——上游形态已变，须人工核对')
     }
   }
-  for (const [anchor, , label] of [
-    [BFS_PACKAGE_DIR_CALL_ANCHOR, BFS_PACKAGE_DIR_CALL_REPLACEMENT, 'BFS packageDirFromAnchor calls'],
-    [BFS_REAL_DIRECTORY_CALL_ANCHOR, BFS_REAL_DIRECTORY_CALL_REPLACEMENT, 'BFS realModuleDirectory calls'],
-  ]) {
-    const count = source.split(anchor).length - 1
-    if (count !== 2) {
-      throw new Error('S1 ' + label + ': 期望恰好命中 2 处，实际 ' + count + '——上游形态已变，须人工核对')
-    }
-  }
   let patched = source
   for (const [anchor, replacement] of REPLACE_GROUPS) patched = patched.replace(anchor, replacement)
-  patched = patched.replaceAll(BFS_PACKAGE_DIR_CALL_ANCHOR, BFS_PACKAGE_DIR_CALL_REPLACEMENT)
-  patched = patched.replaceAll(BFS_REAL_DIRECTORY_CALL_ANCHOR, BFS_REAL_DIRECTORY_CALL_REPLACEMENT)
+  if (!hasAppbootScopeFastpath(patched)) throw new Error('S1: unexpected lookup outside the two scan blocks')
   return patched
 }

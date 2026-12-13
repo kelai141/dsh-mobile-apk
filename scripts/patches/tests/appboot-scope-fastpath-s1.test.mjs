@@ -90,6 +90,37 @@ test('S1 缓存生命周期限于一次 BFS 扫描：无模块级缓存，两个
     '符号链接判别仍须保留完整 realpath 分支')
 })
 
+test('S1 leaves bundle conflict checks outside both scan caches', () => {
+  const conflict = [
+    'function compareBundleCopies(name, first, later) {',
+    '\tconst copy = (layer) => {',
+    '\t\tconst dir = packageDirFromAnchor(join(layer.packageDir, "package.json"), name);',
+    '\t\treturn dir === void 0 ? void 0 : realModuleDirectory(dir);',
+    '\t};',
+    '\treturn [copy(first), copy(later)];',
+    '}',
+  ].join('\n')
+  const input = source + '\n' + conflict
+  const result = patchAppbootScopeFastpath(input)
+  assert.equal(result, patched + '\n' + conflict)
+  assert.ok(hasAppbootScopeFastpath(result))
+  assert.equal(patchAppbootScopeFastpath(result), result)
+  const wrongScope = result.replace('void 0 : realModuleDirectory(dir);', 'void 0 : realModuleDirectory(dir, dshMobileScan);')
+  assert.equal(hasAppbootScopeFastpath(wrongScope), false)
+})
+
+test('S1 refuses to move a missing scan lookup to another scope', () => {
+  const lookup = 'const manifestPath = join(realModuleDirectory(dir), "package.json");'
+  const misplaced = source.replace(lookup, 'const manifestPath = join(dir, "package.json");')
+    + '\nfunction other(dir) { ' + lookup + ' }\n'
+  assert.throws(() => patchAppbootScopeFastpath(misplaced), /S1/)
+  const cached = lookup.replace('(dir)', '(dir, dshMobileScan)')
+  const damaged = patched.replace(cached, lookup) + '\nfunction other(dir) { ' + cached + ' }\n'
+  assert.equal(hasAppbootScopeFastpath(damaged), false)
+  assert.throws(() => patchAppbootScopeFastpath(source + '\n' + lookup), /S1/)
+  assert.equal(hasAppbootScopeFastpath(patched + '\n' + lookup), false)
+})
+
 test('S1 产物仍是可解析的 ESM', () => {
   const dir = mkdtempSync(join(tmpdir(), 'scope-s1-parse-'))
   try {
