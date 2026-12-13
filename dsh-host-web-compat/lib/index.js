@@ -1695,7 +1695,7 @@ export function apply(ctx) {
   // smoke-injections.mjs pins transforms[0]=polyfill (pick-token guard) and transforms[1]=static
   // fallback; this one is transforms[2] with its own `__dshSlotGuard` sentinel and a `<head>` open-tag
   // injection point. A page without a <head> tag passes through untouched.
-  ctx.webServer.tapIndex((html) => injectSlotGuard(html));
+  ctx.webServer.tapIndex((html) => injectSlotGuard(injectLegacyEngine(html)));
   ctx.webServer.tapIndex((html) =>
     html.includes('data-dsh-url-statics') ? html : html.replace(/<head\b[^>]*>/i, (head) => head + URL_STATICS)
   );
@@ -1890,4 +1890,90 @@ function resolveSessionPath(rel, ctx, sessionId) {
     try { if (existsSync(abs)) return { abs, guessed: true } } catch { /* permission/race: try next */ }
   }
   return { error: 'not-found', reason: '未提供会话且无法在活动会话中命中' }
+}
+
+// DSH 0.2.2-rc.3 and 0.3.0-rc.1 both append this inline script after the head.
+// It is not a file in dist, so the snapshot's esbuild pass cannot lower ??= here.
+const BOOT_READY = '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>'
+const LEGACY_BOOT_READY = '<script>(globalThis.__DSH_BOOT_READY__ ?? (globalThis.__DSH_BOOT_READY__ = Promise.withResolvers())).resolve()</script>'
+
+function injectLegacyEngine(html) {
+  const page = html.replace(BOOT_READY, LEGACY_BOOT_READY)
+  if (page.includes('data-dsh-legacy-engine')) return page
+  return page.replace(/<head\b[^>]*>/i, (head) =>
+    head + '<script data-dsh-legacy-engine>(' + installLegacyEngine.toString() + ')()</script>')
+}
+
+// Runs in the page before the module loader, not in the Node host.
+function installLegacyEngine() {
+  function install(owner, key, value) {
+    Object.defineProperty(owner, key, { value, configurable: true, writable: true })
+  }
+  if (typeof AggregateError === 'undefined') {
+    class LegacyAggregateError extends Error {
+      constructor(errors, message, options) {
+        super(message)
+        install(this, 'errors', [...errors])
+        if (options && typeof options === 'object' && 'cause' in options) install(this, 'cause', options.cause)
+      }
+    }
+    install(LegacyAggregateError.prototype, 'name', 'AggregateError')
+    install(globalThis, 'AggregateError', LegacyAggregateError)
+  }
+  // The boot failure card clears and replaces its rows before showing the error.
+  for (const proto of [Element.prototype, DocumentFragment.prototype]) {
+    if (!('replaceChildren' in proto)) install(proto, 'replaceChildren', function replaceChildren(...nodes) {
+      if (nodes.some(node => node instanceof Node && node.contains(this))) throw new DOMException('Invalid parent', 'HierarchyRequestError')
+      const frag = this.ownerDocument.createDocumentFragment()
+      frag.append(...nodes)
+      this.textContent = ''
+      this.appendChild(frag)
+    })
+  }
+  // Chromium 83 predates ResizeObserverSize. Only supply the missing box:
+  // WebView 88+ already returns native fragment lists, which must not be wrapped.
+  if (typeof ResizeObserverEntry !== 'undefined' && !('borderBoxSize' in ResizeObserverEntry.prototype)) {
+    Object.defineProperty(ResizeObserverEntry.prototype, 'borderBoxSize', {
+      configurable: true,
+      get() {
+        const el = this.target
+        const rect = this.contentRect
+        const width = el.offsetWidth ?? rect.width
+        const height = el.offsetHeight ?? rect.height
+        const vertical = /^(vertical|sideways)/.test(getComputedStyle(el).writingMode)
+        return [{ inlineSize: vertical ? height : width, blockSize: vertical ? width : height }]
+      },
+    })
+  }
+  // V8 83 exposes the same ICU break service under its earlier API. Chat and
+  // action cards iterate graphemes; PDF additionally asks for word boundaries.
+  if (typeof Intl.Segmenter === 'undefined' && typeof Intl.v8BreakIterator === 'function') {
+    install(Intl, 'Segmenter', class Segmenter {
+      constructor(locales, { granularity = 'grapheme' } = {}) {
+        if (!['grapheme', 'word', 'sentence'].includes(granularity)) throw new RangeError('Invalid granularity')
+        this.locales = locales
+        this.granularity = granularity
+      }
+      segment(value) {
+        const input = String(value)
+        const { locales, granularity } = this
+        return {
+          *[Symbol.iterator]() {
+            const it = new Intl.v8BreakIterator(locales, { type: granularity === 'grapheme' ? 'character' : granularity })
+            it.adoptText(input)
+            for (let start = it.first(), end = it.next(); end !== -1; start = end, end = it.next()) {
+              const part = { segment: input.slice(start, end), index: start, input }
+              if (granularity === 'word') part.isWordLike = it.breakType() !== 'none'
+              yield part
+            }
+          },
+          containing(position) {
+            const index = Math.trunc(+position) || 0
+            if (index < 0 || index >= input.length) return undefined
+            for (const part of this) if (part.index + part.segment.length > index) return part
+          },
+        }
+      }
+    })
+  }
 }

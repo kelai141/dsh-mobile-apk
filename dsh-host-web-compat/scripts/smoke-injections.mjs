@@ -54,6 +54,67 @@ try {
   // **从未被本门禁解析检查过**：一道看不见自己盲区的防线（0.14.1 白闪缺陷 D4 的旁证）。
   // 现在先断言条数契约（新增注入面必须显式更新本行 → 强制其进入下方逐段解析），再逐条应用。
   check('registers the polyfill + static-fallback + slot-guard + URL transforms', transforms.length === 4, String(transforms.length))
+  // The legacy tail is injected by the Host, outside any dist JS file.
+  const ready = '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>'
+  const page83 = transforms.reduce((page, transform) => transform(page),
+    '<html><head></head><body>' + ready + '</body></html>')
+  const legacyCode = page83.match(/<script data-dsh-legacy-engine>([\s\S]*?)<\/script>/)?.[1]
+  const tail83 = page83.match(/<body><script>([\s\S]*?)<\/script>/)?.[1]
+  check('83 installs the API shim before the boot gate', legacyCode && tail83 && !tail83.includes('??='))
+  check('83 injection is idempotent', transforms[2](page83) === page83)
+  if (legacyCode && tail83) {
+    const runTail = new Function('globalThis', 'Promise', tail83)
+    const prior = { resolved: 0, resolve() { this.resolved++ } }
+    const fresh = {}
+    runTail(fresh, { withResolvers: () => prior })
+    runTail(fresh, { withResolvers: () => { throw new Error('replaced an existing gate') } })
+    check('boot-ready reuses a pending gate', fresh.__DSH_BOOT_READY__ === prior && prior.resolved === 2)
+
+    const { runInNewContext } = await import('node:vm')
+    const realm = {
+      Element: class {}, DocumentFragment: class {}, ResizeObserverEntry: class {},
+      getComputedStyle: el => ({ writingMode: el.mode }),
+      AggregateError: undefined, Intl: { v8BreakIterator: class {
+        constructor(locales, { type }) {
+          this.impl = new Intl.Segmenter(locales, { granularity: type === 'character' ? 'grapheme' : type })
+        }
+        adoptText(text) { this.parts = this.impl.segment(text)[Symbol.iterator]() }
+        first() { return 0 }
+        next() {
+          this.part = this.parts.next().value
+          return this.part ? this.part.index + this.part.segment.length : -1
+        }
+        breakType() { return this.part.isWordLike ? 'word' : 'none' }
+      } },
+    }
+    runInNewContext(legacyCode, realm)
+    const original = new Error('test failure')
+    const failure = new realm.AggregateError([original], 'boot failed')
+    check('legacy error preserves reason', failure.name === 'AggregateError'
+      && failure.message === 'boot failed' && failure.errors[0] === original)
+    const emoji = '👩🏽‍💻'
+    const parts = new realm.Intl.Segmenter().segment('中文' + emoji + '🇨🇳e\u0301')
+    check('grapheme boundaries use ICU, including modifiers and combining accents',
+      Array.from(parts, p => p.segment).join('|') === '中|文|' + emoji + '|🇨🇳|e\u0301'
+      && parts.containing(4)?.index === 2 && parts.containing(-1) === undefined)
+    const words = new realm.Intl.Segmenter(undefined, { granularity: 'word' }).segment('Hello world')
+    check('PDF word search can locate the next word', words.containing(6)?.segment === 'world'
+      && words.containing(6)?.isWordLike && words.containing(11) === undefined)
+    const size = new realm.ResizeObserverEntry()
+    size.target = { offsetWidth: 380, offsetHeight: 800, mode: 'horizontal-tb' }
+    check('legacy resize yields a box list', size.borderBoxSize[0].inlineSize === 380)
+    size.target.mode = 'vertical-lr'
+    check('vertical text uses the block width', size.borderBoxSize[0].blockSize === 380)
+    const native = { AggregateError, Intl, Element: class { replaceChildren() {} },
+      DocumentFragment: class { replaceChildren() {} }, ResizeObserverEntry: class { get borderBoxSize() { return 1 } } }
+    const replace = native.Element.prototype.replaceChildren
+    const segmenter = Intl.Segmenter
+    runInNewContext(legacyCode, native)
+    check('modern implementations keep their identity', native.Element.prototype.replaceChildren === replace
+      && native.AggregateError === AggregateError && native.Intl.Segmenter === segmenter
+      && new native.ResizeObserverEntry().borderBoxSize === 1)
+  }
+
   const legacy = transforms.reduce((page, transform) => transform(page),
     '<html><head lang="en"><script>window.__ModuleLoader__={}</script></head><body>x-dsh-pick-token</body></html>')
   const match = legacy.match(/<script data-dsh-url-statics>([\s\S]*?)<\/script>/)

@@ -406,6 +406,8 @@ node scripts/check-browser-syntax-floor.mjs --self-test
 
 浏览器语法门禁也复用上述 Node 路径修正。快照组装时的降级、目录和 tar 检查使用同一清单：前端 dist、`lib/client.js` 入口及 `lib/client.<name>.js` 浏览器分片（如终端、PDF）。按 DSH 的分片路由排除 `client.node.js` 和 `client.node.*`，不改写 Node 专用代码。Android 没有自动下载 esbuild 的平台映射，先用锁文件准备依赖；已有本平台安装时，可加 `--esbuild <路径>/node_modules/esbuild/lib/main.js`。显式路径相对于当前工作目录，也可使用绝对路径；自检的子进程沿用同一安装。版本须与脚本锁定值一致，平台探针必须在 30 秒内成功完成一次真实转换。依赖准备通过不等于整条 Android 构建链已验证。
 
+WebView 83：快照与注入的最终 JS 以 `chrome83` 降级，保留原生可选链，去掉旧内核不能解析的逻辑赋值。Cordis 日志在没有 `WeakRef` 时只省略关联，不保留强引用。`dsh-host-web-compat` 单独兼容启动 HTML 的内联脚本和所缺浏览器 API；分段复用该内核的 ICU 接口。门禁通过不能代替用实际 WebView 冷启动、输入并打开终端和 PDF。
+
 单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。
 
 ## 执行地图失败时定位源码与地图（#1960）

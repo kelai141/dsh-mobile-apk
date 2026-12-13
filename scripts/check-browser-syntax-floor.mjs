@@ -9,8 +9,8 @@
 //   判据 1（结构断言，真实解析器）：TypeScript AST（ScriptTarget.ESNext + ScriptKind.JS）断言
 //     ClassStaticBlockDeclaration 计数 == 0 且 parseDiagnostics.length === 0。AST 天然免疫
 //     字符串/模板/注释载荷（词法阶段即区分），并给出 行:列 + 字节偏移 定位。
-//   判据 2（真实降级差分）：对同一份原始字节跑两个 arm：--target=esnext（A）与 --target=chrome87（B）。
-//     A != B ⇒ 该产物携带「esbuild 的 chrome87 口径需要降级、但当前构建未降级」的语法。
+//   判据 2（真实降级差分）：对同一份原始字节跑两个 arm：--target=esnext（A）与 --target=chrome83（B）。
+//     A != B ⇒ 该产物携带「esbuild 的 chrome83 口径需要降级、但当前构建未降级」的语法。
 //   清单（两条判据共用，防口径分裂）：dsh-web-frontend/dist/**/*.js 的全部 + lib/client.js + 浏览器分片 lib/client.<name>.js
 //     （含 home/.dsh/profiles/** 下的镜像副本），不是只有入口 chunk，也不是只有 dsh-client-ui-* 前缀。
 //
@@ -21,10 +21,10 @@
 //     差 144 B，来自 /* @__PURE__ */ 注解重排）。判绿一律用「降级后双 arm 差分归零」+ AST 复扫。
 //   本文件全篇不含任何文本在场式语法判断；载荷对照在 --self-test 里用 4 用例自证。
 //
-// 口径边界（必须如实标注，不得声称已满足 Chromium 87）：判据 2 的效力完全取决于 esbuild 的兼容表，
-// 该表**不是 MDN 支持表**——实测 esbuild 在 chrome87 下降 optional-chain / class-static-blocks /
-// 若干 RegExp 特性，但**不降** nullish-coalescing（Chromium 80）/ logical-assignment（85）/ 类字段 /
-// 私有成员 / 对象展开。因此「差分归零」只证明「不低于 esbuild 的 chrome87 口径」。
+// 口径边界（必须如实标注，不得声称已满足 Chromium 83）：判据 2 的效力完全取决于 esbuild 的兼容表，
+// 该表不是 MDN 支持表。逻辑赋值、类静态块等须转译；不会把原生支持的空值合并、
+// 可选链全部展开。差分归零只证明符合 esbuild 的 chrome83 口径，不能据此判定
+// 内联脚本、内建 API 和宿主页面的加载顺序都满足要求。
 //
 // 依赖（非协调仓已声明依赖，必须显式定位并固定版本，不得依赖偶然在场）：
 //   - typescript：从固定的候选路径解析（plugins/*/node_modules 先于 node_modules），缺席即报错退出 2。
@@ -32,7 +32,7 @@
 //
 // 用法：
 //   node scripts/check-browser-syntax-floor.mjs --scan <stageRoot|tar.xz>   # 门禁主模式（构建后/发布前）
-//   node scripts/check-browser-syntax-floor.mjs --degrade --stage <dir>     # 构建期降级（原地，chrome87）
+//   node scripts/check-browser-syntax-floor.mjs --degrade --stage <dir>     # 构建期降级（原地，chrome83）
 //   node scripts/check-browser-syntax-floor.mjs --degrade <file> --out <file>  # 单文件降级（实验/对照）
 //   node scripts/check-browser-syntax-floor.mjs --self-test                 # 自包含四向自证（可离线跑）
 //   node scripts/check-browser-syntax-floor.mjs --self-test --as-shipped <stageRoot|tar.xz>
@@ -65,26 +65,26 @@ const argv = process.argv.slice(2)
 const has = (f) => argv.includes('--' + f)
 const argOf = (f, d = null) => { const i = argv.indexOf('--' + f); return i >= 0 ? (argv[i + 1] ?? d) : d }
 
-// ── 语法下限（口径 = Android 10 / Chromium 87，唯一在案老内核 87.0.4280.101）──────────
+// ── 语法下限：WebView 83（Chrome 83.0.4103.0 复现；真实 Android 包需另验）──────────
 //
-// 目标取 `chrome87`，不是 `es2021`。曾有一版改成 es2021，理由是「esbuild 在 chrome87 下不降类字段，
-// 而类字段是 ES2022 ⇒ 87 会 SyntaxError」。**那个推论是错的**：esbuild 不降类字段，是因为
-// Chromium 87 本来就支持类字段（public 自 Chrome 72、private 自 Chrome 74），不是因为漏降。
-// 真正会让老内核白屏的只有 `ClassStaticBlockDeclaration`（Chrome 94 起），而 chrome87 目标会降它。
-// 改成 es2021 的结果是把 87 原生支持的语法也降了，白付体积（实测 +1,390,213 B）。
+// 在 Chromium 83，逻辑赋值（??=、||=、&&=）会在 DSH 入口报 Unexpected token =。
+// 原来的 chrome87 能处理 class static block，却保留了这三种语法。目标要按内核而非
+// ECMAScript 年份选择，避免把原本支持的 public / private 字段一并展开。
 //
-// 但纯 `chrome87` 也不对：esbuild 的兼容表认为可选链 `?.` 需要 **Chrome 92**，实测阈值就在 92
-// （chrome91 降、chrome92 不降）——而 `?.` 自 **Chrome 80** 起就支持（与 `??` 同批）。
-// 于是纯 chrome87 会把满地的 `?.` 展开成 `(_a = x) == null ? void 0 : _a.cursor`，实测反而比 es2021
-// 还大 6,817 B（+1,397,030 vs +1,390,213）。这是 esbuild 表偏保守，不是 87 缺能力。
+// 另有两项不是语法：Cordis 的可选日志关联用到了 WeakRef，见 guardLoggerFiber；
+// 运行时生成的 HTML 和内建 API 缺口由 dsh-host-web-compat 负责。
 //
-// 故：target 仍钉 chrome87，只把 esbuild 判错的那一项按真实支持面声明回去。
-// **覆盖面严格限定为「esbuild 说 87 不支持、但 87 确实支持」的特性**；凡是 87 真不支持的
-// （如 class-static-block / Chrome 94）一律不许出现在这张表里——那会把判据整体放宽。
-const TARGET_LOW = 'chrome87'
+// esbuild 的可选链支持表把 ?. 的阈值记作 Chrome 92，但 80 起即可解析。
+// 保留这项逐特性例外，避免降级时展开大量可选链。其余差分都必须处理。
+//
+// 不要把 0.14.1 的 chrome87 字节读数当成当前目标的体积预算：比较时固定版本、
+// 同一份快照和同一份引擎补丁；预期两版原始入口都有差分、降级后归零。
+// --scan 检查的是文件；HTML 解析以及旧内核的首次导航仍须单独实测。
+// 不得只靠门禁通过就宣称 WebView 整体可用。
+const TARGET_LOW = 'chrome83'
 const TARGET_HIGH = 'esnext'    // 对照臂（当前出厂口径）
 /**
- * 对 esbuild 兼容表的**逐项纠偏**：只登记「esbuild 认为 TARGET_LOW 不支持、但真实 Chromium 87 支持」
+ * 对 esbuild 兼容表的**逐项纠偏**：只登记「esbuild 认为 TARGET_LOW 不支持、但真实 Chromium 83 支持」
  * 的特性。三个入口（--degrade / --scan / --self-test）**必须共用这一份**——只改降级不改扫描，
  * 门禁会把自己降完的产物判成「携带未降级语法」，两边互相打架。
  *
@@ -94,7 +94,7 @@ const TARGET_SUPPORTED = Object.freeze({
   // 可选链 `?.`：Chrome 80 起支持（与 `??` 同批发布）。
   //   复核方式：`echo 'const a = o?.x' | esbuild --target=chrome<N>`，看输出里有没有 `void 0`。
   //   实测 esbuild 0.25.12 的阈值：chrome91 降（出现 `void 0`）、chrome92 不降 ⇒ 表里记的是 92。
-  //   真实支持版本是 80，故 92 > 87 > 80，对 87 这一档属于表偏保守，纠偏不降低判据强度。
+  //   真实支持版本是 80，故 92 > 83 > 80，对 83 这一档属于表偏保守，纠偏不降低判据强度。
   'optional-chain': true,
 })
 /** 把 supported 纠偏并进任意 esbuild transform 选项——**唯一**允许的构造方式。 */
@@ -504,6 +504,7 @@ const runScan = async (root, rels, { stopAfterFirst = false } = {}) => {
       const abs = absOf(root, rel)
       const text = readFileSync(abs, 'utf8')
       const ast = astJudgment(rel, text)
+      ast.unguardedLogger = guardLoggerFiber(rel, text) !== text
       let diff = null
       // 已判红的文件在快速模式下不必再跑差分；门禁主模式全跑（两条判据互证）
       if (!(stopAfterFirst && ast.bad)) diff = await diffJudgment(text)
@@ -526,9 +527,10 @@ const decide = (r) => {
   if (r.total === 0) detailFailures.push('清单为空——口径漂移（路径前缀/布局变更？）')
   if (r.kinds['frontend-dist'] === 0) detailFailures.push('清单里 dsh-web-frontend/dist/**/*.js 为 0——前端产出口径失效')
   if (r.kinds['client-bundle'] === 0) detailFailures.push('清单里 lib/client.js 为 0——插件 bundle 口径失效')
+  for (const row of r.rows) if (row.unguardedLogger) detailFailures.push('WebView 83 缺 WeakRef：Cordis 日志引用未降级 ' + row.rel)
   if (r.astBad > 0) detailFailures.push('判据1：' + r.astBad + ' 个文件含 ClassStaticBlockDeclaration（Chromium 94+ 语法，老内核解析即整模块不执行）')
   if (r.diagBad > 0) detailFailures.push('判据1：' + r.diagBad + ' 个文件存在解析诊断——产物必须能被 ESNext 解析器无错解析')
-  if (r.diffHits > 0) detailFailures.push('判据2：' + r.diffHits + ' 个文件在 esnext 与 chrome87 之间产生字节差——携带未降级的需降级语法')
+  if (r.diffHits > 0) detailFailures.push('判据2：' + r.diffHits + ' 个文件在 esnext 与 ' + TARGET_LOW + ' 之间产生字节差——携带未降级的需降级语法')
   return detailFailures
 }
 
@@ -551,7 +553,7 @@ const report = (r, out = console.log) => {
     if (row.differs && row.staticBlocks === 0) out('    DIFF ' + row.rel + ' ' + TARGET_HIGH + '=' + row.a + ' B vs ' + TARGET_LOW + '=' + row.b + ' B')
   }
   if (fails.length > 0) for (const f of fails) out('  FAIL ' + f)
-  out('  口径边界: 「差分归零」只证明不低于 esbuild 的 ' + TARGET_LOW + ' 口径，不等价于 MDN 意义的 Chromium 87（详档 §6 未确证第 5 项，未做逐特性 --supported 断言）')
+  out('  口径边界: 「差分归零」只证明不低于 esbuild 的 ' + TARGET_LOW + ' 口径，不等价于 MDN 意义的 Chromium 83（详档 §6 未确证第 5 项，未做逐特性 --supported 断言）')
   return fails
 }
 
@@ -568,7 +570,7 @@ const report = (r, out = console.log) => {
  * 构建器顺序是「overlay → 引擎树补丁 → 0f-1b 降级」，于是降级会把「补丁已施加」的**唯一证据**
  * 洗掉，`check-engine-overlay` 随即判红（实测 H1 与 F6 两项缺席）。
  *
- * 保留是**合法**的，不是把判据改松：降级（target=chrome87）是**语义保持**变换，补丁插入的**代码**
+ * 保留是**合法**的，不是把判据改松：降级（target=chrome83）是**语义保持**变换，补丁插入的**代码**
  * 仍在（实测降级后 H1 的 authority 回退逻辑在场），丢的只是注释文本。故此处只对**原文确实含有**
  * 的 marker 做补回——不凭空造标记，也不掩盖「补丁真的没打」。
  */
@@ -615,9 +617,10 @@ if (has('degrade')) {
       // 两臂比对与判据 2 是**同一个判据**（同一份 withTarget 选项），所以跳过的一定是判据 2 本来就
       // 判绿的文件，不可能把该降的漏掉。
       const high = (await esbuild.transform(src, withTarget(TARGET_HIGH))).code
-      const dst = await degradeText(src)
+      const guarded = guardLoggerFiber(rel, src)
+      const dst = await degradeText(guarded)
       before += Buffer.byteLength(src, 'utf8')
-      if (dst === high) {
+      if (guarded === src && dst === high) {
         // 无需降级：保留原始字节（不写盘），体积按原样计入
         after += Buffer.byteLength(src, 'utf8')
         skipped++
@@ -641,7 +644,7 @@ if (has('degrade')) {
   }
   if (!file || !existsSync(file)) die('--degrade 需要 <file>（或 --stage <dir>）：' + String(file))
   const src = readFileSync(file, 'utf8')
-  const dst = await degradeText(src)
+  const dst = await degradeText(guardLoggerFiber(file.split(sep).join('/'), src))
   if (!out) { process.stdout.write(dst); process.exit(0) }
   writeFileSync(out, dst)
   console.log('BROWSER-SYNTAX-FLOOR DEGRADE ' + file + ' -> ' + out + ' (' + Buffer.byteLength(src, 'utf8') + ' -> ' + Buffer.byteLength(dst, 'utf8') + ' B)')
@@ -738,10 +741,10 @@ if (has('self-test')) {
   // 用例 1：真代码 —— 两条判据都必须报。
   // 夹具必须含**在 TARGET_LOW 下真的会被降级**的语法，否则判据 2 空转。这里踩过两次坑，都记在下面：
   //   · 用 `?.` 承重 → 在 es2021 档位下 `?.` 是 ES2020、不降，判据 2 空转；
-  //   · 用类字段承重 → 在 chrome87 档位下类字段是 Chrome 72/74 特性、不降，判据 2 又空转。
+  //   · 用类字段承重 → 在 chrome83 档位下类字段是 Chrome 72/74 特性、不降，判据 2 又空转。
   // 唯一在两种档位下都会被降级的只有类静态块（Chrome 94 起），故夹具以它承重；
   // 类字段/私有字段保留在夹具里是**故意**的：它们必须同时满足「判据 1 静默」且「不产生差分」，
-  // 这正是「87 原生支持的语法不许被降」的反向证据（体积就是从这里省下来的）。
+  // 这正是「83 原生支持的语法不许被降」的反向证据（体积就是从这里省下来的）。
   const realCode = 'export class A {\n  static { this.x = 1 }\n  rows = new Map()\n  static EMPTY = 0\n  #secret = 1\n  static is(v) { return v?.y }\n}\nexport const z = A.is?.length\n'
   writeFileSync(absOf(root, FE + '/index-fixture.js'), realCode)
   // 用例 2/3/4：字符串 / 模板串 / 注释内的同类文本，且**不含任何现代语法**——两条判据都不得触发（载荷对照）。
@@ -753,7 +756,7 @@ if (has('self-test')) {
   // 对照件（HOME 面）：只含**类字段 + 可选链**，不含类静态块 —— 判据 1 必须静默、判据 2 必须不命中。
   // 这条是 TARGET_SUPPORTED 纠偏的承重反证：类字段（Chrome 72/74）与 `?.`（Chrome 80）在 87 上都支持，
   // 若它们触发了差分，就说明纠偏没生效、白付了体积。原来的夹具反过来用它们「必须命中」，
-  // 那是 es2021 口径下的写法；换成 chrome87 + supported 后判据正好相反。
+  // 那是 es2021 口径下的写法；换成 chrome83 + supported 后判据正好相反。
   writeFileSync(absOf(root, HOME_CB + '/client.js'), 'export class Opt {\n  rows = new Map()\n  m(o) { return o?.a?.b }\n}\nexport const n = Opt.length\n')
 
   const t0 = Date.now()
@@ -764,14 +767,14 @@ if (has('self-test')) {
     && reverse.stdout.includes('ClassStaticBlockDeclaration 违规文件 1 个')
     && reverse.stdout.includes('解析诊断>0 的文件 0 个')
   // 载荷对照（文件级）：CB/client.js 只含载荷文本 → 判据 1 不得出现该路径、判据 2 不得对该路径出 DIFF；
-  // 同时 HOME 对照件（只有 87 原生支持的类字段 + ?.）必须**不**被判据 2 命中 —— 这是纠偏生效的反证。
+  // 同时 HOME 对照件（只有 83 原生支持的类字段 + ?.）必须**不**被判据 2 命中 —— 这是纠偏生效的反证。
   // 于是全树只有 index-fixture.js 一个文件产生差分（它含 static{}）。
   const payloadClean = !/VIOLATION-STATIC [^\n]*client\.js staticBlocks=/.test(reverse.stdout)
     && !/DIFF usr\/[^\n]*dsh-client-ui-fixture/.test(reverse.stdout)
     && !/DIFF home\/[^\n]*dsh-client-ui-fixture/.test(reverse.stdout)
     && reverse.stdout.includes('判据2 差分: 1/3 个文件')
 
-  // 正向对照：同一棵树原地降到 chrome87 后必须全绿
+  // 正向对照：同一棵树原地降到 chrome83 后必须全绿
   const degraded = spawnSelf(['--degrade', '--stage', root])
   const forward = spawnSelf(['--scan', root])                  // 正向对照：降级后必须全绿
   const forwardOk = degraded.status === 0 && forward.status === 0
@@ -858,15 +861,35 @@ if (has('self-test')) {
       'stageRed=' + stageRed + ' archiveRed=' + archiveRed + ' degrade=' + fixed.status
       + ' scan=' + scan.status + ' untouched=' + untouched)
   }
+  // Inline readiness is tested by dsh-host-web-compat; this covers the JS bundles.
+  {
+    const entry = absOf(root, FE + '/index-83.js')
+    const meta = 'new Logger({name:"dsh",level:2,meta:{fiber:new WeakRef(fiber)}},this)'
+    const fixture = 'let x; x ??= 1; x &&= 2; x ||= 3; return [' + meta + ', ' + JSON.stringify(meta) + ', x]'
+    writeFileSync(entry, 'function run(Logger, WeakRef, fiber){' + fixture + '}')
+    const red = spawnSelf(['--scan', root])
+    const lower = spawnSelf(['--degrade', '--stage', root])
+    const green = spawnSelf(['--scan', root])
+    const run = new Function(readFileSync(entry, 'utf8') + ';return run')()
+    const fiber = {}
+    function Logger(opts) { return opts }
+    const [modern, literal, x] = run(Logger, WeakRef, fiber)
+    const [legacy] = run(Logger, undefined, fiber)
+    check('③c WebView 83：逻辑赋值与日志 WeakRef，保留原生路径、不改字符串',
+      red.status === 1 && red.stdout.includes('DIFF ' + FE + '/index-83.js')
+      && red.stdout.includes('Cordis') && lower.status === 0 && green.status === 0
+      && modern.meta.fiber.deref() === fiber && legacy.meta.fiber === undefined && literal === meta && x === 2,
+      'raw=' + red.status + ' lower=' + lower.status + ' scan=' + green.status)
+  }
   check('④ 载荷对照：字符串/模板串/注释内同类文本不得触发（AST 3 用例 + 双 arm 差分 3 用例）', payloadClean && diffDiscriminates,
     'ast real=' + astReal.staticBlocks + ' payload=' + astPayload.staticBlocks
     + '；esbuild real differs=' + (dHighReal.code !== dLowReal.code) + ' payload differs=' + (dHighPay.code !== dLowPay.code))
-  // ④b/④c 纠偏覆盖面负控（TARGET_SUPPORTED 的承重条）：必须**分别**证明「87 真不支持的仍判红」
-  // 与「87 真支持的已放行」——把两者混在一条 fixture 里（如 ② 的 static{} + ?.）证不出覆盖面，
+  // ④b/④c 纠偏覆盖面负控（TARGET_SUPPORTED 的承重条）：必须**分别**证明「83 真不支持的仍判红」
+  // 与「83 真支持的已放行」——把两者混在一条 fixture 里（如 ② 的 static{} + ?.）证不出覆盖面，
   // 因为只要任一条判据还红着，整棵树就是红的，看不出「放开了哪一项」。
   //
   // 判据取向：这两条不是「跑一遍看结果」，而是**同一条扫描路径**对两份只差一个特性的产物各跑一次，
-  // 结论必须一红一绿。若 TARGET_SUPPORTED 被误加进 87 真不支持的特性（如 class-static-block），
+  // 结论必须一红一绿。若 TARGET_SUPPORTED 被误加进 83 真不支持的特性（如 class-static-block），
   // ④b 立刻变绿 ⇒ 判据整体放宽被抓到；若纠偏失效（supported 没生效），④c 立刻变红 ⇒ 白付体积被抓到。
   const probeRoot = mkdtempSync(join(tmpdir(), 'bsf-cover-'))
   let coverStatic = null
@@ -880,11 +903,11 @@ if (has('self-test')) {
     const clientAbs = absOf(probeRoot, CB + '/client.js')
     mkdirSync(dirname(clientAbs), { recursive: true })
     writeFileSync(clientAbs, 'export const plain = 1\n')
-    // ④b：只放 static{}（87 真不支持，必须判红）
+    // ④b：只放 static{}（83 真不支持，必须判红）
     writeFileSync(abs, 'export class OnlyStatic { static { this.x = 1 } }\n')
     const rStatic = spawnSelf(['--scan', probeRoot])
     coverStatic = { status: rStatic.status, out: rStatic.stdout }
-    // ④c：只放 ?.（87 真支持，必须判绿）
+    // ④c：只放 ?.（83 真支持，必须判绿）
     writeFileSync(abs, 'export const opt = (o) => o?.a?.b\nexport const n = opt.length\n')
     const rOpt = spawnSelf(['--scan', probeRoot])
     coverOptChain = { status: rOpt.status, out: rOpt.stdout }
@@ -892,13 +915,13 @@ if (has('self-test')) {
   // ④b 期望：exit 1，且判据 1 报出 staticBlocks（而不是只靠判据 2 命中）
   const staticStillRed = coverStatic !== null && coverStatic.status === 1
     && /VIOLATION-STATIC .*cover-probe\.js/.test(coverStatic.out)
-  check('④b 覆盖面负控：87 真不支持的 static{} 单独出现时必须判红（纠偏不得放宽这一项）', staticStillRed,
+  check('④b 覆盖面负控：83 真不支持的 static{} 单独出现时必须判红（纠偏不得放宽这一项）', staticStillRed,
     coverStatic === null ? '（未执行）' : 'exit=' + coverStatic.status + '（期望 1）'
     + (coverStatic && !/VIOLATION-STATIC .*cover-probe\.js/.test(coverStatic.out) ? '；但判据1 未报出 staticBlocks' : ''))
   // ④c 期望：exit 0，且该文件不出现在任何违规/差分行里
   const optChainGreen = coverOptChain !== null && coverOptChain.status === 0
     && /判据2 差分: 0\//.test(coverOptChain.out)
-  check('④c 覆盖面负控：87 真支持的 ?. 单独出现时必须判绿（纠偏只放开这一项，不是整体放宽）', optChainGreen,
+  check('④c 覆盖面负控：83 真支持的 ?. 单独出现时必须判绿（纠偏只放开这一项，不是整体放宽）', optChainGreen,
     coverOptChain === null ? '（未执行）' : 'exit=' + coverOptChain.status + '（期望 0）'
     + (coverOptChain && !/判据2 差分: 0\//.test(coverOptChain.out) ? '；差分未归零 ⇒ supported 未生效' : ''))
   // ⑤ 降级不得洗掉引擎树补丁 marker（esbuild 剥注释；0.14.1 实测缺陷）
@@ -1137,7 +1160,7 @@ if (has('json')) {
     diffHits: r.diffHits, targetHigh: TARGET_HIGH, targetLow: TARGET_LOW,
     esbuild: ESB.version, typescript: TS.version,
     failures: decide(r),
-    files: r.rows.map((x) => ({ rel: x.rel, staticBlocks: x.staticBlocks, diagnostics: x.diagnostics, differs: x.differs })),
+    files: r.rows.map((x) => ({ rel: x.rel, staticBlocks: x.staticBlocks, unguardedLogger: x.unguardedLogger, diagnostics: x.diagnostics, differs: x.differs })),
   }, null, 2))
   process.exit(decide(r).length === 0 ? 0 : 1)
 }
@@ -1147,3 +1170,36 @@ if (fails.length > 0) {
   process.exit(1)
 }
 console.log('CHECK-BROWSER-SYNTAX-FLOOR PASSED（' + r.total + ' 个浏览器面文件：判据1 0 违规 + 判据2 差分归零）')
+
+// Chromium 83 has no WeakRef. The only unconditional use in the shipped Web UI
+// is Cordis logger metadata, not lifetime management. Keep the native reference
+// where supported and omit only that diagnostic link elsewhere. No global shim,
+// no strong reference. Match AST nodes, never snippets inside strings/comments.
+function guardLoggerFiber(rel, text) {
+  if (classify(rel) !== 'frontend-dist') return text
+  const file = ts.createSourceFile(rel, text, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS)
+  const replacements = []
+  function property(obj, name) {
+    if (!ts.isObjectLiteralExpression(obj)) return undefined
+    return obj.properties.find(p => ts.isPropertyAssignment(p) && p.name.text === name)?.initializer
+  }
+  function visit(node) {
+    if (ts.isNewExpression(node) && node.arguments?.length === 2 && node.arguments[1].kind === ts.SyntaxKind.ThisKeyword) {
+      const opts = node.arguments[0]
+      const meta = property(opts, 'meta')
+      const ref = meta && property(meta, 'fiber')
+      if (ref && property(opts, 'name') && property(opts, 'level') && ts.isNewExpression(ref)
+          && ts.isIdentifier(ref.expression) && ref.expression.text === 'WeakRef'
+          && ref.arguments?.length === 1 && ts.isIdentifier(ref.arguments[0])) {
+        replacements.push(ref)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  for (const ref of replacements.reverse()) {
+    text = text.slice(0, ref.getStart(file)) + '(typeof WeakRef === "function" ? '
+      + ref.getText(file) + ' : void 0)' + text.slice(ref.end)
+  }
+  return text
+}
