@@ -179,6 +179,9 @@ pub struct Controller<J: Journal> {
     images: crate::vision_runtime::ImageCache,
     trees: crate::ui_tree::UiTreeStore,
     tree_deliveries: BTreeMap<String, TreeDelivery>,
+    // Process-local diagnostics only. Never persist arguments or infer a
+    // restart time for records recovered from the durable journal.
+    admissions: BTreeMap<String, (&'static str, u64)>,
     audit: VecDeque<Value>,
     exchanges: u64,
     elapsed_us: u64,
@@ -215,6 +218,7 @@ impl<J: Journal> Controller<J> {
             images: crate::vision_runtime::ImageCache::default(),
             trees: crate::ui_tree::UiTreeStore::new(epoch),
             tree_deliveries: BTreeMap::new(),
+            admissions: BTreeMap::new(),
             audit: VecDeque::new(),
             exchanges: 0,
             elapsed_us: 0,
@@ -571,6 +575,7 @@ impl<J: Journal> Controller<J> {
             object.insert("epoch".into(), json!(epoch_wire(self.epoch)));
             object.insert("revision".into(), json!(u64_wire(self.policy.revision())));
             object.insert("scope".into(), json!(self.policy.scope().wire()));
+            let mut routes = BTreeMap::new();
             let operations: Vec<&str> = crate::policy::OPERATIONS.iter().filter(|spec| {
                 let candidates = match spec.target_domain {
                     TargetDomain::AndroidDisplay => self.known_screens.iter().filter_map(|alias|
@@ -585,9 +590,20 @@ impl<J: Journal> Controller<J> {
                     },
                     _ => self.target_for(spec.name, None).into_iter().collect(),
                 };
-                candidates.into_iter().any(|target| self.policy.plan(spec.name, target).is_ok())
+                let backends: BTreeSet<_> = candidates.into_iter()
+                    .filter_map(|target| self.policy.plan(spec.name, target).ok())
+                    .map(|plan| backend_wire(plan.backend))
+                    .collect();
+                if backends.is_empty() { return false; }
+                routes.insert(spec.name, backends);
+                true
             }).map(|spec| spec.name).collect();
             object.insert("operations".into(), json!(operations));
+            object.insert("availability".into(), json!({
+                "kind":"policy-snapshot", "observedAtMs":self.policy.observed_at_ms(),
+                "plannedBackends":routes
+            }));
+            object.insert("ledger".into(), self.ledger_summary());
             object.insert("device".into(), self.device.clone());
             object.insert(
                 "channels".into(),
@@ -618,6 +634,45 @@ impl<J: Journal> Controller<J> {
                 }),
             );
             object.insert("lifecycleRecords".into(), json!(self.lifecycle.record_count()));
+        }
+        response.to_string()
+    }
+
+    fn ledger_summary(&self) -> Value {
+        let mut phases = BTreeMap::new();
+        let mut operations = BTreeMap::new();
+        for (id, phase) in self.lifecycle.phases() {
+            *phases.entry(phase_wire(Some(phase))).or_insert(0usize) += 1;
+            let operation = self.admissions.get(id).map_or("unattributed", |(op, _)| *op);
+            *operations.entry(operation).or_insert(0usize) += 1;
+        }
+        json!({
+            "count":self.lifecycle.record_count(), "limit":self.lifecycle.limits().max_records(),
+            "retireCompleted":self.lifecycle.journal().supports_retirement(),
+            "byPhase":phases, "byOperation":operations
+        })
+    }
+
+    fn admission_error(&self, error: &LifecycleError, bytes: &[u8], screen: Option<&str>) -> String {
+        let code = error_code(error);
+        let mut response = json!({"protocolVersion":PROTOCOL_VERSION, "ok":false,
+            "code":code, "executed":"unknown", "screenId":screen});
+        match code {
+            "operation-unknown" => {
+                response["detail"] = json!("verify the prior operation before making any further changes");
+                if let Some(id) = self.lifecycle.unknown_for(bytes) {
+                    let meta = self.admissions.get(id);
+                    response["blockingCall"] = json!({
+                        "callId":id, "operation":meta.map(|(op, _)| op),
+                        "admittedAtMs":meta.map(|(_, at)| at)
+                    });
+                }
+            }
+            "capacity-exhausted" => {
+                response["detail"] = json!("wait for active calls to settle; review unknown outcomes before retrying");
+                response["ledger"] = self.ledger_summary();
+            }
+            _ => return error_json(code, error.detail(), screen),
         }
         response.to_string()
     }
@@ -693,7 +748,7 @@ impl<J: Journal> Controller<J> {
                     let _ = permit;
                     error_json("invalid-state", "call already exists but is not replayable", None)
                 }
-                Err(error) => error_json(error_code(&error), error.detail(), screen_id.as_deref()),
+                Err(error) => self.admission_error(&error, &request_bytes, screen_id.as_deref()),
             };
         }
 
@@ -722,6 +777,12 @@ impl<J: Journal> Controller<J> {
 
         match self.lifecycle.begin(&call_id, &request_bytes) {
             Ok(Admission::Dispatch(permit)) => {
+                let admitted_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64).unwrap_or_default();
+                self.admissions.insert(call_id.clone(), (plan.op, admitted_at));
+                if self.admissions.len() > self.lifecycle.record_count() {
+                    self.admissions.retain(|id, _| self.lifecycle.phase(id).is_some());
+                }
                 self.saved.insert(call_id.clone(), SavedPlan { plan: plan.clone(), permit, args: args.clone(), node, node_verified: false, dispatch_validated: false });
                 let mut response = success_json("prepared", &self.policy, Some(&plan), None);
                 response["plan"]["args"] = args;
@@ -733,7 +794,7 @@ impl<J: Journal> Controller<J> {
                 response.to_string()
             }
             Ok(Admission::Replay(receipt)) => replay_json(&call_id, &receipt),
-            Err(error) => error_json(error_code(&error), error.detail(), screen_id.as_deref()),
+            Err(error) => self.admission_error(&error, &request_bytes, screen_id.as_deref()),
         }
     }
 

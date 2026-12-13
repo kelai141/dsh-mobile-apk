@@ -1,3 +1,4 @@
+import { statusDiagnostics } from './status-diagnostics.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
@@ -24,7 +25,7 @@ const coordinate = { type: 'integer', description: '目标屏幕的逻辑坐标�
 const requiredCoordinate = { ...coordinate, required: true } as const
 const output = {
   schema: { type: 'object', additionalProperties: false, properties: {
-    ok: { type: 'boolean', required: true }, code: { type: 'string' },
+    ok: { type: 'boolean', required: true }, code: { type: 'string' }, diagnostics: { type: 'json' },
     executed: { type: 'string', enum: ['yes', 'no', 'unknown'] }, screenId: { type: 'json' },
     tree: { type: 'json' }, data: { type: 'json' }, scope: { type: 'string' }, screens: { type: 'array' },
     device: { type: 'json' }, channels: { type: 'json' }, operations: { type: 'array' },
@@ -41,7 +42,6 @@ const imageOutput = {
   } },
   render: (_args: unknown, result: Reply) => renderNativeImage(result as unknown as NativeImageDelivery) as never,
 } as const
-
 export function apply(ctx: Context) {
   registerPhoneControlTools(ctx, createPhoneControlBridge(ctx))
 }
@@ -69,6 +69,7 @@ export function registerPhoneControlTools(ctx: Context, bridge: PhoneControlBrid
   function settle(result: Reply, includeTree = false): ModelResult {
     const { ok, code, executed, screenId, tree, data } = result
     return {
+      ...statusDiagnostics(result),
       ok: ok === true, code: typeof code === 'string' ? code : 'native-result-unavailable',
       executed: executed === 'yes' || executed === 'no' ? executed : 'unknown',
       screenId: typeof screenId === 'string' ? screenId : null,
@@ -171,6 +172,7 @@ export function registerPhoneControlTools(ctx: Context, bridge: PhoneControlBrid
     execute: async (_args, exec) => {
       const result = await native.nativeControlCapabilities((exec as Exec).agent?.session, exec.signal)
       return {ok: result.ok === true, code: typeof result.code === 'string' ? result.code : 'capabilities-unavailable',
+        ...statusDiagnostics(result),
         ...(typeof result.scope === 'string' ? {scope: result.scope} : {}),
         ...(result.channels != null ? {channels: result.channels as JsonValue} : {}),
         ...(Array.isArray(result.operations) ? {operations: result.operations as JsonValue[]} : {})}

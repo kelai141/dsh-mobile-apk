@@ -1008,6 +1008,17 @@ impl<J: Journal> Lifecycle<J> {
         self.state.records.len()
     }
 
+    pub(crate) fn phases(&self) -> impl Iterator<Item = (&str, Phase)> {
+        self.state.records.values().map(|r| (r.call_id.as_str(), r.phase))
+    }
+
+    pub(crate) fn unknown_for(&self, request: &[u8]) -> Option<&str> {
+        let fingerprint = Fingerprint::of(request);
+        self.state.records.values()
+            .find(|r| r.phase == Phase::Unknown && r.fingerprint == fingerprint.as_str())
+            .map(|r| r.call_id.as_str())
+    }
+
     pub fn limits(&self) -> Limits {
         self.limits
     }

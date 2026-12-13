@@ -82,6 +82,38 @@ test('自有页面引用复用唯一输入工具，失败命令仍保留已执�
   assert.equal(result.executed, 'yes')
 })
 
+test('status shows candidate routes and counts without attaching native diagnostics', async () => {
+  const h = harness(async () => assert.fail('capabilities must not probe by executing'))
+  const ledger = { count: 3, limit: 512, retireCompleted: true, byPhase: { unknown: 1, prepared: 2 },
+    byOperation: { shExec: 2, private: 1 }, command: 'private' }
+  h.bridge.nativeControlCapabilities = async () => ({ ok: true, code: 'capabilities', ledger,
+    availability: { kind: 'policy-snapshot', observedAtMs: 123,
+      plannedBackends: { snapshot: ['shizuku', 'private'], private: ['shizuku'] } } })
+  const { diagnostics } = await h.execute('android_privilege_status', {})
+  assert.deepEqual(diagnostics.plannedBackends, { snapshot: ['shizuku'] })
+  assert.equal(diagnostics.ledger.byOperation.shExec, 2)
+  assert.equal(diagnostics.ledger.other, 1)
+  assert.ok(!JSON.stringify(diagnostics).includes('private'))
+  const full = harness(async () => ({ ok: false, code: 'capacity-exhausted', executed: 'unknown', ledger }))
+  const response = await full.execute('android_shell_exec', { command: 'true' })
+  assert.equal(response.diagnostics.ledger.byPhase.unknown, 1)
+  assert.ok(!JSON.stringify(response).includes('private'))
+})
+
+test('uncertain requests report the blocking UUID but do not dispatch another call', async () => {
+  for (const callId of ['00000000-0000-4000-8000-000000000001', 'private']) {
+    const h = harness(async () => ({ ok: false, code: 'operation-unknown', executed: 'unknown',
+      blockingCall: { callId, operation: 'shExec', admittedAtMs: 123, args: 'private' }, detail: 'private' }))
+    const response = await h.execute('android_shell_exec', { command: 'true' })
+    assert.equal(response.diagnostics.blockingCallId, callId === 'private' ? undefined : callId)
+    assert.equal(response.diagnostics.admittedAtMs, 123)
+    assert.equal(response.diagnostics.operation, 'shExec')
+    assert.equal(response.executed, 'unknown')
+    assert.equal(h.calls.length, 1)
+    assert.ok(!JSON.stringify(response).includes('private'))
+  }
+})
+
 test('按键复用唯一输入工具，反向滑动原样交给原生目标', async () => {
   const h = harness(async (_op, screenId) => ({ok: true, code: 'accepted', executed: 'yes', screenId}))
   await h.execute('android_ui_input', {screenId: 'virtual-1', key: 'enter'})
