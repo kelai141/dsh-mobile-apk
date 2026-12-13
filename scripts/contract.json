@@ -35,19 +35,19 @@
         "packageVersion": "0.1.7",
         "publishedTarball": "https://registry.npmjs.org/dshmarketplace-plugin/-/dshmarketplace-plugin-0.1.7.tgz",
         "publishedTarballSha256": "881c21ec33a4a91ad65c61676540faab4122440e3f9685f69939533a6dbbc0c1",
-        "targetSourceCommit": "1f81c047fc48fa190a683e469daa699857e9afe8",
+        "targetSourceCommit": "38a6a5c965aa99ab525161efb7cc5cf1fe62fced",
         "fields": [
           {
             "section": "peerDependencies",
             "name": "@deepseek-ai/dsh-native-command",
             "from": "^0.1.0-rc.6",
-            "to": "0.2.1-rc.3"
+            "to": "0.2.2-rc.3"
           },
           {
             "section": "peerDependencies",
             "name": "@deepseek-ai/dsh-tools",
             "from": "^0.1.0-rc.6",
-            "to": "0.2.1-rc.3"
+            "to": "0.2.2-rc.3"
           }
         ],
         "reason": "The published 0.1.7 caret peers reject the 0.2 prerelease. This explicitly recorded Android declaration delta prevents silent row disabling; no vendor runtime payload is changed and runtime compatibility is not claimed."

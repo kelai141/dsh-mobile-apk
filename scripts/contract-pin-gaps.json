@@ -2,6 +2,53 @@
   "$comment": "Each accepted exception must match the manifest field and full specifier exactly (field:package@specifier). Unknown deviations and stale entries fail the contract check. The baseline comparison still permits a single leading caret or tilde.",
   "gaps": [
     {
+      "repo": "dsh-shell-termux",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
+        "peerDependencies:@deepseek-ai/dsh-bash-local@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-sandbox@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-shell@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/schemastery@3.19.0 || 3.20.0"
+      ]
+    },
+    {
+      "repo": "plugins/dsh-android-bridge",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1",
+        "peerDependencies:@deepseek-ai/schemastery@3.19.0 || 3.20.0"
+      ]
+    },
+    {
+      "repo": "plugins/dsh-android-linux-env",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+      ]
+    },
+    {
+      "repo": "plugins/dsh-android-file-open",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+      ]
+    },
+    {
+      "repo": "plugins/dsh-android-browser",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "accepted": [
+        "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+      ]
+    },
+    {
       "repo": "dsh-client-ui-responsive",
       "reason": "Android responsive UI supports the two verified Harness host versions; development dependencies stay pinned to the APK baseline.",
       "accepted": [

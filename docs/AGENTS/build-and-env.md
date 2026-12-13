@@ -413,3 +413,25 @@ node scripts/check-browser-syntax-floor.mjs --self-test
 在 APK 仓运行 `node scripts/check-code-map.mjs --json > code-map.json`。通过返回 0，发现问题仍返回 1；默认日志展开完整清单。GitHub Actions 失败时在步骤摘要列出总数、锚点问题数和前十处位置。
 
 JSON 的 `rawCount` 是合并别名前的失败数。`issues` 里 `path`、`line` 指向源码，`docLines` 是需核对的地图行号；`expected` 是前缀、基线候选或符号哈希，`actual` 是实际行内容数组，无对应值时用 null。按 `suggestedFix` 核对后再修改，不要把现有源码直接刷成基线。只有解析到同一文件且判据、结果相同的锚点才合并展示；不改变任何原始判据。
+
+### Android Node 24.23.0 候选（非发布）
+
+`build-apk.yml` 的 `node_candidate` 默认关闭。仅在手动构建中选择 `abi=both`、`node_candidate=true`、`source_audit=false`、`suffix=-node24-test`。保留当前生产 DSH、原始 LFS、原门禁和发布工作流；不改宿主 Node 或 Bionilux。候选 APK 与来源报告分别以 `node-candidate-apk-` 和 `node-candidate-proof-` 开头。两份报告和两个 APK 缺一不可；拿到单个文件不等于验收通过。
+
+原始 24.18.0 的基座只有 ICU 78。24.23.0 需要 ICU 79，且老 libc++ 缺少 `__hash_memory`。候选脚本保留 78 和原有通用链接，另放 79 的 data、uc、i18n 三个 SONAME，并换用 libc++ 30。两个架构只共用已钉 SHA-256 的 Termux bootstrap 所带公钥；索引、deb 和 ELF 分架构校验。脚本通过 InRelease 签名核对索引，再检查 [输入锁](../../scripts/source-build/android-node-candidate.json) 的包版本、架构、包及五个运行文件的摘要。上游换包或相同版本重打均中止；不得直接重填摘要放行。
+
+在 Linux（Python 3.11+、GnuPG、dpkg-deb、readelf）上可复测：
+
+```bash
+git lfs pull --include="base/base-usr-arm64.tar.xz,base/base-usr-x86_64.tar.xz"
+mkdir -p .deploy-tmp/node-test
+python3 scripts/source-build/test_android_node_candidate.py
+for abi in arm64 x86_64; do
+  python3 scripts/source-build/android_node_candidate.py "$abi" ".deploy-tmp/node-test/$abi.json" \
+    --stage ".deploy-tmp/node-test/$abi.tar.xz"
+done
+```
+
+离线复核可追加 `--cache <目录>`，存放 `bootstrap-aarch64.zip`、`InRelease`、`main+binary-<aarch64 或 x86_64>+Packages.gz` 与所列三个原名 deb；仍需验签。快照构建后用同一报告和 `--check-apk <APK>` 代替 `--stage`，从 APK 的 `assets/snapshot.tar.xz` 复核运行文件、目标架构、依赖及关键符号，不能拿中间 tar 当最终交付。构建机上的静态检查不能证明 Android linker 或原生扩展实际可用。
+
+批准生产替换前须在两种原生架构的隔离设备上检查冷启动、Node 版本与模块 ABI 137、Intl、PTY、koffi、现有 DSH 会话和升级回滚。此候选用于验证运行时，不是新引擎适配完成；新引擎还须单独走合同校验和端到端回归。

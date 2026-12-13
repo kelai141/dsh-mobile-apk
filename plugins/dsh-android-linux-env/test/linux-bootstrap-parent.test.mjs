@@ -14,7 +14,7 @@ test('the actual host publishes bootstrap after its parent fiber activates', asy
   process.env.DSH_FILES_DIR = dir
   process.env.DSH_APP_VERSION = '0.14.9'
   const ctx = new Context()
-  const prompt = new SystemPrompt(ctx, {})
+  const prompt = new SystemPrompt(ctx, SystemPrompt.Config({}))
   const tools = new ToolRuntime(ctx)
   const hostBash = defineTool({ name: 'bash', description: 'Run shell command.', parameters: {},
     output: { schema: { type: 'object', additionalProperties: true } }, execute: async () => ({ host: true }) })
@@ -24,7 +24,11 @@ test('the actual host publishes bootstrap after its parent fiber activates', asy
   // 这条测试要验的是「本插件注册的工具能被真实 ToolRuntime 调通」，所以补一个最小
   // executor 把调用路由回 registry 里注册的 ToolDefinition.execute——不是绕过判据，
   // 而是补上 0.2.2 要求的那块装配；工具注册、schema、执行结果仍走真实链路。
-  ctx.effect(() => tools.setExecutor({
+  // 0.3 replaced setExecutor and schemas with a root registry and getAll.
+  if (typeof tools.setRoot === 'function') {
+    const { NativeToolRegistry } = await import('@deepseek-ai/dsh-tools/pipeline')
+    tools.setRoot(new NativeToolRegistry())
+  } else ctx.effect(() => tools.setExecutor({
     describe: visible => ({ schemas: visible.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
       knownNames: visible.map(tool => tool.name) }),
     execute: async ({ calls, signal }) => ({
@@ -57,7 +61,7 @@ test('the actual host publishes bootstrap after its parent fiber activates', asy
     if (!service) t.diagnostic(JSON.stringify(fibers.map(f => ({ name: f.runtime?.name, state: f.state, error: String(f._error) }))))
     assert.ok(service, `bootstrap is absent; parent state=${fiber.state}`)
     assert.equal((await service.status()).installed, false)
-    const statusTool = tools.schemas().find(tool => tool.name === 'linux_environment_status')
+    const statusTool = (typeof tools.setRoot === 'function' ? tools.getAll() : tools.schemas()).find(tool => tool.name === 'linux_environment_status')
     assert.ok(statusTool, 'status remains visible even when Debian is not installed')
     assert.equal(tools.get('linux_environment_status').output.schema.additionalProperties, false)
     // 0.2.2-rc.1 的 tools.execute 入参从「单个调用」改成 ToolBatchInput：

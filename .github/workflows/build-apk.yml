@@ -28,6 +28,10 @@ on:
         description: '开发预览安装号（可选；要求非空后缀，用于覆盖此前的开发包）'
         type: string
         default: ''
+      node_candidate:
+        description: '仅验证 Android Node 24.23.0（须选 both，后缀 -node24-test；不发布）'
+        type: boolean
+        default: false
       source_audit:
         description: '仅在来源审计 PR 分支上运行固定源码/签名输入构建'
         type: boolean
@@ -44,11 +48,11 @@ permissions:
 
 jobs:
   source-audit:
-    if: ${{ inputs.source_audit }}
+    if: ${{ inputs.source_audit && !inputs.node_candidate }}
     uses: ./.github/workflows/build-apk-source.yml
 
   build:
-    if: ${{ !inputs.source_audit }}
+    if: ${{ !inputs.source_audit || inputs.node_candidate }}
     runs-on: ubuntu-latest
     # 实测：build job 历史最长 23 分 47 秒（2026-08-27 run 33098313385 / 33146339496），
     # 取 60 分钟，约 2.5 倍余量。原先是平台默认 360 分钟，卡死一次会白烧 6 小时 runner。
@@ -61,6 +65,9 @@ jobs:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
     steps:
+      - name: 限定候选验证为双 ABI、非发布路径
+        if: ${{ inputs.node_candidate && (inputs.abi != 'both' || inputs.source_audit || inputs.suffix != '-node24-test') }}
+        run: exit 1
       # 每个 ABI job 只需要本 ABI 的 base-usr 与共用 base-dsh；先缓存，未命中才按路径拉取。
       # checkout 的 lfs:true 是按 ref fetch，不能从 fetch-depth:0 推断它会下载历史全部 LFS。
       - name: 检出本仓库（不含 LFS 归档；底座下方按需拉取）
@@ -165,6 +172,19 @@ jobs:
           [ -f "base/base-dsh.tar.xz" ] && cp "base/base-dsh.tar.xz" ".deploy-tmp/${bdir}/base-dsh.tar.xz"
           du -sh ".deploy-tmp/${bdir}"
 
+      - name: 验签并装配临时 Node、ICU 和 libc++（不改 LFS 输入）
+        if: ${{ inputs.node_candidate }}
+        shell: bash
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          python3 scripts/source-build/test_android_node_candidate.py
+          if [ "$ABI" = arm64 ]; then bdir=arm64-base; else bdir=x64-base; fi
+          python3 scripts/source-build/android_node_candidate.py "$ABI" .deploy-tmp/node-candidate.json \
+            --stage ".deploy-tmp/$bdir/node-candidate.tar.xz"
+          mv ".deploy-tmp/$bdir/node-candidate.tar.xz" ".deploy-tmp/$bdir/base-usr.tar.xz"
+
       - name: 构建快照 ${abi}（build-snapshot，Termux 源装配 + 注入 + 门禁 + 归档）
         shell: bash
         # issue #1614：同一条纪律——值一律走 env，run 里只引用变量。
@@ -198,10 +218,31 @@ jobs:
           node scripts/check-apk-signatures.mjs --apk "${apks[0]}" --keystore keystore/debug.keystore \
             --keystore-alias androiddebugkey --keystore-pass android
 
+      - name: 从最终 APK 复核实际候选字节与动态依赖
+        if: ${{ inputs.node_candidate }}
+        shell: bash
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find out -type f -name '*.apk')
+          test "${#apks[@]}" -eq 1
+          python3 scripts/source-build/android_node_candidate.py "$ABI" .deploy-tmp/node-candidate.json \
+            --check-apk "${apks[0]}"
+          cp .deploy-tmp/node-candidate.json out/node-candidate.json
+
+      - name: 候选来源记录
+        if: ${{ inputs.node_candidate }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-candidate-proof-${{ matrix.abi }}
+          path: out/node-candidate.json
+          if-no-files-found: error
+
       - name: 上传 APK 产物（本地下载 debug；不出 Release）
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-mobile-apk-${{ matrix.abi }}${{ github.event.inputs.suffix }}
+          name: ${{ inputs.node_candidate && 'node-candidate-apk' || 'dsh-mobile-apk' }}-${{ matrix.abi }}${{ github.event.inputs.suffix }}
           # 版本目录来自 app/build.gradle.kts（ST-06）：写死 out/v0.13.0 会在版本 bump 后静默
           # 落到 if-no-files-found: error（云端链「构建成功但无产物」）。
           path: out/v*/*.apk

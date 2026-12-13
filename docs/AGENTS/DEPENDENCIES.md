@@ -89,3 +89,18 @@ raw npm overlay不会自动保留官方pnpm patch。六provider pi-upstream-stre
 ### Linux asset XZ decoder
 
 The Android installer statically links liblzma 5.8.4 through the locked liblzma and liblzma-sys 0.4.9 crates. The runtime library is built for arm64-v8a and x86_64 with the same pinned NDK, Rust toolchain and 16 KiB ELF checks as the Android control library. The decoder runs in one thread and uses a 64 MiB native memory limit. Its license texts ship in the APK under licenses/Linux-asset-codec.txt.
+
+## 候选引擎的市场与订阅插件复核
+
+生产声明仍按 `scripts/contract.json`，不放宽 peer 范围。仅在已生成 0.3.0-rc.1 合同和市场元数据差异的独立候选目录中，由生成器调用 `scripts/source-build/prepare-vendor-peers.mjs` 的 `prepareVendorPeers(candidateRoot)`。它只对市场 0.1.7 和订阅 0.9.12 改写精确 peer，不替换插件实现、移除移动端补丁或改变 undici 范围。市场 npm 原包和差异仍须过 `prepare-marketplace-metadata.mjs --check`。
+
+从生产树复核两个实际宿主（Node 24，两个空安装目录，不使用账号）：
+
+```sh
+base=$(mktemp -d); candidate=$(mktemp -d)
+npm install --prefix "$base" --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.3
+npm install --prefix "$candidate" --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.1
+DSH_VENDOR_BASE="$base" DSH_VENDOR_CANDIDATE="$candidate" node --test scripts/source-build/prepare-vendor-peers.test.mjs
+```
+
+两项真实宿主测试缺安装目录时会跳过。检查范围是启动兼容判定、插件挂载、命令、工具、路由和 provider 注册及卸载；HTTP 入口只记录注册，不代表已验证联网安装、OAuth 登录或 Android 界面。
