@@ -92,3 +92,53 @@ describe('#1782 没有波及 #783 的两条既有约束', () => {
     expect(COMPOSER_INSETS_CSS).not.toMatch(/padding-bottom:[^;]*--dsh-android-ime-bottom/)
   })
 })
+
+describe('0.3 legacy WebView: wrapped hero and clipped draft placeholder', () => {
+  // jsdom exposes @supports in CSSOM but does not emulate a particular Chromium.
+  // Resolve only the requested legacy branch against the actual slot structure.
+  function fallback(condition: string): CSSStyleRule {
+    const style = document.createElement('style')
+    style.textContent = COMPOSER_INSETS_CSS
+    document.head.replaceChildren(style)
+    const group = Array.from(style.sheet!.cssRules).find(rule =>
+      'conditionText' in rule && rule.conditionText === condition) as CSSSupportsRule | undefined
+    expect(group, condition).toBeDefined()
+    return group!.cssRules[0] as CSSStyleRule
+  }
+
+  it('centers only the framed hero, not the active conversation or unwrapped seat', () => {
+    const rule = fallback('not selector(:where(*))')
+    document.body.innerHTML = `
+      <div data-conversation-content data-content-phase="hero">
+        <div data-slot="conversation.hero.frame" style="display:contents">
+          <div style="display:contents"><div data-slot-children="conversation.hero.frame" style="display:contents">
+            <div data-conversation-scroll><div data-composer-seat></div></div>
+          </div></div>
+        </div>
+      </div>`
+    const seat = document.querySelector('[data-composer-seat]')!
+    const frame = document.querySelector('[data-conversation-content]')!
+    expect(seat.matches(rule.selectorText)).toBe(true)
+    expect(rule.style.getPropertyValue('margin-top')).toBe('auto')
+    expect(rule.style.getPropertyValue('margin-bottom')).toBe('auto')
+    frame.setAttribute('data-content-phase', 'active')
+    expect(seat.matches(rule.selectorText)).toBe(false)
+    frame.setAttribute('data-content-phase', 'hero')
+    frame.replaceChildren(seat.parentElement!)
+    expect(seat.matches(rule.selectorText)).toBe(false)
+  })
+
+  it('mirrors the DraftEditor inset only inside a composer scrollport', () => {
+    const rule = fallback('not (inset: 0)')
+    document.body.innerHTML = `
+      <div data-composer-card><div data-input-scroll><div>
+        <div contenteditable="true"></div><div data-composer-placeholder></div>
+      </div></div></div><div data-composer-placeholder></div>`
+    const [inside, outside] = document.querySelectorAll('[data-composer-placeholder]')
+    expect(inside.matches(rule.selectorText)).toBe(true)
+    expect(outside.matches(rule.selectorText)).toBe(false)
+    expect(['top','right','bottom','left'].map(side => rule.style.getPropertyValue(side)))
+      .toEqual(['4px','8px','auto','14px'])
+    expect(rule.style.getPropertyValue('visibility')).toBe('')
+  })
+})
