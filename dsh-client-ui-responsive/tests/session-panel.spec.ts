@@ -83,6 +83,7 @@ it('keeps the same official toggle, actions, and disclosure across task changes,
   back.attach()
   await frame()
   expect(button.dataset.dshPanelSide).toBe('down')
+  expect(button.hasAttribute('data-dsh-css-glow')).toBe(true)
   expect(document.querySelector('[data-dsh-topbar-fold-arrow]')).toBeNull()
   expect(document.querySelectorAll('[data-context-menu-trigger], [data-undo-header]')).toHaveLength(2)
   button.click()

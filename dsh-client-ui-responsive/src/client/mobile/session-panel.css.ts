@@ -88,8 +88,8 @@ button[data-dsh-running-total]::before {
    Keep its own ResizeObserver, timing, reduced motion and animated beads.
    Old WebViews need physical edges, a prefixed mask and square bead boxes. */
 @supports not (aspect-ratio: 1) {
-  button[data-dsh-panel-side] > span:last-child[aria-hidden="true"],
-  button[data-dsh-panel-side] > span:last-child[aria-hidden="true"] > span {
+  button[data-dsh-panel-side]:not([data-dsh-css-glow]) > span:last-child[aria-hidden="true"],
+  button[data-dsh-panel-side]:not([data-dsh-css-glow]) > span:last-child[aria-hidden="true"] > span {
     top: 0;
     right: 0;
     bottom: 0;
@@ -104,6 +104,40 @@ button[data-dsh-running-total]::before {
     content: '';
     display: block;
     padding-top: 100%;
+  }
+}
+
+/* Keep the official controller's observed box empty only on engines without
+   setKeyframes. Its decorative child follows the button's actual perimeter. */
+button[data-dsh-css-glow] > span:last-child[aria-hidden="true"] {
+  position: static;
+  width: 0;
+  height: 0;
+  overflow: visible;
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes dsh-panel-orbit { to { transform: rotate(1turn); } }
+  button[data-dsh-css-glow][data-running] > span:last-child[aria-hidden="true"] > span {
+    display: block;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    overflow: hidden;
+    -webkit-mask: linear-gradient(#000, #000) content-box, linear-gradient(#000, #000);
+    -webkit-mask-composite: xor;
+  }
+  button[data-dsh-css-glow][data-running] > span:last-child[aria-hidden="true"] > span::before {
+    content: '';
+    position: absolute;
+    width: 160%;
+    height: 0;
+    padding-top: 160%;
+    left: -30%;
+    top: 50%;
+    margin-top: -80%;
+    background: conic-gradient(transparent 65%, currentColor 99%, transparent);
+    animation: dsh-panel-orbit 2.4s linear infinite;
   }
 }
 
