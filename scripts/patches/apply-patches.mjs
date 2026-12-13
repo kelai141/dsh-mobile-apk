@@ -507,7 +507,8 @@ const IMPLS = {
       const AUTH_OLD = 'let dshMobileMarketplaceRouteAuthorized=(n,e)=>{/* dsh-mobile marketplace route auth (U2) */let r=401;try{let s=t.get?.("connection");typeof s?.requestRejection==="function"&&(r=s.requestRejection(n))}catch{}if(r===void 0)return!0;e.writeHead(r===403?403:401);e.end();return!1};'
       const AUTH_PREVIOUS = `let dshMobileMarketplaceRouteAuthorized=(n,e)=>{/* dsh-mobile marketplace route auth (U2); dsh-mobile marketplace no-store (U2) */let r=401;try{let s=t.get?.("connection");typeof s?.requestRejection==="function"&&(r=s.requestRejection(n))}catch{}if(r===void 0)return!0;if(r===403){e.writeHead(403,{"cache-control":"no-store"});e.end()}else{e.writeHead(401,{"content-type":"application/json; charset=utf-8","cache-control":"no-store"});e.end('{"ok":false,"error":"unauthorized"}')}return!1};`
       // Required 0.3 routes already carry the authenticated Peer. Never authorize from body/header data.
-      const AUTH_NEW = AUTH_PREVIOUS.replace('(n,e)=>{', '(n,e,peer)=>{').replace('let r=401;try', 'let r=401;if(peer!==void 0){if(peer?.principal?.kind==="owner"&&peer.signal?.aborted===false)return!0;r=403}else try')
+      const withPeer = replaceOnce(AUTH_PREVIOUS, '(n,e)=>{', '(n,e,peer)=>{', 'market-route-auth-U2: peer argument')
+      const AUTH_NEW = replaceOnce(withPeer, 'let r=401;try', 'let r=401;if(peer!==void 0){if(peer?.principal?.kind==="owner"&&peer.signal?.aborted===false)return!0;r=403}else try', 'market-route-auth-U2: owner check')
       if (s.includes(AUTH_NEW)) return s
       const guard = 'handler:async(n,e)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e))return;'
       const peerGuard = 'handler:async(n,e,peer)=>{if(!dshMobileMarketplaceRouteAuthorized(n,e,peer))return;'
