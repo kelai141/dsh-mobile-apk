@@ -708,6 +708,15 @@
       "provenance": "2026-11-05 issue #960 中优先级：同屏三个 section[aria-label=\"模型目录\"]（高度 197/0/142），读屏与按 label 定位都无法区分",
       "marker": "dsh-mobile model catalog section labels (#960)",
       "test": "scripts/patches/tests/custom-provider-form-960.test.mjs"
+    },
+    {
+      "id": "chat-tail-metrics",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
+      "scope": "engine",
+      "summary": "会话跟随到底时，无底部占位则复用本次测量；存在占位仍在回收后重新测量",
+      "provenance": "0.2.2-rc.3 聊天包：scrollToBottom 在 reclaimBelow 零高度直接返回时仍重复读取视口高度和内容高度",
+      "marker": "dsh-mobile chat tail metrics",
+      "test": "scripts/patches/tests/chat-tail-metrics.test.mjs"
     }
   ],
   "retired": [
