@@ -122,3 +122,9 @@ Do not copy raw preference files into ordinary diagnostics or exports: several c
 `PluginManagementRepository` 新增 SharedPreferences `plugin_management_pending`。键绑定插件 entryId 与 moduleName，只保存已被运行时确认持久化、但需要重启的期望启用状态；运行时实际状态匹配后移除。实际配置仍由引擎 `pluginManager` 写入原有 profile patch。配置编辑走 `settings/mutate` 与 revision 校验，省略的字段（包括脱敏 secret）保持原值。本改动不迁移或重写用户文件。
 
 The disposable Android cache file `cache/linux-rootfs-last.tar.xz` retains at most one compressed rootfs for updates. Clearing the app cache causes the next matching update to fetch the archive again. Workspace files and the active runtime live separately.
+
+## 原生控制调用日志
+
+`.native-control/state` 的最高序号快照保留活跃调用和近期回执。文件后端在新派发前为所有在途回执预留空间，遇到 512 条或 1 MiB 压力时，按登记顺序回收已结算及已撤回的记录。旧版快照第一次按其存储顺序处理。未知及在途调用不回收。
+
+`retired/` 按调用 ID 的 SHA-256 前两位分片。先耐久写入拒重摘要，再提交活跃快照。旧 ID 只能被拒绝，无法再取已回收的正文。索引有 256 个分片，每片上限 1 MiB，写入失败或无可回收记录时拒绝新派发。不得单独删除索引。旧版不识别此子目录，回退时需保留读取索引的代码。
