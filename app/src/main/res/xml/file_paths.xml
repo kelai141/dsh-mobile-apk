@@ -7,7 +7,7 @@
      - 外部共享存储用户目录经 external_shared 与已有 dshdata_exports 映射（黑名单目录运行时硬拒绝）
      - 应用内用户目录映射 filesDir/home/、filesDir/home/.dsh/workspaces/、filesDir/home/tmp/、
        filesDir/usr/bin/、filesDir/usr/tmp/（.dsh 私密子区与 .ssh 等由运行时硬黑名单阻断）
-     - cacheDir 仅窄映射 log-share/、attachments/、legacy-uploads/。 -->
+     - cacheDir 仅窄映射 log-share/、attachments/、legacy-uploads/、repair-share/。 -->
 <paths>
   <external-path name="dshdata_exports" path="Documents/dshdata/" />
   <external-path name="external_shared" path="." />
@@ -22,4 +22,6 @@
   <cache-path name="photo_attachments" path="attachments/" />
   <!-- 旧系统附件选择器只映射用户明确选中的附件暂存副本。 -->
   <cache-path name="legacy_uploads" path="legacy-uploads/" />
+  <!-- 修复助手聊天记录归档（共享目录不可写时的缓存回退）。 -->
+  <cache-path name="repair_share" path="repair-share/" />
 </paths>

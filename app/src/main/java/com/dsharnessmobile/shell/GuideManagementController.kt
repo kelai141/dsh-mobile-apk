@@ -43,6 +43,9 @@ internal class GuideManagementController(
     row(t("打开控制台", "Open console"), t("终端与运行日志", "Terminal and logs")) {
       activity.startActivity(Intent(activity, ConsoleActivity::class.java))
     }
+    row(t("修复助手聊天记录", "Repair chat archive"), t("导出、转发或导入聊天记录", "Export, share, or import chat")) {
+      RepairChatArchiveUi.promptExport(activity, activity.engineManager)
+    }
     row(t("插件管理", "Plugins"), t("启停与配置", "Enable and configure")) { showPlugins() }
     // 软件源（issue：移动端手动改源门槛高）。放在壳侧而不是引擎 Web UI：
     // 换源只改快照里的一个文本文件，引擎坏了也应该能换。不新增桥方法、不新增 control op。
