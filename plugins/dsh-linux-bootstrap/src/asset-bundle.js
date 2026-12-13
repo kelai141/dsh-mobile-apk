@@ -374,7 +374,7 @@ export async function sweepStaleBundleDirs(root, options = {}) {
 }
 
 const SHA256_DIR = /^[a-f0-9]{64}$/
-const STAGING_PART_DIR = /^staging-[a-f0-9]{64}\.part$/
+const STAGING_PART_DIR = /^staging-([a-f0-9]{64})\.part$/
 
 function isPathWithin(parent, child) {
   const rel = path.relative(parent, child)
@@ -453,6 +453,26 @@ export async function pruneOldPluginSlots(pluginRoot, { keepDirectory = null, re
   return { removed, failed }
 }
 
+// Android owns this checkpoint. Never infer its contents from the active manifest:
+// a paused queue may already refer to a different release. null means defer the sweep.
+export async function pendingStagingDigests(dataDir, committed) {
+  try {
+    const job = JSON.parse(await readFile(path.join(dataDir, 'install-job.json'), 'utf8'))
+    if (job?.state === 'done') return new Set()
+    if (!Array.isArray(job?.assets) || !job.assets.length ||
+        !job.assets.every((a) => typeof a?.sha256 === 'string' && SHA256_DIR.test(a.sha256))) return null
+    const digests = new Set(job.assets.map((a) => a.sha256))
+    // The host marks its own job done only after this install call returns.
+    if (committed && job.state === 'installing' && job.runtimeId === committed.runtimeId &&
+        job.version === committed.version && job.assets.every((a) => committed.keepShas.has(a.sha256))) {
+      return new Set()
+    }
+    return digests
+  } catch (error) {
+    return error?.code === 'ENOENT' ? new Set() : null
+  }
+}
+
 /**
  * Prune retired `<hostStagingRoot>/<sha256>` directories and stale `staging-<sha256>.part`
  * leftovers after commit or uninstall.
@@ -474,6 +494,10 @@ export async function pruneOldHostStaging(hostStagingRoot, {
   if (typeof hostStagingRoot !== 'string' || !hostStagingRoot) return { removed, failed }
   const stagingRoot = path.resolve(hostStagingRoot)
   const keepSet = pruneAll ? new Set() : (keepShas instanceof Set ? keepShas : new Set(keepShas ?? []))
+  // Startup passes true (keep all parts); after commit protect only the current
+  // manifest and outstanding queue. Explicit uninstall remains a full sweep.
+  const protectPart = (sha) => !pruneAll && (keepPartShas === true || pendingShas.has(sha) ||
+    (keepPartShas instanceof Set && keepPartShas.has(sha)))
   const activePartShas = new Set()
 
   const collectActiveParts = async (dir) => {
@@ -481,16 +505,17 @@ export async function pruneOldHostStaging(hostStagingRoot, {
       const entries = await readdir(dir, { withFileTypes: true })
       for (const entry of entries) {
         if (entry.isSymbolicLink() || !entry.isDirectory()) continue
-        const match = /^staging-([a-f0-9]{64})\.part$/.exec(entry.name)
-        if (match) activePartShas.add(match[1])
+        const match = STAGING_PART_DIR.exec(entry.name)
+        if (match && protectPart(match[1])) activePartShas.add(match[1])
       }
-    } catch { /* Best-effort scan only. */ }
+      return true
+    } catch (error) { return error?.code === 'ENOENT' }
   }
 
   if (pruneUnpackedForKeepShas && keepPartShas) {
-    await collectActiveParts(stagingRoot)
-    if (path.basename(stagingRoot) === 'staging') {
-      await collectActiveParts(path.dirname(stagingRoot))
+    if (!await collectActiveParts(stagingRoot)) return { removed, failed: [stagingRoot] }
+    if (path.basename(stagingRoot) === 'staging' && !await collectActiveParts(path.dirname(stagingRoot))) {
+      return { removed, failed: [path.dirname(stagingRoot)] }
     }
   }
 
@@ -519,12 +544,12 @@ export async function pruneOldHostStaging(hostStagingRoot, {
       if (!isPathWithin(dir, target)) continue
       const isShaDir = pruneShaSlots && SHA256_DIR.test(entry.name)
       if (isShaDir) {
-        if (pendingShas.has(entry.name)) continue
+        if (!pruneAll && (pendingShas.has(entry.name) || activePartShas.has(entry.name))) continue
         if (pruneAll || !keepSet.has(entry.name)) {
           await removeTarget(target)
           continue
         }
-        if (pruneUnpackedForKeepShas && !activePartShas.has(entry.name)) {
+        if (pruneUnpackedForKeepShas) {
           const unpacked = path.join(target, 'unpacked')
           const archive = path.join(target, 'asset.tar.xz')
           if (!isPathWithin(target, unpacked)) continue
@@ -539,7 +564,8 @@ export async function pruneOldHostStaging(hostStagingRoot, {
         }
         continue
       }
-      if (!keepPartShas && STAGING_PART_DIR.test(entry.name)) {
+      const part = STAGING_PART_DIR.exec(entry.name)
+      if (part && !protectPart(part[1])) {
         await removeTarget(target)
       }
     }
