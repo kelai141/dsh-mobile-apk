@@ -1,0 +1,30 @@
+{
+  "koffi": {
+    "integrity": "sha512-0qE3lZ8jllRqPN4Ob6Ajl7c2bJSJDhQWuKLGP5hIEpHLllJWv1ydHFMhHmHc5p/W9GticKVDbYzZd7TBoQ4CZg==",
+    "files": {
+      "index.cjs": "a200e15ec168d00cb3155794808a98243051c61dd7f6989c23c57ee220c918b9",
+      "src/koffi/index.cjs": "3135201866d6611f4e47c7976140409c3d6a69a4c77f201f18543518764407f3",
+      "src/koffi/src/static.cjs": "ca1e8bb6a3262025530cfb99e6ba27e3581c4aabfaeabfdd502baccb3755bc70",
+      "index.js": "34508972d2e18b79fd4a289943568a68bbaf18badd2e82a25c8deb1af27f6225",
+      "src/koffi/index.js": "7cc6d02a3724003738c3348db17ff823c707acff481efdee5e7250350ea3c174",
+      "src/koffi/src/static.js": "bc048698847efedfc65544a87617c31a81eb2a5fd1de5363d2be161e78792f11",
+      "package.json": "9ed5909da5972d5c0edf9d0f6f936393bc00d92cec8aa28df7e1c02240ef9b48"
+    }
+  },
+  "@koromix/koffi-android-arm64": {
+    "integrity": "sha512-1pJQ4jnZlUJduK9u9DC5CGy3aOgDUPvIXpNb6syV3+Dh5Q/ugezAIGCqvY+w+1mgXsve0pd0NVvJRjdZNHQ6MA==",
+    "files": {
+      "index.js": "2a71f7b91b557f634bbe1de17d9bf71708e3839c00d1944dce877ca7fe2fd0eb",
+      "package.json": "64620b41d49ffbe3fbf5f77c2aca11e6baf52fc4a40e995a613adcd146abe3c8",
+      "android_arm64/koffi.node": "53738ff063120b11637c4584e9866fe36d9dcdddb08b78ad974deb4b78121461"
+    }
+  },
+  "@koromix/koffi-android-x64": {
+    "integrity": "sha512-HH40xGh3gVQifjOBnhwT2tECC0lL1lYe+nxHvWNSzxDIyQNcVPXg38ta7vuONRFpD+uIrw7fqGYLzbZIagkVcg==",
+    "files": {
+      "index.js": "81c555cd6199da2f87cd11e54c9988f6b09626b84c2176207159f1aa0f36b1a7",
+      "package.json": "9c3e75996988fc3ad10fa70fc4f8d11e3313652ab41c4ef451fe8ae305cf74e8",
+      "android_x64/koffi.node": "349535f6a2ccefc53e63979b825d833177e79bac5954868fddb0f949cac235b2"
+    }
+  }
+}
