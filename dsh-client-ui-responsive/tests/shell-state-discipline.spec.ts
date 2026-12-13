@@ -28,18 +28,23 @@ test('ST-09/ST-27：src 内不得存在 useState(() => window.androidBridge 这�
   expect(hits, '裸写一次性桥读必须改用 useShellState').toEqual([])
 })
 
-test('ST-09：壳体状态读点都经 useShellState（DevSection 三处 + 设置页一处）', () => {
+test('ST-09：壳体状态读点都经 useShellState（开发者选项、通知与通用设置）', () => {
   const files = walk(SRC)
   // 路径分隔符跨平台（Windows 是 \\）：只按文件名判定
   const dev = files.find((f) => f.endsWith('DevSection.tsx'))
+  const notify = files.find((f) => f.endsWith('notify-settings.tsx'))
   const general = files.find((f) => f.endsWith('GeneralSettings.tsx'))
   const hook = files.find((f) => f.endsWith('use-shell-state.ts'))
-  expect(dev && general && hook, '三个文件必须存在').toBeTruthy()
+  expect(dev && notify && general && hook, '四个文件必须存在').toBeTruthy()
   const devText = readFileSync(dev as string, 'utf8')
+  const notifyText = readFileSync(notify as string, 'utf8')
   const genText = readFileSync(general as string, 'utf8')
   expect(devText).toContain("from '../mobile/use-shell-state.ts'")
   expect(genText).toContain("from '../mobile/use-shell-state.ts'")
-  expect((devText.match(/useShellState</g) ?? []).length).toBeGreaterThanOrEqual(3)
+  expect(devText).toContain('[devLog, refreshDevLog] = useShellState')
+  expect(devText).toContain('[allFiles] = useShellState')
+  expect(notifyText).toContain('useShellState<boolean>(readOverlayEnabled)')
+  expect(notifyText).toContain('useShellState(readOverlayEntryStyle)')
   expect((genText.match(/useShellState</g) ?? []).length).toBeGreaterThanOrEqual(1)
   // 反向：旧的裸读形态必须彻底消失（否则门禁形同虚设）
   expect(/setAllFiles\(window\.androidBridge/.test(devText), 'DevSection 仍在 effect 里裸读桥').toBe(false)

@@ -270,13 +270,13 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(toggleOf(el, '虚拟屏浮窗（退后台自动显示）').checked).toBe(false)
   })
 
-  // P5-6：与开发者选项里的「悬浮球」去混淆——两处都叫「浮」，必须各说各是什么，
+  // P5-6：与通知设置里的「悬浮球」去混淆——两处都叫「浮」，必须各说各是什么，
   // 且其中一处要点名另一处，否则用户在两个设置页之间对不上号。
   it('P5-6：浮窗命名必须点名「悬浮球」以示区分', async () => {
     const el = await renderVdisplay({ getVdisplayFloatEnabled: () => true })
     const text = el.textContent ?? ''
     expect(text).toContain('虚拟屏浮窗')
-    expect(text, '必须点名开发者选项里的「悬浮球」是另一个东西').toContain('悬浮球')
+    expect(text, '必须点名通知设置里的「悬浮球」是另一个东西').toContain('悬浮球')
     expect(text, '必须说清它显示的是什么').toContain('虚拟屏画面')
   })
 
