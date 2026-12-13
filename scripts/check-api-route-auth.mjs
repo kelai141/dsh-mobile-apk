@@ -437,6 +437,10 @@ function profileDisabledRowIds(text) {
  */
 function upstreamVerdictIssues(row, context) {
   const issues = []
+  if (row.registrationMarker !== undefined && (typeof row.registrationMarker !== 'string'
+      || !row.registrationMarker.trim() || !context.blockText.includes(row.registrationMarker))) {
+    issues.push('registrationMarker 不在注册块内: ' + String(row.registrationMarker))
+  }
   const verdict = row.verdict
   const evidence = typeof row.evidence === 'string' ? row.evidence.trim() : ''
   if (evidence.length < 30) issues.push('evidence 少于 30 字（判定理由不可审阅）')
@@ -584,6 +588,10 @@ function upstreamVerdictIssues(row, context) {
     const disabledRowIds = existsSync(profilePatchPath) ? profileDisabledRowIds(readFileSync(profilePatchPath, 'utf8')) : null
     if (disabledRowIds === null) skip('上游路由面 not-mounted 的禁用行依据未执行: scripts/profile-web.cordis.patch.yml 不在场')
 
+    if (upstreamRepo === '.deploy-tmp/harness-030rc1') {
+      const { checkRc1Dispatch } = await import('./source-build/rc1-route-policy.mjs')
+      checkRc1Dispatch(upstreamDir, readFileSync(profilePatchPath, 'utf8'))
+    }
     if (upstreamDeclared.length === 0) {
       check('上游路由面: policy.upstreamRoutes 已登记', false,
         '零判定行 —— 上游 ' + scan.length + ' 条注册站点全部无判定，正是本段要关闭的盲区')
