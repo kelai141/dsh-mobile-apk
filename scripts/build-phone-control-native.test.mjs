@@ -269,6 +269,18 @@ test('NDK resolution rejects disagreeing SDK roots and version drift', (t) => {
   assert.throws(() => resolveNdk({ explicit: ndkRoot, env: {}, config: f.config }), /reports version 26\.3\.11579264/)
   writeFileSync(join(ndkRoot, 'source.properties'), `Pkg.Revision = ${f.config.ndkVersion}\n`)
   assert.equal(resolveNdk({ explicit: ndkRoot, env: {}, config: f.config }).root, ndkRoot)
+  // A runner default wins over the SDK. Installing the pin without replacing
+  // ANDROID_NDK_HOME must not silently bypass a conflicting version.
+  const pinned = join(sdkA, 'ndk', f.config.ndkVersion)
+  mkdirSync(join(pinned, 'toolchains', 'llvm', 'prebuilt', 'windows-x86_64', 'bin'), { recursive: true })
+  writeFileSync(join(pinned, 'source.properties'), 'Pkg.Revision = ' + f.config.ndkVersion + '\n')
+  writeFileSync(join(ndkRoot, 'source.properties'), 'Pkg.Revision = 27.3.13750724\n')
+  const env = { ANDROID_HOME: sdkA, ANDROID_NDK_HOME: ndkRoot }
+  assert.throws(() => resolveNdk({ env, config: f.config }), /reports version 27\.3\.13750724/)
+  assert.equal(resolveNdk({ explicit: pinned, env, config: f.config }).root, pinned)
+  env.ANDROID_NDK_HOME = pinned
+  assert.equal(resolveNdk({ env, config: f.config }).root, pinned)
+  assert.throws(() => resolveNdk({ explicit: ndkRoot, env, config: f.config }), /reports version 27\.3\.13750724/)
 })
 
 test('Windows host toolchain prefers matching GNU and reports missing Android std', async () => {

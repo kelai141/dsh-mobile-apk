@@ -163,6 +163,12 @@ jobs:
         uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
 
+      - name: 为当前 ABI 准备锁定的 NDK、Rust 和 Android 目标
+        working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
+        env:
+          ABI: ${{ matrix.abi }}
+        run: node scripts/source-build/setup-apk-native.mjs "$ABI"
+
       - name: 设置开发预览安装号
         if: ${{ inputs.version_code != '' }}
         shell: bash
