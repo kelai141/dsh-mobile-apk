@@ -14,6 +14,8 @@ const token = value => typeof value === 'string' && /^\d{1,20}$/.test(value) && 
 const positive = value => Number.isSafeInteger(value) && value > 0
 
 function target(facts, screenId) {
+  requireFact(facts.ok !== true || (facts.protocolVersion === 1 && facts.code === 'capabilities'),
+    'ANDROID_BACKEND_MISMATCH')
   const rows = facts.screens?.filter(row => row?.screenId === screenId)
   const required = ['snapshot', 'click', 'setText']
   requireFact(facts.ok === true && facts.scope === 'virtual-only' && rows?.length === 1 &&
@@ -120,7 +122,7 @@ export function channel(screenId, bridge, owner) {
       return dispatch({ method, params }, call, AbortSignal.any([call.signal, stopped.signal]))
     }).then(result => reply({ result }), error => reply({ error: {
       code: error instanceof Refusal ? error.message : 'OUTCOME_UNKNOWN',
-      message: 'Refresh Android state before continuing. Do not replay actions.',
+      message: 'Android CUA requires the RC2 provider, private v1 bridge, authorized virtual display and accessibility. Refresh state; never replay actions.',
     } }))
   } })
   return { stdin, stdout, done: done.promise, waitForClose: () => done.promise,

@@ -1,11 +1,22 @@
 # Android virtual display provider · RC2 integration candidate
 
-Stacked on #2054. Not wired into a shipping profile or install manifest.
-The package must be staged next to the compiled phone-control lib, not installed
-as a standalone npm package. The current APK and legacy registrations stay as-is.
-Do not enable both entrypoints. This branch has no benchmark implementation.
+Stacked on #2054. This is an opt-in replacement rehearsal, not a default
+APK change. Use a fresh, detached RC2 input tree prepared with
+DSH_CANDIDATE_VERSION=0.3.0-rc.2 and scripts/source-build/prepare-harness-rc1.mjs.
+From the original checkout, before compiling any plugins in that output:
 
-## Contract for the future isolated profile
+    node plugins/dsh-android-phone-control/cua-rc2/stage.mjs --out /path/to/isolated-rc2-stage --screen virtual-1
+
+This modifies only the prepared build tree. Discard it on failure. Do not run
+the normal APK release flow on this diagnostic tree. The same package entry
+now exports the candidate rather than the legacy tools, and its Cordis row
+must pass the explicit virtual-rc2 selector. Disable both inherited desktop
+rows so they cannot activate a second registry. The composite statically
+imports the official dependencies, verifies versions, activates the official
+plugin with enabled=true, and owns the exclusive registry. If either package
+is absent, module loading fails; no legacy fallback is selected.
+
+## Isolated profile contract
 
 Load this composite entrypoint with an explicitly selected existing virtual-N.
 It requires the exact official dsh-cua RC2 package and activates its own official
@@ -13,8 +24,9 @@ configuration with enabled=true and blockSystemInput=true. No independent
 desktop provider, helper, legacy phone tools or automatic consent. An existing
 CUA registration or an invalid screen stops setup. A marker alone is not
 proof: the live settings and service must be present and getCapabilities must
-succeed through the registered tool before selecting a target. Real APK profile
-selection, forced-load packaging and startup failure UI remain to be integrated.
+succeed through the registered tool before selecting a target. The handshake is lazy: before a trusted session exists there is no native
+operation or grant prompt. Backend mismatch refuses tool use. Full upstream
+bundle composition, boot diagnostics UI and on-device assembly remain untested.
 
 Only virtual-only policy and an accessible display advertising all three native
 operations qualify. The approval names the entire virtual display, not a
@@ -35,11 +47,14 @@ From plugins/dsh-android-phone-control on Node 24:
     npm ci --ignore-scripts
     npm test
 
-Five tests passed on cloud Linux. The rebuild after workspace reset compiled
-the bridge and client subset of the pinned source. Real Cordis waterfall,
-official tool, authorization, NativeClient and APK JS bridge; registries,
-answers, and socket client are fixtures. The device, real profile loader,
-Rust execution, WebView, APK build and grant dialogs have not been verified.
+Six tests passed on cloud Linux. The stage fixture loads the mobile YAML
+patch, verifies its selected row and compiles that isolated plugin, then
+mounts the module in real Cordis with the official RC2 registry. It checks
+two start/stop cycles, missing dependencies, a misleading service marker,
+wrong backend, and Android handshake. The private client's v1 framing runs
+against a test Duplex instead of a real Android socket. The action tests
+use a fixture socket client and human-answer stand-ins. No APK, real
+device, live full DSH loader, OS consent dialog or Rust execution was tested.
 
 ## Screenshot decision still open
 

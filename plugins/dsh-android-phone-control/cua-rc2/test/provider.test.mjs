@@ -18,7 +18,7 @@ function app(t, answer = 'Allow for this session') {
     async capabilities() {
       if (++state.reads === state.rotateAt) screen.generation = '22'
       return { ok: true, response: {
-        ok: true, epoch: '11', scope: state.scope, screens: [{ ...screen }], operations: ['snapshot', 'click', 'setText'],
+        ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', scope: state.scope, screens: [{ ...screen }], operations: ['snapshot', 'click', 'setText'],
         channels: { a11y: { enabled: 'yes', online: 'yes', displaySupport: { state: 'known', values: { 2: true } },
           displayOperations: { 2: state.available } } },
       } }
@@ -45,7 +45,7 @@ function app(t, answer = 'Allow for this session') {
     registrations.set(tool.name, tool)
     return () => registrations.delete(tool.name)
   } })
-  ctx.provide('computerUse', { register(name) { state.provider = name; return () => { state.provider = undefined } } })
+  ctx.provide('computerUse', { get providerName() { return state.provider }, register(name) { state.provider = name; return () => { state.provider = undefined } } })
   ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: () => () => {} })
   ctx.provide('userQuestions', { async ask({questions}) {
     state.approved++

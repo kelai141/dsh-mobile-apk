@@ -1,14 +1,25 @@
 // Separate RC2 profile only. No desktop bundle or legacy tool registration.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { createRequire } from 'node:module'
+import { ComputerUseRegistry } from '@deepseek-ai/dsh-computer-use'
 import { Config, CuaConfig, apply as activate, installCua } from '@deepseek-ai/dsh-cua'
 import { createPhoneControlBridge } from '../lib/native-bridge.js'
 import { channel, startup } from './virtual.mjs'
 
 export const name = 'dsh-android-cua-virtual'
-export const inject = ['agents', 'computerUse', 'tools', 'systemPrompt', 'sessions', 'sandboxPolicy']
+export const inject = ['agents', 'tools', 'systemPrompt', 'sessions', 'sandboxPolicy']
 
-export function apply(ctx, { screenId }) {
-  installVirtualProvider(ctx, screenId, createPhoneControlBridge(ctx))
+export function apply(ctx, config) {
+  if (config?.androidCuaProfile !== 'virtual-rc2') throw Error('Android CUA: missing isolated virtual-rc2 profile')
+  const require = createRequire(import.meta.url)
+  for (const pkg of ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']) {
+    if (require(pkg + '/package.json').version !== '0.3.0-rc.2') throw Error('Android CUA: wrong version of ' + pkg)
+  }
+  if (ctx.get('cuaEnabled') !== undefined || ctx.get('cuaAccess')) throw Error('Conflicting CUA provider')
+  if (ctx.get('computerUse') !== undefined) throw Error('Android CUA: conflicting provider registry')
+  new ComputerUseRegistry(ctx)
+  installVirtualProvider(ctx, config.screenId, createPhoneControlBridge(ctx))
+  if (ctx.computerUse?.providerName !== 'dsh-cua') throw Error('Android CUA: official provider missing')
 }
 
 export function installVirtualProvider(ctx, screenId, bridge) {
@@ -20,8 +31,8 @@ export function installVirtualProvider(ctx, screenId, bridge) {
   // agent and session to the awaited host execution, never to JSONL arguments.
   const settings = Config({ enabled: true, blockSystemInput: true })
   activate(ctx, settings)
-  const enabled = () => settings.enabled.get() === true && ctx.get('cuaEnabled') === true &&
-    ctx.get('cuaAccess') != null
+  const enabled = () => settings.enabled.get() === true && ctx.cuaEnabled === true &&
+    ctx.cuaAccess != null && ctx.computerUse?.providerName === 'dsh-cua'
   ctx.on('tools/execute', async (exec, next) => {
     if (exec.name !== 'cua') return next()
     if (!enabled() || !exec.agent?.session || ctx.agents.get(exec.agent.id) !== exec.agent) {
