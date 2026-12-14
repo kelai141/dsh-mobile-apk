@@ -26,6 +26,8 @@ class RepairModelNoticeTest {
     rootMissing: Boolean = false,
     unavailableCount: Int = 0,
     unavailableText: String = "",
+    hasInvalidPatch: Boolean = false,
+    invalidPatchText: String = "",
   ) = RepairModelNotice.present(
     failure = failure,
     candidateCount = candidateCount,
@@ -38,6 +40,8 @@ class RepairModelNoticeTest {
     rootMissingText = "运行时还没解出来（配置目录尚不存在）。请返回启动页重试引擎。",
     unavailableCount = unavailableCount,
     unavailableText = unavailableText,
+    hasInvalidPatch = hasInvalidPatch,
+    invalidPatchText = invalidPatchText,
   )
 
   // ── 1. 0 候选：社群那句话 ─────────────────────────────────────────────────
@@ -230,5 +234,20 @@ class RepairModelNoticeTest {
     assertTrue("根缺失压过 0 候选与诊断", rootMissing.text!!.startsWith("运行时还没解出来"))
     val defaultBad = present(candidateCount = 1, defaultModelAvailable = false, diagnosticsReady = false)
     assertTrue("默认不可用压过诊断", defaultBad.text!!.startsWith("当前默认模型不可用"))
+  }
+
+  @Test
+  fun `patch 解析失败且零候选时展示明确语法错误提示而不是未读到可用模型`() {
+    val notice = present(
+      candidateCount = 0,
+      defaultModelAvailable = false,
+      hasInvalidPatch = true,
+      invalidPatchText = "配置文件 cordis.patch.yml 解析失败，请修复后重新读取。",
+    )
+    assertTrue(notice.visible)
+    assertEquals("配置文件 cordis.patch.yml 解析失败，请修复后重新读取。", notice.text)
+    assertTrue(notice.appendSources)
+    assertFalse(notice.modelControlsEnabled)
+    assertTrue(notice.sendEnabled)
   }
 }

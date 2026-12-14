@@ -88,6 +88,10 @@ internal object RepairModelNotice {
     unavailableCount: Int = 0,
     /** 缺凭据时的正文；调用方必须给出，否则退化成 noModelText（同上，不留静默口子）。 */
     unavailableText: String = "",
+    /** True when any scanned `cordis.patch.{yml,yaml}` failed YAML parsing. */
+    hasInvalidPatch: Boolean = false,
+    /** Explicit message when 0 candidates were produced and a patch file failed to parse. */
+    invalidPatchText: String = "",
   ): Presentation {
     // 有候选才谈得上「用哪一枚」。0 候选时模型选择必须禁用，否则用户点下去只会拿到空选择器；
     // 但发送键不跟着关（issue #1012 A3）——见下面对 sendEnabled 的说明。
@@ -121,6 +125,13 @@ internal object RepairModelNotice {
         modelControlsEnabled = false,
         sendEnabled = true,
         unavailableCount = unavailableCount,
+      )
+      candidateCount == 0 && hasInvalidPatch && invalidPatchText.isNotEmpty() -> Presentation(
+        visible = true,
+        text = invalidPatchText,
+        appendSources = true,
+        modelControlsEnabled = false,
+        sendEnabled = true,
       )
       candidateCount == 0 -> Presentation(
         visible = true,
