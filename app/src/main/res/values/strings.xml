@@ -87,6 +87,7 @@
     <string name="ds_start_private_denied">应用无法写入自己的私有运行目录。公共文件授权不能解决此问题；请重启设备后再次打开应用，仍失败请打开控制台并复制日志反馈。安全模式只能隔离插件，不能修复目录权限。[private-storage-denied]</string>
     <string name="ds_start_storage_full">设备报告存储空间不足。请释放空间后再点「安全模式启动」；该按钮只隔离插件，不会释放空间。不要清除本应用的数据。[storage-full]</string>
     <string name="ds_start_runtime_unavailable">运行时或必需插件未就绪。请打开控制台并复制日志查看原因；安全模式保留现有恢复入口。[runtime-unavailable]</string>
+    <string name="ds_start_factory_bundle_drift">内嵌工厂插件身份与构建清单不一致（identity drift）。请打开控制台并复制日志，或重装与当前构建匹配的 APK。[factory-bundle-identity-drift]</string>
     <string name="ds_start_unknown">尚无法确定启动失败原因。请打开控制台或复制日志反馈；也可尝试安全模式，暂时隔离第三方插件。[start-unknown]</string>
     <string name="ds_start_retry">重试启动</string>
   <string name="ds_repair_assistant">修复助手</string>

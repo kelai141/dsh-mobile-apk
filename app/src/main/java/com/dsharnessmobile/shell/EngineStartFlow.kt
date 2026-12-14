@@ -1056,15 +1056,21 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // 「进程在 90s 预算内死亡」这种无指向的结论。
         val refusal = activity.engineManager.lastStartRefusal
         val refusalCode = activity.engineManager.lastStartRefusalCode
+        val effectiveRefusalCode = refusalCode
+          ?: if (activity.engineManager.lastHardBundleDriftWarnings.isNotEmpty()) {
+            EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT
+          } else {
+            null
+          }
         LogCollector.writeBootFail(
           activity, if (refusal != null) "engine-start-refused" else "engine-start-false",
           // issue #720：布尔时代的口径（"返回 false"）已随三态契约作废，落盘文案必须说清是哪一态。
           "EngineManager.startEngine() 判为 REFUSED（引擎未 spawn，原因见 refusalCode）"
-            + (refusalCode?.let { "；refusalCode=" + it } ?: "")
+            + (effectiveRefusalCode?.let { "；refusalCode=" + it } ?: "")
             // issue #309：把**判别性事实**（确诊项有几个）也写进 boot-fail，而不是只写进
             // LogCollector.log——后者只有采集器在跑时才落盘（独立评审 C6 指出的可诊断性缺口）。
             // 这一格正是「自动路径为什么没动」的唯一线索：空 = 只有低置信度条目命中。
-            + (refusalCode?.let { "；confirmed=" + activity.engineManager.lastStartRefusalConfirmed.joinToString(",") } ?: "")
+            + (effectiveRefusalCode?.let { "；confirmed=" + activity.engineManager.lastStartRefusalConfirmed.joinToString(",") } ?: "")
             + (refusal?.let { "；refusal=" + it } ?: ""),
         )
         // issue #309：解开闸门 A / 闸门 B 的互锁。
@@ -1092,7 +1098,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         }
         activity.runOnUiThread {
           if (!isCurrentEngineFlow(generation)) return@runOnUiThread
-          activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "引擎启动失败", "Engine failed to start"), startupFailureHint(activity, refusalCode))
+          activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "引擎启动失败", "Engine failed to start"), startupFailureHint(activity, effectiveRefusalCode))
           activity.showGuide()
         }
         // A foreign listener cannot be repaired by changing this app's profile or ownership.

@@ -65,6 +65,7 @@
   <string name="ds_start_private_denied">The app cannot write its private runtime folder. Public file access does not fix this. Restart the device and reopen the app; if it still fails, open the console and copy the log. Safe mode only removes plugins and cannot repair folder permissions. [private-storage-denied]</string>
   <string name="ds_start_storage_full">The device reports low storage. Free some space, then tap Start in safe mode; that button only removes plugins and frees no space. Do not clear this app data. [storage-full]</string>
   <string name="ds_start_runtime_unavailable">The runtime or a required plugin is not ready. Open the console and copy the log for the reason; safe mode keeps the existing recovery entries. [runtime-unavailable]</string>
+  <string name="ds_start_factory_bundle_drift">Bundled factory plugin identity drifted from the build manifest. Open the console to copy the log or reinstall a matching APK build. [factory-bundle-identity-drift]</string>
   <string name="ds_start_unknown">The startup failure cause is not known yet. Open the console or copy the log and report it; you can also try safe mode to remove third-party plugins temporarily. [start-unknown]</string>
   <string name="ds_start_retry">Retry startup</string>
   <string name="ds_repair_assistant">Repair</string>

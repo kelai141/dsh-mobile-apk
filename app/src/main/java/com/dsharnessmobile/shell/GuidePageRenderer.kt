@@ -20,6 +20,7 @@ internal fun startupFailureHintResource(code: String?): Int = when (code) {
   EngineManager.REFUSAL_PORT_FOREIGN -> R.string.ds_start_port_foreign
   EngineManager.REFUSAL_PRIVATE_STORAGE_DENIED -> R.string.ds_start_private_denied
   EngineManager.REFUSAL_STORAGE_FULL -> R.string.ds_start_storage_full
+  EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT -> R.string.ds_start_factory_bundle_drift
   EngineManager.REFUSAL_RUNTIME_UNAVAILABLE,
   EngineManager.REFUSAL_LIVE_RUNTIME_INCOMPLETE,
   EngineManager.REFUSAL_HARD_BUNDLE_SELECTION -> R.string.ds_start_runtime_unavailable
