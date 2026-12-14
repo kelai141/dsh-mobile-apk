@@ -40,8 +40,15 @@ def check_engine(tar, abi, version, assets):
         "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5", "koffi": "3.2.1", koffi: "3.2.1",
     }.items():
         targets[f"node_modules/{pkg}/package.json"] = (pkg, pin)
+    cua_patch = "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml"
+    if version == "0.3.0-rc.2":
+        for name in ["web-app", "computer-use", "cua", "agent-loop", "client-ui-session-panel"]:
+            key = "@deepseek-ai/dsh-" + name
+            targets[f"node_modules/{key}/package.json"] = (key, version)
     files = {f"node_modules/{koffi}/{native}/koffi.node",
              "node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm"}
+    if version == "0.3.0-rc.2":
+        files.add(cua_patch)
     for key in assets:
         if key.startswith("package/lib/"):
             files.add("node_modules/@deepseek-ai/dsh-client-ui-react/" + key[len("package/"):])
@@ -65,6 +72,8 @@ def check_engine(tar, abi, version, assets):
         else:
             checked[relative] = file_digest(stream, "sha256").hexdigest()
     require(set(checked) == set(targets) | files, "incomplete engine: " + str((set(targets) | files) - set(checked)))
+    if version == "0.3.0-rc.2":
+        require(checked[cua_patch] == assets.get("cua.patch.yml"), "wrong embedded CUA patch")
     return checked
 
 
@@ -101,6 +110,9 @@ def main():
     apk, out = Path(apk), Path(out)
     proof = json.loads(Path(".deploy-tmp/rc1-inputs.json").read_text())
     lock = json.loads(Path("scripts/source-build/harness-rc1.json").read_text())
+    if os.environ.get("DSH_CANDIDATE_VERSION") == "0.3.0-rc.2":
+        lock.update(json.loads(Path("scripts/source-build/harness-rc2.json").read_text()))
+    require(os.environ.get("DSH_CANDIDATE_VERSION", lock["version"]) == lock["version"], "unsupported candidate")
     require((proof["source"], proof["abi"], proof["version"], proof["commit"]) ==
             (source, abi, lock["version"], lock["commit"]), "stale candidate provenance")
     require(proof["overlay"] == digest(Path("scripts/snapshot-config/engine-overlay.json"))
@@ -113,6 +125,8 @@ def main():
     require(node["apkSha256"] == digest(apk) and node["version"] == "24.23.0" and node["abi"] == abi,
             "wrong Node proof or APK digest")
     assets = json.loads(Path(".deploy-tmp/rc1-assets.json").read_text())
+    if "cuaPatchSha256" in lock:
+        require(assets["assets"].get("cua.patch.yml") == lock["cuaPatchSha256"], "unreviewed CUA patch")
     with zipfile.ZipFile(apk) as archive:
         native = check_native(archive, abi, lock["bionilux"])
         for kind, sha in lock["runtimeAssets"].items():

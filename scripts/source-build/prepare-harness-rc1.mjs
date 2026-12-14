@@ -1,4 +1,5 @@
 // Local, input-only 0.3 rehearsal. No default workflow, release or signing path.
+import { candidateLock, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -12,11 +13,11 @@ const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const write = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const digest = path => sha(readFileSync(path))
-const lock = read(join(import.meta.dirname, 'harness-rc1.json'))
+const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? rc1.version)
 const { version, commit } = lock
 const tag = 'dsh-v' + version
 const previous = '0.2.2-rc.3'
-const upstreamRepo = '.deploy-tmp/harness-030rc1'
+const upstreamRepo = version === rc2.version ? '.deploy-tmp/harness-030rc2' : '.deploy-tmp/harness-030rc1'
 const koffiBinary = abi => '@koromix/koffi-android-' + (abi === 'arm64' ? 'arm64' : 'x64')
 const pi = '@earendil-works/pi-ai'
 const patch = 'scripts/patches/upstream/pi-ai-1.9.0.patch'
@@ -95,7 +96,7 @@ export function updateOverlay(m, abi) {
   Object.assign(m.requiredUpstreamPatches[0], { version: '1.9.0', sourceCommit: commit, sourcePath,
     patchSha256: lock.patchSha256, patch, patchBytes: 1946, reason: 'Apply the upstream pi-ai 1.9.0 streaming patch to the npm payload.' })
   m.assemblyInventory.sourceCommit = commit
-  m.comment = ['Isolated ' + tag + ' candidate. See scripts/source-build/harness-rc1.json.']
+  m.comment = ['Isolated ' + tag + ' candidate. See scripts/source-build/harness-candidate.mjs.']
   m.vendorTopNote = 'Pinned for ' + tag + '; never update by resolving latest.'
 }
 
@@ -148,12 +149,15 @@ async function main() {
   run(root, 'git', 'clone', '--no-hardlinks', '--no-checkout', root, out)
   run(out, 'git', 'checkout', '--detach', source)
   run(out, 'git', 'remote', 'remove', 'origin')
-  assert.equal(digest(join(scripts, 'source-build/harness-rc1.json')), digest(join(import.meta.dirname, 'harness-rc1.json')))
+  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-candidate.mjs']) {
+    assert.equal(digest(join(scripts, 'source-build', file)), digest(join(import.meta.dirname, file)))
+  }
   assert.equal(digest(join(scripts, 'source-build/prepare-harness-rc1.mjs')), digest(import.meta.filename))
   const contractPath = join(scripts, 'contract.json')
   const c = candidateContract(read(contractPath))
   const gapsPath = join(scripts, 'contract-pin-gaps.json')
   const gaps = read(gapsPath)
+  if (version === rc2.version) stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins))
   registerBuildPins(gaps.gaps, Object.fromEntries(Object.keys(lock.devPins).map(repo => [repo, read(join(out, repo, 'package.json'))])))
   node('scripts/source-build/check-package-lock-roots.mjs')
   run(out, 'git', 'clone', '--no-local', '--depth=1', '--branch', tag, realpathSync(opt.upstream), upstream)
@@ -177,7 +181,7 @@ async function main() {
   node('scripts/check-vendor-provenance.mjs')
   const provenance = join(scripts, 'vendor-provenance.json')
   const records = read(provenance)
-  const approved = {
+  const approved = lock.vendorManifests ?? {
     'dshmarketplace-plugin': 'c2adfaba63a67b03c28d974eb2d69eef7c0cee0800706cd799d607cb43e701a5',
     'dsh-plugin-subscriptions': 'c06092676b8ecdee2499819fb517df9e54d2a1aa00d8d7ec2e8f99d5db2547ea',
   }
@@ -208,7 +212,9 @@ async function main() {
   const slim = read(slimPath)
   for (const [name, lastSeenVersion] of Object.entries(lock.stale)) {
     assert(!m.packages[name] && !m.vendorTop[name] && !m.pins[name], 'retired package is now required: ' + name)
-    slim.engineStalePackages.push({ name, lastSeenVersion, reason: 'Unreachable in both RC1 base closures after DSH settings and AWS changes.' })
+    slim.engineStalePackages.push({ name, lastSeenVersion, reason: name === '@deepseek-ai/dsh-cua-bundle'
+      ? 'Retired in RC2; its desktop-only patch is now owned by web-app.'
+      : 'Unreachable in both candidate base closures after DSH settings and AWS changes.' })
   }
   write(slimPath, slim)
   const licenses = join(scripts, 'snapshot-config/engine-overlay-licenses.json')
