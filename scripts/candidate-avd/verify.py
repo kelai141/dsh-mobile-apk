@@ -78,7 +78,7 @@ def validate_source(run, art, sha, build_id, artifact_id):
 
 def verify_proof(proof, sha, digest):
     required = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.1',
-                    commit=COMMIT, nodeVersion='24.23.0', versionName=VERSION, versionCode=87)
+                    commit=COMMIT, nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
     check(all(proof.get(k) == v for k, v in required.items()), 'wrong candidate proof')
 
 
@@ -150,7 +150,7 @@ def main():
     output.mkdir()
     (output / 'identity.json').write_text(json.dumps(dict(**identity, run=build, artifact=artifact,
         apkSha256=expected, archiveSha256=art['digest'], engine='0.3.0-rc.1', versionName=VERSION,
-        versionCode=87, abi='x86_64', node='24.23.0'), indent=2))
+        versionCode=87, abi='x86_64', node='24.24.0'), indent=2))
 
 
 if __name__ == '__main__':

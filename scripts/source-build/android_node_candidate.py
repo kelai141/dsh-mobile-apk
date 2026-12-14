@@ -21,9 +21,11 @@ termux = module_from_spec(spec)
 spec.loader.exec_module(termux)
 LOCK = json.loads((HERE / "android-node-candidate.json").read_text())
 ARCH = {"arm64": ("aarch64", 183), "x86_64": ("x86_64", 62)}
+NODE_VERSION = LOCK["packages"]["nodejs-lts"]["version"].partition("-")[0]
 NODE = "usr/bin/node"
 CPP = "usr/lib/libc++_shared.so"
 ICU = {f"usr/lib/libicu{part}.so.79" for part in ("data", "uc", "i18n")}
+OPENSSL = {"usr/lib/libcrypto.so.4", "usr/lib/libssl.so.4"}
 SYSTEM = {"libc.so", "libdl.so", "libm.so", "liblog.so", "libandroid.so"}
 
 
@@ -39,6 +41,16 @@ def sha(data):
 def file_sha(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def pinned_record(records, pkg, abi, pin):
+    arch = ARCH[abi][0]
+    matches = [row for row in records if row["Package"] == pkg
+               and row["Architecture"] == arch and row["Version"] == pin["version"]]
+    require(len(matches) == 1, f"{pkg} {pin['version']} ({arch}): expected one record, found {len(matches)}")
+    row = matches[0]
+    require(row["SHA256"] == pin[abi], f"{pkg} differs from reviewed digest")
+    return row
 
 
 def inputs(abi, cache, report):
@@ -70,12 +82,10 @@ def inputs(abi, cache, report):
     records = list(termux.parse_stanzas(gzip.decompress(index).decode()))
     report.update(signedReleaseSha256=sha(signed), indexSha256=digest, packages={})
     for pkg, pin in LOCK["packages"].items():
-        row, = [r for r in records if r["Package"] == pkg]
-        require((row["Architecture"], row["Version"], row["SHA256"]) == (arch, pin["version"], pin[abi]),
-                f"{pkg} not at reviewed version, architecture and hash")
+        row = pinned_record(records, pkg, abi, pin)
         rel = row["Filename"]
         require(rel.startswith("pool/") and ".." not in rel.split("/"), "invalid Termux filename")
-        deb = read(Path(rel).name, termux.REPOSITORY + "/" + rel)
+        deb = read(Path(rel).name.replace(":", "_"), termux.REPOSITORY + "/" + rel)
         require(sha(deb) == pin[abi] and len(deb) == int(row["Size"]), f"{pkg} digest mismatch")
         report["packages"][pkg] = {"file": rel, "sha256": sha(deb)}
         yield pkg, deb
@@ -93,20 +103,21 @@ def filesystem_tar(deb):
 def payload(abi, cache, report):
     result = {}
     for pkg, deb in inputs(abi, cache, report):
-        # No package scripts or arbitrary extraction: just five regular ELF members.
+        # No package scripts or arbitrary extraction: only the reviewed regular ELF members.
         data = filesystem_tar(deb)
         with tarfile.open(fileobj=io.BytesIO(data)) as package:
             if pkg == "nodejs-lts":
                 header = package.extractfile("./data/data/com.termux/files/usr/include/node/node_version.h").read()
                 require(b"#define NODE_MODULE_VERSION 137\n" in header, "unexpected Node addon ABI")
                 report["nodeModuleVersion"] = 137
-            names = {"libc++": [CPP], "nodejs-lts": [NODE], "libicu": sorted(ICU)}[pkg]
+            names = {"libc++": [CPP], "nodejs-lts": [NODE],
+                     "libicu": sorted(ICU), "openssl": sorted(OPENSSL)}[pkg]
             for name in names:
                 src = "./data/data/com.termux/files/" + name + (".1" if name in ICU else "")
                 item = package.getmember(src)
                 require(item.isfile(), f"{src} not a file")
                 result[name] = package.extractfile(item).read()
-    require(b"24.23.0\0" in result[NODE], "unexpected embedded Node version")
+    require(NODE_VERSION.encode("ascii") + b"\0" in result[NODE], "unexpected embedded Node version")
     report["runtime"] = {k: sha(v) for k, v in result.items()}
     require(report["runtime"] == LOCK["runtime"][abi], "runtime files differ from reviewed package members")
     return result
@@ -145,7 +156,7 @@ def check_closure(files, machine):
         needs.update(used)
         exports.update(provided)
         queue.extend("usr/lib/" + name for name in libs - SYSTEM)
-    require({NODE, CPP, *ICU} <= seen, "Node/ICU dependency graph incomplete")
+    require({NODE, CPP, *ICU, *OPENSSL} <= seen, "Node/ICU/OpenSSL dependency graph incomplete")
     missing = sorted(s for s in needs - exports if s.startswith(("_Z", "sqlite3_", "ares_", "SSL_", "OPENSSL_")) or s.endswith("_79"))
     require(not missing, f"unresolved non-system symbols: {missing[:6]}")
     return sorted(seen)
@@ -234,7 +245,7 @@ def main():
     group.add_argument("--check-apk", type=Path)
     args = parser.parse_args()
     if args.stage:
-        report = {"abi": args.abi, "version": LOCK["packages"]["nodejs-lts"]["version"]}
+        report = {"abi": args.abi, "version": NODE_VERSION}
         stage(args.abi, args.base or ROOT / f"base/base-usr-{args.abi}.tar.xz", args.stage, args.cache, report)
     else:
         report = json.loads(args.report.read_text())

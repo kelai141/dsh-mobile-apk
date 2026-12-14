@@ -4,9 +4,9 @@
   "fingerprint": "CC72CF8BA7DBFA0182877D045A897D96E57CF20C",
   "packages": {
     "nodejs-lts": {
-      "version": "24.23.0",
-      "arm64": "28e23c835d723a70b75cfd3d530b4e4231c0e53c6d2ffa6426f77d0d9cb19b64",
-      "x86_64": "687e8adbd4090962a932a6471d74c6ab584c5241b7834078d59649b640f25878"
+      "version": "24.24.0-1",
+      "arm64": "b7c171b8f490714933be33d522877fd933c49383e75646bb362019b2154a8678",
+      "x86_64": "5ab4f9fc2fd971f2e9648c285c0b8399cd96e10bbfdd9efa61c5e6e35d6d1374"
     },
     "libicu": {
       "version": "79.1",
@@ -17,22 +17,31 @@
       "version": "30",
       "arm64": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca",
       "x86_64": "c9bcd9a8067a19c9c0e4893a72d314a2e37d6b67ce8dd05c67b9bbacad044b4f"
+    },
+    "openssl": {
+      "version": "1:4.1.1",
+      "arm64": "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368",
+      "x86_64": "df37942cf8c626a925392607e920c1ba4e2afd6ff7a38c9b601bbce30c4e240c"
     }
   },
   "runtime": {
     "arm64": {
-      "usr/bin/node": "0ee5a7de042678718c23ff755266584b0e297f097a7698d92696e2de6a0e9171",
+      "usr/bin/node": "112f8320a4f414579934dd01d77ac2bc0988ff97a429d1452fe67f651a5cf627",
       "usr/lib/libicudata.so.79": "2d400e6194396f33fef36e7e6f284b4b9cb70fbd87c027273415862bbb6bb2fe",
       "usr/lib/libicui18n.so.79": "1fa0fa1585efd24270bb45acf6a21978c985c43cd240279df47ad869f636b0c7",
       "usr/lib/libicuuc.so.79": "95c9532a159c1e1736ed84d7c075aa6edc447a39c231465c2d3c68fe83f1b10e",
-      "usr/lib/libc++_shared.so": "05bef9d3901910c3ff8ab450b03bc8b28383d363a2290f2f7b9aed7331ea6ff7"
+      "usr/lib/libc++_shared.so": "05bef9d3901910c3ff8ab450b03bc8b28383d363a2290f2f7b9aed7331ea6ff7",
+      "usr/lib/libcrypto.so.4": "27a9916ac89b8dc5c1971d77a79675089571c3376db468f99c031b55d0293c69",
+      "usr/lib/libssl.so.4": "a0ec81f7b318a2713c9fc6ea90e23e58e1d18c79423a6a9f70cfc0f1eacb2c7a"
     },
     "x86_64": {
-      "usr/bin/node": "c9ede39a59817f1ab3d1f5371be8ce5c3f863b8b5767f344b9ee89c9e25104dc",
+      "usr/bin/node": "cbd2b535460f974dde9037d3f865c206c7c50a6fa81b3c897de9e84e5be4496d",
       "usr/lib/libicudata.so.79": "310567b1ab4995e54c90d1b7d01f6ca434d77ecee64667f67d43cffe0513d03f",
       "usr/lib/libicui18n.so.79": "f20b68214156e22cbcbb934146613ba949aa3b37326f4156d2b7860bc773061e",
       "usr/lib/libicuuc.so.79": "2dc8ff09eeb70ef51dd1506f40850cf95ee65637a7a6e1f20607eb1bd0ff9235",
-      "usr/lib/libc++_shared.so": "39faf2d59346e65a18980f207794fab2f1faff8a8de3f087b8319a181fa16fbd"
+      "usr/lib/libc++_shared.so": "39faf2d59346e65a18980f207794fab2f1faff8a8de3f087b8319a181fa16fbd",
+      "usr/lib/libcrypto.so.4": "4fb3d724a5dcf06757fdc9e5e97dc29e305aae78d904d0aada80fcdcea81d250",
+      "usr/lib/libssl.so.4": "094f9673f8770790d6e4dc95354943b2556d79e5a7a7f325fd7efdbfe4fedefa"
     }
   }
 }

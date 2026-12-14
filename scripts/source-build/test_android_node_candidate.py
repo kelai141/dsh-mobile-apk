@@ -9,6 +9,25 @@ import android_node_candidate as node
 
 
 class CandidateTest(unittest.TestCase):
+    def test_select_exact_package_revision_in_either_order(self):
+        pin = {"version": "24.24.0", "arm64": "reviewed"}
+        row = dict(Package="nodejs-lts", Architecture="aarch64", Version=pin["version"], SHA256="reviewed")
+        other = [dict(row, Version="24.24.0-1"), dict(row, Architecture="x86_64"), dict(row, Package="other")]
+        for records in ([row, *other], [*other, row]):
+            self.assertIs(node.pinned_record(records, "nodejs-lts", "arm64", pin), row)
+        with self.assertRaisesRegex(ValueError, "found 0"):
+            node.pinned_record(other, "nodejs-lts", "arm64", pin)
+
+    def test_reject_duplicate_or_republished_revision(self):
+        pin = {"version": "1", "x86_64": "reviewed"}
+        row = dict(Package="libicu", Architecture="x86_64", Version="1", SHA256="reviewed")
+        changed = dict(row, SHA256="changed")
+        for duplicate in (row, changed):
+            with self.assertRaisesRegex(ValueError, "found 2"):
+                node.pinned_record([row, duplicate], "libicu", "x86_64", pin)
+        with self.assertRaisesRegex(ValueError, "digest"):
+            node.pinned_record([changed], "libicu", "x86_64", pin)
+
     def test_wrong_base_cannot_stage_or_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "base"
@@ -49,8 +68,8 @@ class CandidateTest(unittest.TestCase):
 
     def test_link_closure_and_symbols(self):
         cxx = "_ZNSt6__ndk113__hash_memoryEPKvm"
-        libs = {Path(p).name for p in node.ICU | {node.CPP}}
-        files = {p: p for p in node.ICU | {node.NODE, node.CPP}}
+        libs = {Path(p).name for p in node.ICU | node.OPENSSL | {node.CPP}}
+        files = {p: p for p in node.ICU | node.OPENSSL | {node.NODE, node.CPP}}
 
         def elf(name, _machine):
             if name == node.NODE:
@@ -61,6 +80,9 @@ class CandidateTest(unittest.TestCase):
             self.assertEqual(node.check_closure(files, 62), sorted(files))
             with self.assertRaisesRegex(ValueError, "unresolved Android dependency"):
                 node.check_closure({p: p for p in files if "icuuc" not in p}, 62)
+            for library in node.OPENSSL:
+                with self.assertRaisesRegex(ValueError, "unresolved Android dependency"):
+                    node.check_closure({p: p for p in files if p != library}, 62)
             with self.assertRaisesRegex(ValueError, "non-system symbols"):
                 node.check_closure({**files, node.CPP: "old libc++"}, 62)
 
