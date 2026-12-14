@@ -32,6 +32,22 @@ test('notices retain dpkg and include all four fixed Shizuku artifacts and MIT t
   assert.match(notices, /Shizuku-API-MIT\.txt/)
 }))
 
+test('notices list OpenSSL and its compatibility package independently', () => fixture(({ dir, check }) => {
+  writeFileSync(join(dir, 'scripts/third-party-licenses.json'), JSON.stringify(sourceMatrix))
+  const status = join(dir, 'usr/var/lib/dpkg/status')
+  writeFileSync(status, 'Package: openssl\nVersion: 1:4.1.1\n\nPackage: openssl3\nVersion: 3.6.5\n\n')
+  const result = check()
+  assert.equal(result.status, 0, result.stderr)
+  const notices = readFileSync(join(dir, 'notices.md'), 'utf8')
+  assert.match(notices, /\| openssl \| 1:4\.1\.1 \| Apache-2\.0 \|/)
+  assert.match(notices, /\| openssl3 \| 3\.6\.5 \| Apache-2\.0 \|/)
+
+  writeFileSync(status, 'Package: openssl-unlisted\nVersion: 1\n\n', { flag: 'a' })
+  const unknown = check()
+  assert.equal(unknown.status, 1)
+  assert.match(unknown.stderr, /openssl-unlisted@1/)
+}))
+
 test('missing SDK license refuses packaging', () => fixture(({ dir, check }) => {
   rmSync(join(dir, 'LICENSES/Shizuku-API-MIT.txt'))
   const result = check()
