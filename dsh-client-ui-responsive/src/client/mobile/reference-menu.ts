@@ -179,8 +179,8 @@ export class ReferenceMenuEnhancer {
   private readonly checked = new Set<string>()
   private observer: MutationObserver | null = null
   /** 按行去抖（#169-6）：同一行的三连手势只动作一次，但**不**吞掉别的行。 */
-  private readonly lastGesture = new WeakMap<Element, number>()
-  private scheduled = false
+  private lastGesture = new WeakMap<Element, number>()
+  private frame: number | null = null
 
   private readonly onGesture = (event: MouseEvent): void => {
     if (!isMobileForm()) return
@@ -225,12 +225,13 @@ export class ReferenceMenuEnhancer {
     document.removeEventListener('click', this.onMenuClick, true)
     this.observer?.disconnect()
     this.observer = null
-    // issue #1527：在途标志不能带过 detach。整段插入是异步的（每项最长 1500+600ms），
-    // 在途时关面板再 re-attach（enhancer 实例被复用）会让 `if (this.busy) return` 一直挡住点击：
-    // 按钮看着可用、点下去什么都不发生，且没有任何提示。
-    // 代次 +1 让**旧插入链**的 finally 不再动新链的在途标志（否则旧链收尾会把新链的守卫抹掉，
-    // 双击又能起第三条链 —— #1404 的重复插入原样复发）。
-    this.generation += 1
+    // A queued frame or a pending pick still belongs to the previous menu.
+    if (this.frame !== null) cancelAnimationFrame(this.frame)
+    this.frame = null
+    this.lifetime.abort()
+    this.lifetime = new AbortController()
+    this.lastGesture = new WeakMap()
+    this.lastReport = ''
     this.busy = false
     this.syncBusy()
     this.clearState()
@@ -238,10 +239,9 @@ export class ReferenceMenuEnhancer {
 
   /** Coalesce DOM churn into one enhance pass per frame. */
   private schedule(): void {
-    if (this.scheduled) return
-    this.scheduled = true
-    requestAnimationFrame(() => {
-      this.scheduled = false
+    if (this.frame !== null) return
+    this.frame = requestAnimationFrame(() => {
+      this.frame = null
       this.enhance()
     })
   }
@@ -404,14 +404,8 @@ export class ReferenceMenuEnhancer {
    */
   private busy = false
 
-  /**
-   * 在途代次（issue #1527）：`detach` 时 +1。
-   *
-   * `busy` 是**实例级**状态，而 `addSelected` 的收尾是异步的：detach 之后旧链仍在跑，
-   * 它无条件把 `busy` 置回 false 就会抹掉 re-attach 之后新链的在途标志。代次让「收尾」
-   * 只对它自己那条链生效。
-   */
-  private generation = 0
+  // Each attachment owns its selection, polling timers and busy state.
+  private lifetime = new AbortController()
 
   private statusText(base: string): string {
     return this.lastReport === '' ? base : base + ' · ' + this.lastReport
@@ -420,14 +414,14 @@ export class ReferenceMenuEnhancer {
   /** Insert every checked candidate through upstream's settle-pick, one reference at a time. */
   private async addSelected(): Promise<void> {
     if (this.busy) return
-    const generation = this.generation
+    const { signal } = this.lifetime
     this.busy = true
     this.syncBusy()
     try {
-      await this.insertChecked()
+      await this.insertChecked(signal)
     } finally {
       // 只收自己那条链的尾：detach 之后重新起来的链由它自己收（issue #1527）。
-      if (this.generation === generation) {
+      if (!signal.aborted) {
         this.busy = false
         this.syncBusy()
       }
@@ -443,12 +437,13 @@ export class ReferenceMenuEnhancer {
     else add.removeAttribute('aria-busy')
   }
 
-  private async insertChecked(): Promise<void> {
+  private async insertChecked(signal: AbortSignal): Promise<void> {
     const keys = [...this.checked]
     let inserted = 0
     this.lastReport = ''
     for (const key of keys) {
-      const ok = await this.pickByKey(key)
+      const ok = await this.pickByKey(key, signal)
+      if (signal.aborted) return
       if (!ok) break
       inserted++
       this.checked.delete(key)
@@ -478,18 +473,20 @@ export class ReferenceMenuEnhancer {
    * appears ends the sequence (reported by the caller) rather than inventing text upstream would
    * not have produced.
    */
-  private async pickByKey(key: string): Promise<boolean> {
+  private async pickByKey(key: string, signal: AbortSignal): Promise<boolean> {
     const editable = composerEditable()
     if (editable === null) return false
     editable.focus()
+    if (signal.aborted) return false
     if (document.querySelector(MENU_SELECTOR) === null) {
       document.execCommand('insertText', false, '@')
-      if (!(await this.waitFor(() => this.findRow(key) !== null))) return false
+      const ready = await this.waitFor(signal, () => this.findRow(key) !== null)
+      if (!ready || signal.aborted) return false
     }
     const row = this.findRow(key)
     if (row === null) return false
     row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
-    await this.waitFor(() => document.querySelector(MENU_SELECTOR) === null || this.findRow(key) === null, 600)
+    await this.waitFor(signal, () => document.querySelector(MENU_SELECTOR) === null || this.findRow(key) === null, 600)
     return true
   }
 
@@ -502,14 +499,23 @@ export class ReferenceMenuEnhancer {
   }
 
   /** Poll one predicate for up to `timeout` ms (menu open/close is not observable otherwise). */
-  private waitFor(predicate: () => boolean, timeout = 1500): Promise<boolean> {
+  private waitFor(signal: AbortSignal, predicate: () => boolean, timeout = 1500): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false)
     return new Promise((resolve) => {
       const started = Date.now()
-      const tick = (): void => {
-        if (predicate()) { resolve(true); return }
-        if (Date.now() - started > timeout) { resolve(false); return }
-        setTimeout(tick, 60)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (matched: boolean): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        resolve(matched)
       }
+      const cancel = (): void => finish(false)
+      const tick = (): void => {
+        if (predicate()) return finish(true)
+        if (Date.now() - started > timeout) return finish(false)
+        timer = setTimeout(tick, 60)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
       tick()
     })
   }
