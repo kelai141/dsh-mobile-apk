@@ -416,7 +416,7 @@ impl<J: Journal> Controller<J> {
                 self.exchanges = self.exchanges.saturating_add(1);
                 self.elapsed_us = self.elapsed_us.saturating_add(elapsed);
                 if let (false, Ok(request), Ok(reply)) = (nonblocking, serde_json::from_str::<Value>(payload), serde_json::from_str::<Value>(&response)) {
-                    if matches!(request["kind"].as_str(), Some("prepare" | "commit" | "settle" | "cancel" | "fallbackUnavailableA11y")) {
+                    if matches!(request["kind"].as_str(), Some("prepare" | "commit" | "settle" | "cancel" | "fallbackUnavailableA11y" | "acknowledgeUnknown")) {
                         let saved = request["callId"].as_str().and_then(|id| self.saved.get(id));
                         let plan = reply.get("plan");
                         let operation = saved.map(|saved| saved.plan.op).or_else(|| request["operation"].as_str()).filter(|value| value.len() <= 64);
@@ -479,6 +479,7 @@ impl<J: Journal> Controller<J> {
             "commit" => self.handle_commit(object),
             "settle" => self.handle_settle(object),
             "cancel" => self.handle_cancel(object),
+            "acknowledgeUnknown" => self.handle_acknowledge_unknown(object),
             "fallback" => self.handle_fallback(object),
             "fallbackUnavailableA11y" => self.handle_observed_fallback(object),
             "operationStatus" => self.handle_operation_status(object),
@@ -659,7 +660,7 @@ impl<J: Journal> Controller<J> {
             "code":code, "executed":"unknown", "screenId":screen});
         match code {
             "operation-unknown" => {
-                response["detail"] = json!("verify the prior operation before making any further changes");
+                response["detail"] = json!("verify the prior operation before making any further changes; call acknowledgeUnknown to release the unknown lock");
                 if let Some(id) = self.lifecycle.unknown_for(bytes) {
                     let meta = self.admissions.get(id);
                     response["blockingCall"] = json!({
@@ -667,9 +668,10 @@ impl<J: Journal> Controller<J> {
                         "admittedAtMs":meta.map(|(_, at)| at)
                     });
                 }
+                response["ledger"] = self.ledger_summary();
             }
             "capacity-exhausted" => {
-                response["detail"] = json!("wait for active calls to settle; review unknown outcomes before retrying");
+                response["detail"] = json!("wait for active calls to settle; review unknown outcomes and call acknowledgeUnknown before retrying");
                 response["ledger"] = self.ledger_summary();
             }
             _ => return error_json(code, error.detail(), screen),
@@ -987,6 +989,99 @@ impl<J: Journal> Controller<J> {
                 .unwrap_or_else(|| {
                     error_json("invalid-state", "terminal call has no saved receipt", screen_id.as_deref())
                 }),
+        }
+    }
+
+    fn handle_acknowledge_unknown(&mut self, request: &Map<String, Value>) -> String {
+        if let Err(response) = allowed(
+            request,
+            &["protocolVersion", "kind", "epoch", "callId", "all", "diagnostic"],
+        ) {
+            return response;
+        }
+        let epoch = match required_id(request, "epoch") {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        if epoch != self.epoch {
+            return error_json(
+                "epoch-mismatch",
+                "request epoch does not match this native session",
+                None,
+            );
+        }
+        let call_id = match optional_string(request, "callId") {
+            Ok(value) => value.map(str::to_owned),
+            Err(response) => return response,
+        };
+        if call_id.as_deref() == Some("") {
+            return error_json("invalid-request", "callId must be a non-empty string", None);
+        }
+        let all = match request.get("all") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return error_json("invalid-request", "all must be a boolean", None),
+        };
+        if call_id.is_some() && all {
+            return error_json(
+                "invalid-request",
+                "callId and all cannot be used together",
+                None,
+            );
+        }
+        if call_id.is_none() && !all {
+            return error_json(
+                "invalid-request",
+                "either callId or all=true is required",
+                None,
+            );
+        }
+        let diagnostic = match optional_string(request, "diagnostic") {
+            Ok(value) => value.map(str::to_owned),
+            Err(response) => return response,
+        };
+
+        if let Some(call_id) = call_id {
+            match self
+                .lifecycle
+                .acknowledge_unknown(&call_id, diagnostic.as_deref())
+            {
+                Ok(receipt) => {
+                    self.saved.remove(&call_id);
+                    let mut value: Value =
+                        serde_json::from_str(&receipt_json(&call_id, &receipt))
+                            .unwrap_or_else(|_| json!({}));
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("acknowledged".into(), json!(true));
+                        object.insert("ledger".into(), self.ledger_summary());
+                    }
+                    value.to_string()
+                }
+                Err(error) => error_json(error_code(&error), error.detail(), None),
+            }
+        } else {
+            match self
+                .lifecycle
+                .acknowledge_all_unknown(diagnostic.as_deref())
+            {
+                Ok(cleared) => {
+                    for id in &cleared {
+                        self.saved.remove(id);
+                    }
+                    json!({
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "ok": true,
+                        "code": crate::lifecycle::receipt_codes::ACKNOWLEDGED_UNKNOWN,
+                        "executed": if cleared.is_empty() { "no" } else { "unknown" },
+                        "acknowledged": true,
+                        "clearedCount": cleared.len(),
+                        "clearedCallIds": cleared,
+                        "ledger": self.ledger_summary(),
+                    })
+                    .to_string()
+                }
+                Err(error) => error_json(error_code(&error), error.detail(), None),
+            }
         }
     }
 

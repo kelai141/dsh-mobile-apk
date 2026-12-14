@@ -76,6 +76,7 @@ pub mod receipt_codes {
     pub const RECOVERED_BEFORE_DISPATCH: &str = "recovered-before-dispatch";
     pub const RECOVERED_UNSETTLED: &str = "recovered-unsettled";
     pub const WITHDRAWN_BEFORE_DISPATCH: &str = "withdrawn-before-dispatch";
+    pub const ACKNOWLEDGED_UNKNOWN: &str = "acknowledged-unknown";
 }
 
 /// 生命周期错误。`code` 是稳定机器码，`detail` 只用于诊断。
@@ -989,6 +990,125 @@ impl<J: Journal> Lifecycle<J> {
             ));
         }
         Ok(receipt)
+    }
+
+    /// Explicitly acknowledge an uncertain (`Phase::Unknown`) call after caller inspection.
+    ///
+    /// Transitions the record to `Phase::Settled` with `executed=unknown`, `ok=false`,
+    /// and `code=acknowledged-unknown`, unblocking identical-request suppression and
+    /// allowing future `compact()` runs on retiring journals to evict the record.
+    pub fn acknowledge_unknown(
+        &mut self,
+        call_id: &str,
+        diagnostic: Option<&str>,
+    ) -> Result<Receipt, LifecycleError> {
+        let record = self
+            .state
+            .records
+            .get(call_id)
+            .ok_or_else(|| not_found(call_id))?;
+        if record.phase != Phase::Unknown {
+            return Err(LifecycleError::new(
+                codes::INVALID_TRANSITION,
+                format!("call {call_id} is not in unknown phase"),
+            ));
+        }
+
+        let screen_id = record
+            .receipt
+            .as_ref()
+            .and_then(Receipt::screen_id)
+            .map(str::to_owned);
+        let note = diagnostic
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("unknown outcome acknowledged by caller");
+        let receipt = Receipt::new(
+            false,
+            receipt_codes::ACKNOWLEDGED_UNKNOWN,
+            Executed::Unknown,
+            screen_id,
+        )?
+        .with_diagnostic(note)?;
+
+        let mut next = self.state.clone();
+        {
+            let record = next
+                .records
+                .get_mut(call_id)
+                .ok_or_else(|| not_found(call_id))?;
+            record.phase = Phase::Settled;
+            record.receipt = Some(receipt.clone());
+        }
+        if self.journal.supports_retirement() {
+            compact(&mut self.journal, &mut next, self.limits)?;
+        }
+        self.commit(next).map_err(|failure| match failure {
+            CommitFailure::Encode(error) | CommitFailure::Store(error) => error,
+        })?;
+        Ok(receipt)
+    }
+
+    /// Explicitly acknowledge every `Phase::Unknown` record in ledger order.
+    pub fn acknowledge_all_unknown(
+        &mut self,
+        diagnostic: Option<&str>,
+    ) -> Result<Vec<String>, LifecycleError> {
+        let note = diagnostic
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("unknown outcomes acknowledged by caller");
+        // Validate diagnostic even when no unknown records exist.
+        Receipt::new(
+            false,
+            receipt_codes::ACKNOWLEDGED_UNKNOWN,
+            Executed::Unknown,
+            None,
+        )?
+        .with_diagnostic(note)?;
+
+        let ids: Vec<String> = self
+            .state
+            .order
+            .iter()
+            .filter(|id| {
+                self.state
+                    .records
+                    .get(id.as_str())
+                    .is_some_and(|record| record.phase == Phase::Unknown)
+            })
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+
+        let mut next = self.state.clone();
+        for id in &ids {
+            if let Some(record) = next.records.get_mut(id) {
+                let screen_id = record
+                    .receipt
+                    .as_ref()
+                    .and_then(Receipt::screen_id)
+                    .map(str::to_owned);
+                let receipt = Receipt::new(
+                    false,
+                    receipt_codes::ACKNOWLEDGED_UNKNOWN,
+                    Executed::Unknown,
+                    screen_id,
+                )?
+                .with_diagnostic(note)?;
+                record.phase = Phase::Settled;
+                record.receipt = Some(receipt);
+            }
+        }
+        if self.journal.supports_retirement() {
+            compact(&mut self.journal, &mut next, self.limits)?;
+        }
+        self.commit(next).map_err(|failure| match failure {
+            CommitFailure::Encode(error) | CommitFailure::Store(error) => error,
+        })?;
+        Ok(ids)
     }
 
     /// 只读快照。
