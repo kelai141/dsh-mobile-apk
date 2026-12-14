@@ -21,6 +21,7 @@ termux = module_from_spec(spec)
 spec.loader.exec_module(termux)
 LOCK = json.loads((HERE / "android-node-candidate.json").read_text())
 ARCH = {"arm64": ("aarch64", 183), "x86_64": ("x86_64", 62)}
+NODE_VERSION = LOCK["packages"]["nodejs-lts"]["version"]
 NODE = "usr/bin/node"
 CPP = "usr/lib/libc++_shared.so"
 ICU = {f"usr/lib/libicu{part}.so.79" for part in ("data", "uc", "i18n")}
@@ -39,6 +40,16 @@ def sha(data):
 def file_sha(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def pinned_record(records, pkg, abi, pin):
+    arch = ARCH[abi][0]
+    matches = [row for row in records if row["Package"] == pkg
+               and row["Architecture"] == arch and row["Version"] == pin["version"]]
+    require(len(matches) == 1, f"{pkg} {pin['version']} ({arch}): expected one record, found {len(matches)}")
+    row = matches[0]
+    require(row["SHA256"] == pin[abi], f"{pkg} differs from reviewed digest")
+    return row
 
 
 def inputs(abi, cache, report):
@@ -70,9 +81,7 @@ def inputs(abi, cache, report):
     records = list(termux.parse_stanzas(gzip.decompress(index).decode()))
     report.update(signedReleaseSha256=sha(signed), indexSha256=digest, packages={})
     for pkg, pin in LOCK["packages"].items():
-        row, = [r for r in records if r["Package"] == pkg]
-        require((row["Architecture"], row["Version"], row["SHA256"]) == (arch, pin["version"], pin[abi]),
-                f"{pkg} not at reviewed version, architecture and hash")
+        row = pinned_record(records, pkg, abi, pin)
         rel = row["Filename"]
         require(rel.startswith("pool/") and ".." not in rel.split("/"), "invalid Termux filename")
         deb = read(Path(rel).name, termux.REPOSITORY + "/" + rel)
@@ -106,7 +115,7 @@ def payload(abi, cache, report):
                 item = package.getmember(src)
                 require(item.isfile(), f"{src} not a file")
                 result[name] = package.extractfile(item).read()
-    require(b"24.23.0\0" in result[NODE], "unexpected embedded Node version")
+    require(NODE_VERSION.encode("ascii") + b"\0" in result[NODE], "unexpected embedded Node version")
     report["runtime"] = {k: sha(v) for k, v in result.items()}
     require(report["runtime"] == LOCK["runtime"][abi], "runtime files differ from reviewed package members")
     return result
@@ -234,7 +243,7 @@ def main():
     group.add_argument("--check-apk", type=Path)
     args = parser.parse_args()
     if args.stage:
-        report = {"abi": args.abi, "version": LOCK["packages"]["nodejs-lts"]["version"]}
+        report = {"abi": args.abi, "version": NODE_VERSION}
         stage(args.abi, args.base or ROOT / f"base/base-usr-{args.abi}.tar.xz", args.stage, args.cache, report)
     else:
         report = json.loads(args.report.read_text())

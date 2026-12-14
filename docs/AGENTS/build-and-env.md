@@ -439,11 +439,11 @@ WebView 83：快照与注入的最终 JS 以 `chrome83` 降级，保留原生可
 
 JSON 的 `rawCount` 是合并别名前的失败数。`issues` 里 `path`、`line` 指向源码，`docLines` 是需核对的地图行号；`expected` 是前缀、基线候选或符号哈希，`actual` 是实际行内容数组，无对应值时用 null。按 `suggestedFix` 核对后再修改，不要把现有源码直接刷成基线。只有解析到同一文件且判据、结果相同的锚点才合并展示；不改变任何原始判据。
 
-### Android Node 24.23.0 候选（非发布）
+### Android Node 24.24.0 候选（非发布）
 
 `build-apk.yml` 的 `node_candidate` 默认关闭。仅在手动构建中选择 `abi=both`、`node_candidate=true`、`source_audit=false`、`suffix=-node24-test`。保留当前生产 DSH、原始 LFS、原门禁和发布工作流；不改宿主 Node 或 Bionilux。候选 APK 与来源报告分别以 `node-candidate-apk-` 和 `node-candidate-proof-` 开头。两份报告和两个 APK 缺一不可；拿到单个文件不等于验收通过。
 
-原始 24.18.0 的基座只有 ICU 78。24.23.0 需要 ICU 79，且老 libc++ 缺少 `__hash_memory`。候选脚本保留 78 和原有通用链接，另放 79 的 data、uc、i18n 三个 SONAME，并换用 libc++ 30。两个架构只共用已钉 SHA-256 的 Termux bootstrap 所带公钥；索引、deb 和 ELF 分架构校验。脚本通过 InRelease 签名核对索引，再检查 [输入锁](../../scripts/source-build/android-node-candidate.json) 的包版本、架构、包及五个运行文件的摘要。上游换包或相同版本重打均中止；不得直接重填摘要放行。
+原始 24.18.0 的基座只有 ICU 78。24.24.0 需要 ICU 79，且老 libc++ 缺少 `__hash_memory`。候选脚本保留 78 和原有通用链接，另放 79 的 data、uc、i18n 三个 SONAME，并换用 libc++ 30。两个架构只共用已钉 SHA-256 的 Termux bootstrap 所带公钥；索引、deb 和 ELF 分架构校验。脚本通过 InRelease 签名核对索引，再检查 [输入锁](../../scripts/source-build/android-node-candidate.json) 的包版本、架构、包及五个运行文件的摘要。按包名、架构和完整包版本唯一定位。nodejs-lts 24.24.0 链接基座已有的 OpenSSL 3，不能替换为依赖 OpenSSL 4 的 24.24.0-1。缺失、重复或相同版本重打均中止；不得直接重填摘要放行。
 
 在 Linux（Python 3.11+、GnuPG、dpkg-deb、readelf）上可复测：
 

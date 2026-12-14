@@ -110,7 +110,7 @@ def main():
                key=lambda p: tuple(map(int, p.parent.name.split("."))))
     check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True))
     node = json.loads(Path(f".deploy-tmp/{'arm64' if abi == 'arm64' else 'x64'}-base/node-candidate.json").read_text())
-    require(node["apkSha256"] == digest(apk) and node["version"] == "24.23.0" and node["abi"] == abi,
+    require(node["apkSha256"] == digest(apk) and node["version"] == "24.24.0" and node["abi"] == abi,
             "wrong Node proof or APK digest")
     assets = json.loads(Path(".deploy-tmp/rc1-assets.json").read_text())
     with zipfile.ZipFile(apk) as archive:

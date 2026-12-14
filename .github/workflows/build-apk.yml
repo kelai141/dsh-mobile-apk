@@ -29,7 +29,7 @@ on:
         type: string
         default: ''
       node_candidate:
-        description: '仅验证 Android Node 24.23.0（须选 both，后缀 -node24-test；不发布）'
+        description: '仅验证 Android Node 24.24.0（须选 both，后缀 -node24-test；不发布）'
         type: boolean
         default: false
       harness_rc1:

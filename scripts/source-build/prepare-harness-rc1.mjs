@@ -110,12 +110,12 @@ export function stageBases(out, bases, scripts) {
   const path = join(scripts, 'snapshot-config/snapshot-runtime.json')
   const runtime = read(path)
   const node = read(join(scripts, 'source-build/android-node-candidate.json'))
-  assert.equal(node.packages['nodejs-lts'].version, '24.23.0')
+  assert.equal(node.packages['nodejs-lts'].version, '24.24.0')
   const records = {}
   for (const [abi, expected] of Object.entries(lock.nodeBases)) {
     const report = read(join(bases, abi + '.json'))
     assert.equal(report.abi, abi)
-    assert.equal(report.version, '24.23.0')
+    assert.equal(report.version, '24.24.0')
     assert.equal(report.baseSha256, runtime.baseTarballs[abi].sha256)
     assert.deepEqual(report.runtime, node.runtime[abi], abi + ': wrong Node or libraries')
     assert.equal(report.candidateSha256, expected)
@@ -131,7 +131,7 @@ export function stageBases(out, bases, scripts) {
   }
   write(path, { checkedOn: new Date().toISOString().slice(0, 10),
     requiredBy: '@deepseek-ai/dsh@' + version, requiredRangeAtRecord: '^24.22.3 || >=26.13.1',
-    nodeVersion: '24.23.0', nodeMajor: 24, nodeModuleVersion: 137, baseTarballs: records,
+    nodeVersion: '24.24.0', nodeMajor: 24, nodeModuleVersion: 137, baseTarballs: records,
     evidence: ['android_node_candidate.py signed packages and reviewed whole-archive hashes. Not device execution.'] })
 }
 

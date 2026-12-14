@@ -87,7 +87,7 @@ class Origin(unittest.TestCase):
 
     def test_no_node_only_or_other_preview(self):
         proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.1',
-                     commit=COMMIT, nodeVersion='24.23.0', versionName=VERSION, versionCode=87)
+                     commit=COMMIT, nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
         verify_proof(proof, sha, digest)
         for field in proof:
             with self.assertRaises(ValueError):
