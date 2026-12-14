@@ -504,6 +504,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
   @Volatile
   var lastStartRefusalCode: String? = null
 
+  /** Drift warnings captured from `PluginMounts.ensureHardBundlesSelected` during the latest `startEngine()`. */
+  @Volatile
+  var lastHardBundleDriftWarnings: List<String> = emptyList()
+
   /**
    * 最后一次「live 树残缺」拒启的**逐项取证**（issue #309）。
    *
@@ -1549,6 +1553,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     lastStartRefusal = null
     lastStartRefusalCode = null
     lastStartRefusalConfirmed = emptyList()
+    lastHardBundleDriftWarnings = emptyList()
     // issue #657：本函数的**每一条** return false 都必须落 boot-fail.log。
     //
     // 缺陷形态：7 条失败出口原先没有一条写盘。其中 hard-bundle-selection 两条是被调用方
@@ -1654,9 +1659,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
       File(usrDir, "lib/node_modules/@deepseek-ai/dsh/node_modules"),
       hard,
     )
+    lastHardBundleDriftWarnings = hardBundleRepair.warnings
     for (warning in hardBundleRepair.warnings) {
       Log.w(TAG, warning)
-      LogCollector.writeBootFail(context, "factory-bundle-identity-drift", warning)
+      LogCollector.writeBootFail(context, REFUSAL_FACTORY_BUNDLE_DRIFT, warning)
     }
     if (hardBundleRepair.failure != null) {
       return refuse(
@@ -3323,6 +3329,9 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
 
   /** Refusal code: Hard bundle ownership or installed identity could not be proven safely. */
   const val REFUSAL_HARD_BUNDLE_SELECTION = "hard-bundle-selection-unverified"
+
+  /** Refusal code: Bundled factory plugin identity drifted from the build manifest during startup. */
+  const val REFUSAL_FACTORY_BUNDLE_DRIFT = "factory-bundle-identity-drift"
 
     /** Process handle shared by every EngineManager in the application process. */
     @Volatile

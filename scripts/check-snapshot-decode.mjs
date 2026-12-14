@@ -2,9 +2,8 @@
 // check-snapshot-decode.mjs — 内嵌快照「真的能解压」门禁（0.14.7 / task-9 D-4）。
 //
 // 缺的同步路径（真机实证）：build-apk-013.ps1:487 自己写出 assets/snapshot.sha256 声明值，
-// check-snapshot-fingerprint.mjs 只断言 sha256(tar) == 该声明值（**自证**：声明值与 tar 由同一条构建
-// 步骤产生），check-snapshot-asset.ps1 只比对 APK 内嵌与传入的 xz —— **两者都不解压**。
-// 于是「tar 的摘要自洽、但字节流解不开」这种资产可以一路打包进 APK，直到用户真机上才以
+// check-snapshot-fingerprint.mjs 现用 Python 核对工厂插件内容，但无法代替设备所用的 Java 解码器。
+// 历史上「tar 的摘要自洽、但字节流解不开」的资产曾一路打包进 APK，直到用户真机上才以
 // `org.tukaani.xz.CorruptedInputException: Compressed data is corrupt` 的形式爆出来
 // （用户真机 logcat 实证：0.14.5-fx-2 与 0.14.6 都启动失败，栈顶即该异常）。
 //
@@ -33,7 +32,7 @@
 //   DSH_COMPRESS_JAR    commons-compress 的 jar
 //   DSH_IO_JAR          commons-io 的 jar
 //   DSH_LANG3_JAR       commons-lang3 的 jar
-import { createHash } from 'node:crypto'
+import { writeFactoryFixture } from './snapshot-factory-fixture.mjs'
 import { existsSync, readFileSync, readdirSync, statSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir, homedir } from 'node:os'
@@ -312,25 +311,8 @@ if (SELF_TEST || SELF_TEST_RUNTIME) {
       const fingerprintRoot = join(work, 'fingerprint-root')
       const assets = join(fingerprintRoot, 'app', 'src', 'main', 'assets')
       mkdirSync(assets, { recursive: true })
-      const fingerprintTar = join(assets, 'snapshot.tar.xz')
       const fingerprintFile = join(assets, 'snapshot.sha256')
-      writeFileSync(fingerprintTar, validBytes)
-      const actualHash = createHash('sha256').update(validBytes).digest('hex')
-      writeFileSync(fingerprintFile, actualHash + '\n')
-      // #920：指纹门禁现在还要求 plugin-hard-manifest.json 在场，本夹具树一并补上，
-      // 否则「正向：实际指纹门禁接受匹配的 SHA-256」会被清单缺席判红（与被测判据无关）。
-      // #993：清单判据从「在场」提到「可解析且非空壳」，所以夹具必须是**可用**形态
-      // （schema + 非空 entries + 非空且为 entries 子集的 profileEntries）。
-      // 空 entries 正是 #993 要判红的形态，继续用它会让本用例在无关判据上变红。
-      writeFileSync(join(assets, 'plugin-hard-manifest.json'), JSON.stringify({
-        schema: 2,
-        complete: true,
-        fingerprint: actualHash,
-        entries: [{ id: 'fixture@1.0.0', name: '@dsh-android/fixture' }],
-        profileEntries: [{ id: 'fixture@1.0.0', name: '@dsh-android/fixture' }],
-        factoryBundles: [],
-        names: ['@dsh-android/fixture'],
-      }))
+      writeFactoryFixture(assets)
       const fingerprintGate = join(ROOT, 'scripts', 'check-snapshot-fingerprint.mjs')
       const matchingHash = spawnSync(process.execPath, [fingerprintGate, '--require', '--root', fingerprintRoot], { encoding: 'utf8' })
       check('正向：实际指纹门禁接受匹配的 SHA-256', matchingHash.status === 0 && matchingHash.stdout.includes('SNAPSHOT-FINGERPRINT CHECK PASSED'))

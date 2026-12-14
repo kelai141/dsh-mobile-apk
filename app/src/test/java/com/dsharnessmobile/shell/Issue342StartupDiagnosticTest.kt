@@ -92,4 +92,24 @@ class Issue342StartupDiagnosticTest {
     assertFalse(policy.contains(".message"))
     assertFalse(policy.contains("MANAGE_EXTERNAL_STORAGE"))
   }
+
+  @Test fun `factory bundle drift maps to dedicated diagnostic hint and flow fallback`() {
+    assertEquals(
+      R.string.ds_start_factory_bundle_drift,
+      startupFailureHintResource(EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT),
+    )
+    assertNotEquals(
+      R.string.ds_start_unknown,
+      startupFailureHintResource(EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT),
+    )
+    assertNull(startupDiagnosticCode(null, emptyList()))
+    assertEquals(EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT, startupDiagnosticCode(null, listOf("drift")))
+    assertEquals(EngineManager.REFUSAL_PORT_FOREIGN,
+      startupDiagnosticCode(EngineManager.REFUSAL_PORT_FOREIGN, listOf("drift")))
+    val flow = source("EngineStartFlow.kt")
+    assertTrue(flow.contains("lastHardBundleDriftWarnings = emptyList()"))
+    assertTrue(flow.substringAfter("\"boot-budget-exceeded\"").substringBefore("return@Thread")
+      .contains("activity.engineManager.startupDiagnosticCode"))
+    assertTrue(flow.contains("startupFailureHint(activity, effectiveRefusalCode)"))
+  }
 }

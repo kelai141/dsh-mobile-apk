@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -28,9 +28,10 @@ if sys.argv[4] != 'null':
 if sys.argv[6] != 'null':
   texts['home/.dsh/profiles/web/node_modules/@vendor/factory/package.json']=json.dumps(json.loads(sys.argv[6])).encode()
 for path,text in json.loads(sys.argv[5]).items():
-  if sys.argv[4] != 'null': texts['usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@vendor/factory/'+path]=text.encode()
+  base = 'usr/lib/node_modules/@deepseek-ai/dsh' if sys.argv[4] != 'null' else 'home/.dsh/profiles/web'
+  texts[base+'/node_modules/@vendor/factory/'+path]=text.encode()
 with tarfile.open(sys.argv[1],'w:xz') as archive:
-  for path,text in texts.items():
+  for path,text in reversed(list(texts.items())):
     item=tarfile.TarInfo(path)
     item.size=len(text)
     archive.addfile(item,io.BytesIO(text))
@@ -141,4 +142,68 @@ test('hard manifest refuses a product insert that lacks exact id identity', () =
     assert.notEqual(run.status, 0)
     assert.match(run.stderr, /no exact id/)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
+// Use the same CLI as the build and final delivery steps, not an imported comparator.
+function checkBoth(f, manifest, error) {
+  const assets = join(f.dir, 'app', 'src', 'main', 'assets')
+  mkdirSync(assets, { recursive: true })
+  copyFileSync(f.archive, join(assets, 'snapshot.tar.xz'))
+  writeFileSync(join(assets, 'snapshot.sha256'), manifest.fingerprint + '\n')
+  writeFileSync(join(assets, 'plugin-hard-manifest.json'), JSON.stringify(manifest))
+  const apk = join(f.dir, 'fixture.apk')
+  const zip = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c',
+    'import pathlib,sys,zipfile\nwith zipfile.ZipFile(sys.argv[1],"w") as z:\n  for p in pathlib.Path(sys.argv[2]).iterdir(): z.write(p,"assets/"+p.name)',
+    apk, assets], { encoding: 'utf8' })
+  assert.equal(zip.status, 0, zip.stderr)
+  for (const args of [['--root', f.dir, '--require'], ['--apk', apk, '--sha256', manifest.fingerprint]]) {
+    const run = spawnSync(process.execPath, [join(root, 'scripts/check-snapshot-fingerprint.mjs'), ...args], { encoding: 'utf8' })
+    assert.equal(run.status, error ? 1 : 0, args[0] + ': ' + run.stderr + run.stdout)
+    if (error) assert.match(run.stderr, error)
+  }
+}
+
+test('root and APK require exact nonempty factory inventory, version and framed digest (#1947)', () => {
+  const f = fixture("- insert:\n  - id: factory-one\n    name: '@vendor/factory'\n", {
+    profileBundlePackage: { name: factoryName, version: '999', dsh: { bundle: { patch: 'wrong.yml' } } },
+  })
+  try {
+    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
+    checkBoth(f, manifest)
+    const [row] = manifest.factoryBundles
+    for (const [factoryBundles, error] of [
+      [undefined, /factoryBundles 缺失/], [[], /factoryBundles 缺失/],
+      [[row, row], /factoryBundles 重复/],
+      [[row, { ...row, name: 'extra' }], /inventory differs/],
+      [[{ ...row, version: '2' }], /version mismatch/],
+      [[{ ...row, patchSha256: bundleHash([...factoryPatches].reverse()) }], /patchSha256 mismatch/],
+    ]) checkBoth(f, { ...manifest, factoryBundles }, error)
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
+test('archive profile and winning package are checked independently of the generator', () => {
+  const pkg = { name: factoryName, version: '1.2.3', dsh: { bundle: { patch: factoryPatches.map(([path]) => path) } } }
+  const fallback = { bundlePackage: null, profileBundlePackage: pkg }
+  const selection = (...bundles) => ({ dsh: { profile: { bundles } } })
+  for (const [options, error] of [
+    [fallback, null],
+    [{ ...fallback, installBundleSymlink: true }, /archive link/],
+    [{ profile: selection(factoryName, factoryName) }, /duplicate profile/],
+    [{ profile: selection(factoryName, 'extra') }, /inventory differs/],
+    [{ profile: { ...selection(factoryName), 'dsh.profile.bundles': [] } }, /conflicting legacy/],
+    [{ bundlePackage: { ...pkg, name: 'impostor' }, profileBundlePackage: pkg }, /package name mismatch/],
+    [{ bundlePackage: { ...pkg, dsh: { bundle: { patch: '../outside.yml' } } } }, /unsafe patch path/],
+  ]) {
+    const f = fixture('', options)
+    try {
+      const entries = [{ name: factoryName, id: 'a' }]
+      checkBoth(f, {
+        schema: 2, complete: true, entries, profileEntries: entries,
+        fingerprint: createHash('sha256').update(readFileSync(f.archive)).digest('hex'),
+        factoryBundles: [{ name: factoryName, version: pkg.version, patchSha256: bundleHash(factoryPatches) }],
+      }, error)
+    } finally { rmSync(f.dir, { recursive: true, force: true }) }
+  }
 })

@@ -113,11 +113,36 @@ export const hardManifestProblem = (text) => {
       problems.push('Hard 插件清单有 ' + outside.length + ' 条 profileEntry 不在 entries 里（壳侧 cacheHard 会拒绝）')
     }
   }
+  const factoryBundles = json.factoryBundles
+  // PluginMounts.ensureHardBundlesSelected refuses both missing and known-empty identities.
+  if (!Array.isArray(factoryBundles) || !factoryBundles.length) {
+    problems.push('Hard 插件清单 factoryBundles 缺失或为空')
+  } else {
+    const names = new Set()
+    for (const bundle of factoryBundles) {
+      if (typeof bundle?.name !== 'string' || !bundle.name.trim() || bundle.name.trim() !== bundle.name
+        || typeof bundle.version !== 'string' || !bundle.version.trim() || bundle.version.trim() !== bundle.version
+        || typeof bundle.patchSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(bundle.patchSha256)) {
+        problems.push('factoryBundles 缺合法 name/version/patchSha256')
+      } else if (names.has(bundle.name)) {
+        problems.push('factoryBundles 重复: ' + bundle.name)
+      } else names.add(bundle.name)
+    }
+  }
   const counts = {
     entries: Array.isArray(entries) ? entries.length : 0,
     profileEntries: Array.isArray(profileEntries) ? profileEntries.length : 0,
+    factoryBundles: Array.isArray(factoryBundles) ? factoryBundles.length : 0,
   }
   return { problems, counts }
+}
+
+const verifyFactoryBundlesInTar = (path, manifest, format = 'tar') => {
+  const python = process.platform === 'win32' ? 'python' : 'python3'
+  const res = spawnSync(python, ['-X', 'utf8', join(HERE, 'verify-factory-bundles.py'), format, resolve(path)], {
+    encoding: 'utf8', input: JSON.stringify(manifest.factoryBundles),
+  })
+  return res.status === 0 ? [] : [(res.stderr || res.error?.message || 'factoryBundles 校验失败').trim()]
 }
 
 // ── --self-test：判别力自证（2026-10-29 补；此前这条门禁零判别力面）──────────────────
@@ -154,7 +179,7 @@ if (process.argv.includes('--self-test')) {
     fingerprint,
     entries: [{ id: 'a@1.0.0', name: '@dsh-android/a' }],
     profileEntries: [{ id: 'a@1.0.0', name: '@dsh-android/a' }],
-    factoryBundles: [],
+    factoryBundles: [{ name: 'a', version: '1', patchSha256: '0'.repeat(64) }],
     names: ['@dsh-android/a'],
   })
   const buildTree = (tag, opts) => {
@@ -178,7 +203,7 @@ if (process.argv.includes('--self-test')) {
     return dir
   }
 
-  const match = buildTree('match', { sha: 'auto' })
+  const { writeFactoryFixture } = await import('./snapshot-factory-fixture.mjs')
   // issue #1131 负控夹具：tar 与 .sha256 都自洽，只有清单的 fingerprint 是**别的代**。
   // 这正是「走完整链时被自愈、直接 gradle 时被漏掉」的那种残留。
   const staleManifest = buildTree('stalemanifest', { sha: 'auto', fingerprint: 'b'.repeat(64) })
@@ -203,6 +228,15 @@ if (process.argv.includes('--self-test')) {
       profileEntries: [{ id: 'b@1', name: '@dsh-android/b' }],
     }),
   })
+  const makeBundleTarTree = (tag, overridePatchSha) => {
+    const dir = mkdtempSync(join(tmpdir(), 'snapfp-' + tag + '-'))
+    const assetsDir = join(dir, 'app', 'src', 'main', 'assets')
+    mkdirSync(assetsDir, { recursive: true })
+    writeFactoryFixture(assetsDir, overridePatchSha)
+    return dir
+  }
+  const match = makeBundleTarTree('match', null)
+  const bundleMismatch = makeBundleTarTree('bundlemismatch', 'd'.repeat(64))
 
   const checks = [
     // #920：清单缺席 + --require 必须硬失败并点名文件（不能只证明「加上去就绿了」）
@@ -229,6 +263,9 @@ if (process.argv.includes('--self-test')) {
     // 负控形态：tar 与 .sha256 都自洽，只有清单是别的代 —— 走完整链会被自愈，直接 gradle 则不会。
     ['#1131 清单 fingerprint 与 tar 不同代 → FAILED 且点名「不同代」', runGate(['--root', staleManifest]), (r) => r.code === 1 && r.out.includes('不同代')],
     ['#1131 清单 fingerprint 与 tar 同代 → PASSED（判据不得恒红）', runGate(['--root', match]), (r) => r.code === 0 && r.out.includes('fingerprint == tar sha256')],
+    // ── issue #1947：factoryBundles[].patchSha256 必须与 tar 内 bundle 补丁匹配 ──
+    ['#1947 factoryBundles patchSha256 与 tar 内包一致 → PASSED', runGate(['--root', match]), (r) => r.code === 0 && r.out.includes('SNAPSHOT-FINGERPRINT CHECK PASSED')],
+    ['#1947 factoryBundles patchSha256 漂移 → FAILED 且指出 patchSha256', runGate(['--root', bundleMismatch]), (r) => r.code === 1 && r.out.includes('patchSha256')],
   ]
   let bad = 0
   for (const [label, result, verify] of checks) {
@@ -236,8 +273,8 @@ if (process.argv.includes('--self-test')) {
     console.log((ok ? 'PASS  ' : 'FAIL  ') + label + (ok ? '' : '  -> exit=' + result.code + ' out=' + result.out.trim().slice(0, 200)))
     if (!ok) bad += 1
   }
-  for (const dir of [match, mismatch, noSha, badSha, noTar, noManifest,
-    emptyEntries, zeroBytes, badJson, emptyProfile, profileOutside]) {
+  for (const dir of [match, staleManifest, mismatch, noSha, badSha, noTar, noManifest,
+    emptyEntries, zeroBytes, badJson, emptyProfile, profileOutside, bundleMismatch]) {
     rmSync(dir, { recursive: true, force: true })
   }
   console.log(bad === 0
@@ -278,11 +315,13 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
   }
   const [actual, declared, hardText] = JSON.parse(result.stdout)
   const hard = hardManifestProblem(hardText)
-  const manifest = hard.problems.length === 0 ? fingerprintProblem(JSON.parse(hardText).fingerprint, actual) : null
-  if (actual !== declared || (expected && actual !== expected) || hard.problems.length || manifest) {
+  const hardObj = hard.problems.length === 0 ? JSON.parse(hardText) : null
+  const manifest = hardObj ? fingerprintProblem(hardObj.fingerprint, actual) : null
+  const bundleProblems = hardObj && !manifest && actual === declared ? verifyFactoryBundlesInTar(apk, hardObj, 'apk') : []
+  if (actual !== declared || (expected && actual !== expected) || hard.problems.length || manifest || bundleProblems.length) {
     console.error('SNAPSHOT-FINGERPRINT APK FAILED: ' + [
       'actual=' + actual + ' declared=' + declared + (expected ? ' expected=' + expected : ''),
-      ...hard.problems, ...(manifest ? [manifest] : []),
+      ...hard.problems, ...(manifest ? [manifest] : []), ...bundleProblems,
     ].join('\n'))
     process.exit(1)
   }
@@ -374,4 +413,10 @@ if (staleFingerprint !== null) {
     + '        或删掉 assets 下三份陈旧产物（snapshot.tar.xz / snapshot.sha256 / plugin-hard-manifest.json）后重跑构建链。')
 }
 console.log('PASS  ' + rel(HARD) + ' fingerprint == tar sha256（' + String(actual).slice(0, 12) + '…）')
+const hardObj = JSON.parse(hardText)
+const bundleProblems = verifyFactoryBundlesInTar(TAR, hardObj)
+if (bundleProblems.length > 0) {
+  fail('factoryBundles 与 tar 内置包不一致（identity drift，#1947）：\n' + bundleProblems.map((p) => '  - ' + p).join('\n'))
+}
+console.log('PASS  ' + rel(HARD) + ' factoryBundles == tar（' + hardObj.factoryBundles.length + ' 项）')
 console.log('SNAPSHOT-FINGERPRINT CHECK PASSED（SKIP=0）')
