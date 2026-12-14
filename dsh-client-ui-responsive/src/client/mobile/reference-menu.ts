@@ -43,9 +43,10 @@ const COUNT_ATTR = 'data-dsh-ref-bar-count'
 const ADD_ATTR = 'data-dsh-ref-add'
 const NAME_CLASS_HINT = 'itemName'
 /** Gesture kinds one tap can arrive as; only the first of an interaction acts. */
-const GESTURES = ['pointerdown', 'mousedown', 'click'] as const
+const GESTURES = ['pointerdown', 'pointercancel', 'mousedown', 'click'] as const
 /** 同一行的一次点按（pointerdown + mousedown + click）折叠成一个动作的时间窗。 */
 const ROW_DEBOUNCE_MS = 400
+const MAX_PENDING_PRESSES = 16
 /** 移动形态门（与 form-marker.ts 的 767px 单一来源一致）。 */
 const MOBILE_QUERY = '(max-width: 767px)'
 /** 品牌蓝。**不取 `--dsw-alias-brand-primary`**：该 token 在深色主题下实测解析为
@@ -177,23 +178,54 @@ function hasReferenceRows(menu: Element): boolean {
 export class ReferenceMenuEnhancer {
   /** 多选集合：**稳定键**（标签 + 同标签内序号），不是裸显示文本（#169-5）。 */
   private readonly checked = new Set<string>()
+  private readonly checkboxPresses = new Map<number, Element>()
   private observer: MutationObserver | null = null
   /** 按行去抖（#169-6）：同一行的三连手势只动作一次，但**不**吞掉别的行。 */
   private readonly lastGesture = new WeakMap<Element, number>()
   private scheduled = false
 
+  // The toolbar can move another row or its add button under a stationary finger.
+  // A second pointerdown can arrive before the first click, so keep their IDs separate.
+  private followsCheckboxPress(event: MouseEvent, target: Element, pointerId: number | null): boolean {
+    if (event.type === 'pointerdown' || event.type === 'pointercancel') {
+      if (pointerId !== null) this.checkboxPresses.delete(pointerId)
+      return false
+    }
+    // Legacy mouse events have no pointer ID. A zero-detail activation can be a keyboard click.
+    if (pointerId === null && event.detail === 0) return false
+    const id = pointerId ?? this.checkboxPresses.keys().next().value
+    if (id === undefined) return false
+    const menu = this.checkboxPresses.get(id)
+    if (event.type === 'click') this.checkboxPresses.delete(id)
+    return menu?.contains(target) === true
+  }
+
   private readonly onGesture = (event: MouseEvent): void => {
     if (!isMobileForm()) return
     const target = event.target
     if (!(target instanceof Element)) return
+    const pointerId = 'pointerId' in event && typeof event.pointerId === 'number' ? event.pointerId : null
+    if (this.followsCheckboxPress(event, target, pointerId)) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
+    if (event.type === 'pointercancel') return
     const row = target.closest<HTMLElement>(ROW_SELECTOR)
-    if (row === null) return
-    if (target.closest('[' + CHECK_ATTR + ']') === null) return
-    // Own the gesture so upstream's settle-pick never sees it, and act only on the first kind
-    // of one tap (a tap arrives as pointerdown + mousedown + click — measured on device).
+    if (row === null || target.closest('[' + CHECK_ATTR + ']') === null) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    event.stopPropagation()
+    if (event.type === 'pointerdown' && pointerId !== null) {
+      const menu = row.closest(MENU_SELECTOR)
+      if (menu) {
+        this.checkboxPresses.set(pointerId, menu)
+        // Some long presses never produce a click or cancellation.
+        if (this.checkboxPresses.size > MAX_PENDING_PRESSES) {
+          const oldest = this.checkboxPresses.keys().next().value
+          if (oldest !== undefined) this.checkboxPresses.delete(oldest)
+        }
+      }
+    }
     const now = Date.now()
     const last = this.lastGesture.get(row) ?? 0
     if (now - last < ROW_DEBOUNCE_MS) return
@@ -253,6 +285,7 @@ export class ReferenceMenuEnhancer {
    * 只清属性会把它留在普通「+」菜单里。
    */
   private clearState(): void {
+    this.checkboxPresses.clear()
     this.checked.clear()
     document.querySelectorAll('[' + ON_ATTR + ']').forEach((el) => { el.removeAttribute(ON_ATTR) })
     document.querySelectorAll('[' + CHECK_ATTR + ']').forEach((el) => { el.remove() })
@@ -276,6 +309,7 @@ export class ReferenceMenuEnhancer {
     // 都被插上复选框（真机实测 9/9 行：文件/目标/计划/反馈/压缩/权限/模型/下载日志/插件项），
     // 图标、分组标题与菜单项挤在一起。多选只属于引用源，其余菜单上主动撤掉已注入的 chrome。
     if (menu === null) {
+      this.checkboxPresses.clear()
       if (this.checked.size > 0 || document.querySelector('[' + BAR_ATTR + ']') !== null) this.clearState()
       return
     }

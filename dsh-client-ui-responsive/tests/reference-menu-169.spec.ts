@@ -140,6 +140,87 @@ describe('ReferenceMenuEnhancer #169', () => {
   })
 })
 
+describe('reference menu taps across toolbar reflow', () => {
+  beforeEach(async () => {
+    document.documentElement.setAttribute('data-dsh-mobile-form', '')
+    enhancer.attach()
+    await flush()
+  })
+
+  // Older WebViews send a MouseEvent for the final click even after a touch pointerdown.
+  function send(target: Element, type: string, pointerId?: number): void {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 })
+    if (pointerId !== undefined) Object.defineProperty(event, 'pointerId', { value: pointerId })
+    target.dispatchEvent(event)
+  }
+
+  function selection(): (string | null)[] {
+    return checkboxes().map(box => box.getAttribute('aria-checked'))
+  }
+
+  it.each([16, undefined])('consumes a redirected click after a single press (pointer %s)', (id) => {
+    const [first, next] = checkboxes()
+    send(first, 'pointerdown', 16)
+    send(first, 'pointerup', 16)
+    send(next, 'click', id)
+    expect(selection()).toEqual(['true', 'false'])
+  })
+
+  it('keeps a compatibility mouse event from selecting the next row', () => {
+    const [first, next] = checkboxes()
+    send(first, 'pointerdown', 18)
+    send(next, 'mousedown')
+    send(next, 'click', 18)
+    expect(selection()).toEqual(['true', 'false'])
+  })
+
+  it('does not activate the newly inserted add button with the same tap', () => {
+    let picks = 0
+    rows()[0].addEventListener('mousedown', () => { picks += 1 })
+    send(checkboxes()[0], 'pointerdown', 23)
+    const add = menu.querySelector<HTMLButtonElement>('[data-dsh-ref-add]')!
+    send(add, 'click', 23)
+    expect(picks).toBe(0)
+    expect(add.disabled).toBe(false)
+  })
+
+  it('keeps an earlier click tied to its press if the next touch has already begun', async () => {
+    menu.remove()
+    buildMenu(['first.txt', 'second.txt', 'third.txt'])
+    await flush()
+    const [first, next, third] = checkboxes()
+    send(first, 'pointerdown', 31)
+    send(first, 'pointerup', 31)
+    send(third, 'pointerdown', 32)
+    send(next, 'click', 31)
+    send(third, 'click', 32)
+    expect(selection()).toEqual(['true', 'false', 'true'])
+  })
+
+  it('allows a second press even when the pointer ID is reused', () => {
+    const [first, next] = checkboxes()
+    send(first, 'pointerdown', 1)
+    send(next, 'pointerdown', 1)
+    send(next, 'click', 1)
+    expect(selection()).toEqual(['true', 'true'])
+  })
+
+  it('preserves a standalone activation without a pointing device', () => {
+    const [first, next] = checkboxes()
+    send(first, 'pointerdown', 7)
+    next.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(selection()).toEqual(['true', 'true'])
+  })
+
+  it('forgets a cancelled pointer before a later click', () => {
+    const [first, next] = checkboxes()
+    send(first, 'pointerdown', 8)
+    send(first, 'pointercancel', 8)
+    send(next, 'click', 8)
+    expect(selection()).toEqual(['true', 'true'])
+  })
+})
+
 /**
  * 触发源门（2026-10-11，「+」菜单串味）。
  *
