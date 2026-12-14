@@ -187,6 +187,10 @@ supportedOps 形状为 {"state":"unknown"} 或
 **诊断不改变执行状态。** `ledger` 在能力快照和容量错误中给出当前记录数、上限、
 后端是否支持回收已完成记录，以及各阶段与操作的计数。容量也受字节和在途结算预留影响。
 `operation-unknown` 的 `blockingCall` 指向同一指纹的原调用，不返回命令或指纹。
+可选的 `blockingCall.cause` 只提供重启、派发后取消、超时、持久化失败或原因不明
+（`restart`、`cancelled-in-flight`、`timeout`、`persistence`、`unconfirmed`）这几种分类，
+不含原始回执。分类不证明操作成功或失败。v1 不提供单条或批量确认接口；
+调用方自填的核实说明不构成人工核实证据，不能据此清除未知状态。
 准入时间与操作名仅在本进程中记忆；重启恢复的记录计入 `unattributed`，不推测时间。
 插件只显示格式正确的随机 UUID。不得靠超时、重启或更换 ID 猜测原调用未执行。
 

@@ -806,6 +806,7 @@ fn click_args_are_strict_and_unknown_cannot_bypass_by_dropping_unused_args() {
     assert_eq!(duplicate["code"], "operation-unknown", "{duplicate}");
     assert_eq!(duplicate["blockingCall"]["callId"], "unknown-click");
     assert_eq!(duplicate["blockingCall"]["operation"], "click");
+    assert_eq!(duplicate["blockingCall"]["cause"], "timeout");
     assert!(duplicate["blockingCall"]["admittedAtMs"].as_u64().unwrap() > 0);
     let caps = call(&mut controller, json!({"protocolVersion":1,"kind":"capabilities"}));
     assert_eq!(caps["ledger"]["byPhase"]["unknown"], 1);
@@ -1069,6 +1070,24 @@ fn real_file_controller_recovers_unsettled_as_unknown() {
     );
     assert_eq!(replay["executed"], "unknown");
     assert_eq!(replay["ok"], false);
+    assert_eq!(replay["blockingCall"]["cause"], "restart", "{replay}");
+    let status = json!({"protocolVersion":1, "kind":"operationStatus", "callId":"restart-1"});
+    let original = call(&mut reopened, status.clone());
+    assert_eq!(original["phase"], "unknown");
+    assert_eq!(original["code"], "recovered-unsettled");
+    for request in [
+        json!({"protocolVersion":1, "kind":"acknowledgeUnknown", "epoch":"900",
+               "callId":"restart-1", "diagnostic":"checked"}),
+        json!({"protocolVersion":1, "kind":"acknowledgeUnknown", "epoch":"900",
+               "all":true, "diagnostic":"checked"}),
+    ] {
+        assert_eq!(call(&mut reopened, request)["code"], "unknown-kind");
+        assert_eq!(call(&mut reopened, status.clone()), original);
+    }
+    let blocked = prepare(&mut reopened, "different-id");
+    assert_eq!(blocked["code"], "operation-unknown");
+    assert_eq!(blocked["blockingCall"], replay["blockingCall"]);
+    assert!(blocked.get("plan").is_none());
 
     let fallback = call(
         &mut reopened,

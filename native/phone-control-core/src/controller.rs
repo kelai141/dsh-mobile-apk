@@ -662,9 +662,20 @@ impl<J: Journal> Controller<J> {
                 response["detail"] = json!("verify the prior operation before making any further changes");
                 if let Some(id) = self.lifecycle.unknown_for(bytes) {
                     let meta = self.admissions.get(id);
+                    // Receipt codes may come from a platform adapter. Never forward arbitrary
+                    // codes, diagnostics or payloads to the caller of a different request.
+                    let receipt = self.lifecycle.receipt(id);
+                    let cause = match receipt.as_ref().map(Receipt::code) {
+                        Some("recovered-before-dispatch" | "recovered-unsettled") => "restart",
+                        Some("cancel-after-dispatch") => "cancelled-in-flight",
+                        Some("timeout" | "capture-timeout" | "gesture-timeout" | "termux-timeout"
+                            | "webview-read-timeout") => "timeout",
+                        Some("journal-write-failed") => "persistence",
+                        _ => "unconfirmed",
+                    };
                     response["blockingCall"] = json!({
                         "callId":id, "operation":meta.map(|(op, _)| op),
-                        "admittedAtMs":meta.map(|(_, at)| at)
+                        "admittedAtMs":meta.map(|(_, at)| at), "cause":cause
                     });
                 }
             }
