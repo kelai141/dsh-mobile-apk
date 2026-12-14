@@ -5,8 +5,8 @@
   "packagesSha256": "ea71181c34a1f6d967b5fdc614aca8b74f18bc19788d293c2ae0c9c3fc0a1260",
   "patchSha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
   "nodeBases": {
-    "arm64": "f8e3611bb8b92ddfcfe6755f37df1b10e26d337526694caf535231d934220ded",
-    "x86_64": "7cfb0b8ec5551ea314e428a0bdda52c6dcc3f8ea902b74233ceb6cfd584bc205"
+    "arm64": "40a51d6a331c1069b4fad0ae9b4a855672395a0a553c3ce69b39656d89df67df",
+    "x86_64": "2f792de5eccb071a039224c1a9021b3f418e80f96f4ec0798dadf05be5418fab"
   },
   "bionilux": {
     "tag": "v0.10.13",

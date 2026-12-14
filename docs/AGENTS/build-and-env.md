@@ -443,7 +443,7 @@ JSON 的 `rawCount` 是合并别名前的失败数。`issues` 里 `path`、`line
 
 `build-apk.yml` 的 `node_candidate` 默认关闭。仅在手动构建中选择 `abi=both`、`node_candidate=true`、`source_audit=false`、`suffix=-node24-test`。保留当前生产 DSH、原始 LFS、原门禁和发布工作流；不改宿主 Node 或 Bionilux。候选 APK 与来源报告分别以 `node-candidate-apk-` 和 `node-candidate-proof-` 开头。两份报告和两个 APK 缺一不可；拿到单个文件不等于验收通过。
 
-原始 24.18.0 的基座只有 ICU 78。24.24.0 需要 ICU 79，且老 libc++ 缺少 `__hash_memory`。候选脚本保留 78 和原有通用链接，另放 79 的 data、uc、i18n 三个 SONAME，并换用 libc++ 30。两个架构只共用已钉 SHA-256 的 Termux bootstrap 所带公钥；索引、deb 和 ELF 分架构校验。脚本通过 InRelease 签名核对索引，再检查 [输入锁](../../scripts/source-build/android-node-candidate.json) 的包版本、架构、包及五个运行文件的摘要。按包名、架构和完整包版本唯一定位。nodejs-lts 24.24.0 链接基座已有的 OpenSSL 3，不能替换为依赖 OpenSSL 4 的 24.24.0-1。缺失、重复或相同版本重打均中止；不得直接重填摘要放行。
+原始 24.18.0 的基座只有 ICU 78。24.24.0 需要 ICU 79，且老 libc++ 缺少 `__hash_memory`。候选脚本保留 78 和原有通用链接，另放 79 的 data、uc、i18n 三个 SONAME，并换用 libc++ 30。两个架构只共用已钉 SHA-256 的 Termux bootstrap 所带公钥；索引、deb 和 ELF 分架构校验。脚本通过 InRelease 签名核对索引，再检查 [输入锁](../../scripts/source-build/android-node-candidate.json) 的包版本、架构、包及七个运行文件的摘要。按包名、架构和完整包版本唯一定位。nodejs-lts 24.24.0-1 对应运行时 24.24.0。仅添加 OpenSSL 4 的 libcrypto.so.4 与 libssl.so.4，保留原有 OpenSSL 3 与通用链接。缺失、重复或相同版本重打均中止；不得直接重填摘要放行。
 
 在 Linux（Python 3.11+、GnuPG、dpkg-deb、readelf）上可复测：
 
@@ -457,7 +457,7 @@ for abi in arm64 x86_64; do
 done
 ```
 
-离线复核可追加 `--cache <目录>`，存放 `bootstrap-aarch64.zip`、`InRelease`、`main+binary-<aarch64 或 x86_64>+Packages.gz` 与所列三个原名 deb；仍需验签。快照构建后用同一报告和 `--check-apk <APK>` 代替 `--stage`，从 APK 的 `assets/snapshot.tar.xz` 复核运行文件、目标架构、依赖及关键符号，不能拿中间 tar 当最终交付。构建机上的静态检查不能证明 Android linker 或原生扩展实际可用。
+离线复核可追加 `--cache <目录>`，存放 `bootstrap-aarch64.zip`、`InRelease`、`main+binary-<aarch64 或 x86_64>+Packages.gz` 与所列四个 deb（缓存文件名将版本中的冒号替换为下划线）；仍需验签。快照构建后用同一报告和 `--check-apk <APK>` 代替 `--stage`，从 APK 的 `assets/snapshot.tar.xz` 复核运行文件、目标架构、依赖及关键符号，不能拿中间 tar 当最终交付。构建机上的静态检查不能证明 Android linker 或原生扩展实际可用。
 
 批准生产替换前须在两种原生架构的隔离设备上检查冷启动、Node 版本与模块 ABI 137、Intl、PTY、koffi、现有 DSH 会话和升级回滚。此候选用于验证运行时，不是新引擎适配完成；新引擎还须单独走合同校验和端到端回归。
 

@@ -110,7 +110,7 @@ export function stageBases(out, bases, scripts) {
   const path = join(scripts, 'snapshot-config/snapshot-runtime.json')
   const runtime = read(path)
   const node = read(join(scripts, 'source-build/android-node-candidate.json'))
-  assert.equal(node.packages['nodejs-lts'].version, '24.24.0')
+  assert.equal(node.packages['nodejs-lts'].version, '24.24.0-1')
   const records = {}
   for (const [abi, expected] of Object.entries(lock.nodeBases)) {
     const report = read(join(bases, abi + '.json'))

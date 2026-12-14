@@ -68,8 +68,8 @@ class CandidateTest(unittest.TestCase):
 
     def test_link_closure_and_symbols(self):
         cxx = "_ZNSt6__ndk113__hash_memoryEPKvm"
-        libs = {Path(p).name for p in node.ICU | {node.CPP}}
-        files = {p: p for p in node.ICU | {node.NODE, node.CPP}}
+        libs = {Path(p).name for p in node.ICU | node.OPENSSL | {node.CPP}}
+        files = {p: p for p in node.ICU | node.OPENSSL | {node.NODE, node.CPP}}
 
         def elf(name, _machine):
             if name == node.NODE:
@@ -80,6 +80,9 @@ class CandidateTest(unittest.TestCase):
             self.assertEqual(node.check_closure(files, 62), sorted(files))
             with self.assertRaisesRegex(ValueError, "unresolved Android dependency"):
                 node.check_closure({p: p for p in files if "icuuc" not in p}, 62)
+            for library in node.OPENSSL:
+                with self.assertRaisesRegex(ValueError, "unresolved Android dependency"):
+                    node.check_closure({p: p for p in files if p != library}, 62)
             with self.assertRaisesRegex(ValueError, "non-system symbols"):
                 node.check_closure({**files, node.CPP: "old libc++"}, 62)
 
