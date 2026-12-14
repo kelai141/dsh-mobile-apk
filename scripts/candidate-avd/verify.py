@@ -13,6 +13,8 @@ REPO = 'kelai141/dsh-mobile-apk'
 ARTIFACT = 'dsh-mobile-apk-x86_64-preview-test2'
 VERSION = '0.15.0-preview-test2'
 COMMIT = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
+RC2 = json.loads((Path(__file__).resolve().parents[1] / 'source-build/harness-rc2.json').read_text())
+CANDIDATES = {'0.3.0-rc.1': COMMIT, RC2['version']: RC2['commit']}
 PKG = 'com.dsharnessmobile.shell'
 LOCK = Path(__file__).resolve().parents[1] / 'source-build/android-node-candidate.json'
 
@@ -77,12 +79,14 @@ def validate_source(run, art, sha, build_id, artifact_id):
 
 
 def verify_proof(proof, sha, digest):
-    required = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.1',
-                    commit=COMMIT, nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
+    version = proof.get('version')
+    check(version in CANDIDATES, 'wrong candidate proof')
+    required = dict(source=sha, apkSha256=digest, abi='x86_64', version=version,
+                    commit=CANDIDATES[version], nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
     check(all(proof.get(k) == v for k, v in required.items()), 'wrong candidate proof')
 
 
-def check_runtime(apk):
+def check_runtime(apk, version='0.3.0-rc.1'):
     expected = json.loads(LOCK.read_text())['runtime']['x86_64']
     engine = 'usr/lib/node_modules/@deepseek-ai/dsh/package.json'
     wanted = set(expected) | {engine}
@@ -98,7 +102,7 @@ def check_runtime(apk):
                 data = tar.extractfile(member).read()
                 if path == engine:
                     value = json.loads(data)
-                    check(value['name'] == '@deepseek-ai/dsh' and value['version'] == '0.3.0-rc.1',
+                    check(value['name'] == '@deepseek-ai/dsh' and value['version'] == version,
                           'wrong embedded DSH')
                 else:
                     check(hashlib.sha256(data).hexdigest() == expected[path], 'wrong Android runtime')
@@ -137,7 +141,8 @@ def main():
     check('sha256:' + digest(archive) == art['digest'], 'archive SHA-256 mismatch')
     with zipfile.ZipFile(archive) as z:
         proof, = [f for f in z.infolist() if Path(f.filename).name == 'rc1-proof.json']
-        verify_proof(json.loads(z.read(proof)), producer, expected)
+        candidate = json.loads(z.read(proof))
+        verify_proof(candidate, producer, expected)
         member, = [f for f in z.infolist() if f.filename.endswith('.apk')]
         with z.open(member) as src, apk.open('xb') as dst:
             shutil.copyfileobj(src, dst)
@@ -145,11 +150,11 @@ def main():
     badging = subprocess.check_output(['aapt2', 'dump', 'badging', apk], text=True)
     check(f"package: name='{PKG}' versionCode='87' versionName='{VERSION}'" in badging
           and 'application-debuggable' not in badging, 'wrong install identity or variant')
-    check_runtime(apk)
+    check_runtime(apk, candidate['version'])
     output = folder / 'evidence'
     output.mkdir()
     (output / 'identity.json').write_text(json.dumps(dict(**identity, run=build, artifact=artifact,
-        apkSha256=expected, archiveSha256=art['digest'], engine='0.3.0-rc.1', versionName=VERSION,
+        apkSha256=expected, archiveSha256=art['digest'], engine=candidate['version'], versionName=VERSION,
         versionCode=87, abi='x86_64', node='24.24.0'), indent=2))
 
 

@@ -36,6 +36,10 @@ on:
         description: '仅验证完整 DSH 0.3.0-rc.1（main，安装号 87，后缀 -test2，Android 9+；不发布）'
         type: boolean
         default: false
+      harness_rc2:
+        description: '仅验证完整 DSH 0.3.0-rc.2（main，安装号 87，后缀 -test2，Android 9+；不发布）'
+        type: boolean
+        default: false
       source_audit:
         description: '仅在来源审计 PR 分支上运行固定源码/签名输入构建'
         type: boolean
@@ -52,11 +56,11 @@ permissions:
 
 jobs:
   source-audit:
-    if: ${{ inputs.source_audit && !inputs.node_candidate && !inputs.harness_rc1 }}
+    if: ${{ inputs.source_audit && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 }}
     uses: ./.github/workflows/build-apk-source.yml
 
   build:
-    if: ${{ !inputs.source_audit || inputs.node_candidate || inputs.harness_rc1 }}
+    if: ${{ !inputs.source_audit || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 }}
     runs-on: ubuntu-latest
     # 实测：build job 历史最长 23 分 47 秒（2026-08-27 run 33098313385 / 33146339496），
     # 取 60 分钟，约 2.5 倍余量。原先是平台默认 360 分钟，卡死一次会白烧 6 小时 runner。
@@ -68,9 +72,13 @@ jobs:
     env:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
+      DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc2 && '0.3.0-rc.2' || '0.3.0-rc.1' }}
     steps:
       - name: 限定完整候选来源及版本（仅正式主干构建，不发布）
         if: ${{ inputs.harness_rc1 && (github.ref != 'refs/heads/main' || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        run: exit 1
+      - name: 限定 RC2 来源及版本，禁止混用候选
+        if: ${{ inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
       - name: 限定候选验证为双 ABI、非发布路径
         if: ${{ inputs.node_candidate && (inputs.abi != 'both' || inputs.source_audit || inputs.suffix != '-node24-test') }}
@@ -85,7 +93,7 @@ jobs:
           lfs: false
       - name: 缓存底座归档（命中则跳过 LFS 拉取）
         id: lfs-base
-        if: ${{ !inputs.harness_rc1 }}
+        if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 }}
         uses: actions/cache@v4
         with:
           path: base
@@ -116,19 +124,20 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y python3 python-is-python3 || sudo ln -sf /usr/bin/python3 /usr/bin/python
           python --version
-      - name: 生成独立的完整 RC1 检出并验证两份 Node 基座、引擎资产和插件声明
-        if: ${{ inputs.harness_rc1 }}
+      - name: 生成独立的完整 0.3 候选检出并验证两份 Node 基座、引擎资产和插件声明
+        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
         id: rc1
         shell: bash
         env:
           ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
-          node --test scripts/source-build/prepare-harness-rc1.test.mjs
+          DSH_CANDIDATE_VERSION=0.3.0-rc.1 node --test scripts/source-build/prepare-harness-rc1.test.mjs
+          DSH_CANDIDATE_VERSION=0.3.0-rc.2 node --test scripts/source-build/prepare-harness-rc2.test.mjs
           python3 scripts/source-build/test_verify_rc1_apk.py
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           folder=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-XXXXXXXX")
-          git clone --single-branch --depth=1 --branch dsh-v0.3.0-rc.1 \
+          git clone --single-branch --depth=1 --branch "dsh-v$DSH_CANDIDATE_VERSION" \
             https://github.com/deepseek-ai/deepseek-harness.git "$folder/upstream"
           for target in arm64 x86_64; do
             base="base/base-usr-$target.tar.xz"
@@ -148,7 +157,7 @@ jobs:
           echo "tree=$PWD" >> "$GITHUB_OUTPUT"
           echo "DSH_APK_DIR=$PWD" >> "$GITHUB_ENV"
       - name: 检出合同钉定的上游源码供打包门禁核对
-        if: ${{ !inputs.harness_rc1 }}
+        if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -244,7 +253,7 @@ jobs:
           set -euo pipefail
           node scripts/build-snapshot-013.mjs "$ABI"
       - name: 验证候选运行时、插件合同及 Koffi
-        if: ${{ inputs.harness_rc1 }}
+        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -257,8 +266,8 @@ jobs:
           node scripts/source-build/check-koffi-candidate.cjs \
             --usr ".deploy-tmp/snapshot-013/$ABI/stage/root/usr" --abi "$ABI" --api 28 --cache .deploy-tmp/engine-overlay
 
-      - name: RC1 使用正式 Bionilux 清单与双 ABI loader（不改变常规构建）
-        if: ${{ inputs.harness_rc1 }}
+      - name: 0.3 候选使用正式 Bionilux 清单与双 ABI loader（不改变常规构建）
+        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -344,7 +353,7 @@ jobs:
           if-no-files-found: error
 
       - name: 复查最终 RC1 APK 而非仅检查构建目录
-        if: ${{ inputs.harness_rc1 }}
+        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
@@ -359,7 +368,7 @@ jobs:
           node scripts/check-native-linux-loader.mjs --apk "${apks[0]}" --abi "$ABI" --require
           python3 scripts/source-build/verify-rc1-apk.py "${apks[0]}" "$ABI" "$GITHUB_SHA" "$GITHUB_WORKSPACE/rc1-upload"
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ inputs.harness_rc1 }}
+        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2
@@ -367,7 +376,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: 上传 APK 产物（本地下载 debug；不出 Release）
-        if: ${{ !inputs.harness_rc1 }}
+        if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.node_candidate && 'node-candidate-apk' || 'dsh-mobile-apk' }}-${{ matrix.abi }}${{ github.event.inputs.suffix }}

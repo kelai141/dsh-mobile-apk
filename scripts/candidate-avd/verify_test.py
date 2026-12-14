@@ -93,6 +93,16 @@ class Origin(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_proof(proof | {field: 'wrong'}, sha, digest)
 
+    def test_rc2_version_and_commit_must_travel_together(self):
+        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.2',
+                     commit='3c8592f5417a5cb74e52832ac656260f3a3b58ee',
+                     nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
+        verify_proof(proof, sha, digest)
+        for change in [dict(version='0.3.0-rc.1'), dict(commit=COMMIT), dict(version='latest'),
+                       dict(nodeVersion='24.23.0'), dict(nodeVersion='24.24.0-1')]:
+            with self.assertRaises(ValueError):
+                verify_proof(proof | change, sha, digest)
+
     def test_old_embedded_engine_rejected_even_with_correct_proof(self):
         with tempfile.TemporaryDirectory() as tmp:
             apk = Path(tmp) / 'sample.zip'

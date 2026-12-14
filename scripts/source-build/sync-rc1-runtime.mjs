@@ -1,4 +1,5 @@
 // Only inside the isolated RC1 checkout, after capture and patch verification.
+import { candidateLock, rc1 } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -7,7 +8,7 @@ import { join, resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(join(root, path), 'utf8'))
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
-const lock = read('scripts/source-build/harness-rc1.json')
+const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? rc1.version)
 
 export function retireOldSqlite(fixtures) {
   for (const name of ['dsh-storage-sqlite', 'dsh-session-query-sqlite']) {
