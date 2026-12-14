@@ -1,0 +1,9 @@
+{
+  "name": "android-cua-comparison-never-merge",
+  "private": true,
+  "scripts": { "test": "node --test comparison.test.mjs" },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-cua": "0.3.0-rc.2"
+  }
+}
