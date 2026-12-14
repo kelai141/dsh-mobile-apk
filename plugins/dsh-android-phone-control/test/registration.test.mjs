@@ -103,9 +103,11 @@ test('status shows candidate routes and counts without attaching native diagnost
 test('uncertain requests report the blocking UUID but do not dispatch another call', async () => {
   for (const callId of ['00000000-0000-4000-8000-000000000001', 'private']) {
     const h = harness(async () => ({ ok: false, code: 'operation-unknown', executed: 'unknown',
-      blockingCall: { callId, operation: 'shExec', admittedAtMs: 123, args: 'private' }, detail: 'private' }))
+      blockingCall: { callId, operation: 'shExec', admittedAtMs: 123, args: 'private',
+        cause: callId === 'private' ? 'private' : 'restart' }, detail: 'private' }))
     const response = await h.execute('android_shell_exec', { command: 'true' })
     assert.equal(response.diagnostics.blockingCallId, callId === 'private' ? undefined : callId)
+    assert.equal(response.diagnostics.reason, callId === 'private' ? undefined : '进程重启时没有拿到确定结果。')
     assert.equal(response.diagnostics.admittedAtMs, 123)
     assert.equal(response.diagnostics.operation, 'shExec')
     assert.equal(response.executed, 'unknown')

@@ -24,7 +24,13 @@ function counts(raw: unknown, fields: readonly string[]) {
 export function statusDiagnostics(reply: NativeControlReply): Record<string, JsonValue> {
   const diagnostics: Record<string, JsonValue> = {}
   if (reply.ok === false && reply.code === 'operation-unknown') {
-    const { callId, operation, admittedAtMs } = object(reply.blockingCall)
+    const { callId, operation, admittedAtMs, cause } = object(reply.blockingCall)
+    switch (cause) {
+      case 'restart': diagnostics.reason = '进程重启时没有拿到确定结果。'; break
+      case 'cancelled-in-flight': diagnostics.reason = '操作派发后才收到取消请求。'; break
+      case 'timeout': diagnostics.reason = '等待操作结果超时。'; break
+      case 'persistence': diagnostics.reason = '执行记录未能可靠保存。'; break
+    }
     diagnostics.hint = '上次操作可能已执行。请先核实实际结果，不要自动重发或更换编号重试。'
     if (typeof callId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(callId)) {
       diagnostics.blockingCallId = callId
