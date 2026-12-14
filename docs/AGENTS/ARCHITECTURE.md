@@ -176,7 +176,7 @@ dsh-android-linux-env.apply(ctx)              （宿主 Cordis 插件，随 prof
 2. **父级挂载顺序**：linuxPluginHost 由父作用域在 apply() 内 provide，而子插件按注入等待它。父 apply() 末尾若 await mountLinuxBootstrap(...)，父 fiber 要等子 fiber 落定，子 fiber 又要等父作用域的服务就绪，形成互相等待；现实现用 void mountLinuxBootstrap(...).catch(warn) 断开这条等待，父 fiber 先落定，子 fiber 随后启动。失败只记一行 warn，linuxBootstrap 缺席由路由的 503 如实暴露。
 3. **ACTIVE 判定本身也有等待面**：装载器 await fiber 之后检查 fiber.state === FiberState.ACTIVE；linuxPluginHost.install 则等待 activated.ready（fiber 可等待性）再做 ACTIVE 检查。这里不能用调用瞬间的状态快照：Cordis fiber 异步激活，快照会读到 PENDING，导致“实际成功却报激活失败”。
 
-runtime 激活还有一层**工具面**判据：linuxRuntimeManager.status().healthy 为真时才注册 linux_bash / linux_session，而 fiber ACTIVE 只证明插件体加载成功，不证明工具已登记。旧 runtime 的 schema 把 required: true 写在字段内部，clock 这类真实 ToolRuntime 校验会拒绝；syncTool 又吞掉了注册异常，于是状态仍报 healthy、Agent 却一个 Linux 工具都看不到。修法是标准 JSON schema（对象级 type、required 数组、additionalProperties）、注册失败即抛并回滚已注册的部分，并用真实 rc3 ToolRuntime 的注册 + execute 用例固定这条链路。
+runtime 激活还有一层**工具面**判据：Linux runtime 发布 linux_bash / linux_session，当前 Bionilux 由执行入口复核健康状态（旧包可能只在健康时注册），而 fiber ACTIVE 只证明插件体加载成功，不证明工具已登记。旧 runtime 的 schema 把 required: true 写在字段内部，clock 这类真实 ToolRuntime 校验会拒绝；syncTool 又吞掉了注册异常，于是状态仍报 healthy、Agent 却一个 Linux 工具都看不到。修法是标准 JSON schema（对象级 type、required 数组、additionalProperties）、注册失败即抛并回滚已注册的部分，并用真实 rc3 ToolRuntime 的注册 + execute 用例固定这条链路。
 
 **首次 manifest 为空**：GET /manifest 只读持久状态；从未 check 过时 readLinuxManifest 返回 null。页面此时先 POST /check（只报告可用版本，不安装）再重读 manifest；/manifest 返回 404/405 的旧宿主则直接回退单次 check。只有重读仍为空才报“宿主没有发布清单”。
 

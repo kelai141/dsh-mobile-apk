@@ -1,3 +1,4 @@
+import { linuxRuntimeScope } from './linux-job-adapter.js'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -323,7 +324,9 @@ export function createLinuxPluginHost(options: {
       let returned: unknown
       const mounted = {
         ...(plugin as Record<string, unknown>),
-        apply: effectSafeApply((plugin as { apply: (scope: never, config: never) => unknown }).apply, value => { returned = value }),
+        apply: effectSafeApply(function (this: unknown, scope, config) {
+          return (plugin as { apply: (scope: never, config: never) => unknown }).apply.call(this, linuxRuntimeScope(scope), config)
+        }, value => { returned = value }),
       }
       const activation = options.activate(mounted, input.config ?? {})
       let activated: PluginScope | undefined
