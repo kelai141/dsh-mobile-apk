@@ -638,7 +638,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       activity.applyGuidePhase(GuidePhase.Starting, UiText.t(activity,
         "启动失败，${delayMs / 1000}s 后重试（$attempt/2）",
         "Startup failed; retrying in ${delayMs / 1000}s ($attempt/2)"),
-        startupFailureHint(activity, activity.engineManager.lastStartRefusalCode))
+        startupFailureHint(activity, activity.engineManager.startupDiagnosticCode))
       activity.showGuide()
     }
     engineMonitorHandler.postDelayed({
@@ -728,6 +728,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     currentStartGeneration = generation
     RepairState.startupInProgress = true
     activity.engineManager.lastStartRefusalCode = null
+    activity.engineManager.lastHardBundleDriftWarnings = emptyList()
     activity.engineManager.lastStartRefusal = null
     if (!isCurrentEngineFlow(generation)) { flowOwnership.finish(token); return }
     // 新启动世代 = boot-stall 的新 epoch：在此复位（**不在** onPageFinished。
@@ -1004,7 +1005,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                 // 缺陷 D（fx-2）：这两个显式 hint 会**覆盖** defaultHint，所以安全模式引导
                 // 必须在这里也带上——否则「运行时更新失败」屏的按钮已改成安全模式入口，
                 // 文案却还在让人「重试」，两者对不上。
-                startupFailureHint(activity, activity.engineManager.lastStartRefusalCode) + "\n" +
+                startupFailureHint(activity, activity.engineManager.startupDiagnosticCode) + "\n" +
                   diagnosticsLocationHint(dir) +
                   UiText.t(activity, "。可复制该路径，或打开控制台查看 engine.log。",
                     ". Copy that path, or open the console to read engine.log.") +
@@ -1056,15 +1057,16 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // 「进程在 90s 预算内死亡」这种无指向的结论。
         val refusal = activity.engineManager.lastStartRefusal
         val refusalCode = activity.engineManager.lastStartRefusalCode
+        val effectiveRefusalCode = activity.engineManager.startupDiagnosticCode
         LogCollector.writeBootFail(
           activity, if (refusal != null) "engine-start-refused" else "engine-start-false",
           // issue #720：布尔时代的口径（"返回 false"）已随三态契约作废，落盘文案必须说清是哪一态。
           "EngineManager.startEngine() 判为 REFUSED（引擎未 spawn，原因见 refusalCode）"
-            + (refusalCode?.let { "；refusalCode=" + it } ?: "")
+            + (effectiveRefusalCode?.let { "；refusalCode=" + it } ?: "")
             // issue #309：把**判别性事实**（确诊项有几个）也写进 boot-fail，而不是只写进
             // LogCollector.log——后者只有采集器在跑时才落盘（独立评审 C6 指出的可诊断性缺口）。
             // 这一格正是「自动路径为什么没动」的唯一线索：空 = 只有低置信度条目命中。
-            + (refusalCode?.let { "；confirmed=" + activity.engineManager.lastStartRefusalConfirmed.joinToString(",") } ?: "")
+            + (effectiveRefusalCode?.let { "；confirmed=" + activity.engineManager.lastStartRefusalConfirmed.joinToString(",") } ?: "")
             + (refusal?.let { "；refusal=" + it } ?: ""),
         )
         // issue #309：解开闸门 A / 闸门 B 的互锁。
@@ -1092,7 +1094,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         }
         activity.runOnUiThread {
           if (!isCurrentEngineFlow(generation)) return@runOnUiThread
-          activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "引擎启动失败", "Engine failed to start"), startupFailureHint(activity, refusalCode))
+          activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "引擎启动失败", "Engine failed to start"), startupFailureHint(activity, effectiveRefusalCode))
           activity.showGuide()
         }
         // A foreign listener cannot be repaired by changing this app's profile or ownership.
@@ -1201,7 +1203,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
           activity.applyGuidePhase(
             GuidePhase.Error,
             "引擎启动失败",
-            diagnosticsLocationHint(dir) + "。可复制该路径或打开控制台查看 engine.log。",
+            (activity.engineManager.startupDiagnosticCode?.let { startupFailureHint(activity, it) + "\n" } ?: "") +
+              diagnosticsLocationHint(dir) + "。可复制该路径或打开控制台查看 engine.log。",
           )
           activity.showGuide()
         }
@@ -1231,7 +1234,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         scheduleEngineRetry(generation)
         activity.runOnUiThread {
           if (!isCurrentEngineFlow(generation)) return@runOnUiThread
-          activity.applyGuidePhase(GuidePhase.Starting, UiText.t(activity, "引擎启动较慢（已超过 90s），已安排自动重试…", "Engine startup is slow (over 90s); an automatic retry is scheduled…"))
+          activity.applyGuidePhase(GuidePhase.Starting, UiText.t(activity, "引擎启动较慢（已超过 90s），已安排自动重试…", "Engine startup is slow (over 90s); an automatic retry is scheduled…"),
+            activity.engineManager.startupDiagnosticCode?.let { startupFailureHint(activity, it) })
         }
       }
       return@Thread
@@ -1251,7 +1255,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         activity.runOnUiThread {
           if (!isCurrentEngineFlow(generation)) return@runOnUiThread
           activity.applyGuidePhase(GuidePhase.Error, "引擎启动失败",
-            startupFailureHint(activity, activity.engineManager.lastStartRefusalCode))
+            startupFailureHint(activity, activity.engineManager.startupDiagnosticCode))
           activity.showGuide()
         }
       } finally {

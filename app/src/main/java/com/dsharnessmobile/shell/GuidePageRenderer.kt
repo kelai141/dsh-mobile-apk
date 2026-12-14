@@ -15,11 +15,19 @@ import java.io.File
 
 internal enum class GuidePhase { Idle, Starting, Stopping, Extracting, Updating, Recovering, Undoing, Error, Closed, Info }
 
+// Drift is a diagnostic fallback, not a refusal: manual repair must remain possible.
+internal fun startupDiagnosticCode(code: String?, drift: List<String>): String? =
+  code ?: EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT.takeIf { drift.isNotEmpty() }
+
+internal val EngineManager.startupDiagnosticCode: String?
+  get() = startupDiagnosticCode(lastStartRefusalCode, lastHardBundleDriftWarnings)
+
 /** Stable user copy comes only from a structured failure code, never raw paths or exception text. */
 internal fun startupFailureHintResource(code: String?): Int = when (code) {
   EngineManager.REFUSAL_PORT_FOREIGN -> R.string.ds_start_port_foreign
   EngineManager.REFUSAL_PRIVATE_STORAGE_DENIED -> R.string.ds_start_private_denied
   EngineManager.REFUSAL_STORAGE_FULL -> R.string.ds_start_storage_full
+  EngineManager.REFUSAL_FACTORY_BUNDLE_DRIFT -> R.string.ds_start_factory_bundle_drift
   EngineManager.REFUSAL_RUNTIME_UNAVAILABLE,
   EngineManager.REFUSAL_LIVE_RUNTIME_INCOMPLETE,
   EngineManager.REFUSAL_HARD_BUNDLE_SELECTION -> R.string.ds_start_runtime_unavailable
@@ -706,7 +714,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
     GuidePhase.Undoing -> UiText.t(activity, "正在回滚到上个良好快照。", "Rolling back to the last good snapshot.")
     // 缺陷 D（fx-2）：失败页的默认副文案要说清「这个按钮现在做什么」——
     // 旧文案只提「重试」，而按钮此刻已被改成安全模式入口（文案与事实必须对齐）。
-    GuidePhase.Error -> startupFailureHint(activity, activity.engineManager.lastStartRefusalCode)
+    GuidePhase.Error -> startupFailureHint(activity, activity.engineManager.startupDiagnosticCode)
     GuidePhase.Closed -> UiText.t(activity, "引擎已停止，不会自动恢复。", "Engine stopped; it will not restart by itself.")
     GuidePhase.Idle -> UiText.t(activity, "引擎就绪后将进入 ", "When ready, the app opens ") + UserCopy.APP_NAME + UiText.t(activity, "。", ".")
     GuidePhase.Info -> UiText.t(activity, "运行时随 APK 一起更新。", "The runtime updates with the APK.")
