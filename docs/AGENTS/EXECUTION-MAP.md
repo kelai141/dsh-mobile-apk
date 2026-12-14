@@ -2598,9 +2598,12 @@ DSH 的父插件先激活，Linux bootstrap 在后台恢复。linux-lifecycle.ts
 app/src/main/java/com/dsharnessmobile/shell/OwnedEngineStop.kt
 plugins/dsh-android-linux-env/src/linux-lifecycle.ts
 plugins/dsh-android-linux-env/src/linux-tool-contract.ts
+plugins/dsh-android-linux-env/src/linux-job-adapter.ts
 -->
 
-`linux-tool-contract.ts` 在每轮 system-prompt/assemble 中补齐宿主 bash 的 Android/Termux 定义，不替换执行器或权限策略；required context 提供 Debian/宿主边界、共享工作区、内核/proc 语义与持续会话规则。Linux 工具本体的定义和输出环境标记由 Bionilux 仓的 linux-runtime 包维护。
+`linux-tool-contract.ts` 在每轮 system-prompt/assemble 中补齐宿主 bash 的 Android/Termux 定义，不替换执行器或权限策略；required context 提供 Debian/宿主边界、共享工作区、内核/proc 语义与持续会话规则。Linux 工具本体由 Bionilux 的 linux-runtime 包维护。宿主在 runtime 挂载时通过 linux-job-adapter.ts 仅适配该插件的工具注册：移除独立的固定环境说明块，保留 stdout、stderr、状态元数据和失败原因。
+
+未指定持久 shell 的 linux_bash 通过 ctx.jobs.start 以当前 Agent 的 Session ID 登记，由官方 background-jobs 面板展示。前台等待完成后移除，显式 run_in_background 返回 jobId，输出在退出时追加到官方有界缓冲区。取消沿用宿主 job/kill 和 Bionilux AbortSignal，不自行查杀进程。无 jobs 服务不暴露该选项；命名 shell 和 linux_session 的 start/poll 仍走原路径，不把共享 shell 伪装成可单独停止的进程。
 
 
 <!-- COVERAGE
