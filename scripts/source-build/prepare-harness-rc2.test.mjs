@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { candidateLock, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
+import { rc1RoutePolicy } from './rc1-route-policy.mjs'
+import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
+
+process.env.DSH_CANDIDATE_VERSION = rc2.version
+const { candidateContract } = await import('./prepare-harness-rc1.mjs')
+const root = join(import.meta.dirname, '../..')
+const load = path => JSON.parse(readFileSync(join(root, path)))
+const contract = () => candidateContract(load('scripts/contract.json'))
+const temp = t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-rc2-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('RC2 and RC1 select distinct locked packages; no unknown or mixed targets', () => {
+  const c = contract()
+  const lock = candidateLock(c.baseline)
+  assert.equal(c.baseline, '0.3.0-rc.2')
+  assert.equal(c.upstream.tag, 'dsh-v0.3.0-rc.2')
+  assert.equal(c.upstream.commit, '3c8592f5417a5cb74e52832ac656260f3a3b58ee')
+  assert.equal(lock.stale['@deepseek-ai/dsh-cua-bundle'], rc1.version)
+  assert.equal(c.upstreamRows.total, 229)
+  assert.equal(c.clientSlots.upstreamUniverse.total, 130)
+  assert.equal(c.clientSlots.upstreamUniverse.entries.find(s => s.slot === 'plugins.item.control').kind, 'keyed')
+  assert.equal(load('scripts/contract.json').baseline, '0.2.2-rc.3')
+  assert.deepEqual(candidateLock(rc1.version), rc1)
+  assert.throws(() => candidateLock('latest'), /unsupported candidate/)
+  for (const hash of [lock.lockSha256, lock.packagesSha256, lock.publicationMapSha256,
+    lock.assetsSha256.arm64, lock.assetsSha256.x86_64]) assert.match(hash, /^[a-f0-9]{64}$/)
+  assert.notEqual(lock.assetsSha256.arm64, lock.assetsSha256.x86_64)
+  for (const abi of ['arm64', 'x86_64']) {
+    assert.notEqual(lock.assetsSha256[abi], rc1.assetsSha256[abi])
+    assert.equal(lock.nodeBases[abi], rc1.nodeBases[abi])
+  }
+  const policy = load('scripts/api-route-auth-policy.json')
+  assert.equal(rc1RoutePolicy(policy, c).upstreamRoutes.length, 29)
+  c.upstream.commit = rc1.commit
+  assert.throws(() => rc1RoutePolicy(policy, c), assert.AssertionError)
+})
+
+test('staged mobile peer and lock roots agree; no production development dependency changes', t => {
+  const dir = temp(t)
+  const repos = Object.keys(rc1.devPins)
+  const all = [...repos, 'plugins/dsh-session-delete']
+  for (const repo of all) {
+    mkdirSync(join(dir, repo), { recursive: true })
+    for (const file of ['package.json', 'package-lock.json']) copyFileSync(join(root, repo, file), join(dir, repo, file))
+  }
+  const gaps = load('scripts/contract-pin-gaps.json').gaps
+  stageCandidatePeers(dir, gaps, repos)
+  for (const repo of all) {
+    const manifest = JSON.parse(readFileSync(join(dir, repo, 'package.json')))
+    const lock = JSON.parse(readFileSync(join(dir, repo, 'package-lock.json')))
+    assert.deepEqual(manifest.peerDependencies, lock.packages[''].peerDependencies)
+    assert.deepEqual(manifest.devDependencies, load(repo + '/package.json').devDependencies)
+    assert(Object.values(manifest.peerDependencies).includes('0.2.2-rc.3 || 0.3.0-rc.2'))
+  }
+  assert.throws(() => stageCandidatePeers(dir, gaps, repos), /unexpected DSH peers/)
+})
+
+test('RC2 vendor deltas match reviewed bytes; never permit a mixed commit', t => {
+  const dir = temp(t)
+  mkdirSync(join(dir, 'scripts'))
+  const c = contract()
+  const stage = () => writeFileSync(join(dir, 'scripts/contract.json'), JSON.stringify(c))
+  for (const name of Object.keys(rc2.vendorManifests)) {
+    mkdirSync(join(dir, 'vendor', name), { recursive: true })
+    const path = join('vendor', name, 'package.json')
+    copyFileSync(join(root, path), join(dir, path))
+  }
+  stage()
+  assert.deepEqual(prepareVendorPeers(dir), Object.keys(rc2.vendorManifests))
+  for (const [name, digest] of Object.entries(rc2.vendorManifests)) {
+    assert.equal(createHash('sha256').update(readFileSync(join(dir, 'vendor', name, 'package.json'))).digest('hex'), digest)
+  }
+  c.upstream.commit = rc1.commit
+  stage()
+  assert.throws(() => prepareVendorPeers(dir), /exact staged/)
+})
+
+test('RC2 is opt-in, main only, not combinable with other candidates or release paths', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/build-apk.yml'), 'utf8')
+  assert.match(workflow, /harness_rc2:\s+description:[^\n]+\s+type: boolean\s+default: false/)
+  assert.match(workflow, /inputs.harness_rc2 && \(github.ref != 'refs\/heads\/main' \|\| inputs.harness_rc1 .*inputs.suffix != '-test2' .*inputs.version_code != '87'/)
+  assert.match(workflow, /DSH_CANDIDATE_VERSION: .*inputs.harness_rc2 && '0.3.0-rc.2' \|\| '0.3.0-rc.1'/)
+  assert.match(workflow, /--branch "dsh-v\$DSH_CANDIDATE_VERSION"/)
+  assert.match(workflow, /上传 APK 产物[^\n]+\n +if: .* !inputs.harness_rc1 && !inputs.harness_rc2 /)
+})

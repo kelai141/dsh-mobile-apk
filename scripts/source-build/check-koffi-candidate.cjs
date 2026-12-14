@@ -10,7 +10,8 @@ const { join } = require('node:path')
 const { parseArgs } = require('node:util')
 const lock = require('./android-koffi-candidate.json')
 const nodeLock = require('./android-node-candidate.json')
-const release = '0.3.0-rc.1'
+const release = process.env.DSH_CANDIDATE_VERSION ?? '0.3.0-rc.1'
+assert(['0.3.0-rc.1', '0.3.0-rc.2'].includes(release), 'unsupported DSH candidate')
 const version = '3.2.1'
 const required = [
   'dsh-fs-local', 'dsh-host-directory-picker-native', 'dsh-sandbox-windows-acl',

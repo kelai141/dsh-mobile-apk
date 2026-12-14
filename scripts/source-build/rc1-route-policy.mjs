@@ -1,6 +1,7 @@
 // Only prepare-harness-rc1's detached candidate should materialize this delta.
 // The HTTP/WS gate moved out of individual handlers; registration markers alone
 // cannot establish that the shared dispatchers still reject before dispatch.
+import { candidateLock, rc1, rc2 } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -32,19 +33,26 @@ const reviewed = {
   'packages/bundle/web-app/cordis.patch.yml': 'b35257903a28d7a94f44539cf0a05b4b8b8163165e52b98fab295323cb704773'
 }
 
-export function checkRc1Dispatch(upstreamDir, profileText) {
+export function checkRc1Dispatch(upstreamDir, profileText, version = rc1.version) {
   // Reviewed bytes from bb6cdc38265d7e445b9ae6e18ff025cc918a9b87, including
   // authentication on both transports, owner-only Fetch, ticket issuance and
   // approval, the operation enum, and the two authoritative bundle manifests.
-  for (const [file, digest] of Object.entries(reviewed)) {
-    assert.equal(hash(readFileSync(join(upstreamDir, file))), digest, 'RC1 route evidence changed: ' + file)
+  const lock = candidateLock(version)
+  const evidence = { ...reviewed }
+  if (version === rc2.version) {
+    // RC2 only changed the subagent comment in base and added a separate
+    // desktop-only CUA patch. No change to the reviewed transport dispatchers.
+    evidence['packages/bundle/base/cordis.patch.yml'] = lock.basePatchSha256
+    evidence['packages/bundle/web-app/cua.patch.yml'] = lock.cuaPatchSha256
+  }
+  for (const [file, digest] of Object.entries(evidence)) {
+    assert.equal(hash(readFileSync(join(upstreamDir, file))), digest, 'Candidate route evidence changed: ' + file)
   }
   assert(!profileText.includes('@deepseek-ai/dsh-experimental-inspector'), 'Inspector must remain unmounted')
 }
 
 export function rc1RoutePolicy(policy, contract) {
-  assert.equal(contract.baseline, '0.3.0-rc.1')
-  assert.equal(contract.upstream.commit, 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87')
+  assert.equal(contract.upstream.commit, candidateLock(contract.baseline).commit)
   assert.equal(hash(JSON.stringify(policy.upstreamRoutes)), 'a57ddebe3571c4690d47ca8f01583c7973dcfb0229d83903650a988829aa0179',
     'Re-review the upstream route delta after a production policy change')
   const rows = structuredClone(policy.upstreamRoutes)
