@@ -1,0 +1,18 @@
+{
+  "version": "0.3.0-rc.2",
+  "commit": "3c8592f5417a5cb74e52832ac656260f3a3b58ee",
+  "lockSha256": "cdd22db56ec40d5f140c48276e0d5a5f5cc9cf9253bd8b6b79c08c4dea4a94cd",
+  "packagesSha256": "ee6132636f4bf12857d6365d4390c7d10df9b1691fa1e40da30e1fab010ae972",
+  "publicationMapSha256": "22abdc1a1501ea9d4a9fc94f770d0832c8884aaab325e6745de00aadc4b52b6e",
+  "assetsSha256": {
+    "arm64": "8506e22e33fa588fa3902a3272d3b3ae22d2d70652cd9f5b25d520e4aa1a0db4",
+    "x86_64": "bd42a2e2afa2a4a7667e698d65fc3527a32d6c5049ffb1581c6f4600800051ff"
+  },
+  "slotsSha256": "1c57cfdbcf5d1aaad055b0d3c498efc117d3f3b412813cf9393f4f507a782448",
+  "basePatchSha256": "846fdee7e4847b661d906fdd6fc08c0d267bdade2826da06679a91c91ad7e3fb",
+  "cuaPatchSha256": "bcb1a6f3b1fffc8f476e2ca4982550e982f27a662aba35e9d4302dc86460bdb9",
+  "vendorManifests": {
+    "dshmarketplace-plugin": "915009a4f67afa24e983a6964454afa4a154f655304b430effa0ebd743ab1622",
+    "dsh-plugin-subscriptions": "bba7b1284ef9da53e3fc781d86c77b0e83529d22680fd4e3f17a7a3868eda5d5"
+  }
+}

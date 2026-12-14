@@ -3,6 +3,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256, sha512
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -81,6 +82,13 @@ def inspect(cache, expected, source, lock):
                 refs = set(re.findall(r"@deepseek-ai/dsh-[a-z0-9-]+", payload.decode()))
                 require(refs, f"empty {bundle} profile")
                 roots.update(refs)
+                if bundle == "web-app" and lock.get("cuaPatchSha256"):
+                    cua = tar.extractfile("package/cua.patch.yml").read()
+                    require(sha256(cua).hexdigest() == lock["cuaPatchSha256"]
+                            and cua == (source / "packages/bundle/web-app/cua.patch.yml").read_bytes(),
+                            "unreviewed CUA bundle patch")
+                    require("./cua.patch.yml" in pkg["dsh"]["bundle"]["patch"], "missing CUA patch registration")
+                    evidence["cua.patch.yml"] = lock["cuaPatchSha256"]
             if name == DSH + "-client-ui-react":
                 for suffix in ["", ".react", ".react-dom", ".react-dom-client", ".react-jsx-runtime",
                                ".react-virtual", ".rolldown-runtime"]:
@@ -117,6 +125,9 @@ def inspect(cache, expected, source, lock):
 
 def main():
     lock = json.loads((ROOT / "scripts/source-build/harness-rc1.json").read_text())
+    if os.environ.get("DSH_CANDIDATE_VERSION") == "0.3.0-rc.2":
+        lock.update(json.loads((ROOT / "scripts/source-build/harness-rc2.json").read_text()))
+    require(os.environ.get("DSH_CANDIDATE_VERSION", lock["version"]) == lock["version"], "unsupported candidate")
     overlay = json.loads((ROOT / "scripts/snapshot-config/engine-overlay.json").read_text())
     require(overlay["engineVersion"] == lock["version"], "isolated candidate only")
     contract = json.loads((ROOT / "scripts/contract.json").read_text())

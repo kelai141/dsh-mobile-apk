@@ -465,6 +465,22 @@ done
 
 ### 隔离的 Harness 0.3 完整测试包（非发布）
 
+**RC2 入口**：从 main 手动选 `harness_rc2=true`，`harness_rc1=false`，其余 ABI、安装号、后缀与下方相同。
+本地调用相同脚本前先 `export DSH_CANDIDATE_VERSION=0.3.0-rc.2`，上游改检出 `dsh-v0.3.0-rc.2`
+（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。未指定版本时保留 RC1；不要混用两个版本的缓存或报告。
+`scripts/source-build/harness-rc2.json` 只登记 RC2 差异；`harness-candidate.mjs` 合并 RC1 的
+Android Node 双 ABI 基座、Bionilux、Pi 补丁和运行时文件摘要，不另建一套基座。只在候选目录
+同步本地插件精确 peer、lock 根及 file: 关联声明，不更新开发依赖。每个 ABI 对照 604 份 npm 归档的集合摘要。
+为兼容 AVD 消费端仍用 `rc1-proof.json` 文件名；以报告中的 `version` 与 `commit` 配对并复核 APK 内版本，不能靠文件名识别。
+
+RC2 为升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
+桌面入口在 Android 上仍由官方平台条件关闭。剔除旧的 `dsh-cua-bundle`，不删改用户 profile。
+上游 `plugins.item.control` 使槽位增至 130，主行面仍为 229。设备复测还应覆盖旧 `agent-loop.agents`
+配置启动、面板多分组折叠不联动、悬浮窗执行状态、下载到共享 Download、旧手机控制的授权和操作。
+这些检查不能由静态合同代替。本入口不实现新的 Android CUA 驱动，也不变更生产默认值。
+
+**RC1 入口**：
+
 从已合入的 main 手动运行 `build-apk`：选择目标 ABI、`harness_rc1=true`、`suffix=-test2`、`version_code=87`。
 不要同时打开 Node-only 或来源审计。产物 `dsh-mobile-apk-<abi>-preview-test2` 只包含一份 APK 和
 `rc1-proof.json`。重跑仍是 `0.15.0-preview-test2 (87)`，以 `source` 和 `apkSha256` 区分。
