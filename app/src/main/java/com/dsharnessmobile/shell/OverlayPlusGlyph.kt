@@ -40,11 +40,12 @@ internal class OverlayPlusGlyphView(context: Context) : View(context) {
     val side = minOf(w, h)
     val cx = w / 2f
     val cy = h / 2f
-    // 与发送按钮同口径：外圆撑满控件，笔画占短边 8.5%，臂长占短边 21%。
-    canvas.drawCircle(cx, cy, side / 2f, fillPaint)
-    canvas.drawCircle(cx, cy, side / 2f - strokePaint.strokeWidth / 2f, strokePaint)
+    // 两端图标留出相同的内边距，触控范围仍是整个控件。
+    val radius = side * 0.45f
+    canvas.drawCircle(cx, cy, radius, fillPaint)
+    canvas.drawCircle(cx, cy, radius - strokePaint.strokeWidth / 2f, strokePaint)
     val arm = side * 0.21f
-    glyphPaint.strokeWidth = (side * 0.085f).coerceAtLeast(1f)
+    glyphPaint.strokeWidth = (side * 0.065f).coerceAtLeast(1f)
     canvas.drawLine(cx - arm, cy, cx + arm, cy, glyphPaint)
     canvas.drawLine(cx, cy - arm, cx, cy + arm, glyphPaint)
   }

@@ -987,6 +987,13 @@ internal class OverlayV2(private val svc: OverlayService) {
         false
       }
     }
+    // WMS can translate the entire composer above the IME without resizing its root.
+    // The two non-focusable chip windows do not receive that translation.
+    root.setOnApplyWindowInsetsListener { view, insets ->
+      view.removeCallbacks(syncAttachedChips)
+      view.post(syncAttachedChips)
+      view.onApplyWindowInsets(insets)
+    }
     c.drawerView.setOnApplyWindowInsetsListener { view, insets ->
       view.post {
         if (composer === c && pickerOpen() && attachmentInteraction == null) {
@@ -1288,7 +1295,7 @@ internal class OverlayV2(private val svc: OverlayService) {
     if (!prepareAttachmentUi(sid, mapped, requestId)) return
     // 取件菜单已经完成选择。保留输入窗及草稿，收起菜单再让系统接管。
     closeDrawer(animated = false)
-    OverlayAttachProxyActivity.start(svc, mapped, sid, requestId)
+    OverlayAttachProxyActivity.start(svc, mapped, sid, requestId, attachmentsForSend().map { it.id }.toSet())
   }
 
   /**
@@ -1353,9 +1360,9 @@ internal class OverlayV2(private val svc: OverlayService) {
         attachmentRecheckAttempts[receipt.requestId] = attempts + 1
         main.postDelayed({
           if (!destroyed) {
-            OverlayAttachmentBus.recheckPending(receipt.sessionId)
+            OverlayAttachmentBus.recheck(receipt)
           }
-        }, minOf(5_000L, 1_500L * (attempts + 1)))
+        }, overlayReceiptDelay(attempts))
       } else {
         OverlayAttachmentBus.deliver(receipt.kind, "", "attachment-timeout", receipt.sessionId, receipt.requestId)
       }
@@ -1368,7 +1375,7 @@ internal class OverlayV2(private val svc: OverlayService) {
   }
 
   private fun attachmentReviewRequired(requestId: String): Boolean =
-    (attachmentRecheckAttempts[requestId] ?: 0) >= 4
+    (attachmentRecheckAttempts[requestId] ?: 0) >= 8
 
   private fun attachmentReviewMessage(): String =
     t("附件状态待确认，请打开主界面查看", "Attachment unconfirmed. Open the main app to check.")
@@ -1467,6 +1474,19 @@ internal class OverlayV2(private val svc: OverlayService) {
     // 物理 top 由「输入窗实际屏幕坐标」推出来，不用状态栏高度推算：状态栏隐藏/显示时
     // 后者会让 chip 跳一下，前者始终贴着药丸走。
     val top = chipRowTop(c, s, location[1], sizes.first.second)
+    // In landscape the remaining space can fit the editor and attachments but not
+    // the history card. Keep its state and restore it when the IME retreats.
+    val bounds = cardParams
+    val imeVisible = composerImeVisible()
+    if (bounds != null && !cardClosing) {
+      card?.view?.visibility = if (bounds.y + bounds.height > top && imeVisible)
+        View.INVISIBLE else View.VISIBLE
+    }
+    // A clamped row must never cover the attachment remove buttons.
+    if (imeVisible && !pickerOpen() && top + sizes.first.second > location[1]) {
+      removeChipWindows()
+      return
+    }
     fun place(slot: OverlayWindows.Slot, view: View, size: Pair<Int, Int>, x: Int) {
       val actual = IntArray(2)
       view.getLocationOnScreen(actual)
@@ -1557,7 +1577,7 @@ internal class OverlayV2(private val svc: OverlayService) {
   }
 
   private fun chipRowTop(composer: OverlayComposer, screen: OverlayScreen, locationY: Int, chipHeight: Int): Int {
-    val composerTop = if (pickerOpen()) minOf(locationY, pickerVisibleBottom(composer, screen) - composer.view.height)
+    val composerTop = if (pickerOpen() || composerImeVisible()) minOf(locationY, pickerVisibleBottom(composer, screen) - composer.view.height)
       else locationY
     return (composerTop - chipHeight - composer.chipGapPx).coerceAtLeast(screen.statusBarPx)
   }
@@ -1798,6 +1818,11 @@ internal class OverlayV2(private val svc: OverlayService) {
 
   /** 收起两个 chip 窗口（幂等）。 */
   private fun hideChipWindows() {
+    card?.view?.visibility = View.VISIBLE
+    removeChipWindows()
+  }
+
+  private fun removeChipWindows() {
     windows.remove(OverlayWindows.Slot.WORKSPACE)
     windows.remove(OverlayWindows.Slot.SESSION)
   }
@@ -2390,13 +2415,13 @@ internal class OverlayV2(private val svc: OverlayService) {
       svc.activeSessionId.isNotBlank() -> untitledSession(svc.activeSessionId)
       else -> t("新会话", "New session")
     }
-    val attachments = attachmentsForSend().map { OverlayAttachmentChip(it.name, it.kind, it.id, it.thumbnail, status = when (it.status) {
+    val drafts = attachmentsForSend()
+    val attachments = drafts.map { OverlayAttachmentChip(it.name, it.kind, it.id, it.thumbnail, status = when (it.status) {
       "uploading" -> t("上传中", "Uploading")
       "error" -> t("上传失败", "Upload failed")
       else -> ""
     }, failed = it.status == "error") } +
-      OverlayAttachmentBus.pending(svc.activeSessionId)
-        .filter { it.error == "attachment-pending" && it.path.isNotBlank() }
+      overlayPlaceholders(drafts, OverlayAttachmentBus.pending(svc.activeSessionId))
         .map { item ->
           val status = if (attachmentReviewRequired(item.requestId)) attachmentReviewMessage() else t("添加中", "Adding")
           val name = item.path.substringAfterLast('/')
