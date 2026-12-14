@@ -31,6 +31,7 @@ export interface PhoneControlBridge {
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
+    expected?: { epoch: string; generation: string; displayId: number; width: number; height: number; rotation: number },
   ): Promise<NativeControlReply>
 }
 
@@ -153,7 +154,7 @@ export function createPhoneControlBridge(
       return facts.response as NativeControlReply
     },
 
-    async nativeControlExecute(operation, screenId, args, session, signal) {
+    async nativeControlExecute(operation, screenId, args, session, signal, expected) {
       const reject = (code: string, executed = 'no') =>
         ({ ok: false, code, executed, screenId })
       if (client === undefined) return reject(clientError ?? 'native-control-unavailable')
@@ -187,6 +188,17 @@ export function createPhoneControlBridge(
       // 原样回传字符串，不做数值归一化；缺代次时拒绝，绝不猜目标屏。
       const newVirtual = operation === 'vdCreate' || operation === 'vdInfo'
       if (!isU64(epoch) || (!newVirtual && !shared && !isU64(screen?.generation))) return reject('screen-not-ready')
+      // An observed CUA display is not a reusable alias. Validate the actual
+      // facts sent to execute; a separate preflight alone would race recreation.
+      if (expected) {
+        const current = screen as Record<string, unknown> | undefined
+        if (facts.response.scope !== 'virtual-only' || !current || epoch !== expected.epoch ||
+            current.generation !== expected.generation || current.displayId !== expected.displayId ||
+            current.width !== expected.width || current.height !== expected.height ||
+            current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation)) {
+          return reject('stale-target')
+        }
+      }
       if (signal?.aborted) return reject('operation-aborted')
       if (!allowed(session)) return reject('session-permission-denied')
 
