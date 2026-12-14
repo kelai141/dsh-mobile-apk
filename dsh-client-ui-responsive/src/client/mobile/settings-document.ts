@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * Mobile takeover of the upstream "open configuration file" settings action (apk #152).
  *
@@ -117,6 +118,7 @@ export class SettingsDocumentAction {
     // 设置对话框开着时聊天仍在流式输出，body 下每秒几十次变更——旧实现每次都把对话框里的
     // 按钮全扫一遍，而这些变更根本没碰对话框（判据见 touchedSettingsDialog）。
     this.observer = new MutationObserver((records) => {
+      if (!affectsShell(records)) return
       if (this.touchedSettingsDialog(records)) this.hideUpstreamAction()
     })
     this.observer.observe(document.body, { childList: true, subtree: true })

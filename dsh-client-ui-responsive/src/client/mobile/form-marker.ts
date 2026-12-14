@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * Mobile-form marker: the single source of truth behind every narrow-screen
  * rule this plugin injects.
@@ -119,7 +120,7 @@ export class MobileFormMarker {
     window.addEventListener('resize', this.syncForm)
     window.visualViewport?.addEventListener('resize', this.syncForm)
     this.syncForm()
-    this.observer = new MutationObserver(this.syncDom)
+    this.observer = new MutationObserver(records => { if (affectsShell(records, true)) this.syncDom() })
     this.observer.observe(document.documentElement, { childList: true, subtree: true })
     this.syncDom()
   }

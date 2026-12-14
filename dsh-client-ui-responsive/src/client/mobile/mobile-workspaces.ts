@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /** Versioned Android presentation over the existing Sidebar store. Never reparent a tab body. */
 import { FLOAT_MIN_SIZE } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { LayoutState, PaneId, PaneNode, TabId, TabRecord, FloatRect, SplitId } from '@deepseek-ai/dsh-client-ui-dockkit'
@@ -166,6 +167,7 @@ export class MobileWorkspaces implements WorkspaceNavigation {
     if (this.attached) return
     this.attached = true
     this.observer = new MutationObserver(records => {
+      if (!affectsShell(records)) return
       if (records.some(record => !(record.target instanceof Element) || !record.target.closest('[data-dsh-workspace-chrome]'))) this.refresh()
     })
     this.observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,

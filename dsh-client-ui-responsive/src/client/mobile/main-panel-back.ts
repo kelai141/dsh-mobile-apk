@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * Visible back control for upstream's global main panels (0.14.2 FX1-C).
  *
@@ -143,7 +144,7 @@ export class MainPanelBackMount {
     if (this.attached) return
     this.attached = true
     try {
-      this.observer = new MutationObserver(() => { this.schedule() })
+      this.observer = new MutationObserver(records => { if (affectsShell(records)) this.schedule() })
       // childList covers the button and its page appearing/disappearing (React commits).
       // The form attribute must be observed too: it is what gates this control, and it
       // flips on rotation with no childList mutation at all - attributeFilter keeps

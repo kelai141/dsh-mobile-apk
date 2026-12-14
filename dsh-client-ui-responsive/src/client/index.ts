@@ -1,3 +1,4 @@
+import { affectsShell } from './shell-mutations.ts'
 /**
  * Android mobile adaptation layer over the upstream frame.
  *
@@ -936,7 +937,7 @@ export function apply(ctx: ClientContext): void {
       }
     }
     mark()
-    const observer = new MutationObserver(() => { mark() })
+    const observer = new MutationObserver(records => { if (affectsShell(records, true)) mark() })
     observer.observe(document.body, { childList: true, subtree: true })
     return () => {
       observer.disconnect()

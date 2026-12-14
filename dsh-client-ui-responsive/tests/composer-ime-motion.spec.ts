@@ -32,6 +32,7 @@ function mount() {
   vi.spyOn(seat, 'getClientRects').mockReturnValue([{ width: 300 }] as unknown as DOMRectList)
   vi.spyOn(seat, 'getBoundingClientRect').mockImplementation(() => ({ top: 600 - layout() + offset }) as DOMRect)
   const animate = vi.fn(() => Object.assign(new EventTarget(), {
+    pause: vi.fn(), currentTime: 0,
     cancel() { offset = 0 },
   }) as unknown as Animation)
   Object.assign(scroll, { animate })
@@ -58,7 +59,7 @@ it('moves the layer on open before committing layout, and expands once on close'
   expect(layout()).toBe(0)
   expect(animate).toHaveBeenLastCalledWith([
     { transform: 'translate3d(0, -250px, 0)' }, { transform: 'translate3d(0, 0px, 0)' },
-  ], expect.objectContaining({ duration: 108 }))
+  ], expect.objectContaining({ duration: 180 }))
 })
 
 it('reverses from the painted position and ignores a canceled animation completion', () => {
@@ -68,7 +69,63 @@ it('reverses from the painted position and ignores a canceled animation completi
   changeTarget(0)
   expect(animate).toHaveBeenLastCalledWith([
     { transform: 'translate3d(0, -90px, 0)' }, { transform: 'translate3d(0, 0px, 0)' },
-  ], expect.objectContaining({ duration: 108 }))
+  ], expect.objectContaining({ duration: 180 }))
   animate.mock.results[0].value.dispatchEvent(new Event('finish'))
   expect(layout()).toBe(0)
+})
+
+
+function sample(target: number, overlap: number): void {
+  document.documentElement.style.setProperty('--dsh-android-page-ime-overlap', overlap + 'px')
+  changeTarget(target)
+}
+
+it('tracks native progress and settles on the last inset even when finish is delayed', () => {
+  const { animate, layout } = mount()
+  sample(300, 0)
+  const opening = animate.mock.results[0].value
+  sample(300, 100)
+  expect(opening.currentTime).toBe(60)
+  expect(layout()).toBe(0)
+  sample(300, 300)
+  expect(layout()).toBe(300)
+  sample(0, 300)
+  const closing = animate.mock.results[1].value
+  sample(0, 75)
+  expect(closing.currentTime).toBe(135)
+  sample(0, 0)
+  expect(document.querySelector('[data-dsh-ime-motion]')).toBeNull()
+  expect(layout()).toBe(0)
+})
+
+it('skips a coalesced animation and settles if the bridge loses the end sample', () => {
+  vi.useFakeTimers()
+  try {
+    const { animate, layout } = mount()
+    sample(260, 260)
+    expect(animate).not.toHaveBeenCalled()
+    expect(layout()).toBe(260)
+    sample(0, 260)
+    vi.advanceTimersByTime(300)
+    expect(document.querySelector('[data-dsh-ime-motion]')).toBeNull()
+    expect(layout()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('anchors the first delivered sample to the bottom even when the seat grows on close', () => {
+  const { animate, setOffset } = mount()
+  sample(300, 80)
+  expect(animate.mock.calls[0]).toEqual([
+    [{ transform: 'translate3d(0, -80px, 0)' }, { transform: 'translate3d(0, -300px, 0)' }],
+    expect.anything(),
+  ])
+  sample(300, 300)
+  setOffset(20)
+  sample(0, 201)
+  expect(animate.mock.calls[1]).toEqual([
+    [{ transform: 'translate3d(0, -201px, 0)' }, { transform: 'translate3d(0, 0px, 0)' }],
+    expect.anything(),
+  ])
 })
