@@ -1,3 +1,4 @@
+import { affectsShell } from '../../shell-mutations.ts'
 /**
  * 九键条的**接线层**：把 keymap.ts 产出的效果送到终端，并维持布局不变量。
  *
@@ -519,7 +520,7 @@ export function watchTerminalKeybars(deps: {
   }
 
   const ObserverCtor = doc.defaultView?.MutationObserver
-  const observer = ObserverCtor === undefined ? null : new ObserverCtor(() => { reconcile() })
+  const observer = ObserverCtor === undefined ? null : new ObserverCtor(records => { if (affectsShell(records)) reconcile() })
   observer?.observe(doc.body, { childList: true, subtree: true })
   reconcile()
 

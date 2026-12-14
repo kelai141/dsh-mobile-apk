@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * Mobile reference-menu enhancer (apk #163 / 多选 chrome 审计 apk #169)。
  *
@@ -214,7 +215,7 @@ export class ReferenceMenuEnhancer {
   attach(): void {
     for (const kind of GESTURES) document.addEventListener(kind, this.onGesture, true)
     document.addEventListener('click', this.onMenuClick, true)
-    this.observer = new MutationObserver(() => { this.schedule() })
+    this.observer = new MutationObserver(records => { if (affectsShell(records)) this.schedule() })
     this.observer.observe(document.body, { childList: true, subtree: true })
     this.schedule()
   }

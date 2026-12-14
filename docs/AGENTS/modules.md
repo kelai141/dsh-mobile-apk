@@ -369,3 +369,9 @@ LinuxRootfsBlocks.kt reconstructs changed multi-block XZ assets using the privat
 ### 移动设置入口
 
 通知页的 `notify-settings.tsx` 承载悬浮球开关和入口形态，通过原有桥接读写。通用设置的三个外观选项由 `appearance-row.css.ts` 等宽排布。
+
+## 长对话与输入框键盘跟随
+
+主页面由 dsh-client-ui-responsive/src/client/composer-ime-motion.ts 消费 MainActivity 的 dsh-page-ime-change 事件。Android 同时提供目标高度和当前遮挡高度时，活动会话按底边定位，使用当前遮挡量推进 transform，只在展开布局或到达目标时提交布局高度。无采样时保留定时动画，缺失结束帧时超时归位。首页居中布局单独计算位移。
+
+shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更新，设置、顶栏、工作区和终端等外围观察器跳过纯消息批次。混合批次、会话整体挂载和外部浮层仍触发同步。表单和图片预览额外识别消息内部的模态框。回归用例见 tests/chat-flow-budget.spec.ts 和 tests/composer-ime-motion.spec.ts。

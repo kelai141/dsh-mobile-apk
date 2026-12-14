@@ -1,4 +1,5 @@
 const NATIVE_TARGET = '--dsh-android-page-ime-target'
+const NATIVE_OVERLAP = '--dsh-android-page-ime-overlap'
 const NATIVE_DURATION = '--dsh-android-page-ime-duration'
 const LAYOUT_OVERLAP = '--dsh-page-ime-layout'
 const CLIP_ATTR = 'data-dsh-ime-motion'
@@ -8,7 +9,7 @@ const INSET_EVENT = 'dsh-page-ime-change'
 export class ComposerImeMotion {
   private target: number | undefined
   private layout = 0
-  private flight: { animation: Animation; clip: Element } | null = null
+  private flight: { animation: Animation; clip: Element; start: number; duration: number; timeout?: number } | null = null
 
   attach(): () => void {
     window.addEventListener(INSET_EVENT, this.sync)
@@ -31,6 +32,7 @@ export class ComposerImeMotion {
     const flight = this.flight
     this.flight = null
     if (!flight) return
+    window.clearTimeout(flight.timeout)
     flight.animation.cancel()
     flight.clip.removeAttribute(CLIP_ATTR)
   }
@@ -43,10 +45,30 @@ export class ComposerImeMotion {
   private readonly sync = (): void => {
     const style = document.documentElement.style
     const target = Number.parseFloat(style.getPropertyValue(NATIVE_TARGET))
-    if (!Number.isFinite(target) || target === this.target) return
+    if (!Number.isFinite(target)) return
+    const overlap = Number.parseFloat(style.getPropertyValue(NATIVE_OVERLAP))
+    const flight = this.flight
+    if (target === this.target) {
+      if (flight && Number.isFinite(overlap)) {
+        if (overlap === target) {
+          // The WebView may have missed every intermediate frame.
+          this.setLayout(target)
+          this.clearMotion()
+        } else if (flight.timeout !== undefined) {
+          const progress = (overlap - flight.start) / (target - flight.start)
+          flight.animation.currentTime = flight.duration * Math.max(0, Math.min(1, progress))
+        }
+      }
+      return
+    }
     const previous = this.target
     this.target = target
     const duration = Number.parseFloat(style.getPropertyValue(NATIVE_DURATION))
+    if (target === overlap) {
+      this.clearMotion()
+      this.setLayout(target)
+      return
+    }
     const scroll = document.querySelector<HTMLElement>('[data-conversation-content] [data-conversation-scroll]')
     const clip = scroll?.closest('[data-conversation-content]')
     const seat = scroll?.querySelector<HTMLElement>('[data-composer-seat]')
@@ -62,11 +84,16 @@ export class ComposerImeMotion {
     const hero = clip.getAttribute('data-content-phase') === 'hero'
     const atBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 4
     const layer = hero || atBottom ? scroll : seat
-    const measureStart = this.flight !== null || target < this.layout
+    const sampled = Number.isFinite(overlap)
+    // The active seat is bottom-anchored. Its height can change when a short
+    // landscape viewport expands, so a top delta would include that change.
+    const trackBottom = sampled && !hero
+    const measureStart = !trackBottom && (this.flight !== null || target < this.layout)
     const before = measureStart ? seat.getBoundingClientRect().top : 0
     this.clearMotion()
     if (target < this.layout) this.setLayout(target)
-    const from = measureStart ? before - seat.getBoundingClientRect().top : 0
+    const from = trackBottom ? this.layout - overlap
+      : measureStart ? before - seat.getBoundingClientRect().top : 0
     const to = (this.layout - target) * (hero ? 0.5 : 1)
     if (Math.abs(to - from) < 1) {
       this.setLayout(target)
@@ -74,20 +101,28 @@ export class ComposerImeMotion {
     }
 
     clip.setAttribute(CLIP_ATTR, '')
-    const opening = target > previous
     const animation = layer.animate([
       { transform: `translate3d(0, ${from}px, 0)` },
       { transform: `translate3d(0, ${to}px, 0)` },
     ], {
-      duration: opening ? duration : duration * 0.6,
+      duration,
       fill: 'both',
-      easing: opening ? 'cubic-bezier(.2,.7,.25,1)' : 'linear',
+      easing: 'linear',
     })
-    this.flight = { animation, clip }
-    animation.addEventListener('finish', () => {
+    const settle = (): void => {
       if (this.flight?.animation !== animation) return
       this.setLayout(target)
       this.clearMotion()
-    }, { once: true })
+    }
+    this.flight = { animation, clip, start: overlap, duration }
+    if (sampled) {
+      // Native insets already carry the IME easing. Seek only the transform,
+      // never the layout. A dropped last event must not leave the seat raised.
+      animation.pause()
+      animation.currentTime = 0
+      this.flight.timeout = window.setTimeout(settle, duration + 100)
+    } else {
+      animation.addEventListener('finish', settle, { once: true })
+    }
   }
 }

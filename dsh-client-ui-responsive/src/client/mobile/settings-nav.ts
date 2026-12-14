@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * 手机竖屏设置中心的容器层：**设置首页（分类）→ 二级页（可操作设置）→ 三级页（分区自己的下级页）**
  * （0.14.7-B 两级；0.15.0 补第三级）。
@@ -370,7 +371,7 @@ export class MobileSettingsNav {
     document.addEventListener('keydown', this.onKeyDown, true)
     document.addEventListener(SETTINGS_BACK_EVENT, this.onBackRequest)
     try {
-      this.observer = new MutationObserver(() => { this.schedule() })
+      this.observer = new MutationObserver(records => { if (affectsShell(records)) this.schedule() })
       // childList 覆盖面板与 nav 行的出现/重建；`aria-current` 是「当前分区」这一上游事实的
       // 唯一 DOM 落点，二级页标题与返回层级都要读它，故一并观察（属性过滤挡住流式 class/style 噪声）。
       this.observer.observe(document.documentElement, {

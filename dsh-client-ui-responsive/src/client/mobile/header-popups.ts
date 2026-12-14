@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * Keep header action menus usable inside the mobile top bar fold.
  *
@@ -94,7 +95,7 @@ export class HeaderPopups {
     if (this.attached) return
     this.attached = true
     this.generation++
-    this.observer = new MutationObserver(() => { this.schedule() })
+    this.observer = new MutationObserver(records => { if (affectsShell(records)) this.schedule() })
     this.observer.observe(document.body, {
       childList: true,
       subtree: true,

@@ -1,3 +1,4 @@
+import { affectsShell } from '../shell-mutations.ts'
 /**
  * 「关于」入口（0.15.0 用户定例，第二版：独立页面）。
  *
@@ -163,6 +164,7 @@ export function installAboutEntry(): () => void {
     })
   }
   const observer = new MutationObserver((records) => {
+    if (!affectsShell(records)) return
     const panel = document.querySelector('[data-dsh-settings-dialog]')
     if (panel === null) return
     const touched = records.some((record) => record.target === panel || panel.contains(record.target)
