@@ -37,7 +37,11 @@ function fixture() {
     parameters: { properties: { command: { type: 'string' } } },
     output: {
       schema: { properties: { stdout: { type: 'string' } } },
-      render: (_, value) => [banner, value.stdout, value.stderr].map(text => ({ type: 'text', text })),
+      // Mirror Bionilux renderShellResult: only rendered text reaches the model.
+      render: (_, { stdout, stderr, ...metadata }) => [
+        banner, stdout, ...(stderr ? [stderr] : []),
+        ...(Object.keys(metadata).length ? [JSON.stringify(metadata)] : []),
+      ].map(text => ({ type: 'text', text })),
     },
     execute(args, context) {
       calls.push({ args, context })
@@ -80,6 +84,21 @@ test('a detached command uses the job signal; cancel is not itself a terminal re
   pending.resolve({ ...ok, signal: 'SIGTERM' })
   assert.equal((await job.hooks.done).status, 'killed')
   assert.deepEqual(job.chunks, [{ text: 'done', channel: 'stdout' }])
+})
+
+test('the rendered receipt identifies the owned job and preserves a nonzero process exit', async () => {
+  const { active, pending, bash } = fixture()
+  const args = { command: 'exit 3', run_in_background: true }
+  const ack = await bash.execute(args, exec())
+  const text = bash.output.render(args, ack).map(part => part.text).join('').trim()
+  const { jobId } = JSON.parse(text)
+  assert.equal(jobId, ack.jobId)
+  const job = active.get(jobId)
+  assert.equal(job.owner, 'A')
+  pending.resolve({ stdout: 'out', stderr: 'err', exitCode: 3 })
+  // DSH marks a completed process with a nonzero exitCode as failed in the panel.
+  assert.deepEqual(await job.hooks.done, { status: 'completed', detail: 'exit code: 3', exitCode: 3 })
+  assert.deepEqual(job.chunks, [{ text: 'out', channel: 'stdout' }, { text: 'err', channel: 'stderr' }])
 })
 
 test('refused admission, missing owner and named shell cannot launch detached commands', async () => {
