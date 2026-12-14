@@ -104,6 +104,8 @@ internal data class RepairModelLoad(
    * 只记相对路径，不含配置内容。
    */
   val appliedPatches: List<String> = emptyList(),
+  /** True when at least one `cordis.patch.{yml,yaml}` failed YAML parsing or was unsafe. */
+  val hasInvalidPatch: Boolean = false,
 )
 
 /** Reads bundle → profile → HOME layers without starting Node or asking a live engine. */
@@ -303,7 +305,7 @@ internal object RepairModelConfig {
       return layer
     }
     val allCredentials = credentials + environment.filterValues { it.isNotBlank() }.filterKeys { it !in credentials }
-    fun resolve(layer: Layer): Resolved {
+    fun resolve(layer: Layer, hasInvalidPatch: Boolean): Resolved {
       val out = Resolved()
       if (layer.disabled["agent-default-model"] != true) layer.configs["agent-default-model"]?.let { config ->
         val provider = config.string("provider")
@@ -320,7 +322,15 @@ internal object RepairModelConfig {
         val explicit = layer.configs["llm-deepseek"]
         // A user-selected official route is sufficient even if the runtime bundle is damaged.
         val selectedOfficial = out.selected?.takeIf { it.first.equals("deepseek-official", ignoreCase = true) }
-        val official = explicit ?: selectedOfficial?.let { RepairYamlValue.Mapping(LinkedHashMap()) }
+        // If cordis.patch.yml is corrupt and settings.yaml did not supply llm-deepseek, a valid
+        // DEEPSEEK_API_KEY in .credentials.yaml/env still allows repair chat to reach DeepSeek.
+        val hasOfficialCredential = allCredentials["DEEPSEEK_API_KEY"]?.isNotBlank() == true
+        val credentialFallback = if (explicit == null && selectedOfficial == null && hasInvalidPatch && hasOfficialCredential) {
+          RepairYamlValue.Mapping(LinkedHashMap())
+        } else {
+          null
+        }
+        val official = explicit ?: selectedOfficial?.let { RepairYamlValue.Mapping(LinkedHashMap()) } ?: credentialFallback
         if (official != null) addOfficial(official, credentials, environment, out.connections,
           selectedOfficial?.second, ::note, out.unavailable)
       }
@@ -335,7 +345,9 @@ internal object RepairModelConfig {
     // 只有一层：settings.yaml 打底，patch 覆盖。回落机制随之取消——它存在的唯一理由是
     // 「旧文件要不要读」取决于别的层有没有候选，而这正是误判本身（见 buildLayer 注释）。
     val appliedPatches = ArrayList<String>()
-    val resolved = resolve(buildLayer(sources, appliedPatches))
+    val layer = buildLayer(sources, appliedPatches)
+    val hasInvalidPatch = sources.any { it.path.contains("cordis.patch.") && (it.status == "invalid" || it.status == "unsafe") }
+    val resolved = resolve(layer, hasInvalidPatch)
     // 有配置却一条候选都没产出来：把原因写进来源表，UI 才有话可说。
     if (resolved.connections.isEmpty()) resolved.blocked?.let { reason ->
       sources += RepairModelSource(rel(File(dsh, "settings.yaml")), reason)
@@ -354,7 +366,7 @@ internal object RepairModelConfig {
     // 缺凭据的路由如实上报（引用名不带 key 值），但绝不混进可用候选。
     val unavailable = resolved.unavailable.distinctBy { it.provider + "|" + it.model }
     return RepairModelLoad(ordered, sources, defaultAvailable, unavailable = unavailable,
-      appliedPatches = appliedPatches)
+      appliedPatches = appliedPatches, hasInvalidPatch = hasInvalidPatch)
   }
 
   /**

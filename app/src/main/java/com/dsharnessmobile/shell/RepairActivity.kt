@@ -336,6 +336,7 @@ class RepairActivity : Activity() {
   @Volatile private var unavailableRoutes: List<RepairModelUnavailable> = emptyList()
   /** 配置树的根（`home/.dsh`）整个不存在：运行时还没解出来，不是没配模型（issue #1012）。 */
   @Volatile private var modelRootMissing = false
+  @Volatile private var hasInvalidModelPatch = false
 
   private data class PendingUserMessage(
     val text: String,
@@ -346,6 +347,7 @@ class RepairActivity : Activity() {
     val result = RepairModelConfig.loadDetailed(applicationContext)
     defaultModelAvailable = result.defaultAvailable
     modelRootMissing = result.rootMissing
+    hasInvalidModelPatch = result.hasInvalidPatch
     unavailableRoutes = result.unavailable
     // 状态必须说清「为什么没候选」，而不是只报一个「未读到可用模型」。
     // 用户拿着这句话无法区分：没配置 / 配置读不到 / 读到了但缺凭据——三种修法完全不同。
@@ -616,6 +618,10 @@ class RepairActivity : Activity() {
       unavailableText = UiText.t(this,
         "配置里读到了模型路由，但凭据引用没有命中：patch 里只有引用名，真正的 key 在 .credentials.yaml 的 refs 里。请补上对应 key 或改对引用名后点「重新读取模型配置」。",
         "Model routes were found, but their credential references did not resolve. The patch only carries a reference name; the real key lives in .credentials.yaml under refs. Add the key or fix the reference name, then reload the model configuration."),
+      hasInvalidPatch = hasInvalidModelPatch,
+      invalidPatchText = UiText.t(this,
+        "配置文件 cordis.patch.yml 解析失败（YAML 语法错误或结构异常），导致未能读取模型路由。请在控制台修复或重建该文件后点「重新读取模型配置」。",
+        "Failed to parse cordis.patch.yml due to invalid YAML syntax or structure, so no model routes could be loaded. Fix or recreate the file in the console, then reload the model configuration."),
       rootMissingText = UiText.t(this,
         "运行时还没解出来（配置目录尚不存在）。这不是模型没配好——请返回启动页重试引擎，等快照解压完成后再回来看。也可打开控制台查看启动日志。",
         "The runtime has not been extracted yet; the configuration directory does not exist. This is not a missing model: go back and retry the engine, then return once the snapshot finishes extracting. The console shows the startup log."),

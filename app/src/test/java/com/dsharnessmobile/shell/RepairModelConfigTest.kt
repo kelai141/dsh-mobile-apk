@@ -379,4 +379,29 @@ class RepairModelConfigTest {
     assertEquals("deepseek", route.thinkingFormat)
     assertTrue(route.requiresReasoningContentOnAssistantMessages)
   }
+
+  @Test
+  fun invalidPatchFallsBackToOfficialCredentialAndMarksInvalidFlag() {
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(": [broken yaml\n  unclosed: {\n")
+    File(home, ".dsh/.credentials.yaml").writeText("refs:\n  DEEPSEEK_API_KEY: sk-official-test\n")
+
+    val loaded = RepairModelConfig.loadDetailed(home)
+    assertTrue("cordis.patch.yml 解析失败应标记 hasInvalidPatch=true", loaded.hasInvalidPatch)
+    assertTrue(
+      "sources 应保留 invalid 记录",
+      loaded.sources.any { it.path.endsWith("cordis.patch.yml") && it.status == "invalid" },
+    )
+    val route = loaded.connections.single()
+    assertEquals("deepseek-official", route.provider)
+    assertEquals("deepseek-chat", route.model)
+    assertEquals("sk-official-test", route.apiKey)
+  }
+
+  @Test
+  fun invalidPatchWithoutCredentialsReportsInvalidFlagAndEmptyConnections() {
+    File(home, ".dsh/profiles/web/cordis.patch.yml").writeText(": [broken yaml\n")
+    val loaded = RepairModelConfig.loadDetailed(home)
+    assertTrue(loaded.hasInvalidPatch)
+    assertTrue(loaded.connections.isEmpty())
+  }
 }
