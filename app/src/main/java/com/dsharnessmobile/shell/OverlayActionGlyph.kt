@@ -72,7 +72,7 @@ internal class OverlayActionGlyphView(context: Context) : View(context) {
     val cx = w / 2f
     val cy = h / 2f
 
-    strokeWidthPx = (side * 0.085f).coerceAtLeast(1f)
+    strokeWidthPx = (side * 0.065f).coerceAtLeast(1f)
     glyphPaint.strokeWidth = strokeWidthPx
 
     // 箭头：竖杆 + 两侧斜肩，整体占圆直径的 42%。
@@ -96,7 +96,7 @@ internal class OverlayActionGlyphView(context: Context) : View(context) {
     val w = width.toFloat()
     val h = height.toFloat()
     if (w <= 0f || h <= 0f) return
-    val radius = minOf(w, h) / 2f
+    val radius = minOf(w, h) * 0.45f
     canvas.drawCircle(w / 2f, h / 2f, radius, circlePaint)
     when (glyph) {
       Glyph.SEND -> canvas.drawPath(arrowPath, glyphPaint)

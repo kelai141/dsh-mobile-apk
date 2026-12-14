@@ -778,6 +778,7 @@ app/src/main/java/com/dsharnessmobile/shell/OverlayCardMorphVisual.kt
 app/src/main/java/com/dsharnessmobile/shell/OverlayTouchRegion.kt
 app/src/main/java/com/dsharnessmobile/shell/OverlayAttachProxyActivity.kt
 app/src/main/java/com/dsharnessmobile/shell/OverlayAttachmentIcons.kt
+app/src/main/java/com/dsharnessmobile/shell/OverlayAttachmentPresentation.kt
 app/src/main/java/com/dsharnessmobile/shell/OverlayCardView.kt
 app/src/main/java/com/dsharnessmobile/shell/OverlayCommandDrawer.kt
 app/src/main/java/com/dsharnessmobile/shell/OverlayComposer.kt

@@ -150,16 +150,21 @@ internal class OverlayComposer(
 
   private val input = EditText(context).apply {
     tag = "overlay-composer-input"
-    textSize = 13f
+    textSize = 16f
+    includeFontPadding = false
+    gravity = Gravity.CENTER_VERTICAL or Gravity.START
+    setLineSpacing(dp(2).toFloat(), 1f)
     setTextColor(colorTextPrimary)
     setHintTextColor(colorTextSecondary)
     hint = UiText.t(context, "消息…", "Message…")
+    imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+      android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
     inputType = InputType.TYPE_CLASS_TEXT or
       InputType.TYPE_TEXT_FLAG_MULTI_LINE or
       InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
     minLines = 1
     maxLines = 4
-    setPadding(dp(12), dp(8), dp(12), dp(8))
+    setPadding(dp(8), dp(8), dp(8), dp(8))
     background = null
     // apply 里的 this 不能从匿名 TextWatcher 内部直接取，先存成局部引用（self），
     addTextChangedListener(object : TextWatcher {
@@ -190,6 +195,7 @@ internal class OverlayComposer(
 
   private val inputRow = LinearLayout(context).apply {
     tag = "overlay-composer-input-pill"
+    elevation = dp(3).toFloat()
     orientation = LinearLayout.HORIZONTAL
     // 必须居中而不是贴底：输入框会随行数（1..4 行）长高，贴底会让加号和发送按钮
     // 随之上浮/下沉，视觉上跟文字基线对不齐（设备实测曾偏差 5px，且加号比输入框高 13px）。
@@ -199,6 +205,9 @@ internal class OverlayComposer(
       cornerRadius = dp(32).toFloat()
       setColor(colorSurface)
       setStroke(dp(1), colorBorder)
+      input.setOnFocusChangeListener { _, focused ->
+        setStroke(dp(1), if (focused) colorAccent else colorBorder)
+      }
     }
     addView(plusButton, LinearLayout.LayoutParams(dp(MIN_TOUCH_TARGET_DP), dp(MIN_TOUCH_TARGET_DP)).apply { marginEnd = dp(4) })
     addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })

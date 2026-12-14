@@ -22,7 +22,10 @@ import java.util.concurrent.Executors
  * 用户重新点一次即可——不落盘是因为草稿本身也不落盘，见 design.md §8.3）。
  */
 internal object OverlayAttachmentBus {
-  internal data class Receipt(val kind: String, val path: String, val error: String, val sessionId: String, val requestId: String)
+  internal data class Receipt(
+    val kind: String, val path: String, val error: String, val sessionId: String, val requestId: String,
+    val existingDraftIds: Set<String> = emptySet(),
+  )
   @Volatile internal var handler: ((kind: String, path: String, error: String) -> Unit)? = null
   @Volatile internal var receiptHandler: ((Receipt) -> Unit)? = null
   @Volatile internal var pickerReturnedHandler: ((sessionId: String, requestId: String) -> Unit)? = null
@@ -42,12 +45,13 @@ internal object OverlayAttachmentBus {
   }
 
   internal fun deliver(kind: String, path: String, error: String, sessionId: String = "", requestId: String = "") {
-    val receipt = Receipt(kind, path, error, sessionId, requestId)
+    val receipt = Receipt(kind, path, error, sessionId, requestId, requests[requestId]?.existingDraftIds.orEmpty())
     if (requestId.isNotEmpty()) {
       if (requestId !in requests && error == "attachment-pending") return
       if (error == "attachment-pending") requests[requestId] = receipt else requests.remove(requestId)
     }
     android.os.Handler(android.os.Looper.getMainLooper()).post {
+      if (error == "attachment-pending" && requests[requestId] !== receipt) return@post
       val receiver = receiptHandler
       if (receiver != null) receiver(receipt) else handler?.invoke(kind, path, error)
     }
@@ -57,14 +61,21 @@ internal object OverlayAttachmentBus {
   internal fun recheckPending(sessionId: String? = null) {
     for (receipt in requests.values.toList()) {
       if (sessionId != null && receipt.sessionId != sessionId) continue
-      if (receipt.error != "attachment-pending" || !checking.add(receipt.requestId)) continue
-      OverlayPageHost.pollIncoming(receipt.requestId) { state ->
-        checking.remove(receipt.requestId)
-        when (state) {
-          "draft-ready" -> deliver(receipt.kind, receipt.path, "", receipt.sessionId, receipt.requestId)
-          "removed", "unknown" -> deliver(receipt.kind, "", "attachment-not-ready", receipt.sessionId, receipt.requestId)
-          else -> deliver(receipt.kind, receipt.path, "attachment-pending", receipt.sessionId, receipt.requestId)
-        }
+      recheck(receipt)
+    }
+  }
+
+  // A manual refresh supersedes the previous timer. Never fan a single timer out to sibling requests.
+  internal fun recheck(receipt: Receipt) {
+    val id = receipt.requestId
+    if (requests[id] !== receipt || receipt.error != "attachment-pending" || !checking.add(receipt.requestId)) return
+    OverlayPageHost.pollIncoming(receipt.requestId) { state ->
+      checking.remove(id)
+      if (requests[id] !== receipt) return@pollIncoming
+      when (state) {
+        "draft-ready" -> deliver(receipt.kind, receipt.path, "", receipt.sessionId, id)
+        "removed", "unknown" -> deliver(receipt.kind, "", "attachment-not-ready", receipt.sessionId, id)
+        else -> deliver(receipt.kind, receipt.path, "attachment-pending", receipt.sessionId, id)
       }
     }
   }
@@ -110,9 +121,9 @@ internal class OverlayAttachProxyActivity : androidx.activity.ComponentActivity(
     }
 
     /** 从 Service 拉起取件代理。startActivity 需要 NEW_TASK（Service 不是 Activity 上下文）。 */
-    internal fun start(context: Context, kind: String, sessionId: String, requestId: String = java.util.UUID.randomUUID().toString()) {
+    internal fun start(context: Context, kind: String, sessionId: String, requestId: String = java.util.UUID.randomUUID().toString(), existingDraftIds: Set<String> = emptySet()) {
       if (sessionId.isBlank()) { OverlayAttachmentBus.deliver(kind, "", "session-unavailable", sessionId); return }
-      if (!OverlayAttachmentBus.remember(OverlayAttachmentBus.Receipt(kind, "", "picking", sessionId, requestId))) {
+      if (!OverlayAttachmentBus.remember(OverlayAttachmentBus.Receipt(kind, "", "picking", sessionId, requestId, existingDraftIds))) {
         OverlayAttachmentBus.deliver(kind, "", "too-many-pending", sessionId, requestId)
         return
       }
