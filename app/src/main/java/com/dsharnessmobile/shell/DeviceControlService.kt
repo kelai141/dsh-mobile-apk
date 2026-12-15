@@ -56,23 +56,23 @@ class DeviceControlService : AccessibilityService() {
       if (lastConnectedAtMs <= 0L) {
         return HealthSnapshot(
           state = HEALTH_NEVER_CONNECTED,
-          hintZh = "系统开关可能已开启但服务从未绑定（受限设置、后台限制或待系统绑定）：请检查「" + UserCopy.A11Y_SERVICE_NAME + "」并尝试重新开关",
-          hintEn = "System switch may be enabled but the service has never bound (restricted settings, battery restriction, or pending bind): check " + UserCopy.A11Y_SERVICE_NAME_EN + " and toggle it off and on",
+          hintZh = "尚无成功连接记录，服务可能从未绑定。请稍等片刻。若仍未连接，可在系统无障碍设置中关闭再开启「" + UserCopy.A11Y_SERVICE_NAME + "」。",
+          hintEn = "There is no record of a successful connection. The service may have never bound. Wait a moment. If it stays disconnected, turn " + UserCopy.A11Y_SERVICE_NAME_EN + " off and on in Accessibility settings.",
         )
       }
-      val crashedWithoutCleanTeardown =
+      val missingDisconnectRecord =
         lastDisconnectReason.isNullOrBlank() || lastDisconnectedAtMs < lastConnectedAtMs
-      return if (crashedWithoutCleanTeardown) {
+      return if (missingDisconnectRecord) {
         HealthSnapshot(
           state = HEALTH_CRASHED,
-          hintZh = "无障碍服务曾绑定但进程异常终止（未经历正常解绑）：请到系统设置关闭再重新开启「" + UserCopy.A11Y_SERVICE_NAME + "」，并关闭后台限制",
-          hintEn = "Accessibility service was bound previously and terminated unexpectedly without a clean unbind: toggle " + UserCopy.A11Y_SERVICE_NAME_EN + " off and on in Settings and disable battery restrictions",
+          hintZh = "上次连接后没有正常解绑记录，进程可能已被系统回收或异常终止。若未自动重连，可在系统无障碍设置中关闭再开启「" + UserCopy.A11Y_SERVICE_NAME + "」。",
+          hintEn = "No clean disconnect was recorded after the last connection. Android may have stopped the process, or it may have terminated unexpectedly. If it stays disconnected, turn " + UserCopy.A11Y_SERVICE_NAME_EN + " off and on in Accessibility settings.",
         )
       } else {
         HealthSnapshot(
           state = HEALTH_DISCONNECTED,
-          hintZh = "系统已关闭或解绑无障碍服务（原因=" + lastDisconnectReason + "）：请到 系统设置 → 无障碍 → 已下载的服务 重新开启「" + UserCopy.A11Y_SERVICE_NAME + "」",
-          hintEn = "Accessibility service was unbound or stopped by the system (reason=" + lastDisconnectReason + "): re-enable " + UserCopy.A11Y_SERVICE_NAME_EN + " in Settings → Accessibility → Downloaded services",
+          hintZh = "系统已断开上次连接（原因=" + lastDisconnectReason + "）。若未自动重连，可在系统无障碍设置中关闭再开启「" + UserCopy.A11Y_SERVICE_NAME + "」。",
+          hintEn = "Android disconnected the service (reason=" + lastDisconnectReason + "). If it stays disconnected, turn " + UserCopy.A11Y_SERVICE_NAME_EN + " off and on in Accessibility settings.",
         )
       }
     }
@@ -168,7 +168,8 @@ class DeviceControlService : AccessibilityService() {
     super.onDestroy()
   }
   private fun teardown(reason: String) {
-    if (instance === this) instance = null
+    if (instance !== this) return
+    instance = null
     setEnabledFlag(this, false, disconnectReason = reason)
     LogCollector.log(TAG, "native accessibility platform disconnected: reason=$reason")
   }

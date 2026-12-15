@@ -1,6 +1,7 @@
 package com.dsharnessmobile.shell
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,6 +49,8 @@ class DeviceControlServiceHealthTest {
     assertEquals(DeviceControlService.HEALTH_NEVER_CONNECTED, snapshot.state)
     assertTrue(snapshot.hintZh.contains("从未绑定"))
     assertTrue(snapshot.hintEn.contains("never bound"))
+    assertFalse(snapshot.hintZh.contains("受限设置"))
+    assertFalse(snapshot.hintEn.contains("restricted settings", ignoreCase = true))
   }
 
   @Test
@@ -62,6 +65,10 @@ class DeviceControlServiceHealthTest {
     assertEquals(DeviceControlService.HEALTH_CRASHED, noReason.state)
     assertTrue(noReason.hintZh.contains("异常终止"))
     assertTrue(noReason.hintEn.contains("terminated unexpectedly"))
+    assertTrue(noReason.hintZh.contains("没有正常解绑记录"))
+    assertTrue(noReason.hintZh.contains("可能"))
+    assertTrue(noReason.hintEn.contains("No clean disconnect was recorded"))
+    assertTrue(noReason.hintEn.contains("may have terminated"))
 
     val staleDisconnect = DeviceControlService.classifyHealth(
       systemEnabled = true,

@@ -53,8 +53,8 @@ interface A11yStatus {
   enabled: boolean
   /** Independent system switch. Old bridges omit this; a failed query is null. */
   systemEnabled: boolean | null | undefined
-  /** Localized connection guidance from the shell or this view. */
-  hint: string
+  /** Keep both translations until render so a language change needs no bridge call. */
+  hint: string | { zh: string; en: string }
   /** Eligibility for guidance, never proof that Android blocked this app. */
   restrictedSettingsApplies: boolean
 }
@@ -774,6 +774,34 @@ function a11yRowState(status: A11yStatus): string {
   return status.systemEnabled === false ? tr('未开启', 'Off') : tr('未连接', 'Disconnected')
 }
 
+function unboundA11yHint(status: Record<string, unknown>): A11yStatus['hint'] {
+  const { healthState, hintZh, hintEn } = status
+  // Older shells can suggest restricted settings even when the switch is already on.
+  if (healthState === 'enabled-unbound-never-connected' ||
+      healthState === 'enabled-unbound-crashed' ||
+      healthState === 'enabled-unbound-disconnected') {
+    if (typeof hintZh === 'string' && hintZh.trim() && typeof hintEn === 'string' && hintEn.trim()) {
+      return { zh: hintZh, en: hintEn }
+    }
+  }
+  return {
+    zh: '系统开关已打开，服务尚未连接。请稍等片刻；若仍未恢复，可到系统无障碍设置中关闭再开启本服务，让系统重新连接。',
+    en: 'The system switch is on, but the service is not connected. Wait a moment. If needed, turn the service off and on again in Accessibility settings to reconnect.',
+  }
+}
+
+function a11yDescription(status: A11yStatus): string {
+  if (!status.readable) {
+    return tr('状态不可读：应用内桥没有返回无障碍状态；这不等于未开启。', 'State unreadable: the app bridge did not return accessibility status. This does not mean it is off.')
+  }
+  const { hint } = status
+  if (typeof hint !== 'string') return tr(hint.zh, hint.en)
+  if (hint) return hint
+  return status.enabled
+    ? tr('已开启：模型可以读取屏幕语义、点击与输入。', 'On: the model can read semantics, tap and type.')
+    : tr('未开启：到 系统设置 → 无障碍 → 已下载的服务 里开启本应用。', 'Off: open Settings → Accessibility → Downloaded services and turn on this app.')
+}
+
 /** 无障碍通道状态；读不到时如实报不可读，不冒充「未开启」（0.14.1 UI 审查 P1）。 */
 export function readA11y(): A11yStatus {
   try {
@@ -783,14 +811,14 @@ export function readA11y(): A11yStatus {
       if (typeof parsed.enabled !== 'boolean') return A11Y_UNREADABLE
       const systemEnabled = typeof parsed.systemEnabled === 'boolean'
         ? parsed.systemEnabled : ('systemEnabled' in parsed ? null : undefined)
-      let hint = typeof parsed.hint === 'string' ? parsed.hint : ''
+      let hint: A11yStatus['hint'] = typeof parsed.hint === 'string' ? parsed.hint : ''
       if (!parsed.enabled && systemEnabled === true) {
-        hint = tr(
-          '系统开关已打开，服务尚未连接。请稍等片刻；若仍未恢复，可到系统无障碍设置中关闭再开启本服务，让系统重新连接。',
-          'The system switch is on, but the service is not connected. Wait a moment. If needed, turn the service off and on again in Accessibility settings to reconnect.',
-        )
+        hint = unboundA11yHint(parsed)
       } else if (!parsed.enabled && systemEnabled === null) {
-        hint = tr('服务未连接，无法读取系统开关。请到系统无障碍设置中查看。', 'Service disconnected. Check the switch in Accessibility settings; its state could not be read.')
+        hint = {
+          zh: '服务未连接，无法读取系统开关。请到系统无障碍设置中查看。',
+          en: 'Service disconnected. Check the switch in Accessibility settings. Its state could not be read.',
+        }
       }
       return {
         readable: true,
@@ -1393,11 +1421,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
             </div>
           </div>
           <p className="dsh-dev-hint" data-code={a11y.readable ? undefined : 'a11y-status-unreadable'}>
-            {!a11y.readable
-              ? tr('状态不可读：应用内桥没有返回无障碍状态；这不等于未开启。', 'State unreadable: the app bridge did not return accessibility status. This does not mean it is off.')
-              : (a11y.hint !== '' ? a11y.hint : (a11y.enabled
-                ? tr('已开启：模型可以读取屏幕语义、点击与输入。', 'On: the model can read semantics, tap and type.')
-                : tr('未开启：到 系统设置 → 无障碍 → 已下载的服务 里开启本应用。', 'Off: open Settings → Accessibility → Downloaded services and turn on this app.')))}
+            {a11yDescription(a11y)}
           </p>
           {a11y.readable && !a11y.enabled && a11y.restrictedSettingsApplies ? (
             <p className="dsh-dev-hint">{tr(

@@ -556,6 +556,46 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).not.toContain('语义读取、点击与输入已可用')
   })
 
+  it.each([
+    ['enabled-unbound-never-connected', '尚无绑定记录', 'No recorded connection'],
+    ['enabled-unbound-crashed', '上次连接没有解绑记录', 'No record of a clean disconnect'],
+    ['enabled-unbound-disconnected', '系统已解绑', 'Disconnected by Android'],
+  ])('shows the localized %s diagnosis and updates it on a language change', async (healthState, hintZh, hintEn) => {
+    const status = {
+      enabled: false, systemEnabled: true, restrictedSettingsApplies: true,
+      healthState, hintZh, hintEn, hint: 'Fallback from the shell',
+    }
+    const el = await renderA11y({ a11yStatus: () => JSON.stringify(status) })
+    expect(el.textContent).toContain(hintZh)
+    expect(el.textContent).not.toContain('解锁受限设置')
+    await act(async () => { document.documentElement.lang = 'en' })
+    expect(el.textContent).toContain(hintEn)
+    expect(el.textContent).not.toContain(hintZh)
+    expect(el.textContent).not.toContain(status.hint)
+  })
+
+  it.each([
+    { healthState: 'connected' },
+    { healthState: 'disabled' },
+    { healthState: 'enabled-unbound-future' },
+    { healthState: 'enabled-unbound-disconnected', hintZh: ' ', hintEn: null },
+  ])('keeps the reconnect guidance for an inconsistent or incomplete diagnosis %j', async (diagnosis) => {
+    const status = { enabled: false, systemEnabled: true, hintZh: '无效提示', hintEn: 'Invalid hint', ...diagnosis }
+    const el = await renderA11y({ a11yStatus: () => JSON.stringify(status) })
+    expect(el.textContent).toContain('重新连接')
+    expect(el.textContent).not.toContain('无效提示')
+  })
+
+  it('keeps the unreadable switch message even with a previous disconnect diagnosis', async () => {
+    const status = {
+      enabled: false, systemEnabled: null, healthState: 'enabled-unbound-crashed',
+      hint: '过期提示', hintZh: '过期提示', hintEn: 'Stale diagnosis',
+    }
+    const el = await renderA11y({ a11yStatus: () => JSON.stringify(status) })
+    expect(el.textContent).toContain('无法读取系统开关')
+    expect(el.textContent).not.toContain('过期提示')
+  })
+
   it('读不到系统开关时不推断限制或提示特权操作', async () => {
     const el = await renderA11y({
       a11yStatus: () => JSON.stringify({ enabled: false, systemEnabled: null, restrictedSettingsApplies: true }),
