@@ -262,7 +262,7 @@ function hasVersionedReadDigests(source) {
 
 const IMPLS = {
   'chat-tail-metrics': chatTailMetrics,
-  'session-delete-staging': sessionDeleteStaging,
+  'session-delete-staging': { ...sessionDeleteStaging },
   'managed-port-bind-EP1': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js',
     check: hasManagedPortBind,
