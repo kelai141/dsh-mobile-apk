@@ -51,6 +51,7 @@ import { hasCustomEndpointDiscovery, patchCustomEndpointDiscovery } from './data
 import { hasCustomFirstModelRow, patchCustomFirstModelRow } from './data/custom-first-model-row-960.mjs'
 import { hasCustomProviderAvailability, patchCustomProviderAvailability } from './data/custom-provider-availability-1899.mjs'
 import { withDelegatedDigestGuard } from './data/fs-local-digest-guard-B.mjs'
+import { hasMobilePreviewNotice, patchMobilePreviewNotice } from './data/mobile-preview-notice.mjs'
 import { hasModelCatalogSectionLabels, patchModelCatalogSectionLabels } from './data/model-catalog-section-labels-960.mjs'
 import { hasAccountFeedbackEntry, patchAccountFeedbackEntry } from './data/settings-account-feedback-entry.mjs'
 /* issue #1582：移除类补丁的**肯定式**判据（marker 在场 = 真的删过），见该模块头注释。 */
@@ -877,6 +878,13 @@ const IMPLS = {
     scope: 'engine',
     check: hasModelCatalogSectionLabels,
     apply: patchModelCatalogSectionLabels,
+  },
+
+  'mobile-preview-notice': {
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js',
+    scope: 'engine',
+    check: hasMobilePreviewNotice,
+    apply: patchMobilePreviewNotice,
   },
 
   // General settings opens feedback with the account plugin's original context.
