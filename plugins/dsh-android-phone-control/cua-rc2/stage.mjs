@@ -23,11 +23,14 @@ export function stage(out, screenId, traceTimings = false) {
   const profile = join(root, 'scripts/profile-web.cordis.patch.yml')
   const source = join(plugin, 'src/index.ts')
   const compiler = join(plugin, 'tsconfig.json')
+  const manifest = join(plugin, 'package.json')
+  const pkg = json(manifest)
   const tsconfig = json(compiler)
   const base = read(profile).replaceAll('\r\n', '\n')
   const anchor = "    - id: android-phone-control\n      name: '@dsh-android/dsh-android-phone-control'\n"
   assert(base.split(anchor).length === 2 && !/id: (ui-cua|cua-runtime)|androidCuaProfile:/.test(base),
     'Android CUA: ambiguous or already staged profile')
+  assert(pkg.main === 'lib/index.js' && pkg.exports?.['.'] === './lib/index.js', 'Android CUA: unexpected legacy plugin entry')
   assert(!existsSync(join(plugin, 'lib/index.js')) && read(source).includes('registerPhoneControlTools'),
     'Android CUA: stage before plugin compilation, on fresh inputs')
   const runtime = ['index.mjs', 'virtual.mjs'].map(name => {
@@ -35,13 +38,16 @@ export function stage(out, screenId, traceTimings = false) {
     assert.equal(read(join(plugin, 'cua-rc2', name)), checked, 'Android CUA: source mismatch')
     return checked
   })
-  // Same package entry as the audited mobile patch. Only this disposable
-  // build tree gets a different implementation. No post-build JS rewriting.
+  // This disposable profile resolves a different Cordis entry, but still
+  // compiles the legacy source for independent schema, source and regression gates.
+  // The legacy apply is unreachable from either package entry lookup.
   tsconfig.compilerOptions.allowJs = true
   writeFileSync(join(plugin, 'src/android-cua.mjs'), runtime[0].replace('../lib/native-bridge.js', './native-bridge.js'), { flag: 'wx' })
   writeFileSync(join(plugin, 'src/virtual.mjs'), runtime[1], { flag: 'wx' })
   writeFileSync(compiler, JSON.stringify(tsconfig, null, 2) + '\n')
-  writeFileSync(source, "export { name, inject, apply } from './android-cua.mjs'\n")
+  pkg.main = 'lib/android-cua.mjs'
+  pkg.exports['.'] = './lib/android-cua.mjs'
+  writeFileSync(manifest, JSON.stringify(pkg, null, 2) + '\n')
   writeFileSync(profile, base.replace(anchor, anchor +
     '      config:\n        androidCuaProfile: virtual-rc2\n        screenId: ' + screenId + '\n' + (traceTimings ? '        traceTimings: true\n' : '')) +
     '\n# The composite owns activation and the exclusive registry. No desktop providers.\n' +

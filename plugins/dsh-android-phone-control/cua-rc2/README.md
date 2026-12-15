@@ -8,8 +8,8 @@ From the original checkout, before compiling any plugins in that output:
     node plugins/dsh-android-phone-control/cua-rc2/stage.mjs --out /path/to/isolated-rc2-stage --screen virtual-1
 
 This modifies only the prepared build tree. Discard it on failure. Do not run
-the normal APK release flow on this diagnostic tree. The same package entry
-now exports the candidate rather than the legacy tools, and its Cordis row
+the normal APK release flow on this diagnostic tree. The staged package manifest points exclusively to the candidate entry. The legacy source
+remains present for independent schema and plugin tests but its entry is not loaded. The Cordis row
 must pass the explicit virtual-rc2 selector. Disable both inherited desktop
 rows so they cannot activate a second registry. The composite statically
 imports the official dependencies, verifies versions, activates the official

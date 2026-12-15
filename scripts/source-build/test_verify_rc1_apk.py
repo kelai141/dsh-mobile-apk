@@ -122,7 +122,7 @@ class NativeInventoryTest(unittest.TestCase):
 
 
 class CuaInventoryTest(unittest.TestCase):
-    def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False):
+    def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False, bad_exports=False, bad_impl=False):
         base = "usr/lib/node_modules/@deepseek-ai/dsh/"
         home = "home/.dsh/profiles/"
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
@@ -154,17 +154,24 @@ class CuaInventoryTest(unittest.TestCase):
             add(tar, base + "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml", b"upstream")
             for profile in ("web", "headless"):
                 config = "- id: android-phone-control\n"
-                plugin = f"{home}{profile}/node_modules/@dsh-android/dsh-android-phone-control/lib/"
+                plugin = f"{home}{profile}/node_modules/@dsh-android/dsh-android-phone-control/"
+                active = "lib/android-cua.mjs" if packaged else "lib/index.js"
+                pkg = {"name": "@dsh-android/dsh-android-phone-control", "type": "module",
+                       "main": "lib/index.js" if bad_main else active,
+                       "exports": {".": "./lib/index.js" if bad_exports else "./" + active,
+                                   "./package.json": "./package.json"}}
+                add(tar, plugin + "package.json", json.dumps(pkg).encode())
+                add(tar, plugin + "lib/index.js", b"export * from './legacy.js'")
                 if packaged:
                     config += f"    androidCuaProfile: virtual-rc2\n    screenId: {packaged}\n"
                     if timings:
                         config += "    traceTimings: true\n"
                     config += "- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n"
-                    add(tar, plugin + "index.js", b"export * from './android-cua.mjs'")
-                    add(tar, plugin + "android-cua.mjs", b"fixture")
-                    add(tar, plugin + "virtual.mjs", b"fixture")
-                else:
-                    add(tar, plugin + "index.js", b"export * from './legacy.js'")
+                    implementation = b"@deepseek-ai/dsh-cua android:private-native-control"
+                    if bad_impl:
+                        implementation += b" import './index.js'"
+                    add(tar, plugin + "lib/android-cua.mjs", implementation)
+                    add(tar, plugin + "lib/virtual.mjs", b"fixture")
                 add(tar, f"{home}{profile}/cordis.patch.yml", config.encode())
             if packaged:
                 for peer in ("dsh-cua", "dsh-computer-use"):
@@ -192,6 +199,13 @@ class CuaInventoryTest(unittest.TestCase):
             self.check(packaged="virtual-5")
         with self.assertRaisesRegex(ValueError, "wrong Android CUA peer link"):
             self.check(bad_peer=True)
+
+    def test_cua_manifest_cannot_point_back_to_legacy_or_import_it(self):
+        for wrong in ("bad_main", "bad_exports"):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "wrong active Android provider manifest"):
+                self.check(**{wrong: True})
+        with self.assertRaisesRegex(ValueError, "wrong Android CUA implementation"):
+            self.check(bad_impl=True)
 
 
 if __name__ == "__main__":

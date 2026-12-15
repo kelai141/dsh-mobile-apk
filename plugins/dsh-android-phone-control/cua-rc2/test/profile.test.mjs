@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import net from 'node:net'
-import { syncBuiltinESMExports } from 'node:module'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { Duplex } from 'node:stream'
 import { parse } from 'yaml'
 import { Context } from '@deepseek-ai/cordis'
@@ -31,7 +31,9 @@ function build(t, traceTimings = false) {
   for (const path of ['scripts', '.deploy-tmp', 'plugins/dsh-android-phone-control/src', 'plugins/dsh-android-phone-control/cua-rc2']) {
     mkdirSync(join(root, path), { recursive: true })
   }
+  const legacy = read(join(phone, 'src/index.ts'))
   for (const p of ['package.json', 'tsconfig.json', 'src/index.ts', 'src/native-bridge.ts', 'src/native-client.ts',
+    'src/native-image-delivery.ts', 'src/status-diagnostics.ts',
     'cua-rc2/index.mjs', 'cua-rc2/virtual.mjs']) copyFileSync(join(phone, p), join(plugin, p))
   const profile = join(root, 'scripts/profile-web.cordis.patch.yml')
   copyFileSync(sourceProfile, profile)
@@ -50,14 +52,19 @@ function build(t, traceTimings = false) {
   assert.equal(rows.length, 1)
   assert.equal(rows[0].name, JSON.parse(read(join(plugin, 'package.json'))).name)
   execFileSync(process.execPath, [join(phone, 'node_modules/typescript/bin/tsc'), '-p', plugin], { stdio: 'inherit' })
-  return { config: rows[0].config, lib: join(plugin, 'lib') }
+  assert.equal(read(join(plugin, 'src/index.ts')), legacy)
+  const pkg = JSON.parse(read(join(plugin, 'package.json')))
+  const entry = createRequire(join(plugin, 'package.json')).resolve(pkg.name)
+  assert.equal(entry, join(plugin, 'lib', 'android-cua.mjs'))
+  assert.equal(join(plugin, pkg.main), entry)
+  return { config: rows[0].config, lib: join(plugin, 'lib'), entry }
 }
 
 test('explicit RC2 stage compiles and starts only the official virtual provider, without implicit grants', async t => {
-  const { config, lib } = build(t)
+  const { config, lib, entry } = build(t)
   const missing = temporary(t, tmpdir())
   writeFileSync(join(missing, 'package.json'), '{"type":"module"}')
-  for (const file of ['index.js', 'android-cua.mjs', 'virtual.mjs', 'native-bridge.js', 'native-client.js']) {
+  for (const file of ['android-cua.mjs', 'virtual.mjs', 'native-bridge.js', 'native-client.js']) {
     copyFileSync(join(lib, file), join(missing, file))
   }
   // Leave the registry resolvable; this negative control must specifically
@@ -65,8 +72,8 @@ test('explicit RC2 stage compiles and starts only the official virtual provider,
   mkdirSync(join(missing, 'node_modules/@deepseek-ai'), { recursive: true })
   symlinkSync(join(here, 'node_modules/@deepseek-ai/dsh-computer-use'),
     join(missing, 'node_modules/@deepseek-ai/dsh-computer-use'), 'junction')
-  await assert.rejects(import(pathToFileURL(join(missing, 'index.js'))), /Cannot find package '@deepseek-ai\/dsh-cua'/)
-  const provider = await import(pathToFileURL(join(lib, 'index.js')))
+  await assert.rejects(import(pathToFileURL(join(missing, 'android-cua.mjs'))), /Cannot find package '@deepseek-ai\/dsh-cua'/)
+  const provider = await import(pathToFileURL(entry))
   assert.throws(() => provider.apply({}, {}), /missing isolated/)
   const dir = temporary(t, tmpdir())
   const old = process.env.DSH_FILES_DIR

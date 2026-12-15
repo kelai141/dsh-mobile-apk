@@ -59,8 +59,12 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
     checked = {}
     profile_root = "home/.dsh/profiles/"
     profiles = {f"{profile_root}{kind}/cordis.patch.yml" for kind in ("web", "headless")}
-    cua_members = {f"{profile_root}{kind}/node_modules/@dsh-android/dsh-android-phone-control/lib/{name}"
-                   for kind in ("web", "headless") for name in ("index.js", "android-cua.mjs", "virtual.mjs")}
+    phone_packages = {f"{profile_root}{kind}/node_modules/@dsh-android/dsh-android-phone-control/"
+                      for kind in ("web", "headless")}
+    phone_manifests = {pkg + "package.json" for pkg in phone_packages}
+    legacy_entries = {pkg + "lib/index.js" for pkg in phone_packages}
+    cua_entries = {pkg + "lib/android-cua.mjs" for pkg in phone_packages}
+    cua_members = cua_entries | {pkg + "lib/virtual.mjs" for pkg in phone_packages}
     cua_peers = {f"{profile_root}node_modules/@deepseek-ai/dsh-{kind}":
                  f"{prefix}node_modules/@deepseek-ai/dsh-{kind}" for kind in ("cua", "computer-use")}
     seen_cua = set()
@@ -83,18 +87,27 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
                 for row in ("ui-cua", "cua-runtime"):
                     require(f"- id: {row}\n  disabled: true" in text, "desktop CUA not disabled")
             profile_digests[name] = sha256(content).hexdigest()
-        if name in cua_members or name in cua_peers:
+        if name in phone_manifests | legacy_entries | cua_members | set(cua_peers):
             require(name not in seen_cua, "duplicate Android CUA entry")
             seen_cua.add(name)
             if name in cua_peers and cua_screen:
                 require(entry.issym() and not entry.linkname.startswith("/") and
                         posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)) == cua_peers[name],
                         "wrong Android CUA peer link")
-            elif name.endswith("/index.js") or name in cua_members:
-                require(entry.isfile() and entry.size < 1 << 20, "invalid Android CUA provider entry")
-                if name.endswith("/index.js"):
-                    require((b"./android-cua.mjs" in tar.extractfile(entry).read()) == bool(cua_screen),
-                            "wrong active Android provider")
+            elif name not in cua_peers:
+                require(entry.isfile() and 0 < entry.size < 1 << 20, "invalid Android CUA provider entry")
+                if name in phone_manifests:
+                    pkg = json.load(tar.extractfile(entry))
+                    active = "lib/android-cua.mjs" if cua_screen else "lib/index.js"
+                    require(pkg.get("name") == "@dsh-android/dsh-android-phone-control"
+                            and pkg.get("type") == "module" and pkg.get("main") == active
+                            and pkg.get("exports") == {".": "./" + active, "./package.json": "./package.json"},
+                            "wrong active Android provider manifest: " + name)
+                elif name in cua_entries:
+                    code = tar.extractfile(entry).read()
+                    require(b"registerPhoneControlTools" not in code and b"./index.js" not in code
+                            and b"@deepseek-ai/dsh-cua" in code and b"android:private-native-control" in code,
+                            "wrong Android CUA implementation: " + name)
         if not name.startswith(prefix):
             continue
         relative = name[len(prefix):]
@@ -109,8 +122,9 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
         else:
             checked[relative] = file_digest(stream, "sha256").hexdigest()
     require(set(checked) == set(targets) | files, "incomplete engine: " + str((set(targets) | files) - set(checked)))
+    require(phone_manifests | legacy_entries <= seen_cua, "missing Android phone-control package entry")
     if cua_screen:
-        require(set(profile_digests) == profiles and seen_cua == cua_members | set(cua_peers),
+        require(set(profile_digests) == profiles and seen_cua == phone_manifests | legacy_entries | cua_members | set(cua_peers),
                 "missing Android CUA profile, provider files, or peer links")
         checked["androidCua"] = {"screenId": cua_screen, "traceTimings": cua_timings, "profiles": profile_digests}
     else:
