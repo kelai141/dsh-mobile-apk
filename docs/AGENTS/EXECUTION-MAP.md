@@ -585,7 +585,7 @@ sequenceDiagram
 | P04 | 工具链表 dsh-shell-termux | PROBE_BINARIES/REQUIRED_TOOLCHAIN/TOOLCHAIN_REPRESENTATIVE 是工具链状态的单一来源，linux-env 不再维护第二份字面量 | dsh-shell-termux/src/index.ts:42 |
 | P04 | 授权档位与共享路由 | 共享文件路由令牌与 bridge 服务同源（同一次读取），linux-env 自算的 deployedAdbTier 只作服务缺席兜底 | plugins/dsh-android-bridge/src/shared-notifications.ts#APPEND_BATCH_WINDOW_MS@b41a8815 |
 | P04 | 会话与工作区服务 | 空白会话经 sessionController.create 铸 durable id，临时工作区经 workspaceRegistry.create/delete 自愈（复用 canonical 条目、删非 canonical 残留） | `plugins/dsh-android-file-open/src/index.ts:606#expect=function%20needsSession(item%3A%20IncomingItem)%3A%20boolean%20%7B` |
-| P04 | 构建与快照装配 | 两个引擎侧插件靠 profile-web.cordis.patch.yml 的 insert 才被挂载；第三个插件 dsh-model-capability 已于 0.14.8 整体退役——它依赖的构建期生成物 lib/catalog-snapshot.json（曾使缺失即整段 engine-catalog 阶段禁用）随之消失 | `scripts/profile-web.cordis.patch.yml:90#expect=name%3A%20%27%40dsh-android%2Fdsh-android-linux-env%27` |
+| P04 | 构建与快照装配 | 两个引擎侧插件靠 profile-web.cordis.patch.yml 的 insert 才被挂载；第三个插件 dsh-model-capability 已于 0.14.8 整体退役——它依赖的构建期生成物 lib/catalog-snapshot.json（曾使缺失即整段 engine-catalog 阶段禁用）随之消失 | `scripts/profile-web.cordis.patch.yml:94#expect=name%3A%20%27%40dsh-android%2Fdsh-android-linux-env%27` |
 | P04 | 引擎鉴权与日志面 | 运行时缓存清理与当前代 engine.log 共享 files 域：删当前代即断 EngineAuth.tokenFromLog 的令牌链，因此只删历史代 | `plugins/dsh-android-linux-env/src/runtime-cache.ts:42#expect=export%20const%20CURRENT_ENGINE_LOG%20%3D%20'engine.log'` |
 | S01 | K04 | 页面经 window.androidBridge 与 dshBackBridge 调壳侧桥面，页面类型面在 android-bridge.ts 与 back-stack.ts，壳侧实现在 AndroidBridge.kt 与 BackGate.kt | dsh-client-ui-responsive/src/client/android-bridge.ts#AndroidShellBridge@ed0b1ea1 |
 | S01 | K04 | 壳侧 pushWebInsets 写 --dsh-android-system-* 与 --dsh-android-ime-bottom，注入层样式与键盘边界消费 | `app/src/main/java/com/dsharnessmobile/shell/MainActivity.kt:2294#expect=private%20fun%20pushWebInsets` |
@@ -1984,6 +1984,12 @@ plugins/dsh-android-phone-control/src/native-bridge.ts
 plugins/dsh-android-phone-control/src/native-client.ts
 plugins/dsh-android-phone-control/src/native-image-delivery.ts
 plugins/dsh-android-phone-control/src/status-diagnostics.ts
+plugins/dsh-android-phone-control/cua-rc2/stage.mjs
+plugins/dsh-android-phone-control/cua-rc2/index.mjs
+plugins/dsh-android-phone-control/cua-rc2/virtual.mjs
+# 仅显式候选树存在：精确匹配两份编译输入，不放行其他新增源码。
+glob:plugins/dsh-android-phone-control/src/android-cua.mjs
+glob:plugins/dsh-android-phone-control/src/virtual.mjs
 glob:plugins/dsh-android-phone-control/test/*.mjs
 scripts/build-phone-control-native.mjs
 scripts/build-phone-control-native.test.mjs
@@ -2532,7 +2538,7 @@ app/src/main/java/com/dsharnessmobile/shell/ApkUpdateAction.kt
 - [B01] 漂移：`docs/AGENTS/build-and-env.md:54#expect=**%E7%BB%B4%E6%8A%A4%E6%96%87%E6%A1%A3%E5%AF%B9%E8%B4%A6**%EF%BC%9AGradle%20%E7%89%88%E6%9C%AC%2F%E4%BE%9D%E8%B5%96%E4%B8%8E%E6%B4%BB%E5%8A%A8%E8%A1%A5%E4%B8%81%E6%B8%85%E5%8D%95%E7%94%B1` 与 `历史 BRIDGE-API 副本（当前契约见§6 K04）` 说「门禁（build-apk-013.ps1 内）：聚合入口 scripts/check-release-gates.mjs」，源码 `scripts/build-apk-013.ps1` 全文无该脚本调用（逐条内联 27 项；聚合入口只由 `scripts/build-release.ps1@ecb43efd,60,147` 与 CI 调用，本地链里它只出现在 `:43` 的注释）。
 - [B01] 漂移：`docs/AGENTS/RUNTIME-PATCHES.md:56` 说 scope=vendor 补丁「在 build-apk-013.ps1 阶段施加」，源码 `scripts/build-apk-013.ps1:217#expect=%23%20%E3%80%8C%E6%A8%A1%E6%8B%9F%E5%99%A8%E4%BC%98%E5%85%88%E3%80%8D%E6%98%AF%E9%93%81%E5%BE%8B%202%EF%BC%88%E6%9C%AC%E5%9C%B0%E6%9E%84%E5%BB%BA%20%E2%86%92%20MuMu%20%E5%AE%9E%E6%B5%8B%EF%BC%89%EF%BC%8C%E4%B8%A4%E8%80%85%E7%BB%8F%E5%B8%B8%E5%B9%B6%E8%A1%8C%EF%BC%8C%E6%92%91%E6%BB%A1%E7%AD%89%E4%BA%8E%E8%87%AA%E5%B7%B1%E8%B8%A9%E8%87%AA%E5%B7%B1%E7%9A%84%E9%AA%8C%E6%94%B6%E7%8E%AF%E5%A2%83%E3%80%82` 的调用无 `--apply`/`--scope` → `scripts/patches/apply-patches.mjs:3714#expect=const%20mode%20%3D%20flags.includes('--apply')%20%3F%20'apply'%20%3A%20flags.includes('--list')%20%3F%20'list'%20%3A%20'check'` 默认 `mode=check`（只校验不施加；`docs/AGENTS/0.13.7-CERTIFICATION.md:11` 也记 mode=check）。
 - [B01] 漂移（**2026-09-25 已修**）：`docs/AGENTS/RUNTIME-PATCHES.md` 原写 engine 补丁「当前全量」14 项；该文件已按现数改为 **15 项**（`scripts/patches/registry.json` 实测 30 条总 / 15 条 engine / 15 条 vendor）。原条目点名的四条缺口（combo-single-lazy-A5、combo-parallel-C3、combo-probe-P1、boot-third-party-isolation-G3）中，**A5 与 C3 已于 0.14.2 追版时按实测撤销**（见 RUNTIME-PATCHES §7.4 与 `scripts/patches/README.md` 撤销段），P1 与 G3 仍在册 ⇒ 清单已与源码同源，此处不再是漂移。
-- [B01] 漂移：`AGENTS.md:7#expect=%E6%9C%AC%E4%BB%93%E6%98%AF%E5%8C%85%E5%90%8D%20%60com.dsharnessmobile.shell%60%20%E7%9A%84%E5%AE%89%E5%8D%93%E5%A3%B3` 登记壳仓边界，`vendor/` 当前含 `dsh-undo-savepoint` 与 `dshmarketplace-plugin`（model-sync 已随 0.14.1 整体摘除，见 `scripts/profile-web.cordis.patch.yml:138#expect=name%3A%20'%40deepseek-ai%2Fdsh-client-ui-directory-picker-native'`）。
+- [B01] 漂移：`AGENTS.md:7#expect=%E6%9C%AC%E4%BB%93%E6%98%AF%E5%8C%85%E5%90%8D%20%60com.dsharnessmobile.shell%60%20%E7%9A%84%E5%AE%89%E5%8D%93%E5%A3%B3` 登记壳仓边界，`vendor/` 当前含 `dsh-undo-savepoint` 与 `dshmarketplace-plugin`（model-sync 已随 0.14.1 整体摘除，见 `scripts/profile-web.cordis.patch.yml:142#expect=name%3A%20'%40deepseek-ai%2Fdsh-client-ui-directory-picker-native'`）。
 - [B02] 漂移：`历史 BRIDGE-API 副本（当前契约见§6 K04）` 说聚合入口「`--list` 现数，当前 17 项」，源码 `scripts/check-release-gates.mjs:105#expect=const%20GATES%20%3D%20%5B`（`GATES` 数组）是 27 项（同仓 `docs/AGENTS/build-and-env.md:54#expect=**%E7%BB%B4%E6%8A%A4%E6%96%87%E6%A1%A3%E5%AF%B9%E8%B4%A6**%EF%BC%9AGradle%20%E7%89%88%E6%9C%AC%2F%E4%BE%9D%E8%B5%96%E4%B8%8E%E6%B4%BB%E5%8A%A8%E8%A1%A5%E4%B8%81%E6%B8%85%E5%8D%95%E7%94%B1` 写的是 27 项，两份文档自相矛盾）。
 - [B02] 历史：协同仓与本仓的行尾漂移已不影响当前构建。
 - [B02] Resolved: `scripts/check-code-map.mjs` remains registered in the aggregate gate and both APK build chains. APK PR static no longer runs the map gate; coordination CI remains outside this APK-specific map gate.
