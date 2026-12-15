@@ -40,7 +40,10 @@
   存储目录命中 2 个报 `ambiguous`（一个都不删）。永久删除同时清除该 id 的所有 `.corrupt/<id>.<时间戳>`
   隔离副本；只有存储与隔离都不存在才报 `not-found`。枚举失败如实报错，不能成为客户端视为成功的 404。
   每个目录先 `rename` 成 `.deleting-<t>` 再递归删除；失败报告残留，重试可继续清理。
-  启动只做一次全树扫描：清理隔离区内明确删除产生的 graveyard，不自动过期清理可恢复的隔离件。
+  Startup cleanup and retries match a complete `session-<uuid>` followed by one or more
+  `.deleting-<base36>` suffixes. Each remaining log header must identify the original
+  session. Dotted ids and unreadable logs are preserved. Quarantine cleanup only
+  removes explicitly staged deletions. Recoverable copies never expire.
   **删除进行到一半的墓地目录也是删除目标**（issue #1587 第二条残留面）：`rm` 失败/进程被杀后
   目录停在 `<id>.deleting-*`，它既不在扫描路径上也不在隔离区 —— 旧实现只报 `not-found`，
   客户端按「已删除」收尾，重试永远清不掉。现在 `deleteStoredSession` 把
