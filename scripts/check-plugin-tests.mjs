@@ -70,6 +70,12 @@ function initPluginTestTimeoutMs() {
   }
 }
 
+// The spec reporter writes the counts last. Let stdout drain under runCommand's
+// timeout before deciding whether a zero exit status also has passing tests.
+function nodeTestArgs(files) {
+  return ['--test', '--test-reporter=spec', ...files]
+}
+
 /** Kill the whole process group on POSIX so npm/npx grandchildren cannot hold CI open. */
 function runCommand(bin, args, options) {
   const merged = { ...options, env: testEnv(options?.env) }
@@ -539,6 +545,22 @@ if (process.argv.includes('--self-test') || process.argv.includes('--self-test-n
       checkResolvedWslPath('/mnt/c/actual/package', process.argv.includes('--self-test-negative')
         ? '/mnt/c/junction/package' : '/mnt/c/actual/package')
     })
+    verify('node:test preserves the summary after a large diagnostic', () => {
+      const testFile = join(fixture, 'report.test.mjs')
+      writeFileSync(testFile, [
+        "import test from 'node:test'",
+        "test('output', t => t.diagnostic('x'.repeat(128 * 1024)))",
+        "test.skip('control', () => {})",
+      ].join('\n'))
+      const args = nodeTestArgs(['report.test.mjs'])
+      assert.ok(!args.includes('--test-force-exit'))
+      const result = runCommand(process.execPath, args, { cwd: fixture, encoding: 'utf8' })
+      assert.equal(result.status, 0, result.error?.message ?? result.stderr)
+      const report = stripAnsi(result.stdout)
+      assert.match(report, /^ℹ pass 1$/m)
+      assert.match(report, /^ℹ fail 0$/m)
+      assert.match(report, /^ℹ skipped 1$/m)
+    })
     verify('超时解析：缺省 10 分钟、正整数覆写与非法值拒绝', () => {
       assert.equal(resolvePluginTestTimeoutMs(undefined), 10 * 60 * 1000)
       assert.equal(resolvePluginTestTimeoutMs(''), 10 * 60 * 1000)
@@ -638,15 +660,13 @@ for (const plugin of plugins.sort()) {
   // （首次跑本门禁实测到：vdisplay 的 16 行注释把 node:test import 挤到第 17 行，检测漏判）。
   // 同时看所有测试文件：一个插件可能混用（任一文件用 node:test 即按 node:test 跑）。
   const usesNodeTest = files.some((f) => /from 'node:test'/.test(readFileSync(f, 'utf8')))
-  const args = usesNodeTest
-    ? ['--test', '--test-force-exit', '--test-reporter=spec', ...files.map((f) => f.slice(join(PLUGIN_DIR, plugin).length + 1))]
-    : ['vitest', 'run', ...files.map((f) => f.slice(join(PLUGIN_DIR, plugin).length + 1))]
+  const relativeFiles = files.map((file) => file.slice(pluginDir.length + 1))
   // 不用 shell:true——execPath 在 Windows 上含空格（'C:\Program Files\...'），shell 会把它拆断
   // （首次跑本门禁实测到该误报）。直接以 argv 形式 spawn，由内核处理路径。
   // vitest 的 --root 固定到插件目录，避免从上层配置解析导致 'No test suite found'。
   const spawnArgs = usesNodeTest
-    ? args
-    : ['vitest', 'run', '--root', join(PLUGIN_DIR, plugin), ...files.map((f) => f.slice(join(PLUGIN_DIR, plugin).length + 1))]
+    ? nodeTestArgs(relativeFiles)
+    : ['vitest', 'run', '--root', pluginDir, ...relativeFiles]
   const bin = usesNodeTest ? process.execPath : (process.platform === 'win32' ? 'npx.cmd' : 'npx')
   console.log('RUN   ' + plugin + '（' + (usesNodeTest ? 'node:test' : 'vitest') + '）')
   const r2 = runCommand(bin, spawnArgs, { cwd: join(PLUGIN_DIR, plugin), encoding: 'utf8' })
@@ -750,7 +770,7 @@ for (const repo of SUBREPO_TESTS) {
   const useWslNpm = npmRun?.useWslNpm ?? false
   const r3 = useNpm
     ? npmRun.result
-    : runCommand(process.execPath, ['--test', '--test-force-exit', '--test-reporter=spec', ...bare], { cwd: realpathSync(dir), encoding: 'utf8' })
+    : runCommand(process.execPath, nodeTestArgs(bare), { cwd: realpathSync(dir), encoding: 'utf8' })
   if (r3.error !== undefined && r3.error !== null) {
     failed += 1
     console.error('FAIL  ' + repo + ' 的子仓测试无法启动：' + String(r3.error.message) + (r3.error.code === 'ETIMEDOUT' ? '（timeout=' + TEST_TIMEOUT_MS + 'ms）' : ''))
