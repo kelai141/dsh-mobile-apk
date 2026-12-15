@@ -105,7 +105,7 @@ fn target(width: u32, height: u32) -> ScreenTarget {
 
 fn decoded(image: &VisionImage) -> image::RgbImage {
     let decoded =
-        image::load_from_memory(image.jpeg.bytes()).expect("output must decode as an image");
+        image::load_from_memory(image.encoded.bytes()).expect("output must decode as an image");
     decoded.to_rgb8()
 }
 
@@ -163,9 +163,9 @@ fn identity_keeps_raw_pixels_and_stride_padding_is_ignored() {
         ],
         12,
     );
-    assert_eq!(out.jpeg.media_type(), JPEG_MEDIA_TYPE);
-    assert!(out.jpeg.bytes().starts_with(&[0xFF, 0xD8]));
-    assert!(out.jpeg.bytes().ends_with(&[0xFF, 0xD9]));
+    assert_eq!(out.encoded.media_type(), JPEG_MEDIA_TYPE);
+    assert!(out.encoded.bytes().starts_with(&[0xFF, 0xD8]));
+    assert!(out.encoded.bytes().ends_with(&[0xFF, 0xD9]));
 }
 
 #[test]
@@ -369,9 +369,9 @@ fn large_logical_screen_is_downscaled_but_reports_original_logical_size() {
     let out = encode_screenshot(&world, &world.target, &frame).unwrap();
 
     assert_eq!(out.logical_size(), (width, height));
-    assert!(out.jpeg.len() <= MAX_JPEG_BYTES);
+    assert!(out.encoded.len() <= MAX_JPEG_BYTES);
     let image = decoded(&out);
-    let (encoded_width, encoded_height) = out.jpeg.encoding_dimensions();
+    let (encoded_width, encoded_height) = out.encoded.encoding_dimensions();
     assert_eq!(image.dimensions(), (encoded_width, encoded_height));
     assert_eq!(encoded_height, MAX_LONG_EDGE);
     let expected_width = ((u64::from(width) * u64::from(MAX_LONG_EDGE) + u64::from(height) / 2)
@@ -548,10 +548,10 @@ fn output_is_exactly_one_bounded_jpeg_with_unchanged_logical_metadata() {
     let world = World::new(target(80, 60));
     let out = encode_screenshot(&world, &world.target, &raw.frame(Rotation::Identity)).unwrap();
 
-    assert_eq!(out.jpeg.media_type(), "image/jpeg");
-    assert!(out.jpeg.len() <= MAX_JPEG_BYTES);
-    assert!(!out.jpeg.is_empty());
-    let bytes = out.jpeg.bytes();
+    assert_eq!(out.encoded.media_type(), "image/jpeg");
+    assert!(out.encoded.len() <= MAX_JPEG_BYTES);
+    assert!(!out.encoded.is_empty());
+    let bytes = out.encoded.bytes();
     assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
     assert_eq!(&bytes[bytes.len() - 2..], &[0xFF, 0xD9]);
     assert_eq!(bytes.iter().filter(|byte| **byte == 0xFF).count() > 0, true);
@@ -564,7 +564,7 @@ fn output_is_exactly_one_bounded_jpeg_with_unchanged_logical_metadata() {
 
     assert_eq!(out.epoch, 7);
     assert_eq!(out.screen_id, "virtual-3");
-    assert_eq!(out.jpeg.clone().into_bytes(), bytes);
+    assert_eq!(out.encoded.clone().into_bytes(), bytes);
 
     let mut cursor = std::io::Cursor::new(bytes);
     let reader = image::ImageReader::with_format(&mut cursor, image::ImageFormat::Jpeg);
@@ -597,6 +597,6 @@ fn jpeg_budget_exhaustion_is_an_error_not_an_empty_or_blurred_output() {
         encode_region_with_budget_for_test(&world, &world.target, &frame, region, 64).unwrap_err();
     assert_eq!(error.code(), "jpeg-budget-exceeded");
     let normal = encode_region(&world, &world.target, &frame, 0, 0, 320, 240).unwrap();
-    assert!(normal.jpeg.len() > 64);
-    assert!(normal.jpeg.len() <= MAX_JPEG_BYTES);
+    assert!(normal.encoded.len() > 64);
+    assert!(normal.encoded.len() <= MAX_JPEG_BYTES);
 }

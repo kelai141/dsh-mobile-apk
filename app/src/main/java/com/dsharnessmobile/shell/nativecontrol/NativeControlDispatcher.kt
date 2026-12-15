@@ -34,6 +34,15 @@ internal class NativeControlDispatcher(
 
   override fun handle(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
     NativeControlFrames.validate(request)
+    if (request.optString("operation") == "screenshot" && request.getString("method") == "execute") {
+      return NativeScreenshotTrace.measure("dsh-screenshot-native-total") {
+        dispatch(request, cancellation)
+      }
+    }
+    return dispatch(request, cancellation)
+  }
+
+  private fun dispatch(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
     val response = when (request.getString("method")) {
       "capabilities" -> {
         val refreshed = refresh()
@@ -240,7 +249,7 @@ internal class NativeControlDispatcher(
       if (!refresh().optBoolean("ok")) return unavailable("image-facts-unavailable")
       val image = core.readImage(callId) ?: return unavailable("image-unavailable")
       val nativeMetadata = JSONObject(image.metadata)
-      val bytes = image.jpeg ?: return unavailable(nativeMetadata.optString("code", "image-unavailable"))
+      val bytes = image.encoded ?: return unavailable(nativeMetadata.optString("code", "image-unavailable"))
       if (bytes.isEmpty() || bytes.size > 1024 * 1024 || !sameImageMetadata(nativeMetadata, metadata))
         return unavailable("image-integrity-failed")
       val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }

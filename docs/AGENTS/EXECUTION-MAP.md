@@ -1960,6 +1960,7 @@ app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlCore.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlHost.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlSocketServer.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlFrames.kt
+app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeScreenshotTrace.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeJsonSyntax.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlDispatcher.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeA11yExecution.kt

@@ -112,7 +112,7 @@ class NativeControlIpcDeviceTest {
       val pixels = ByteArray(8 * 4 * 4) { if (it % 4 == 3) 255.toByte() else 70.toByte() }
       val receipt = JSONObject(NativeControlCore.encodeFrame(frame.toString(), pixels))
       assertTrue(receipt.toString(), receipt.getBoolean("ok"))
-      assertNull(requireNotNull(NativeControlCore.readImage(id)).jpeg)
+      assertNull(requireNotNull(NativeControlCore.readImage(id)).encoded)
       val settled = exchange(JSONObject().put("kind", "settle").put("callId", id).put("receipt", receipt))
       assertTrue(settled.toString(), settled.getBoolean("ok"))
       val status = rpc(host, JSONObject().put("protocolVersion", 1).put("method", "status").put("callId", id))
