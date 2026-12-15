@@ -21,6 +21,24 @@
  */
 
 export const MOBILE_SETTINGS_CSS: string = `
+  /* WebView 83 drops inset:0. The fixed portal then starts after the app
+     (y = viewport height), in both single-column and two-column layouts.
+     Restore only the upstream overlay and mask offsets, not the panel size. */
+  @supports not (inset: 0) {
+    [data-dsh-settings-overlay] {
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+    }
+    [data-dsh-settings-overlay] > [aria-hidden='true'] {
+      top: var(--dsh-frame-chrome-top, 0px);
+      right: 0;
+      bottom: 0;
+      left: 0;
+    }
+  }
+
   /* 选择器必须带 [role="dialog"][aria-modal="true"] —— 这不是审美，是**优先级必需**。
    *
    * vendored 订阅插件注入了一条全局规则。**定位方式刻意不写行号**（行号每加一句注释就漂）：

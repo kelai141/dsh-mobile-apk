@@ -102,6 +102,7 @@ const FRAME_TAG = 'data-dsh-frame'
 
 /** Settings-panel tag consumed by the mobile settings stylesheet. */
 const SETTINGS_TAG = 'data-dsh-settings-dialog'
+const SETTINGS_OVERLAY_TAG = 'data-dsh-settings-overlay'
 
 /** Root tag consumed by the narrow-form stylesheet to pin the drawer for the settings panel alone. */
 const SETTINGS_OPEN_TAG = 'data-dsh-settings-open'
@@ -112,6 +113,7 @@ export class MobileFormMarker {
   private observer: MutationObserver | null = null
   private frame: HTMLElement | null = null
   private modal: HTMLElement | null = null
+  private settingsOverlay: HTMLElement | null = null
 
   /** Publish both facts and keep them current. */
   attach(): void {
@@ -137,6 +139,8 @@ export class MobileFormMarker {
     this.frame = null
     this.modal?.removeAttribute(SETTINGS_TAG)
     this.modal = null
+    this.settingsOverlay?.removeAttribute(SETTINGS_OVERLAY_TAG)
+    this.settingsOverlay = null
     document.documentElement.removeAttribute('data-dsh-mobile-form')
     document.documentElement.removeAttribute(DEVICE_FORM_ATTR)
     document.documentElement.removeAttribute(BUBBLE_CHROME_ATTR)
@@ -181,6 +185,15 @@ export class MobileFormMarker {
       this.modal?.removeAttribute(SETTINGS_TAG)
       this.modal = settings
       settings?.setAttribute(SETTINGS_TAG, '')
+    }
+    // RC2 portals SettingsPanel beside #root. Only its dedicated wrapper needs
+    // physical offsets on pre-inset WebViews; never tag body or a shared portal.
+    const overlay = settings?.getAttribute('data-shortcut-modal') === 'settings'
+      && settings.parentElement?.matches('div[role="presentation"]') ? settings.parentElement : null
+    if (overlay !== this.settingsOverlay) {
+      this.settingsOverlay?.removeAttribute(SETTINGS_OVERLAY_TAG)
+      this.settingsOverlay = overlay
+      overlay?.setAttribute(SETTINGS_OVERLAY_TAG, '')
     }
     document.documentElement.toggleAttribute('data-dsh-modal-open', dialogs.length > 0 || settings !== null)
     document.documentElement.toggleAttribute(SETTINGS_OPEN_TAG, settings !== null)
