@@ -99,7 +99,7 @@ test('RC1 workspace and model probes distinguish the chip, its popup and the sel
   assert.equal(probe('model','Flash',{'aria-expanded':'false'}, {child:'deepseek-official'}).unset,false)
 })
 
-function composer({ime=['false','false'], focus, sid='session-a', draft=marker, height=700, bottom=2140} = {}) {
+function composer({ime=['false','false'], focus, sid='session-a', draft=marker, height=700, bottom=2140, activeElement} = {}) {
   const pkg = 'com.dsharnessmobile.shell'
   const events = []
   const shell = async (...args) => {
@@ -119,6 +119,7 @@ function composer({ime=['false','false'], focus, sid='session-a', draft=marker, 
     contains:node => node === button
   }
   const document = {
+    activeElement,
     documentElement:{getAttribute:() => sid},
     querySelectorAll:selector => selector.endsWith('button') ? [button] : [{innerText:draft}],
     elementFromPoint:() => button
@@ -131,6 +132,11 @@ function composer({ime=['false','false'], focus, sid='session-a', draft=marker, 
   return {events,device,send:() => sendDraft(device,'session-a')}
 }
 
+function mockPoint(device, probe) {
+  const evaluate = device.evaluate
+  device.evaluate = async (fn,label) => fn === point ? probe(label) : evaluate(fn,label)
+}
+
 test('workspace selection dismisses the keyboard before opening and remeasures the row after layout',async () => {
   const {events,device} = composer({ime:['true','false','false','false'],bottom:1050})
   const probes = []
@@ -139,18 +145,72 @@ test('workspace selection dismisses the keyboard before opening and remeasures t
     probes.push('hierarchy')
     return read()
   }
-  device.evaluate = async (fn,label) => {
-    assert.equal(fn,point)
+  mockPoint(device,label => {
     const measured = probes.at(-1) === 'hierarchy'
     probes.push(label)
     // Each pre-dump hit is below the subsequent native bounds.
     if (!measured) return {x:100,y:500,dpr:3}
     return {x:100,y:label === 'workspace' ? 200 : 300,dpr:3}
-  }
+  })
   assert.equal(await tapControl(device,'workspace'),true)
   assert.equal(await tapControl(device,'MobileSmoke'),true)
   assert.deepEqual(probes,['workspace','hierarchy','workspace','MobileSmoke','hierarchy','MobileSmoke'])
   assert.deepEqual(events,['input keyevent KEYCODE_BACK','input tap 302 640','input tap 302 940'])
+})
+
+function searchField(row = 'MobileSmoke') {
+  const popup = {
+    querySelectorAll: selector => selector === 'button[role=menuitem]' ? [{innerText:row}] : []
+  }
+  return {
+    matches: selector => selector === 'input[role=searchbox]',
+    closest: selector => selector === '[data-menu-popup]' ? popup : null
+  }
+}
+
+test('the workspace search keyboard is dismissed before measuring the menu item',async () => {
+  for (const shown of [true,false]) {
+    const ime = shown ? ['true','false','false'] : ['false','false']
+    const {device,events} = composer({ime,activeElement:searchField()})
+    const expected = shown ? ['input keyevent KEYCODE_BACK'] : []
+    mockPoint(device,label => {
+      assert.equal(label,'MobileSmoke')
+      assert.deepEqual(events,expected)
+      return {x:100,y:300,dpr:3}
+    })
+    assert.equal(await tapControl(device,'MobileSmoke'),true)
+    assert.deepEqual(events,[...expected,'input tap 302 940'])
+  }
+})
+
+test('only the workspace search field can dismiss the keyboard for a menu item',async () => {
+  for (const [activeElement,target] of [
+    [searchField('MobileSmoke2'),'MobileSmoke'],
+    [{...searchField(),closest:() => null},'MobileSmoke'],
+    [{...searchField(),matches:() => false},'MobileSmoke'],
+    [searchField(),'flash']
+  ]) {
+    const {device,events} = composer({ime:['true'],activeElement})
+    mockPoint(device,() => ({x:100,y:300,dpr:3}))
+    await assert.rejects(tapControl(device,target),/Keyboard reopened/)
+    assert.deepEqual(events,[])
+  }
+})
+
+test('dismissing workspace search never authorizes a stale or obscured tap',async () => {
+  const hit = {x:100,y:300,dpr:3}
+  for (const [config,reason] of [
+    [{ime:['true','false','true']},/Keyboard reopened/],
+    [{ime:['true','false','false'],bottom:940},/outside native WebView bounds/],
+    [{ime:['true','false','false']},null]
+  ]) {
+    const {device,events} = composer({...config,activeElement:searchField()})
+    const points = [hit,reason ? hit : null]
+    mockPoint(device,() => points.shift())
+    if (reason) await assert.rejects(tapControl(device,'MobileSmoke'),reason)
+    else assert.equal(await tapControl(device,'MobileSmoke'),false)
+    assert.deepEqual(events,['input keyevent KEYCODE_BACK'])
+  }
 })
 
 test('a closed menu or a changed model cannot receive an earlier hit',async () => {
@@ -158,7 +218,7 @@ test('a closed menu or a changed model cannot receive an earlier hit',async () =
     const {events,device} = composer()
     const hit = {x:100,y:300,dpr:3,unset:true}
     const points = [hit,target === 'model' ? {...hit,unset:false} : null]
-    device.evaluate = async () => points.shift()
+    mockPoint(device,() => points.shift())
     assert.equal(await tapControl(device,target),false)
     assert.deepEqual(events,[])
   }
@@ -172,7 +232,7 @@ test('keyboard, focus and native bounds checks apply before selecting a workspac
     [{bottom:940},/outside native WebView bounds/]
   ]) {
     const {events,device} = composer(config)
-    device.evaluate = async () => ({x:100,y:300,dpr:3})
+    mockPoint(device,() => ({x:100,y:300,dpr:3}))
     await assert.rejects(tapControl(device,'MobileSmoke'),reason)
     assert.deepEqual(events,[])
   }

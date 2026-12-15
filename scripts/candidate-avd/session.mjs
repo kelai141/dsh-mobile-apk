@@ -153,12 +153,24 @@ async function dismissKeyboard(shell, pkg) {
   }
 }
 
+// The search field and the list are siblings in the workspace popup. The
+// keyboard can cover the whole list without changing WebView 83's viewport.
+function workspaceSearchFocused() {
+  const field = document.activeElement
+  if (!field?.matches('input[role=searchbox]')) return false
+  const popup = field.closest('[data-menu-popup]')
+  return !!popup && [...popup.querySelectorAll('button[role=menuitem]')]
+    .some(row => row.innerText.trim() === 'MobileSmoke')
+}
+
 // A hierarchy dump can span a keyboard resize or an entire popup transition.
 // Only the second DOM hit may supply coordinates for native input.
 export async function tapControl({shell, pkg, evaluate, hierarchy}, target) {
   const trigger = target === 'workspace' || target === 'model'
   const menuItem = target === 'MobileSmoke' || target === 'flash'
-  if (trigger) await dismissKeyboard(shell,pkg)
+  if (trigger || (target === 'MobileSmoke' && await evaluate(workspaceSearchFocused))) {
+    await dismissKeyboard(shell,pkg)
+  }
   if (!await evaluate(point,target)) return false
   const xml = await hierarchy()
   if ((trigger || menuItem) && await keyboardShown(shell,pkg)) {
