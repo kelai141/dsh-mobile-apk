@@ -145,4 +145,38 @@ describe('@ 菜单在途标志随 detach 复位（issue #1527）', () => {
     expect(second.disabled, '旧链收尾不得复位新链的在途标志').toBe(true)
     expect(second.getAttribute('aria-busy')).toBe('true')
   })
+
+  it.each(['reused', 'rebuilt'])('keeps a %s menu independent of an earlier insertion', async (kind) => {
+    enhancer.attach()
+    await flush()
+    tap(rows()[0])
+    tap(rows()[1])
+    addButton().click()
+    expect(picks).toBe(1)
+
+    enhancer.detach()
+    if (kind === 'rebuilt') {
+      document.querySelector('[data-trigger-menu]')?.remove()
+      buildMenu(['sub/', 'alpha.txt', 'beta.txt'])
+    }
+    enhancer.attach()
+    await flush()
+    tap(rows()[0])
+    const current = addButton()
+    // Let the previous pick cross the upstream's 600 ms settlement window.
+    await sleep(800)
+
+    expect(picks).toBe(1)
+    expect(addButton()).toBe(current)
+    expect(rows()[0].querySelector('[data-dsh-ref-check]')?.getAttribute('aria-checked')).toBe('true')
+    expect(current.disabled).toBe(false)
+  })
+
+  it('does not restore the checkboxes from a pending animation frame after detach', async () => {
+    enhancer.attach()
+    enhancer.detach()
+    await flush()
+    expect(document.querySelector('[data-dsh-ref-check]')).toBeNull()
+    expect(document.querySelector(BAR)).toBeNull()
+  })
 })
