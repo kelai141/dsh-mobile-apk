@@ -82,7 +82,7 @@ const argOf = (f, d = null) => { const i = argv.indexOf('--' + f); return i >= 0
 // 同一份快照和同一份引擎补丁；预期两版原始入口都有差分、降级后归零。
 // --scan 检查的是文件；HTML 解析以及旧内核的首次导航仍须单独实测。
 // 不得只靠门禁通过就宣称 WebView 整体可用。
-import { BROWSER_TARGET as TARGET_LOW } from './lib/browser-syntax-target.mjs'
+import { BROWSER_TARGET as TARGET_LOW, classifyBrowserAsset as classify } from './lib/browser-syntax-target.mjs'
 const TARGET_HIGH = 'esnext'    // 对照臂（当前出厂口径）
 /**
  * 对 esbuild 兼容表的**逐项纠偏**：只登记「esbuild 认为 TARGET_LOW 不支持、但真实 Chromium 83 支持」
@@ -394,14 +394,6 @@ if (!has('json')) console.log(notes[notes.length - 1])
 
 // ── 清单口径（两条判据共用，防口径分裂）────────────────────────────────────
 // 前端 dist、Client 入口与浏览器分片（含 home/.dsh/profiles/** 镜像副本）。
-const classify = (rel) => {
-  if (/(^|\/)dsh-web-frontend\/dist\/.*\.js$/.test(rel)) return 'frontend-dist'
-  if (/(^|\/)lib\/client\.js$/.test(rel)) return 'client-bundle'
-  // 对齐 @deepseek-ai/dsh-client-modules 的 CLIENT_CHUNK_FILE 与 Host 路由：
-  // 排除 client.node.js / client.node.*，但 client.nodejs-*.js 仍是合法浏览器分片。
-  if (/(^|\/)lib\/client\.(?!node\.)[A-Za-z0-9][A-Za-z0-9._-]*\.js$/.test(rel)) return 'client-chunk'
-  return null
-}
 const walkDir = (base, rel, out) => {
   let entries
   try { entries = readdirSync(rel ? join(base, rel) : base, { withFileTypes: true }) } catch { return }

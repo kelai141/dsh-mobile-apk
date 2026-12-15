@@ -1909,6 +1909,13 @@ function installLegacyEngine() {
   function install(owner, key, value) {
     Object.defineProperty(owner, key, { value, configurable: true, writable: true })
   }
+  // PDF.js dispatches Worker requests on the page, too. Its Worker-only
+  // builtins cannot cover this realm. Invoke synchronously and reject throws.
+  if (typeof Promise.try === 'undefined') {
+    install(Promise, 'try', function (fn, ...args) {
+      return new this(resolve => resolve(fn(...args)))
+    })
+  }
   if (typeof AggregateError === 'undefined') {
     class LegacyAggregateError extends Error {
       constructor(errors, message, options) {
