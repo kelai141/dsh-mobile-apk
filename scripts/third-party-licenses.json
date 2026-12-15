@@ -61,6 +61,7 @@
     "ncurses-ui-libs": "MIT",
     "openssl": "Apache-2.0",
     "openssl-tool": "Apache-2.0",
+    "openssl3": "Apache-2.0",
     "pcre2": "BSD-3-Clause",
     "perl": "GPL-1.0+ / Artistic-1.0",
     "procps": "GPL-2.0+",
