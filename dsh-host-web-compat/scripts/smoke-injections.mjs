@@ -159,6 +159,14 @@ try {
 
   // 逐条应用（而不是只看 transforms[0]）：每一条注入的脚本体都要过下面的解析与标记检查。
   const html = transforms.reduce((acc, fn) => fn(acc), '<html><head><title>t</title></head><body></body></html>')
+  const pdf = html.match(/<style id="dsh-legacy-pdf">([\s\S]*?)<\/style>/)?.[1] ?? ''
+  check('legacy PDF fallback is gated and scoped to the text overlay',
+    pdf.includes('@supports not (inset: 0)') && pdf.includes('[data-pdf-text="true"] .textLayer'))
+  check('legacy PDF keeps text selectable and inside the page',
+    pdf.includes('top: 0; right: 0; bottom: 0; left: 0; overflow: hidden') &&
+    pdf.includes('position: absolute; color: transparent; white-space: pre') &&
+    !pdf.includes('display: none'))
+
   check('injects before </head>', html.includes('</head>') && html.indexOf('Promise.withResolvers') < html.indexOf('</head>'))
   check('static fallback lands before the document head end',
     html.indexOf('dsh-static-fallback') > 0 && html.indexOf('dsh-static-fallback') < html.indexOf('</head>'))

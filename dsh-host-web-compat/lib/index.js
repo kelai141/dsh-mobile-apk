@@ -1396,9 +1396,24 @@ try{
 }catch(e){}
 })()</scr` + `ipt>`;
 
+// WebView 83 drops inset, overflow:clip and the upstream :is(span,br)
+// rule. Keep the selectable text over its canvas instead of below the page.
+const legacyPdfStyle = `<style id="dsh-legacy-pdf">
+@supports not (inset: 0) {
+  [data-pdf-text="true"], [data-pdf-text="true"] .textLayer {
+    top: 0; right: 0; bottom: 0; left: 0; overflow: hidden;
+    width: 100% !important; height: 100% !important;
+  }
+  [data-pdf-text="true"] .textLayer span, [data-pdf-text="true"] .textLayer br {
+    position: absolute; color: transparent; white-space: pre;
+    cursor: text; transform-origin: 0 0;
+  }
+}
+</style>`;
+
 const POLYFILL_SCRIPT =
   '<script>' + POLYFILL_SCRIPT_BODY + '</scr' + 'ipt>' + BOOT_WATCHDOG_SCRIPT + THEME_BRIDGE_SCRIPT + PICKER_SCRIPT
-    + legacyWorkspaceStyle + CLIPBOARD_FALLBACK_SCRIPT;
+    + legacyWorkspaceStyle + legacyPdfStyle + CLIPBOARD_FALLBACK_SCRIPT;
 
 /**
  * §2.3（0.14.1 块C）静态失败占位 + `window.onerror` 兜底。
