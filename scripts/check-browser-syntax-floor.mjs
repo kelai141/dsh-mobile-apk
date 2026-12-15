@@ -55,6 +55,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join, dirname, resolve, sep } from 'node:path'
 import './lib/apk-node-runtime.cjs'
+import { lowerBrowserRuntime } from './lib/browser-runtime-compat.mjs'
 import { lowerPdfPreview } from './lib/pdf-worker-compat.mjs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -72,16 +73,13 @@ const argOf = (f, d = null) => { const i = argv.indexOf('--' + f); return i >= 0
 // 原来的 chrome87 能处理 class static block，却保留了这三种语法。目标要按内核而非
 // ECMAScript 年份选择，避免把原本支持的 public / private 字段一并展开。
 //
-// 另有两项不是语法：Cordis 的可选日志关联用到了 WeakRef，见 guardLoggerFiber；
-// 运行时生成的 HTML 和内建 API 缺口由 dsh-host-web-compat 负责。
-//
+// 运行期：guardLoggerFiber 处理 WeakRef，lowerBrowserRuntime 适配局部 UI 调用，HTML 与全局内建 API 由 dsh-host-web-compat 负责。
 // esbuild 的可选链支持表把 ?. 的阈值记作 Chrome 92，但 80 起即可解析。
 // 保留这项逐特性例外，避免降级时展开大量可选链。其余差分都必须处理。
 //
 // 不要把 0.14.1 的 chrome87 字节读数当成当前目标的体积预算：比较时固定版本、
 // 同一份快照和同一份引擎补丁；预期两版原始入口都有差分、降级后归零。
-// --scan 检查的是文件；HTML 解析以及旧内核的首次导航仍须单独实测。
-// 不得只靠门禁通过就宣称 WebView 整体可用。
+// --scan 只检查文件；须另外实测 HTML 解析及旧内核首次导航才能判断可用性。
 import { BROWSER_TARGET as TARGET_LOW, classifyBrowserAsset as classify } from './lib/browser-syntax-target.mjs'
 const TARGET_HIGH = 'esnext'    // 对照臂（当前出厂口径）
 /**
@@ -497,6 +495,7 @@ const runScan = async (root, rels, { stopAfterFirst = false } = {}) => {
       const abs = absOf(root, rel)
       const text = readFileSync(abs, 'utf8')
       const ast = astJudgment(rel, text)
+      ast.unguardedRuntime = lowerBrowserRuntime(rel, text) !== text
       ast.unguardedLogger = guardLoggerFiber(rel, text) !== text
       ast.unguardedPdf = await lowerPdfPreview(rel, text, ts, esbuild) !== text
       let diff = null
@@ -522,6 +521,7 @@ const decide = (r) => {
   if (r.kinds['frontend-dist'] === 0) detailFailures.push('清单里 dsh-web-frontend/dist/**/*.js 为 0——前端产出口径失效')
   if (r.kinds['client-bundle'] === 0) detailFailures.push('清单里 lib/client.js 为 0——插件 bundle 口径失效')
   for (const row of r.rows) if (row.unguardedPdf) detailFailures.push('内嵌 PDF Worker 未降级 ' + row.rel)
+  for (const row of r.rows) if (row.unguardedRuntime) detailFailures.push('未降级的浏览器使用点 ' + row.rel)
   for (const row of r.rows) if (row.unguardedLogger) detailFailures.push('WebView 83 缺 WeakRef：Cordis 日志引用未降级 ' + row.rel)
   if (r.astBad > 0) detailFailures.push('判据1：' + r.astBad + ' 个文件含 ClassStaticBlockDeclaration（Chromium 94+ 语法，老内核解析即整模块不执行）')
   if (r.diagBad > 0) detailFailures.push('判据1：' + r.diagBad + ' 个文件存在解析诊断——产物必须能被 ESNext 解析器无错解析')
@@ -612,7 +612,7 @@ if (has('degrade')) {
       // 两臂比对与判据 2 是**同一个判据**（同一份 withTarget 选项），所以跳过的一定是判据 2 本来就
       // 判绿的文件，不可能把该降的漏掉。
       const high = (await esbuild.transform(src, withTarget(TARGET_HIGH))).code
-      const guarded = await lowerPdfPreview(rel, guardLoggerFiber(rel, src), ts, esbuild)
+      const guarded = await lowerPdfPreview(rel, lowerBrowserRuntime(rel, guardLoggerFiber(rel, src)), ts, esbuild)
       const dst = await degradeText(guarded)
       before += Buffer.byteLength(src, 'utf8')
       if (guarded === src && dst === high) {
@@ -640,7 +640,7 @@ if (has('degrade')) {
   if (!file || !existsSync(file)) die('--degrade 需要 <file>（或 --stage <dir>）：' + String(file))
   const src = readFileSync(file, 'utf8')
   const rel = file.split(sep).join('/')
-  const dst = await degradeText(await lowerPdfPreview(rel, guardLoggerFiber(rel, src), ts, esbuild))
+  const dst = await degradeText(await lowerPdfPreview(rel, lowerBrowserRuntime(rel, guardLoggerFiber(rel, src)), ts, esbuild))
   if (!out) { process.stdout.write(dst); process.exit(0) }
   writeFileSync(out, dst)
   console.log('BROWSER-SYNTAX-FLOOR DEGRADE ' + file + ' -> ' + out + ' (' + Buffer.byteLength(src, 'utf8') + ' -> ' + Buffer.byteLength(dst, 'utf8') + ' B)')
@@ -1166,7 +1166,7 @@ if (has('json')) {
     diffHits: r.diffHits, targetHigh: TARGET_HIGH, targetLow: TARGET_LOW,
     esbuild: ESB.version, typescript: TS.version,
     failures: decide(r),
-    files: r.rows.map((x) => ({ rel: x.rel, staticBlocks: x.staticBlocks, unguardedLogger: x.unguardedLogger, unguardedPdf: x.unguardedPdf, diagnostics: x.diagnostics, differs: x.differs })),
+    files: r.rows.map((x) => ({ rel: x.rel, staticBlocks: x.staticBlocks, unguardedRuntime: x.unguardedRuntime, unguardedLogger: x.unguardedLogger, unguardedPdf: x.unguardedPdf, diagnostics: x.diagnostics, differs: x.differs })),
   }, null, 2))
   process.exit(decide(r).length === 0 ? 0 : 1)
 }

@@ -7,7 +7,10 @@ const ADD_MENU = '[role="menu"][data-anchor-side][class*="_addMenu"]'
 // Harness 0.2.2 positions these body portals with CSS anchor(). Keep other
 // menus (composer, context menus and submenus) under their own controllers.
 const SETTINGS_TRIGGER = '[data-shortcut-modal="settings"] button[aria-haspopup="menu"], button[data-signed-out][aria-haspopup="menu"]'
-const SETTINGS_MENU = '[role="menu"][data-anchor-align]:is([data-anchor-side="top"], [data-anchor-side="bottom"]):not([data-context-menu])'
+// WebView 83 rejects :is() in querySelectorAll. Scope both alternatives to body.
+const SETTINGS_MENU = ['top', 'bottom'].map(side =>
+  `:scope > [role="menu"][data-anchor-align][data-anchor-side="${side}"]:not([data-context-menu])`
+).join(', ')
 const ADD_MENU_WIDTH = 320
 const MENU_MARKER = 'data-dsh-plugin-select-menu'
 const GAP = 4
@@ -24,7 +27,7 @@ export function installPluginMenuPosition(): () => void {
     const isAddMenu = trigger.matches(ADD_TRIGGER)
     const isSettings = !isAddMenu && !trigger.matches(SELECT_TRIGGER)
     const group = isAddMenu ? trigger.closest('[role="group"]') : null
-    const portalSelector = ':scope > ' + (isAddMenu ? ADD_MENU : isSettings ? SETTINGS_MENU : SELECT_MENU)
+    const portalSelector = isSettings ? SETTINGS_MENU : ':scope > ' + (isAddMenu ? ADD_MENU : SELECT_MENU)
     releaseActive?.()
     const existing = new Set(document.body.querySelectorAll(portalSelector))
     const viewport = window.visualViewport

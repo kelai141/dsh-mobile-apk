@@ -42,6 +42,7 @@ describe('Android plugin select positioning', () => {
 
   afterEach(() => {
     dispose()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     document.body.replaceChildren()
   })
@@ -86,6 +87,22 @@ describe('Android plugin select positioning', () => {
     await new Promise(resolve => requestAnimationFrame(resolve))
     expect(menu.style.getPropertyValue('--dsh-select-bottom')).toBe('104px')
     expect(menu.style.getPropertyValue('--dsh-select-top')).toBe('auto')
+  })
+
+  it('uses WebView 83 selectors and ignores nested portals on both sides', async () => {
+    settingsMenu(144)
+    const queries = vi.spyOn(document.body, 'querySelectorAll')
+    trigger.addEventListener('click', () => {
+      for (const side of ['top', 'bottom']) {
+        const nested = menu.cloneNode() as HTMLElement
+        nested.dataset.anchorSide = side
+        trigger.parentElement!.append(nested)
+      }
+    })
+    dispose = installPluginMenuPosition()
+    await open()
+    expect(queries.mock.calls.flat().join(' ')).not.toContain(':is(')
+    expect(menu.hasAttribute('data-dsh-plugin-select-menu')).toBe(true)
   })
 
   it('leaves native anchor placement and material untouched for settings', async () => {
