@@ -594,6 +594,31 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).not.toContain('语义读取、点击与输入已可用')
   })
 
+  it.each([
+    ['enabled-unbound-never-connected', '尚无成功连接记录。'],
+    ['enabled-unbound-no-disconnect-record', '上次连接后没有完整的断开记录，原因未知。'],
+    ['enabled-unbound-disconnected', '上次连接已解绑。'],
+  ])('保留原生诊断 %s，不用通用提示覆盖', async (healthState, hintZh) => {
+    const el = await renderA11y({
+      a11yStatus: () => JSON.stringify({
+        enabled: false, systemEnabled: true, restrictedSettingsApplies: true,
+        healthState, hintZh, hintEn: 'Disconnected.', hint: 'generic',
+      }),
+    })
+    expect(el.textContent).toContain(hintZh)
+    expect(el.textContent).not.toContain('generic')
+    expect(el.textContent).not.toContain('受限设置')
+  })
+
+  it('证据不完整时保留旧版重新连接指引', async () => {
+    const el = await renderA11y({
+      a11yStatus: () => JSON.stringify({
+        enabled: false, systemEnabled: true, healthState: 'enabled-unbound-disconnected', hintZh: '  ', hintEn: 'Offline',
+      }),
+    })
+    expect(el.textContent).toContain('重新连接')
+  })
+
   it('读不到系统开关时不推断限制或提示特权操作', async () => {
     const el = await renderA11y({
       a11yStatus: () => JSON.stringify({ enabled: false, systemEnabled: null, restrictedSettingsApplies: true }),
