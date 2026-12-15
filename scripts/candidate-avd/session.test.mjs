@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {runInNewContext} from 'node:vm'
-import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus,marker,sendDraft} from './session.mjs'
+import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus,marker,sendDraft,tapControl} from './session.mjs'
 import {modelFixture} from './provider.mjs'
 
 test('an inactive plugin, or replacing the upstream mobile service, blocks the test',()=>{
@@ -63,7 +63,7 @@ test('diagnostics separate extraction from visible UI and never echo arbitrary f
 
 test('RC1 workspace and model probes distinguish the chip, its popup and the selected session', () => {
   // Run as a standalone function, just as the WebView receives it over CDP.
-  function probe(target, text, attrs, {covered=false, child='', sid='session-a'} = {}) {
+  function probe(target, text, attrs, {covered=false, child='', sid='session-a', visualViewport} = {}) {
     const button = {
       innerText:text, getAttribute:key=>attrs[key] ?? null,
       getBoundingClientRect:()=>({x:10,y:20,width:50,height:40}),
@@ -78,14 +78,17 @@ test('RC1 workspace and model probes distinguish the chip, its popup and the sel
       },
       elementFromPoint:()=>covered ? null : button
     }
-    return runInNewContext('('+point.toString()+')(target)',{document,target,devicePixelRatio:3})
+    return runInNewContext('('+point.toString()+')(target)',{document,target,devicePixelRatio:3,window:{visualViewport}})
   }
   const chip = {'aria-label':'Choose workspace','aria-expanded':'false'}
   assert.ok(probe('workspace','临时工作区',chip))
   assert.equal(probe('workspace','临时工作区',chip,{covered:true}),null)
   assert.equal(probe('selected','临时工作区',chip),null)
   assert.equal(probe('selected','MobileSmoke',{...chip,'aria-expanded':'true'}),null)
+  assert.equal(probe('workspace','临时工作区',{...chip,'aria-expanded':'true'}),null)
   assert.ok(probe('MobileSmoke','MobileSmoke',{}))
+  const visualViewport = {offsetLeft:0,offsetTop:0,width:360,height:40}
+  assert.equal(probe('MobileSmoke','MobileSmoke',{},{visualViewport}),null)
   assert.equal(probe('MobileSmoke','MobileSmoke2',{}),null)
   assert.equal(probe('selected','MobileSmoke',chip),'session-a')
   const trigger = {'aria-label':'Select model','aria-expanded':'false'}
@@ -124,8 +127,56 @@ function composer({ime=['false','false'], focus, sid='session-a', draft=marker, 
     document, arg, devicePixelRatio:3,
     window:{visualViewport:{offsetLeft:0,offsetTop:0,width:360,height}}
   })
-  return {events,send:() => sendDraft({shell,pkg,hierarchy,evaluate},'session-a')}
+  const device = {shell,pkg,hierarchy,evaluate}
+  return {events,device,send:() => sendDraft(device,'session-a')}
 }
+
+test('workspace selection dismisses the keyboard before opening and remeasures the row after layout',async () => {
+  const {events,device} = composer({ime:['true','false','false','false'],bottom:1050})
+  const probes = []
+  const read = device.hierarchy
+  device.hierarchy = () => {
+    probes.push('hierarchy')
+    return read()
+  }
+  device.evaluate = async (fn,label) => {
+    assert.equal(fn,point)
+    const measured = probes.at(-1) === 'hierarchy'
+    probes.push(label)
+    // Each pre-dump hit is below the subsequent native bounds.
+    if (!measured) return {x:100,y:500,dpr:3}
+    return {x:100,y:label === 'workspace' ? 200 : 300,dpr:3}
+  }
+  assert.equal(await tapControl(device,'workspace'),true)
+  assert.equal(await tapControl(device,'MobileSmoke'),true)
+  assert.deepEqual(probes,['workspace','hierarchy','workspace','MobileSmoke','hierarchy','MobileSmoke'])
+  assert.deepEqual(events,['input keyevent KEYCODE_BACK','input tap 302 640','input tap 302 940'])
+})
+
+test('a closed menu or a changed model cannot receive an earlier hit',async () => {
+  for (const target of ['workspace','MobileSmoke','model','flash']) {
+    const {events,device} = composer()
+    const hit = {x:100,y:300,dpr:3,unset:true}
+    const points = [hit,target === 'model' ? {...hit,unset:false} : null]
+    device.evaluate = async () => points.shift()
+    assert.equal(await tapControl(device,target),false)
+    assert.deepEqual(events,[])
+  }
+})
+
+test('keyboard, focus and native bounds checks apply before selecting a workspace row',async () => {
+  for (const [config,reason] of [
+    [{ime:['true']},/Keyboard reopened/],
+    [{ime:['unknown']},/Keyboard state unavailable/],
+    [{focus:'android.permissioncontroller/.GrantPermissionsActivity'},/lost foreground focus/],
+    [{bottom:940},/outside native WebView bounds/]
+  ]) {
+    const {events,device} = composer(config)
+    device.evaluate = async () => ({x:100,y:300,dpr:3})
+    await assert.rejects(tapControl(device,'MobileSmoke'),reason)
+    assert.deepEqual(events,[])
+  }
+})
 
 test('sending dismisses a visible keyboard once and uses fresh WebView coordinates',async () => {
   const {events,send} = composer({ime:['true','true','false','false']})
