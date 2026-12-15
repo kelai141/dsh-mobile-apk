@@ -16,7 +16,66 @@ class DeviceControlService : AccessibilityService() {
     const val KEY_A11Y = "a11yEnabled"
     const val KEY_TOKEN = "controlToken"
     const val KEY_HEARTBEAT = "controlHeartbeat"
+    const val KEY_LAST_CONNECTED_AT = "a11yLastConnectedAtMs"
+    const val KEY_LAST_DISCONNECTED_AT = "a11yLastDisconnectedAtMs"
+    const val KEY_LAST_DISCONNECT_REASON = "a11yLastDisconnectReason"
+    const val HEALTH_CONNECTED = "connected"
+    const val HEALTH_DISABLED = "disabled"
+    const val HEALTH_NEVER_CONNECTED = "enabled-unbound-never-connected"
+    const val HEALTH_CRASHED = "enabled-unbound-crashed"
+    const val HEALTH_DISCONNECTED = "enabled-unbound-disconnected"
     private const val TOKEN_BYTES = 18
+
+    internal data class HealthSnapshot(
+      val state: String,
+      val hintZh: String,
+      val hintEn: String,
+    )
+
+    internal fun classifyHealth(
+      systemEnabled: Boolean?,
+      instanceConnected: Boolean,
+      lastConnectedAtMs: Long,
+      lastDisconnectedAtMs: Long,
+      lastDisconnectReason: String?,
+    ): HealthSnapshot {
+      if (instanceConnected) {
+        return HealthSnapshot(
+          state = HEALTH_CONNECTED,
+          hintZh = "无障碍服务已开启：设备控制走无障碍通道（语义树 + performAction）",
+          hintEn = "Accessibility is on: device control uses the semantic tree and performAction",
+        )
+      }
+      if (systemEnabled == false) {
+        return HealthSnapshot(
+          state = HEALTH_DISABLED,
+          hintZh = "系统设置未开启无障碍开关：请到 系统设置 → 无障碍 → 已下载的服务 开启「" + UserCopy.A11Y_SERVICE_NAME + "」",
+          hintEn = "Accessibility is off in system settings: open Settings → Accessibility → Downloaded services and enable " + UserCopy.A11Y_SERVICE_NAME_EN,
+        )
+      }
+      if (lastConnectedAtMs <= 0L) {
+        return HealthSnapshot(
+          state = HEALTH_NEVER_CONNECTED,
+          hintZh = "系统开关可能已开启但服务从未绑定（受限设置、后台限制或待系统绑定）：请检查「" + UserCopy.A11Y_SERVICE_NAME + "」并尝试重新开关",
+          hintEn = "System switch may be enabled but the service has never bound (restricted settings, battery restriction, or pending bind): check " + UserCopy.A11Y_SERVICE_NAME_EN + " and toggle it off and on",
+        )
+      }
+      val crashedWithoutCleanTeardown =
+        lastDisconnectReason.isNullOrBlank() || lastDisconnectedAtMs < lastConnectedAtMs
+      return if (crashedWithoutCleanTeardown) {
+        HealthSnapshot(
+          state = HEALTH_CRASHED,
+          hintZh = "无障碍服务曾绑定但进程异常终止（未经历正常解绑）：请到系统设置关闭再重新开启「" + UserCopy.A11Y_SERVICE_NAME + "」，并关闭后台限制",
+          hintEn = "Accessibility service was bound previously and terminated unexpectedly without a clean unbind: toggle " + UserCopy.A11Y_SERVICE_NAME_EN + " off and on in Settings and disable battery restrictions",
+        )
+      } else {
+        HealthSnapshot(
+          state = HEALTH_DISCONNECTED,
+          hintZh = "系统已关闭或解绑无障碍服务（原因=" + lastDisconnectReason + "）：请到 系统设置 → 无障碍 → 已下载的服务 重新开启「" + UserCopy.A11Y_SERVICE_NAME + "」",
+          hintEn = "Accessibility service was unbound or stopped by the system (reason=" + lastDisconnectReason + "): re-enable " + UserCopy.A11Y_SERVICE_NAME_EN + " in Settings → Accessibility → Downloaded services",
+        )
+      }
+    }
     @Volatile private var instance: DeviceControlService? = null
     fun connected(): Boolean = instance != null
 
@@ -30,24 +89,30 @@ class DeviceControlService : AccessibilityService() {
     fun statusJson(context: Context): String {
       val enabled = connected()
       val systemEnabled = systemAccessibilityEnabled(context)
+      val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      val lastConnectedAtMs = prefs.getLong(KEY_LAST_CONNECTED_AT, 0L)
+      val lastDisconnectedAtMs = prefs.getLong(KEY_LAST_DISCONNECTED_AT, 0L)
+      val lastDisconnectReason = prefs.getString(KEY_LAST_DISCONNECT_REASON, null)
+      val health = classifyHealth(
+        systemEnabled = systemEnabled,
+        instanceConnected = enabled,
+        lastConnectedAtMs = lastConnectedAtMs,
+        lastDisconnectedAtMs = lastDisconnectedAtMs,
+        lastDisconnectReason = lastDisconnectReason,
+      )
       return JSONObject()
         .put("enabled", enabled)
         .put("label", UiText.t(context, UserCopy.A11Y_SERVICE_NAME, UserCopy.A11Y_SERVICE_NAME_EN))
         .put("sdk", Build.VERSION.SDK_INT).put("systemEnabled", systemEnabled ?: JSONObject.NULL)
         .put("restrictedSettingsApplies", systemEnabled == false && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-        .put(
-          "hint",
-          if (enabled) {
-            UiText.t(context, "无障碍服务已开启：设备控制走无障碍通道（语义树 + performAction）", "Accessibility is on: device control uses the semantic tree and performAction")
-          } else {
-            UiText.t(
-              context,
-              "服务未连接：请到 系统设置 → 无障碍 → 已下载的服务 检查「" + UserCopy.A11Y_SERVICE_NAME + "」",
-              "Not connected: open Settings → Accessibility → Downloaded services and check " + UserCopy.A11Y_SERVICE_NAME_EN,
-            )
-          },
-        )
-        .put("tokenConfigured", !context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, null).isNullOrEmpty())
+        .put("healthState", health.state)
+        .put("lastConnectedAtMs", if (lastConnectedAtMs > 0L) lastConnectedAtMs else JSONObject.NULL)
+        .put("lastDisconnectedAtMs", if (lastDisconnectedAtMs > 0L) lastDisconnectedAtMs else JSONObject.NULL)
+        .put("lastDisconnectReason", lastDisconnectReason ?: JSONObject.NULL)
+        .put("hintZh", health.hintZh)
+        .put("hintEn", health.hintEn)
+        .put("hint", UiText.t(context, health.hintZh, health.hintEn))
+        .put("tokenConfigured", !prefs.getString(KEY_TOKEN, null).isNullOrEmpty())
         .toString()
     }
 
@@ -67,9 +132,19 @@ class DeviceControlService : AccessibilityService() {
     }
 
 
-    private fun setEnabledFlag(context: Context, enabled: Boolean) {
+    private fun setEnabledFlag(context: Context, enabled: Boolean, disconnectReason: String? = null) {
+      val now = System.currentTimeMillis()
       val edit = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         .edit().putBoolean(KEY_A11Y, enabled)
+      if (enabled) {
+        edit.putLong(KEY_LAST_CONNECTED_AT, now)
+        edit.remove(KEY_LAST_DISCONNECT_REASON)
+      } else {
+        edit.putLong(KEY_LAST_DISCONNECTED_AT, now)
+        if (!disconnectReason.isNullOrBlank()) {
+          edit.putString(KEY_LAST_DISCONNECT_REASON, disconnectReason)
+        }
+      }
       edit.remove(KEY_HEARTBEAT)
       edit.apply()
     }
@@ -85,14 +160,17 @@ class DeviceControlService : AccessibilityService() {
   override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
   override fun onInterrupt() = Unit
   override fun onUnbind(intent: Intent?): Boolean {
-    teardown()
+    teardown("unbind")
     return super.onUnbind(intent)
   }
-  override fun onDestroy() { teardown(); super.onDestroy() }
-  private fun teardown() {
+  override fun onDestroy() {
+    teardown("destroy")
+    super.onDestroy()
+  }
+  private fun teardown(reason: String) {
     if (instance === this) instance = null
-    setEnabledFlag(this, false)
-    LogCollector.log(TAG, "native accessibility platform disconnected")
+    setEnabledFlag(this, false, disconnectReason = reason)
+    LogCollector.log(TAG, "native accessibility platform disconnected: reason=$reason")
   }
   internal object WindowPick {
     /** 单个窗口的判别事实（从 AccessibilityWindowInfo 摘出，避免直接依赖 Android 类型）。 */
