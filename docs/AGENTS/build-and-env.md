@@ -213,6 +213,8 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
 
 ### 3.2 新环境起步流程（克隆 → 首包 → 装机验证）
 
+The snapshot builder checks both cached and downloaded Termux packages against the size and SHA-256 in the current package index. It replaces stale files only after verification. A failed download, digest mismatch or extraction error stops the build before the installed package list is written. Run `node --test scripts/termux-packages.test.mjs` for the cache checks.
+
 1. **取代码**：检出 `kelai141/dsh-mobile-apk`，准备 Git LFS 基座与只读上游，按 `scripts/contract.json` 固定版本与提交。
 2. **构建快照**（仅 Windows 需 WSL）：`node scripts\build-snapshot-013.mjs <arm64|x86_64>`——Termux 源装配 + TARGETS 预装 + pnpm + 权威 cordis patch 覆盖 + 瘦身 + 归档（产物 snapshot.tar.xz + snapshot.sha256）。
 3. **一键打包**：`pwsh -File scripts\build-apk-013.ps1 -Suffix ""` → `out\v<版本>\dsh-mobile-apk-v<ver>-<abi>.apk`；门禁失败会中断并提示（清单见第 2 节）。

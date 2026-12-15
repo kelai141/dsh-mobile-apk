@@ -19,6 +19,7 @@ import { wslPath, sh as wsl, shStatus, XZ_THREADS, wslNodeCommand } from './lib/
 import { sanitizeSymlinks } from './lib/symlink-sanitize.mjs'
 import { assertOverlayDigest } from './lib/overlay-integrity.mjs'
 import { overlayCacheHit, overlayCacheStore } from './lib/overlay-cache.mjs'
+import { prepareTermuxPackages } from './lib/termux-packages.mjs'
 import { relocateGitShellPath } from './lib/git-shell-path.mjs'
 import { stageOverrideError, stageRemovalCommand } from './lib/snapshot-stage.mjs'
 import { installAndroidSessionFlock } from './source-build/install-android-session-flock.mjs'
@@ -519,23 +520,11 @@ while (queue.length) {
 log(`依赖闭包: ${needed.size} 包（${[...needed].filter((n) => TARGETS.includes(n)).sort().join(' ')}）`)
 
 // ── 3. 下载 .deb + SHA256 校验（幂等缓存）──
-mkdirSync(DEBPOOL, { recursive: true })
-let ok = 0
-for (const n of needed) {
-  const p = pkgs.get(n)
-  if (!p.filename) continue
-  const file = join(DEBPOOL, n + '.deb')
-  if (existsSync(file) && statSync(file).size === p.size) { ok++; continue }
-  try {
-    const r = await fetchMirror('/' + p.filename, 60000)
-    if (p.sha256 && createHash('sha256').update(r.buf).digest('hex') !== p.sha256) { console.warn(`  SHA256 不匹配: ${n}（重下将被拒绝，跳过）`); continue }
-    writeFileSync(file, r.buf)
-    ok++
-  } catch (e) {
-    console.warn(`  下载失败 ${n}: ${e.message}`)
-  }
-}
-log(`下载就绪: ${ok}/${needed.size}`)
+const verifiedDebs = await prepareTermuxPackages(DEBPOOL, needed, pkgs, async (filename) => {
+  const { buf } = await fetchMirror('/' + filename, 60000)
+  return buf
+})
+log(`下载就绪: ${verifiedDebs.size}/${needed.size}`)
 
 // ── 4. 提取 .deb → usr（.deb 为 ar 归档：WSL dpkg-deb --fsys-tarfile 输出 data.tar 流，
 //     直接 --strip-components=6（Termux deb 内部 data/data/com.termux/files/usr/…）──
@@ -544,9 +533,7 @@ log(`下载就绪: ${ok}/${needed.size}`)
 log('提取预装包…')
 let extracted = 0
 const ALTLINK_RE = /--install\s+"([^"]+)"\s+\S+\s+"([^"]+)"/g
-for (const n of needed) {
-  const file = join(DEBPOOL, n + '.deb')
-  if (!existsSync(file)) continue
+for (const [n, file] of verifiedDebs) {
   try {
     const u = wslPath(U)
     wsl(`cd "${wslPath(dirname(file))}" && dpkg-deb --fsys-tarfile "${wslPath(file)}" | tar -xf - --strip-components=6 -C "${u}"`)
@@ -579,7 +566,7 @@ for (const n of needed) {
       // postinst 处理失败不阻断（链接可能由其它包提供）
     }
   } catch (e) {
-    console.warn(`  提取失败 ${n}: ${e.message.split('\n')[0]}`)
+    throw new Error(`Failed to extract Termux package ${n}`, { cause: e })
   }
 }
 log(`已提取: ${extracted}`)
@@ -607,9 +594,9 @@ try {
 // ── 5. dpkg 数据库初始化（PRD F1.1：包清单非空、pkg/apt/dpkg 可用）──
 log('初始化 dpkg 数据库…')
 const dpkgStatus = []
-for (const n of [...needed].sort()) {
+const installedNames = [...verifiedDebs.keys()].sort()
+for (const n of installedNames) {
   const p = pkgs.get(n)
-  if (!p.version) continue
   dpkgStatus.push(`Package: ${n}\nVersion: ${p.version}\nArchitecture: ${p.arch || TERMUX_PKG}\nMaintainer: ${p.maintainer || 'Termux'}\nDescription: ${p.description || ''}\nStatus: install ok installed\n`)
 }
 const dpkgDir = join(U, 'var/lib/dpkg')
@@ -621,10 +608,9 @@ writeFileSync(join(dpkgDir, 'status-old'), dpkgStatus.join('\n'))
 // 旧实现把 3000+ 条全倒进去，于是上游动一个与本链毫无关系的包（实测相隔 90 分钟两次构建，
 // 上游掉了 codon / ecl 两个包）快照哈希就变一次——而产物**不是逐字节可复现**这件事，
 // 会让「重跑比哈希」这个最廉价的完整性判据永远失效：恒亮的警报灯等于没有警报灯。
-// 本链真正需要的是「装了什么」，那由 needed 定义，与无关包的 churn 无关。
-// 按名排序：索引自身的块顺序不保证稳定，不排序等于把不确定性从「包集合」挪到「块顺序」；
-// status 也是 [...needed].sort()，两者口径一致。块逐字取自索引，不改写内容。
-const availableBlocks = [...needed].sort().map((n) => rawBlocks.get(n)).filter(Boolean)
+// Include only the packages extracted from the verified set.
+// Use the same order as status and preserve the original index blocks.
+const availableBlocks = installedNames.map((n) => rawBlocks.get(n))
 writeFileSync(join(dpkgDir, 'available'), availableBlocks.join('\n\n') + '\n')
 log('dpkg status: ' + dpkgStatus.length + ' 包，available: ' + availableBlocks.length + ' 包')
 
