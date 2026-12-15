@@ -177,8 +177,20 @@ jobs:
         run: |
           set -euo pipefail
           plugin=plugins/dsh-android-phone-control
-          node scripts/source-build/install-project-dependencies.mjs "$plugin" .deploy-tmp/source-build/cua-profile-test-install.json
-          (cd "$plugin/cua-rc2" && npm ci --ignore-scripts && npm test)
+          # Provider tests import the compiled bridge. Keep the RC2 staging tree unbuilt.
+          test_root=$(mktemp -d "$RUNNER_TEMP/cua-tests-XXXXXXXX")
+          cp -R --parents "$plugin" scripts/profile-web.cordis.patch.yml native/phone-control-core "$test_root"
+          (
+            candidate=$PWD
+            cd "$test_root"
+            node "$candidate/scripts/source-build/install-project-dependencies.mjs" "$plugin" \
+              "$candidate/.deploy-tmp/source-build/cua-profile-test-install.json"
+            cd "$plugin"
+            npm run build
+            cd cua-rc2
+            npm ci --ignore-scripts
+            npm test
+          )
           opts=()
           [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
           node "$GITHUB_WORKSPACE/$plugin/cua-rc2/stage.mjs" --out "$PWD" --screen "$CUA_SCREEN" "${opts[@]}"
