@@ -508,6 +508,12 @@ RC2 为升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.p
    `upstreamAssets` 为语法降级前的 npm 资产，二者不可混用。设备验证单列：至少确认旧 WebView
    是否能画出正文、插件是否实际启用、SQLite 与附件操作能否执行。编译通过不代表设备通过。
 
+For each ABI, run `verify-rc1-apk.py` from the same build root that generated
+`THIRD_PARTY_NOTICES.md`. The verifier compares each packaged notice and license
+text against that file and `LICENSES/*.txt`, independent of the Gradle staging
+directory. Missing, duplicate, empty or stale required assets block upload.
+`licenseAssets` in `rc1-proof.json` records the SHA-256 digest of each checked entry.
+
 本地复核（Linux，需要已物化两份 LFS 基座和 Git 仓库，`$work`、`$candidate` 均在仓外，后者不存在）：
 
 ```sh
