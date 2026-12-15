@@ -75,16 +75,17 @@ test('explicit RC2 stage compiles and starts only the official virtual provider,
   await assert.rejects(import(pathToFileURL(join(missing, 'android-cua.mjs'))), /Cannot find package '@deepseek-ai\/dsh-cua'/)
   const provider = await import(pathToFileURL(entry))
   assert.throws(() => provider.apply({}, {}), /missing isolated/)
-  const dir = temporary(t, tmpdir())
+  // The mock transport never touches disk. Supply an Android path on every host.
+  const dir = '/data/user/0/org.dsh.fixture/files'
   const old = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
   t.after(() => { if (old === undefined) delete process.env.DSH_FILES_DIR; else process.env.DSH_FILES_DIR = old })
-  mkdirSync(join(dir, '.native-control'))
+
   let good = false, reads = 0
   // Exercise the real private-client framing without requiring Android or a
   // Unix socket listener. Only replace the transport inside this test process.
   const connect = t.mock.method(net, 'createConnection', ({ path }) => {
-    assert.equal(path, join(dir, '.native-control/control-v1.sock'))
+    assert.equal(path, `${dir}/.native-control/control-v1.sock`)
     const socket = new Duplex({ read() {}, write(buf, _, done) {
       assert.equal(buf.readUInt32BE(0), buf.length - 4)
       const request = JSON.parse(buf.subarray(4))
