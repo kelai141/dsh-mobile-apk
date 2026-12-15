@@ -16,6 +16,8 @@ export interface OpenPathResult {
 
 export interface AndroidShellBridge {
   dismissWebIme?: () => void
+  /** Opens the system directory chooser for a request issued by the host picker. */
+  pickDirectory?: (callbackId: string) => void
   /** H1: sync system-dark query (fallback for vendor WebViews whose matchMedia is stuck on light). */
   getSystemDark?: () => boolean
   /**

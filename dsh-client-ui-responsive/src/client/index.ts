@@ -99,6 +99,7 @@ import { SettingsDocumentAction } from './mobile/settings-document.ts'
 import { ReferenceMenuEnhancer, REFERENCE_BAR_CSS } from './mobile/reference-menu.ts'
 import { BackStackSignal } from './mobile/back-stack.ts'
 import { MobileWorkspaces, retainWorkspaceTypes } from './mobile/mobile-workspaces.ts'
+import { registerWorkspaceDirectoryPicker } from './mobile/workspace-directory-picker.ts'
 import { MOBILE_WORKSPACES_CSS } from './mobile/mobile-workspaces.css.ts'
 import { SidebarBubbles, type BubbleReorderFace } from './mobile/sidebar-bubbles.ts'
 import { SIDEBAR_BUBBLES_CSS } from './mobile/sidebar-bubbles.css.ts'
@@ -200,6 +201,7 @@ function injectStyle(id: string, css: string): () => void {
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  registerWorkspaceDirectoryPicker(ctx)
   let mobileWorkspaces: MobileWorkspaces | undefined
   // SnapshotPanel is owned by the header actions seat, so promote that header only while it is open.
   ctx.effect(() => injectStyle('snapshot-panels', SNAPSHOT_PANELS_CSS), 'ui-responsive: snapshot panel paint')

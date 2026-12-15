@@ -49,11 +49,6 @@
     },
     {
       "surface": "androidBridge",
-      "method": "pickDirectory",
-      "reason": "页面侧类型面未声明；目录选择走 host-web-compat 的 SAF 桥，不经该入口"
-    },
-    {
-      "surface": "androidBridge",
       "method": "settingsPath",
       "reason": "页面侧类型面未声明；由注入层 settings-document.ts 直接读 window.androidBridge（类型面待补，见 ST-26 后续）"
     },
