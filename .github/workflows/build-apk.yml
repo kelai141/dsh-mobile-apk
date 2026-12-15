@@ -177,8 +177,20 @@ jobs:
         run: |
           set -euo pipefail
           plugin=plugins/dsh-android-phone-control
-          node scripts/source-build/install-project-dependencies.mjs "$plugin" .deploy-tmp/source-build/cua-profile-test-install.json
-          (cd "$plugin/cua-rc2" && npm ci --ignore-scripts && npm test)
+          # provider.test imports the built parent; stage.mjs requires uncompiled inputs.
+          test_root=$(mktemp -d "$RUNNER_TEMP/cua-test.XXXXXXXX")
+          cp -R --parents "$plugin" native/phone-control-core scripts/profile-web.cordis.patch.yml "$test_root"
+          (
+            cd "$test_root"
+            node "$GITHUB_WORKSPACE/scripts/source-build/install-project-dependencies.mjs" "$plugin" "$OLDPWD/.deploy-tmp/source-build/cua-profile-test-install.json"
+            npm --prefix "$plugin" run build
+            export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
+            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+            cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+            cd "$plugin/cua-rc2"
+            npm ci --ignore-scripts
+            CUA_NATIVE_FIXTURE=1 npm test
+          )
           opts=()
           [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
           node "$GITHUB_WORKSPACE/$plugin/cua-rc2/stage.mjs" --out "$PWD" --screen "$CUA_SCREEN" "${opts[@]}"
