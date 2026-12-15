@@ -219,3 +219,136 @@ describe('手机顶栏内的后台任务浮窗', () => {
     expect(menu.style.left).toBe('')
   })
 })
+
+describe('workspace picker portal', () => {
+  let popups: HeaderPopups
+
+  function mountPicker(search: boolean, nativeAnchors = false) {
+    vi.stubGlobal('CSS', { supports: () => nativeAnchors })
+    vi.stubGlobal('innerWidth', 393)
+    vi.stubGlobal('innerHeight', 851)
+    document.documentElement.style.setProperty('--dsh-android-system-top', '50px')
+    document.documentElement.style.setProperty('--dsh-android-navbar-bottom', '48px')
+    document.body.innerHTML = `
+      <div data-composer-seat>
+        <button aria-haspopup="menu" aria-expanded="true"></button>
+        <div data-slot="conversation.hero.workspace"></div>
+        <div data-composer-card></div>
+      </div>
+      <div data-anchor-side="bottom" data-anchor-align="start" style="--dsh-menu-visible-rows: 6"
+        ${search ? 'data-menu-popup' : 'role="menu"'}>
+        ${search ? '<input role="searchbox"><div role="menu"></div>' : ''}
+      </div>`
+    const trigger = document.querySelector('button')!
+    const panel = document.querySelector<HTMLElement>('[data-anchor-side]')!
+    Object.defineProperty(panel, 'offsetWidth', { value: 144 })
+    const rect = vi.spyOn(trigger, 'getBoundingClientRect')
+      .mockReturnValue({ left: 20, top: 404, bottom: 432 } as DOMRect)
+    popups = new HeaderPopups()
+    popups.attach()
+    return { trigger, panel, rect }
+  }
+
+  afterEach(() => {
+    popups.detach()
+    document.body.innerHTML = ''
+    document.documentElement.removeAttribute('data-dsh-ime')
+    for (const name of ['system-top', 'navbar-bottom', 'page-ime-overlap', 'ime-bottom']) {
+      document.documentElement.style.removeProperty('--dsh-android-' + name)
+    }
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it.each([true, false])('anchors the entire card including search (%s) and releases it on close', async search => {
+    const { trigger, panel } = mountPicker(search)
+    await flush()
+    expect(panel.hasAttribute('data-dsh-workspace-picker')).toBe(true)
+    expect(panel.style.getPropertyValue('--dsh-workspace-available-width')).toBe('369px')
+    expect(panel.style.left).toBe('20px')
+    expect(panel.style.top).toBe('437px')
+    expect(panel.style.bottom).toBe('auto')
+    expect(panel.style.maxHeight).toBe('354px')
+    expect(panel.style.width).toBe('')
+    trigger.setAttribute('aria-expanded', 'false')
+    await flush()
+    expect(panel.hasAttribute('data-dsh-workspace-picker')).toBe(false)
+    expect(panel.style.getPropertyValue('--dsh-workspace-available-width')).toBe('')
+    expect(panel.style.top).toBe('')
+    expect(panel.style.maxHeight).toBe('')
+    expect(panel.style.getPropertyValue('--dsh-menu-visible-rows')).toBe('6')
+  })
+
+  it('tracks a moving trigger when the keyboard covers a fixed viewport', async () => {
+    const { panel, rect } = mountPicker(true)
+    await flush()
+    document.documentElement.style.setProperty('--dsh-android-page-ime-overlap', '330px')
+    rect.mockReturnValue({ left: 310, top: 302, bottom: 330 } as DOMRect)
+    window.dispatchEvent(new Event('dsh-page-ime-change'))
+    await flush()
+    expect(panel.style.left).toBe('237px')
+    expect(panel.style.top).toBe('auto')
+    expect(panel.style.bottom).toBe('554px')
+    expect(panel.style.maxHeight).toBe('235px')
+    popups.detach()
+    expect(panel.style.left).toBe('')
+    expect(panel.style.bottom).toBe('')
+    expect(panel.hasAttribute('data-dsh-workspace-picker')).toBe(false)
+  })
+
+  it('keeps search above the keyboard in a letterboxed landscape WebView', async () => {
+    const { panel, rect } = mountPicker(true)
+    vi.stubGlobal('innerWidth', 1024)
+    vi.stubGlobal('innerHeight', 678)
+    const style = document.documentElement.style
+    style.setProperty('--dsh-android-system-top', '0px')
+    style.setProperty('--dsh-android-ime-bottom', '364px')
+    style.setProperty('--dsh-android-page-ime-overlap', '273px')
+    rect.mockReturnValue({ left: 300, top: 168, bottom: 196 } as DOMRect)
+    await flush()
+    expect(panel.style.top).toBe('auto')
+    expect(panel.style.bottom).toBe('515px')
+    expect(panel.style.maxHeight).toBe('151px')
+    style.setProperty('--dsh-android-page-ime-overlap', '0px')
+    window.dispatchEvent(new Event('dsh-page-ime-change'))
+    await flush()
+    expect(panel.style.top).toBe('201px')
+    expect(panel.style.bottom).toBe('auto')
+  })
+
+  it('follows the last composer resize after the page overlap is already zero', async () => {
+    const { panel, rect } = mountPicker(true)
+    const root = document.documentElement
+    root.setAttribute('data-dsh-ime', '')
+    root.style.setProperty('--dsh-android-page-ime-overlap', '0px')
+    rect.mockReturnValue({ left: 20, top: 311, bottom: 339 } as DOMRect)
+    await flush()
+    expect(panel.style.top).toBe('344px')
+    rect.mockReturnValue({ left: 20, top: 287, bottom: 315 } as DOMRect)
+    root.removeAttribute('data-dsh-ime')
+    await flush()
+    expect(panel.style.top).toBe('320px')
+  })
+
+  it('leaves native CSS anchors and unrelated menus in place', async () => {
+    const { panel, rect } = mountPicker(true, true)
+    await flush()
+    expect(rect).not.toHaveBeenCalled()
+    expect(panel.style.top).toBe('')
+    expect(panel.hasAttribute('data-dsh-workspace-picker')).toBe(false)
+  })
+
+  it('ignores competing portals and context menus', async () => {
+    const { panel } = mountPicker(false)
+    const other = panel.cloneNode(true) as HTMLElement
+    document.body.append(other)
+    await flush()
+    expect(panel.style.top).toBe('')
+    expect(other.style.top).toBe('')
+    other.setAttribute('data-context-menu', '')
+    window.dispatchEvent(new Event('resize'))
+    await flush()
+    expect(panel.style.top).toBe('437px')
+    expect(other.style.top).toBe('')
+  })
+})
