@@ -30,6 +30,11 @@ export function stage(out, screenId, traceTimings = false) {
   const anchor = "    - id: android-phone-control\n      name: '@dsh-android/dsh-android-phone-control'\n"
   assert(base.split(anchor).length === 2 && !/id: (ui-cua|cua-runtime)|androidCuaProfile:/.test(base),
     'Android CUA: ambiguous or already staged profile')
+  // Preserve every downstream execution-map line in both timing modes.
+  const slot = /      # BEGIN RC2 CUA\n(?:      # [^\n]+\n){2}      # END RC2 CUA\n/g
+  const slots = [...base.matchAll(slot)]
+  assert(slots.length === 1 && slots[0].index === base.indexOf(anchor) + anchor.length,
+    'Android CUA: expected one config slot under android-phone-control')
   assert(pkg.main === 'lib/index.js' && pkg.exports?.['.'] === './lib/index.js', 'Android CUA: unexpected legacy plugin entry')
   assert(!existsSync(join(plugin, 'lib/index.js')) && read(source).includes('registerPhoneControlTools'),
     'Android CUA: stage before plugin compilation, on fresh inputs')
@@ -48,8 +53,8 @@ export function stage(out, screenId, traceTimings = false) {
   pkg.main = 'lib/android-cua.mjs'
   pkg.exports['.'] = './lib/android-cua.mjs'
   writeFileSync(manifest, JSON.stringify(pkg, null, 2) + '\n')
-  writeFileSync(profile, base.replace(anchor, anchor +
-    '      config:\n        androidCuaProfile: virtual-rc2\n        screenId: ' + screenId + '\n' + (traceTimings ? '        traceTimings: true\n' : '')) +
+  writeFileSync(profile, base.replace(slot,
+    '      config:\n        androidCuaProfile: virtual-rc2\n        screenId: ' + screenId + '\n' + (traceTimings ? '        traceTimings: true\n' : '\n')) +
     '\n# The composite owns activation and the exclusive registry. No desktop providers.\n' +
     '- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n')
   return profile

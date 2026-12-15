@@ -81,6 +81,10 @@
 - insert:
     - id: android-phone-control
       name: '@dsh-android/dsh-android-phone-control'
+      # BEGIN RC2 CUA
+      # 默认使用原手机控制，不注入候选配置。
+      # 显式候选在原位填入配置，保持下游执行地图坐标不变。
+      # END RC2 CUA
 
 # 工具链与环境设置面板（0.13.0 F1.3/F1.5，M3.2）：dsh-android-linux-env——工具链状态/环境配方/
 # 共享目录与镜像设置视图；同时是 shell-termux 写面栅栏（workspaceRoot/sharedDirs，见上文 L20-22）

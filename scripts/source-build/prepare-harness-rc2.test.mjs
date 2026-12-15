@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { stage } from '../../plugins/dsh-android-phone-control/cua-rc2/stage.mjs'
 import { candidateLock, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
 import { rc1RoutePolicy } from './rc1-route-policy.mjs'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
@@ -99,4 +101,33 @@ test('RC2 CUA gate builds the parent and primes the offline Rust fixture outside
   const gate = workflow.split('plugin=plugins/dsh-android-phone-control')[1].split('opts=()')[0]
   assert.match(gate, /cp -R --parents "\$plugin" native\/phone-control-core scripts\/profile-web.cordis.patch.yml/)
   assert.match(gate, /\(\s+cd "\$test_root"[^]*install-project-dependencies\.mjs[^]*npm --prefix "\$plugin" run build[^]*cargo fetch --locked[^]*cd "\$plugin\/cua-rc2"\s+npm ci --ignore-scripts\s+CUA_NATIVE_FIXTURE=1 npm test\s+\)\s*$/)
+})
+
+test('execution map covers the default tree and both isolated Android CUA timing modes', t => {
+  // Use the same checker and stage as build-apk.yml, before staging the engine or running Gradle.
+  // Copy tracked inputs only: no LFS bases, installed dependencies or compiled lib.
+  const dir = temp(t)
+  const paths = execFileSync('git', ['ls-files', '-z', '--', '.', ':!base', ':!keystore'], { cwd: root, encoding: 'utf8' })
+  for (const path of paths.split('\0').filter(Boolean)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    copyFileSync(join(root, path), join(dir, path))
+  }
+  const check = () => execFileSync(process.execPath, ['scripts/check-code-map.mjs'], { cwd: dir, stdio: 'inherit' })
+  const phone = 'plugins/dsh-android-phone-control/'
+  const profile = 'scripts/profile-web.cordis.patch.yml'
+  const c = contract()
+  mkdirSync(join(dir, '.deploy-tmp'), { recursive: true })
+  writeFileSync(join(dir, 'scripts/contract.json'), JSON.stringify(c))
+  writeFileSync(join(dir, '.deploy-tmp/rc1-inputs.json'),
+    JSON.stringify({ stage: 'inputs-only', version: c.baseline, commit: c.upstream.commit }))
+  const generated = ['src/android-cua.mjs', 'src/virtual.mjs'].map(name => join(dir, phone, name))
+  assert(generated.every(file => !existsSync(file)))
+  check()
+  for (const timings of [false, true]) {
+    stage(dir, 'virtual-1', timings)
+    assert(generated.every(file => existsSync(file)))
+    check()
+    for (const file of generated) rmSync(file)
+    for (const path of [profile, phone + 'package.json', phone + 'tsconfig.json']) copyFileSync(join(root, path), join(dir, path))
+  }
 })
