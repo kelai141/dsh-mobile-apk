@@ -105,6 +105,24 @@ def check_native(archive, abi, pin):
             "manifestSha256": sha}
 
 
+def check_licenses(archive, root):
+    # Compare against the generator output and source texts. The Gradle assets
+    # directory can contain the same stale copy as the final APK.
+    texts = sorted((root / "LICENSES").glob("*.txt"))
+    require(texts, "no license texts in the build inputs")
+    entries = archive.namelist()
+    hashes = {}
+    for source in [root / "THIRD_PARTY_NOTICES.md", *texts]:
+        path = "assets/licenses/" + source.name
+        require(source.is_file() and source.stat().st_size, "missing or empty license input: " + source.name)
+        require(entries.count(path) == 1, "missing or duplicate license asset: " + path)
+        with archive.open(path) as stream:
+            sha = file_digest(stream, "sha256").hexdigest()
+        require(sha == digest(source), "stale license asset: " + path)
+        hashes[path] = sha
+    return hashes
+
+
 def main():
     apk, abi, source, out = sys.argv[1:]
     apk, out = Path(apk), Path(out)
@@ -129,6 +147,7 @@ def main():
         require(assets["assets"].get("cua.patch.yml") == lock["cuaPatchSha256"], "unreviewed CUA patch")
     with zipfile.ZipFile(apk) as archive:
         native = check_native(archive, abi, lock["bionilux"])
+        licenses = check_licenses(archive, Path.cwd())
         for kind, sha in lock["runtimeAssets"].items():
             path = f"assets/patched/{kind}-index.js"
             require(archive.namelist().count(path) == 1, "missing or duplicate runtime asset " + path)
@@ -138,7 +157,8 @@ def main():
         with archive.open("assets/snapshot.tar.xz") as raw, tarfile.open(fileobj=raw, mode="r|xz") as tar:
             engine = check_engine(tar, abi, lock["version"], assets["assets"])
     proof.update(stage="apk-not-device-tested", apkSha256=node["apkSha256"], nodeVersion=node["version"],
-                 node=node, engine=engine, native=native, minSdk=28, upstreamAssets=assets["assets"])
+                 node=node, engine=engine, native=native, licenseAssets=licenses, minSdk=28,
+                 upstreamAssets=assets["assets"])
     out.mkdir()
     shutil.copyfile(apk, out / apk.name)
     require(digest(out / apk.name) == proof["apkSha256"], "copy changed")
