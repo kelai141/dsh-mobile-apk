@@ -323,3 +323,7 @@ Blob，和原会话日志 ZIP 导出分开。缺少 WEB_MESSAGE_LISTENER 时菜�
 序号等待回执，限 200 MiB，失败、abort、切页或空闲超时清理未完成项。Android 10+ 新建
 MediaStore.Downloads 行，写完关闭并发布后才确认；Android 8/9 要求已授予原有写权限，独占创建、
 同名追加编号。上游仍显示「已开始下载」，不提供桌面专用的定位操作。
+
+### Android 截图性能取证（仅 Debug 构建）
+
+截图链路可采集原始抓帧、Rust 编码和原生分发总耗时三个时间段。跟踪不记录屏幕数据、会话或请求标识，也不新增桥方法；发行构建不启用采样。复跑见 [Android CUA 截图测试](../../scripts/android-cua-screenshot-bench/README.md)。

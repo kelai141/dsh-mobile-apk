@@ -1,4 +1,4 @@
-//! 原生视觉交付的短时资源缓存。缓存淘汰只释放 JPEG，不清除操作生命周期。
+//! 原生视觉交付的短时资源缓存。缓存淘汰只释放编码图片，不清除操作生命周期。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ pub struct VisualTicket {
     pub plan: DispatchPlan,
     pub target: ScreenTarget,
     pub region: Option<LogicalRect>,
+    pub format: crate::vision::Encoding,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +67,7 @@ impl FrameMetadata {
         let source = |screen: &str| (screen == ticket.target.screen_id).then(|| ticket.target.clone());
         match ticket.region {
             Some(rect) => crate::vision::encode_region(&source, &ticket.target, &frame, rect.x1, rect.y1, rect.x2, rect.y2),
-            None => crate::vision::encode_screenshot(&source, &ticket.target, &frame),
+            None => crate::vision::encode_full_frame(&source, &ticket.target, &frame, ticket.format),
         }
     }
 }
@@ -74,7 +75,7 @@ impl FrameMetadata {
 pub struct CachedImage {
     pub ticket: VisualTicket,
     pub metadata: Value,
-    pub jpeg: Vec<u8>,
+    pub encoded: Vec<u8>,
     stored_at: Instant,
 }
 
@@ -105,27 +106,35 @@ impl ImageCache {
         if image.region != rect {
             return Err(VisionError::new("image-region-mismatch", "encoded image region differs from the authorized region"));
         }
-        let jpeg = image.jpeg.into_bytes();
-        if jpeg.is_empty() || jpeg.len() > crate::vision::MAX_JPEG_BYTES {
-            return Err(VisionError::new("jpeg-budget-exceeded", "encoded image exceeds the delivery budget"));
+        if ticket.format.media_type() != image.encoded.media_type() {
+            return Err(VisionError::new("image-format-mismatch", "encoding differs from dispatch"));
         }
-        let digest = format!("{:x}", Sha256::digest(&jpeg));
+        let (pixel_width, pixel_height) = image.encoded.encoding_dimensions();
+        let encoded = image.encoded.into_bytes();
+        if encoded.is_empty() || encoded.len() > crate::vision::MAX_JPEG_BYTES {
+            return Err(VisionError::new("encoded-budget-exceeded", "encoded image exceeds the delivery budget"));
+        }
+        let digest = format!("{:x}", Sha256::digest(&encoded));
         let image_id = format!("{:x}", Sha256::digest(format!("{}:{}:{}:{}", ticket.call_id,
             ticket.target.epoch, ticket.target.generation, digest).as_bytes()));
-        let metadata = json!({
-            "imageId": image_id, "mediaType": "image/jpeg", "bytes": jpeg.len(), "sha256": digest,
+        let mut metadata = json!({
+            "imageId": image_id, "mediaType": ticket.format.media_type(), "bytes": encoded.len(), "sha256": digest,
             "epoch": ticket.target.epoch.to_string(), "screenId": ticket.target.screen_id,
             "generation": ticket.target.generation.to_string(),
             "width": ticket.target.logical_width, "height": ticket.target.logical_height,
             "region": {"x1": rect.x1, "y1": rect.y1, "x2": rect.x2, "y2": rect.y2}
         });
-        while self.entries.len() >= MAX_CACHED_IMAGES || self.bytes + jpeg.len() > MAX_CACHED_IMAGE_BYTES {
-            let oldest = self.order.pop_front().ok_or_else(|| VisionError::new("image-cache-inconsistent", "cache order is empty"))?;
-            if let Some(old) = self.entries.remove(&oldest) { self.bytes -= old.jpeg.len(); }
+        if ticket.format == crate::vision::Encoding::Png {
+            metadata["pixelWidth"] = json!(pixel_width);
+            metadata["pixelHeight"] = json!(pixel_height);
         }
-        self.bytes += jpeg.len();
+        while self.entries.len() >= MAX_CACHED_IMAGES || self.bytes + encoded.len() > MAX_CACHED_IMAGE_BYTES {
+            let oldest = self.order.pop_front().ok_or_else(|| VisionError::new("image-cache-inconsistent", "cache order is empty"))?;
+            if let Some(old) = self.entries.remove(&oldest) { self.bytes -= old.encoded.len(); }
+        }
+        self.bytes += encoded.len();
         let call_id = ticket.call_id.clone();
-        self.entries.insert(call_id.clone(), CachedImage { ticket, metadata: metadata.clone(), jpeg, stored_at: now });
+        self.entries.insert(call_id.clone(), CachedImage { ticket, metadata: metadata.clone(), encoded, stored_at: now });
         self.order.push_back(call_id);
         Ok(metadata)
     }
@@ -143,7 +152,7 @@ impl ImageCache {
         self.entries.retain(|_, image| permitted(&image.ticket) &&
             now.checked_duration_since(image.stored_at).is_some_and(|age| age < IMAGE_DELIVERY_TTL));
         self.order.retain(|id| self.entries.contains_key(id));
-        self.bytes = self.entries.values().map(|image| image.jpeg.len()).sum();
+        self.bytes = self.entries.values().map(|image| image.encoded.len()).sum();
     }
 
     pub fn len(&self) -> usize { self.entries.len() }

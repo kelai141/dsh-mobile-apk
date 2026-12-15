@@ -119,17 +119,21 @@ internal class NativeShizukuExecution(
           if (operation in setOf("screenshot", "readRegion")) {
             val target = NativeAccessibilityPlatform.RawTarget(0, "real", plan.getInt("width"),
               plan.getInt("height"), plan.getString("epoch"), plan.getString("generation"))
-            val descriptor = ShizukuTransport.nativeCaptureReal(deadline, authorize)
-              ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-unavailable").put("executed", "no")
-            val frame = runCatching { NativeShizukuFrame.read(descriptor, target, deadline) }.getOrNull()
-              ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-invalid").put("executed", "yes")
+            val frame = NativeScreenshotTrace.measure("dsh-screenshot-capture-shizuku") {
+              val descriptor = ShizukuTransport.nativeCaptureReal(deadline, authorize)
+                ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-unavailable").put("executed", "no")
+              runCatching { NativeShizukuFrame.read(descriptor, target, deadline) }.getOrNull()
+                ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-invalid").put("executed", "yes")
+            }
             if (!refreshFacts()) return@supplyAsync JSONObject().put("ok", false).put("code", "image-facts-unavailable").put("executed", "yes")
             val metadata = JSONObject().put("callId", callId).put("epoch", target.epoch)
               .put("screenId", "real").put("displayId", 0).put("generation", target.generation)
               .put("logicalWidth", target.logicalWidth).put("logicalHeight", target.logicalHeight)
               .put("width", frame.width).put("height", frame.height).put("rowStride", frame.rowStride)
               .put("premultipliedAlpha", frame.premultipliedAlpha).put("transform", frame.transform)
-            receipt(JSONObject(NativeControlCore.encodeFrame(metadata.toString(), frame.bytes)))
+            NativeScreenshotTrace.measure("dsh-screenshot-encode") {
+              receipt(JSONObject(NativeControlCore.encodeFrame(metadata.toString(), frame.bytes)))
+            }
           } else {
             val motion = JSONObject(args.toString())
             if (operation == "scroll") motion.put("width", plan.getInt("width")).put("height", plan.getInt("height"))
@@ -341,12 +345,14 @@ internal class NativeShizukuExecution(
       worker.supplyAsync({
         val raw = NativeAccessibilityPlatform.RawTarget(target.second, target.first, plan.getInt("width"),
           plan.getInt("height"), plan.getString("epoch"), plan.getString("generation"))
-        val descriptor = ShizukuTransport.nativeCaptureDisplay(raw.displayId, raw.screenId, deadline, authorize)
-          ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-unavailable")
-            .put("executed", "no").put("screenId", raw.screenId)
-        val frame = runCatching { NativeShizukuFrame.read(descriptor, raw, deadline) }.getOrNull()
-          ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-invalid")
-            .put("executed", "yes").put("screenId", raw.screenId)
+        val frame = NativeScreenshotTrace.measure("dsh-screenshot-capture-shizuku") {
+          val descriptor = ShizukuTransport.nativeCaptureDisplay(raw.displayId, raw.screenId, deadline, authorize)
+            ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-unavailable")
+              .put("executed", "no").put("screenId", raw.screenId)
+          runCatching { NativeShizukuFrame.read(descriptor, raw, deadline) }.getOrNull()
+            ?: return@supplyAsync JSONObject().put("ok", false).put("code", "shizuku-frame-invalid")
+              .put("executed", "yes").put("screenId", raw.screenId)
+        }
         if (!refreshFacts()) return@supplyAsync JSONObject().put("ok", false)
           .put("code", "image-facts-unavailable").put("executed", "yes").put("screenId", raw.screenId)
         val metadata = JSONObject().put("callId", callId).put("epoch", raw.epoch)
@@ -354,7 +360,9 @@ internal class NativeShizukuExecution(
           .put("logicalWidth", raw.logicalWidth).put("logicalHeight", raw.logicalHeight)
           .put("width", frame.width).put("height", frame.height).put("rowStride", frame.rowStride)
           .put("premultipliedAlpha", frame.premultipliedAlpha).put("transform", frame.transform)
-        receipt(JSONObject(NativeControlCore.encodeFrame(metadata.toString(), frame.bytes)))
+        NativeScreenshotTrace.measure("dsh-screenshot-encode") {
+          receipt(JSONObject(NativeControlCore.encodeFrame(metadata.toString(), frame.bytes)))
+        }
       })
     } catch (_: RejectedExecutionException) { rejected("shizuku-native-input-busy") }
   }

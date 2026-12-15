@@ -54,6 +54,19 @@ class NativeImageDeliveryTest {
     assertFalse(result.getJSONObject("receipt").getJSONObject("data").getJSONObject("image").has("data"))
   }
 
+  @Test fun pngUsesTheSameEnvelopeWithSeparatePixelAndLogicalDimensions() {
+    // This fixture checks the envelope only. Rust tests decode the actual PNG.
+    val bytes = byteArrayOf(0x89.toByte(), 80, 78, 71, 13, 10, 26, 10)
+    val expected = metadata().put("mediaType", "image/png").put("pixelWidth", 1600).put("pixelHeight", 800)
+      .put("bytes", bytes.size).put("sha256", MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) })
+    val image = status(NativeImageResult(expected.toString(), bytes), expected).getJSONObject("image")
+    assertEquals("image/png", image.getString("mediaType"))
+    assertEquals(1920, image.getInt("width"))
+    assertEquals(1600, image.getInt("pixelWidth"))
+    assertArrayEquals(bytes, Base64.getDecoder().decode(image.getString("data")))
+  }
+
   @Test fun missingOrExpiredImageIsFailureWithoutRecaptureOrReadPath() {
     for (image in listOf(null, NativeImageResult("""{"ok":false,"code":"image-result-expired"}""", null))) {
       val result = status(image)

@@ -472,7 +472,7 @@ fn image_cache_honors_entry_and_byte_budgets_without_losing_accounting() {
         let ticket = direct_ticket(&call_id, "real", 0, 3, 512, 512, None);
         let (bytes, stride) = noise(512, 512, 0xABCD_0000 + index as u32);
         let image = encode_frame(&ticket, &bytes, stride);
-        let jpeg_len = image.jpeg.len();
+        let jpeg_len = image.encoded.len();
         assert!(jpeg_len > 128 * 1024, "high-entropy frame should be large, got {jpeg_len}");
         cache.insert_at(ticket, image, now).unwrap();
         sizes.push(jpeg_len);
@@ -485,7 +485,7 @@ fn image_cache_honors_entry_and_byte_budgets_without_losing_accounting() {
     let ninth = direct_ticket("cache-8", "real", 0, 3, 512, 512, None);
     let (bytes, stride) = noise(512, 512, 0xABCD_0008);
     let image = encode_frame(&ninth, &bytes, stride);
-    let ninth_len = image.jpeg.len();
+    let ninth_len = image.encoded.len();
     cache.insert_at(ninth, image, now).unwrap();
 
     assert_eq!(cache.len(), MAX_CACHED_IMAGES);
@@ -627,5 +627,101 @@ fn direct_ticket(
     };
     let target = ScreenTarget::new(7, alias, display_id, generation, width, height)
         .expect("direct target must be valid");
-    VisualTicket { call_id: call_id.to_owned(), plan, target, region }
+    VisualTicket { call_id: call_id.to_owned(), plan, target, region, format: dsh_phone_control_core::vision::Encoding::Jpeg }
+}
+
+#[test]
+fn png_is_opt_in_locks_format_and_preserves_alpha_stride_and_scope() {
+    let mut controller = controller(64, 32);
+    for bad in [json!({"format":null}), json!({"format":"webp"}), json!({"format":"png", "extra":true})] {
+        assert_eq!(prepare(&mut controller, "bad-format", "screenshot", bad)["ok"], false);
+    }
+    assert_eq!(prepare(&mut controller, "bad-snapshot", "snapshot", json!({"format":"png"}))["ok"], false);
+    let ticket = dispatched(&mut controller, "png-1", "screenshot", json!({"format":"png"}));
+    let (mut raw, stride) = quadrants(64, 32, 9);
+    raw[..4].copy_from_slice(&[255, 0, 0, 128]);
+    let mut wrong = ticket.clone();
+    wrong.format = dsh_phone_control_core::vision::Encoding::Jpeg;
+    assert_eq!(controller.finish_visual(&ticket, encode_frame(&wrong, &raw, stride)).unwrap_err().code(), "image-format-mismatch");
+    let finished = controller.finish_visual(&ticket, encode_frame(&ticket, &raw, stride)).unwrap();
+    settle_success(&mut controller, "png-1", &finished);
+    let (meta, png) = controller.read_visual("png-1").unwrap();
+    assert_eq!(meta["mediaType"], "image/png");
+    assert_eq!(meta["pixelWidth"], 64);
+    assert_eq!(meta["pixelHeight"], 32);
+    assert_eq!(meta["bytes"], png.len());
+    assert_eq!(meta["sha256"], format!("{:x}", Sha256::digest(&png)));
+    assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
+    let decoded = decode(&png).to_rgb8();
+    assert_eq!(decoded.get_pixel(0, 0).0, [128, 0, 0]);
+    assert_eq!(decoded.get_pixel(63, 31).0, [235, 220, 40]);
+    publish_real(&mut controller, "virtual-only", 0, "yes", 64, 32);
+    assert!(controller.read_visual("png-1").is_err());
+}
+
+#[test]
+fn png_preserves_logical_bounds_and_refuses_large_noise_without_retry() {
+    let mut ctl = controller(1800, 900);
+    let ticket = dispatched(&mut ctl, "png-scaled", "screenshot", json!({"format":"png"}));
+    let finished = finish(&mut ctl, &ticket);
+    settle_success(&mut ctl, "png-scaled", &finished);
+    let (meta, png) = ctl.read_visual("png-scaled").unwrap();
+    assert_eq!(meta["width"], 1800);
+    assert_eq!(meta["height"], 900);
+    assert_eq!(meta["pixelWidth"], 1600);
+    assert_eq!(meta["pixelHeight"], 800);
+    assert_eq!(decode(&png).dimensions(), (1600, 800));
+    let mut ctl = controller(768, 768);
+    let ticket = dispatched(&mut ctl, "png-noise", "screenshot", json!({"format":"png"}));
+    let (raw, stride) = noise(768, 768, 77);
+    let result = metadata(&ticket, 768, 768, stride, "identity").encode(&ticket, &raw);
+    assert_eq!(result.unwrap_err().code(), "png-budget-exceeded");
+    assert!(ctl.read_visual("png-noise").is_err());
+}
+
+/// Diagnostic only: cargo test --locked --release --test vision_runtime -- --ignored --nocapture
+/// Measures Rust validate + transform + encode, not Kotlin capture or CUA delivery.
+#[test]
+#[ignore = "release-only paired codec timings; no device performance claim"]
+fn paired_screenshot_codec_report() {
+    assert!(!cfg!(debug_assertions), "use --release");
+    for (width, height) in [(240, 480), (720, 1280)] {
+        let mut ctl = controller(width, height);
+        let jpg = screenshot_ticket(&mut ctl, "codec-jpeg");
+        let mut png = jpg.clone();
+        png.format = dsh_phone_control_core::vision::Encoding::Png;
+        for scene in ["text", "mixed", "noise"] {
+            let (mut pixels, stride) = noise(width, height, 42);
+            for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i as u32 % width, i as u32 / width);
+                if scene == "noise" || (scene == "mixed" && y < height / 6) { continue; }
+                let c = if y % 32 < 14 && x % 11 < 7 && x > 12 && x < width - 25 { 222 } else { 26 };
+                px.copy_from_slice(&[c, c, c, 255]);
+            }
+            let mut samples = [vec![], vec![]];
+            for pair in 0..=20 {
+                for n in 0..2 {
+                    let index = (pair + n) % 2;
+                    let ticket = [&jpg, &png][index];
+                    let info = metadata(ticket, width, height, stride, "identity");
+                    let start = Instant::now();
+                    let result = info.encode(ticket, std::hint::black_box(&pixels));
+                    let elapsed = start.elapsed().as_micros();
+                    let size = match result {
+                        Ok(image) => image.encoded.len(),
+                        Err(e) if matches!(e.code(), "png-budget-exceeded" | "jpeg-budget-exceeded") => 0,
+                        Err(e) => panic!("{e}"),
+                    };
+                    if pair > 0 { samples[index].push((elapsed, size)); }
+                }
+            }
+            for (i, sample) in samples.iter_mut().enumerate() {
+                sample.sort_unstable();
+                let ok = sample.iter().filter(|(_, bytes)| *bytes > 0).count();
+                let p50_us = (sample[9].0 + sample[10].0) / 2;
+                println!("codec {scene} {width}x{height} {} n=20 ok={ok} p50_us={p50_us} p90_us={} bytes={}",
+                    ["jpeg", "png"][i], sample[17].0, sample[0].1);
+            }
+        }
+    }
 }

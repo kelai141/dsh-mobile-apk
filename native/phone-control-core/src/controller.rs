@@ -357,7 +357,9 @@ impl<J: Journal> Controller<J> {
             Some(crate::vision::LogicalRect { x1: coordinate("x1")?, y1: coordinate("y1")?,
                 x2: coordinate("x2")?, y2: coordinate("y2")? })
         } else { None };
-        Ok(crate::vision_runtime::VisualTicket { call_id: call_id.to_owned(), plan: saved.plan.clone(), target, region })
+        Ok(crate::vision_runtime::VisualTicket { call_id: call_id.to_owned(), plan: saved.plan.clone(), target, region,
+            format: if saved.args.get("format").and_then(Value::as_str) == Some("png") { crate::vision::Encoding::Png }
+                else { crate::vision::Encoding::Jpeg } })
     }
 
     /// 编码期间不持有 CORE 锁；入缓存前重新取得票并逐字段比较。
@@ -385,12 +387,12 @@ impl<J: Journal> Controller<J> {
             return Err(ControllerError::new("image-not-successful", "image operation did not succeed"));
         }
         let image = self.images.get(call_id)
-            .ok_or_else(|| ControllerError::new("image-result-expired", "JPEG is no longer retained; operation is not replayed"))?;
+            .ok_or_else(|| ControllerError::new("image-result-expired", "encoded image is no longer retained; operation is not replayed"))?;
         self.policy.revalidate(&image.ticket.plan).map_err(|error| ControllerError::new(error.code(), error.detail()))?;
         if receipt.data().and_then(|data| data.get("image")) != Some(&image.metadata) {
             return Err(ControllerError::new("image-receipt-mismatch", "cached image differs from the native receipt"));
         }
-        Ok((image.metadata.clone(), image.jpeg.clone()))
+        Ok((image.metadata.clone(), image.encoded.clone()))
     }
 
     /// 处理一个 JSON 请求。任何 panic 都会让本控制器停止服务。
@@ -1453,6 +1455,12 @@ fn validate_operation_args(operation: &str, args: &Value) -> Result<(), Controll
     {
         return if args.is_object() { Ok(()) }
             else { Err(ControllerError::new("invalid-request", "browser args must be an object")) };
+    }
+    if operation == "screenshot" && args.get("format").is_some() {
+        allowed_fields(args, &["format"]).map_err(|response| ControllerError::new("invalid-request", response))?;
+        return if args["format"].as_str() == Some("png") { Ok(()) } else {
+            Err(ControllerError::new("invalid-request", "screenshot accepts only the explicit png format or default JPEG"))
+        };
     }
     if matches!(operation, "screenshot" | "snapshot") {
         return allowed_fields(args, &[]).map_err(|response| ControllerError::new("invalid-request", response));

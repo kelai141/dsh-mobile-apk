@@ -51,7 +51,12 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
       }
     }
     if (plan.getString("operation") in setOf("screenshot", "readRegion")) {
-      return platform.captureRawFrame(target, authorize).thenApply { outcome ->
+      val captureSpan = NativeScreenshotTrace.begin("dsh-screenshot-capture-a11y")
+      val capture = try { platform.captureRawFrame(target, authorize) } catch (failure: Exception) {
+        captureSpan?.close()
+        throw failure
+      }
+      return capture.whenComplete { _, _ -> captureSpan?.close() }.thenApply { outcome ->
         when (outcome) {
           is NativeAccessibilityPlatform.CaptureOutcome.Failed -> JSONObject().put("ok", false)
             .put("code", outcome.code).put("executed", outcome.executed).put("screenId", target.screenId)
@@ -65,7 +70,9 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
               .put("logicalHeight", frame.target.logicalHeight).put("width", frame.width).put("height", frame.height)
               .put("rowStride", frame.rowStride).put("premultipliedAlpha", frame.premultipliedAlpha)
               .put("transform", frame.transform)
-            val encoded = JSONObject(NativeControlCore.encodeFrame(metadata.toString(), frame.bytes))
+            val encoded = NativeScreenshotTrace.measure("dsh-screenshot-encode") {
+              JSONObject(NativeControlCore.encodeFrame(metadata.toString(), frame.bytes))
+            }
             receipt(encoded)
           }
         }

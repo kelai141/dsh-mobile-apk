@@ -24,7 +24,7 @@ Kotlin 对象声明六个内部方法：
 - readImage(callId: String): NativeImageResult?
 - publishTree(callId: String, payload: String): String
 
-字符串入口返回 JSON。readImage 通过固定 JNI 构造签名交付 JSON 元数据及 JPEG 字节。
+字符串入口返回 JSON。readImage 通过固定 JNI 构造签名交付 JSON 元数据及编码图片字节（默认 JPEG；仅整屏 screenshot 支持显式 {"format":"png"}，回执另含 pixelWidth 和 pixelHeight，逻辑宽高不变；单张仍限 1 MiB，超限拒绝且不重新截图）。
 initialize 只接受应用私有 filesDir 下的真实目录。
 Android 构建读取真实 getuid()，要求等于 appUid 且拒绝 uid 0；Windows 主机
 测试会在响应里标记 identityVerified: false，这不能代替 Android 设备校验。

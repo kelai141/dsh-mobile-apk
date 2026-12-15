@@ -1,7 +1,7 @@
 //! 原生视觉帧处理。
 //!
 //! 本模块只做一件事：把 Android 侧采集到的有界原始 RGBA 帧，按调用方显式
-//! 给出的原始到逻辑旋转，裁剪成逻辑坐标矩形，并在 Rust 内编码成一张 JPEG。
+//! 给出的原始到逻辑旋转，裁剪成逻辑坐标矩形，并在 Rust 内编码成一张图片。
 //! 它不缓存帧、不做 OCR、不做自动区域发现，也不从尺寸猜测旋转。
 //!
 //! 稳定规则：
@@ -11,7 +11,7 @@
 //! - 旋转必须显式给出；变换后的尺寸必须与逻辑屏尺寸吻合，不尝试其它旋转。
 //! - 区域读取使用逻辑空间的半开矩形 `[x1,x2) x [y1,y2)`，越界与退化矩形
 //!   一律拒绝，不 clamp。
-//! - 输出只有 JPEG。业务元数据保留逻辑屏宽高和原始矩形；编码宽高只作为内部
+//! - 默认 JPEG，整屏可显式请求 PNG。业务元数据保留逻辑屏宽高和原始矩形；编码宽高只作为内部
 //!   诊断信息，不能当作屏幕尺寸。
 //! - 不保留原始帧缓存。过期由调用方的 epoch/generation 校验覆盖；本模块没有
 //!   可被旧截图命中的 TTL 状态。
@@ -19,7 +19,9 @@
 use std::fmt;
 
 use image::codecs::jpeg::JpegEncoder;
-use image::{Rgb, RgbImage};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage};
+use std::io::{self, Write};
 
 /// 与 `policy::MAX_DIMENSION` 保持一致，避免视觉层接受策略层拒绝的尺寸。
 pub const MAX_DIMENSION: u32 = 16_384;
@@ -33,7 +35,18 @@ pub const MAX_LONG_EDGE: u32 = 1600;
 pub const JPEG_QUALITY: u8 = 80;
 /// 单张 JPEG 输出上限。
 pub const MAX_JPEG_BYTES: usize = 1024 * 1024;
-/// 交付媒体类型。输出没有第二种格式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding { Jpeg, Png }
+
+impl Encoding {
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => JPEG_MEDIA_TYPE,
+            Self::Png => "image/png",
+        }
+    }
+}
+
 pub const JPEG_MEDIA_TYPE: &str = "image/jpeg";
 
 // 只做小幅质量让步；仍超预算就明确失败，避免交出糊到不可读的图。
@@ -301,15 +314,16 @@ impl LogicalRect {
     }
 }
 
-/// 单张 JPEG 及其内部编码几何。
+/// 单张原生编码图片及其像素尺寸。
 #[derive(Clone, Debug)]
-pub struct EncodedJpeg {
+pub struct EncodedImage {
+    format: Encoding,
     bytes: Vec<u8>,
     width: u32,
     height: u32,
 }
 
-impl EncodedJpeg {
+impl EncodedImage {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -326,9 +340,8 @@ impl EncodedJpeg {
         self.bytes.is_empty()
     }
 
-    /// 固定为 `image/jpeg`。
     pub const fn media_type(&self) -> &'static str {
-        JPEG_MEDIA_TYPE
+        self.format.media_type()
     }
 
     /// 编码后的像素宽高。仅供内部诊断与测试，不属于模型可见屏幕尺寸。
@@ -348,7 +361,7 @@ pub struct VisionImage {
     pub logical_width: u32,
     pub logical_height: u32,
     pub region: LogicalRect,
-    pub jpeg: EncodedJpeg,
+    pub encoded: EncodedImage,
 }
 
 impl VisionImage {
@@ -395,6 +408,15 @@ pub fn encode_screenshot<S: TargetSource + ?Sized>(
     target: &ScreenTarget,
     frame: &RawRgbaFrame<'_>,
 ) -> Result<VisionImage, VisionError> {
+    encode_full_frame(source, target, frame, Encoding::Jpeg)
+}
+
+pub(crate) fn encode_full_frame<S: TargetSource + ?Sized>(
+    source: &S,
+    target: &ScreenTarget,
+    frame: &RawRgbaFrame<'_>,
+    format: Encoding,
+) -> Result<VisionImage, VisionError> {
     let logical_width = target.logical_width;
     let logical_height = target.logical_height;
     let x2 = i32::try_from(logical_width).map_err(|_| {
@@ -419,6 +441,7 @@ pub fn encode_screenshot<S: TargetSource + ?Sized>(
             x2,
             y2,
         },
+        format,
     )
 }
 
@@ -432,7 +455,7 @@ pub fn encode_region<S: TargetSource + ?Sized>(
     x2: i32,
     y2: i32,
 ) -> Result<VisionImage, VisionError> {
-    render(source, target, frame, LogicalRect { x1, y1, x2, y2 })
+    render(source, target, frame, LogicalRect { x1, y1, x2, y2 }, Encoding::Jpeg)
 }
 
 /// 测试专用入口：用收紧的字节预算证明超限会返回稳定错误，而不是空图或继续
@@ -445,7 +468,7 @@ pub fn encode_region_with_budget_for_test<S: TargetSource + ?Sized>(
     frame: &RawRgbaFrame<'_>,
     region: LogicalRect,
     max_bytes: usize,
-) -> Result<EncodedJpeg, VisionError> {
+) -> Result<EncodedImage, VisionError> {
     verify_current_target(source, target)?;
     let logical = frame.logical_dimensions();
     if logical != (target.logical_width, target.logical_height) {
@@ -463,6 +486,7 @@ fn render<S: TargetSource + ?Sized>(
     target: &ScreenTarget,
     frame: &RawRgbaFrame<'_>,
     region: LogicalRect,
+    format: Encoding,
 ) -> Result<VisionImage, VisionError> {
     verify_current_target(source, target)?;
 
@@ -484,7 +508,10 @@ fn render<S: TargetSource + ?Sized>(
     }
 
     validate_region(region, target.logical_width, target.logical_height)?;
-    let jpeg = encode_bounded_jpeg(frame, region, MAX_JPEG_BYTES)?;
+    let encoded = match format {
+        Encoding::Jpeg => encode_bounded_jpeg(frame, region, MAX_JPEG_BYTES)?,
+        Encoding::Png => encode_bounded_png(frame, region)?,
+    };
 
     Ok(VisionImage {
         epoch: target.epoch,
@@ -494,7 +521,7 @@ fn render<S: TargetSource + ?Sized>(
         logical_width: target.logical_width,
         logical_height: target.logical_height,
         region,
-        jpeg,
+        encoded,
     })
 }
 
@@ -709,11 +736,64 @@ fn over_black(channel: u8, alpha: u8) -> u8 {
     ((u32::from(channel) * u32::from(alpha) + 127) / 255) as u8
 }
 
+/// The encoder may produce more than the socket permits for high-entropy
+/// inputs. Abort at the writer instead of caching an oversized buffer.
+struct PngOutput {
+    bytes: Vec<u8>,
+    exceeded: bool,
+}
+
+impl Write for PngOutput {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        if chunk.len() > MAX_JPEG_BYTES - self.bytes.len() {
+            self.exceeded = true;
+            return Err(io::Error::other("PNG exceeds the image budget"));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+fn encode_bounded_png(frame: &RawRgbaFrame<'_>, region: LogicalRect) -> Result<EncodedImage, VisionError> {
+    let (width, height) = bounded_dimensions(region.width() as u32, region.height() as u32);
+    // No JPEG round trip. Unscaled, unrotated screenshots do not require
+    // coordinate transforms or averaging; honor stride and alpha just the same.
+    let rgb = if frame.rotation == Rotation::Identity && (width, height) == (frame.width, frame.height) {
+        let mut out = RgbImage::new(width, height);
+        for (raw, dst) in frame.bytes.chunks_exact(frame.row_stride)
+            .zip(out.chunks_exact_mut(width as usize * 3)) {
+            for (rgba, pixel) in raw.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+                let alpha = rgba[3];
+                if alpha == 255 {
+                    pixel.copy_from_slice(&rgba[..3]);
+                } else {
+                    for (channel, value) in pixel.iter_mut().zip(rgba) {
+                        *channel = if frame.premultiplied_alpha { (*value).min(alpha) }
+                            else { over_black(*value, alpha) };
+                    }
+                }
+            }
+        }
+        out
+    } else {
+        render_bounded_rgb(frame, region, width, height)
+    };
+    let mut output = PngOutput { bytes: Vec::with_capacity(32 * 1024), exceeded: false };
+    let result = PngEncoder::new_with_quality(&mut output, CompressionType::Fast, FilterType::Up)
+        .write_image(&rgb, width, height, ExtendedColorType::Rgb8);
+    if output.exceeded {
+        return Err(VisionError::new("png-budget-exceeded", "PNG exceeds the delivery budget"));
+    }
+    result.map_err(|e| VisionError::new("png-encode-failed", e.to_string()))?;
+    Ok(EncodedImage { bytes: output.bytes, width, height, format: Encoding::Png })
+}
+
 fn encode_bounded_jpeg(
     frame: &RawRgbaFrame<'_>,
     region: LogicalRect,
     max_bytes: usize,
-) -> Result<EncodedJpeg, VisionError> {
+) -> Result<EncodedImage, VisionError> {
     let (encoded_width, encoded_height) =
         bounded_dimensions(region.width() as u32, region.height() as u32);
     let source = render_bounded_rgb(frame, region, encoded_width, encoded_height);
@@ -734,7 +814,8 @@ fn encode_bounded_jpeg(
             ));
         }
         if bytes.len() <= max_bytes {
-            return Ok(EncodedJpeg {
+            return Ok(EncodedImage {
+                format: Encoding::Jpeg,
                 bytes,
                 width: encoded_width,
                 height: encoded_height,
