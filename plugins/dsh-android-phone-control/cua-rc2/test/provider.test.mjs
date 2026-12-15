@@ -1,0 +1,317 @@
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { crc32, deflateSync } from 'node:zlib'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { Context } from '@deepseek-ai/cordis'
+import { createCuaApi } from '@deepseek-ai/dsh-cua/api'
+import { createPhoneControlBridge } from '../../lib/native-bridge.js'
+import { installVirtualProvider } from '../index.mjs'
+
+const screenId = 'virtual-1'
+const ref = 'e11:g21:s5:n1'
+function app(t, answer = 'Allow for this session', traceTimings = false) {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const session = { id: 'sample' }, agent = { id: session.id, session, ctx }
+  const screen = { screenId, generation: '21', width: 360, height: 800, displayId: 2, rotation: 0 }
+  const state = { ops: [], approved: 0, mode: 'danger-full-access', scope: 'virtual-only', reads: 0, text: '',
+    available: ['snapshot', 'click', 'setText'] }
+  const client = {
+    async capabilities() {
+      if (++state.reads === state.rotateAt) screen.generation = '22'
+      return { ok: true, response: {
+        ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', scope: state.scope, screens: [{ ...screen }], operations: ['snapshot', 'click', 'setText', 'screenshot'],
+        channels: { a11y: { enabled: 'yes', online: 'yes', displaySupport: { state: 'known', values: { 2: true } },
+          displayOperations: { 2: state.available } } },
+      } }
+    },
+    async execute(req) {
+      state.ops.push(req)
+      const response = { screenId, ok: true, executed: 'yes' }
+      if (req.operation === 'screenshot') {
+        assert.deepEqual(req.args, { format: 'png' })
+        if (state.tooLarge) return { response: { code: 'png-budget-exceeded', ok: false, executed: 'yes' } }
+        if (state.nativeFixture) {
+          const out = execFileSync('cargo', ['test', '--locked', '--offline', '--test', 'vision_runtime',
+            'export_synthetic_cua_receipt', '--', '--ignored', '--nocapture'], {
+            cwd: resolve(import.meta.dirname, '../../../../native/phone-control-core'),
+            env: { ...process.env, CUA_FIXTURE_CALL_ID: req.callId }, encoding: 'utf8',
+          })
+          const { meta, pixels } = JSON.parse(out.split('CUA_FIXTURE ')[1].split('\n')[0])
+          state.nativeBytes = Buffer.from(pixels)
+          Object.assign(response, { callId: req.callId, code: 'screenshot-captured',
+            image: { ...meta, data: state.nativeBytes.toString('base64') }, data: { image: meta } })
+          return { response, ok: true, executed: 'yes' }
+        }
+        const bytes = makePng()
+        const sha256 = digest(bytes)
+        const meta = { screenId, epoch: '11', generation: '21', width: 360, height: 800,
+          pixelWidth: 360, pixelHeight: 800, mediaType: 'image/png', bytes: bytes.length, sha256,
+          region: { x1: 0, y1: 0, x2: 360, y2: 800 },
+          imageId: digest([req.callId, '11', '21', sha256].join(':')) }
+        Object.assign(response, { callId: req.callId, code: 'screenshot-captured',
+          image: { ...structuredClone(meta), data: bytes.toString('base64') }, data: { image: meta } })
+        state.edit?.(response)
+      }
+      else if (req.operation === 'snapshot') response.tree = {
+        screenId, generation: '21', displayId: 2, epoch: '11', logicalWidth: 360, logicalHeight: 800,
+        snapshotId: '5', complete: true, nodeCount: 1, nodeDefaults: { visible: true, enabled: true },
+        nodes: [{ ref, role: 'input', clickable: true, editable: true, readOnly: false, text: state.text }],
+      }
+      else if (state.ambiguous) return { ok: false, executed: 'unknown' }
+      else if (req.operation === 'setText') state.text = req.args.text
+      return { ok: true, executed: 'yes', response }
+    },
+  }
+  const bridge = createPhoneControlBridge(ctx, {
+    client, sessions: new Map([[session.id, session]]), sandboxPolicy: { resolve: () => ({ mode: state.mode }) },
+  })
+  const registrations = new Map()
+  ctx.provide('agents', new Map([[agent.id, agent]]))
+  ctx.provide('tools', { register(tool) {
+    registrations.set(tool.name, tool)
+    return () => registrations.delete(tool.name)
+  } })
+  ctx.provide('computerUse', { get providerName() { return state.provider }, register(name) { state.provider = name; return () => { state.provider = undefined } } })
+  ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: () => () => {} })
+  ctx.provide('userQuestions', { async ask({questions}) {
+    state.approved++
+    assert.match(questions[0].question, /virtual-1/)
+    return { answers: [{ id: questions[0].id, selected: [answer] }] }
+  } })
+  installVirtualProvider(ctx, screenId, bridge, traceTimings)
+  assert.equal(state.provider, 'dsh-cua')
+  assert.deepEqual([...registrations.keys()], ['cua'])
+  assert.ok(ctx.get('cuaAccess'))
+  const tool = registrations.get('cua')
+  const exec = { name: 'cua', agent, signal: new AbortController().signal }
+  const send = request => ctx.waterfall('tools/execute', exec, () => tool.execute(request, exec))
+  const api = createCuaApi(send)
+  const select = async () => {
+    const selected = await api.getApp(screenId)
+    return selected.getWindow((await selected.getWindows())[0].windowId)
+  }
+  return { api, state, select, screen, send, ctx, bridge, session, tool }
+}
+
+test('real RC2 tool and native bridge with a fixture socket client: inspect, invoke, replace and observe', async t => {
+  const { api, state, select } = app(t)
+  const caps = await api.getCapabilities()
+  assert.equal(caps.platform, 'android')
+  assert.equal(caps.systemInput, false)
+  assert.equal(caps.permissions.screenRecording, false)
+  const window = await select()
+  assert.equal(state.approved, 1)
+  const [node] = JSON.parse(await window.getAccessibilityTree())
+  assert.equal(node.elementId, ref)
+  assert.deepEqual(await window.invoke(ref), { dispatched: true })
+  await assert.rejects(window.invoke(ref), /STALE_SNAPSHOT/)
+  await window.getAccessibilityTree()
+  await window.setValue(ref, '安卓')
+  assert.match(await window.getAccessibilityTree(), /安卓/)
+  assert.deepEqual(state.ops.map(item => item.operation), ['snapshot', 'click', 'snapshot', 'setText', 'snapshot'])
+  assert.deepEqual(state.ops[3].args, { ref, text: '安卓', clear: true })
+  assert.ok(state.ops.every(r => r.epoch === '11' && r.generation === '21' && r.screenId === screenId))
+})
+
+test('opt-in click timing observes both reads, the existing native receipt and tool return', async t => {
+  const rows = []
+  t.mock.method(console, 'info', line => rows.push(JSON.parse(line.split('DSH_CUA_TIMING ')[1])))
+  const { state, select } = app(t, 'Allow for this session', true)
+  const window = await select()
+  await window.getAccessibilityTree()
+  rows.length = 0
+  const reads = state.reads
+  await window.invoke(ref)
+  assert.equal(state.reads, reads + 2)
+  const click = state.ops.find(op => op.operation === 'click')
+  assert.ok(click)
+  assert.deepEqual(rows.map(row => row.phase), [
+    'tool-entry-authorization', 'first-capabilities', 'bridge-preflight', 'dispatch-receipt', 'tool-return',
+  ])
+  assert.equal(new Set(rows.map(row => row.testId)).size, 1)
+  assert.equal(rows[3].nativeCallId, click.callId)
+  assert.ok(rows.every(row => Number.isFinite(row.atMs) && Number.isFinite(row.ms) && row.ms >= 0))
+  for (const row of rows) assert.ok(Object.keys(row).every(key =>
+    ['testId', 'nativeCallId', 'phase', 'atMs', 'ms'].includes(key)))
+})
+
+test('declined authorization and wrong selector never execute', async t => {
+  const { api, state, select } = app(t, 'Deny')
+  await assert.rejects(api.getApp('real'), /APP_ACCESS_DENIED/)
+  await assert.rejects(select(), /DENIED/)
+  assert.equal(state.ops.length, 0)
+  assert.equal(state.approved, 1)
+})
+
+test('recreation between provider check and bridge dispatch never retargets action', async t => {
+  const { state, select } = app(t)
+  const win = await select()
+  await win.getAccessibilityTree()
+  state.rotateAt = state.reads + 2
+  await assert.rejects(win.invoke(ref), /ANDROID_REFUSED/)
+  await assert.rejects(win.invoke(ref), /STALE_TARGET/)
+  assert.equal(state.ops.length, 1)
+})
+
+test('outcome unknown consumes the snapshot; revocation blocks even reads', async t => {
+  const { select, state } = app(t)
+  const win = await select()
+  await win.getAccessibilityTree()
+  state.ambiguous = true
+  await assert.rejects(win.invoke(ref), /OUTCOME_UNKNOWN/)
+  await assert.rejects(win.invoke(ref), /STALE_SNAPSHOT/)
+  state.mode = 'read-only'
+  await assert.rejects(win.getAccessibilityTree(), /ANDROID_SCOPE_UNAVAILABLE/)
+  assert.deepEqual(state.ops.map(item => item.operation), ['snapshot', 'click'])
+})
+
+test('startup refuses another provider, physical targets, missing handshake and wrong display capabilities', async t => {
+  const { ctx, bridge, state, send, api } = app(t)
+  assert.throws(() => installVirtualProvider(ctx, 'real', bridge), /explicit virtual/)
+  assert.throws(() => installVirtualProvider(ctx, screenId, bridge), /Conflicting/)
+  await assert.rejects(send({ method: 'getApp', params: { selector: screenId } }), /HANDSHAKE_REQUIRED/)
+  state.available = ['snapshot']
+  await assert.rejects(api.getCapabilities(), /ACCESSIBILITY_UNAVAILABLE/)
+  assert.equal(state.ops.length, 0)
+  assert.equal(state.approved, 0)
+})
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+
+function makePng() {
+  function chunk(tag, payload) {
+    const data = Buffer.alloc(payload.length + 12)
+    data.writeUInt32BE(payload.length)
+    data.write(tag, 4)
+    payload.copy(data, 8)
+    data.writeUInt32BE(crc32(data.subarray(4, -4)), data.length - 4)
+    return data
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(360)
+  header.writeUInt32BE(800, 4)
+  header[8] = 8
+  header[9] = 2
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc(800 * (1 + 360 * 3)))), chunk('IEND', Buffer.alloc(0))])
+}
+
+async function setupShot(t, { supported = true, modal = true, resized = false } = {}) {
+  const { state, session, ctx, send, api, tool } = app(t)
+  if (supported) state.available.push('screenshot')
+  session.requestHeader = () => ({ config: { provider: 'fixture', model: 'vision' } })
+  ctx.provide('llm', {
+    async resolveModelInfo() { return { inputModalities: modal ? ['image'] : ['text'] } },
+    imageRequestTarget() { return {} },
+  })
+  const ref = { id: 'original', mediaType: 'image/png', width: 360, height: 800 }
+  const saved = []
+  ctx.provide('attachments', {
+    isAttachmentError() { return false },
+    async saveImages(images) {
+      assert.equal(images.length, 1)
+      assert.equal(images[0].mediaType, 'image/png')
+      assert.deepEqual(Buffer.from(images[0].data), state.nativeBytes ?? makePng())
+      saved.push(images[0])
+      return [ref]
+    },
+    async readImageRequest(image) {
+      assert.equal(image.id, ref.id)
+      if (resized) return { width: 180, height: 400, data: Buffer.from('normalized'), mediaType: 'image/jpeg' }
+      return { ...ref, data: saved[0].data }
+    },
+    async saveImage(image) {
+      saved.push(image)
+      return { id: 'normalized', mediaType: image.mediaType, width: 180, height: 400 }
+    },
+  })
+  const caps = await api.getCapabilities()
+  assert.equal(caps.permissions.screenRecording, supported)
+  assert.equal(caps.methods.includes('screenshot'), true)
+  const { appHandle } = await send({ method: 'getApp', params: { selector: screenId } })
+  const [window] = await send({ method: 'listWindows', params: { appHandle } })
+  const request = { method: 'screenshot', params: { appHandle, windowId: window.windowId } }
+  return { state, saved, capture: () => send(request), render: result => tool.output.render(request, result) }
+}
+
+test('official screenshot admission and tool renderer share one authorized PNG', async t => {
+  const { capture, render, saved, state } = await setupShot(t)
+  const result = await capture()
+  assert.equal(result.coordinateSpace, 'screenshot-pixels')
+  assert.equal(result.data, makePng().toString('base64'))
+  assert.equal(saved.length, 1)
+  assert.equal(state.ops.length, 1)
+  const [metadata, preview] = render(result)
+  assert.equal(metadata.text.includes(result.data), false)
+  assert.deepEqual(preview, { type: 'image', attachment: result.attachment })
+})
+
+test('official model normalization returns its own final dimensions and one rendered attachment', async t => {
+  const { capture, render, saved, state } = await setupShot(t, { resized: true })
+  const result = await capture()
+  assert.equal(saved.length, 2)
+  assert.equal(state.ops.length, 1)
+  assert.equal(result.pixelWidth, 180)
+  assert.equal(result.pixelHeight, 400)
+  assert.equal(result.mimeType, 'image/jpeg')
+  assert.equal(render(result)[1].attachment.id, 'normalized')
+})
+
+test('missing capture permission or vision modality never dispatches', async t => {
+  for (const flags of [{ supported: false }, { modal: false }]) {
+    const { capture, saved, state } = await setupShot(t, flags)
+    await assert.rejects(capture(), /SCREENSHOT_UNAVAILABLE|MODEL_DOES_NOT_SUPPORT_IMAGES|declare image input/)
+    assert.equal(state.ops.length, 0)
+    assert.equal(saved.length, 0)
+  }
+})
+
+test('recreation during capture or oversize refuses delivery and never recaptures', async t => {
+  for (const mode of ['recreate', 'oversize']) {
+    const { capture, saved, state } = await setupShot(t)
+    if (mode === 'recreate') state.rotateAt = state.reads + 3
+    else state.tooLarge = true
+    await assert.rejects(capture(), /STALE_TARGET|ANDROID_IMAGE_TOO_LARGE/)
+    assert.equal(state.ops.length, 1)
+    assert.equal(saved.length, 0)
+  }
+})
+
+test('image receipt, data, region and digest are bound before image admission', async t => {
+  const { capture, saved, state } = await setupShot(t)
+  for (const edit of [
+    r => { r.image.data = 'AAAA' },
+    r => { r.image.region.x2-- },
+    r => { r.image.sha256 = r.data.image.sha256 = 'a'.repeat(64) },
+    r => { r.image.pixelHeight = r.data.image.pixelHeight = 4 },
+    r => { r.image.mediaType = r.data.image.mediaType = 'image/jpeg' },
+    r => { r.replayed = true },
+    r => {
+      const bytes = Buffer.from(r.image.data, 'base64')
+      bytes[30] ^= 1 // corrupt CRC but synchronize both outer hashes
+      r.image.data = bytes.toString('base64')
+      r.image.sha256 = r.data.image.sha256 = digest(bytes)
+      r.image.imageId = r.data.image.imageId = digest([r.callId, '11', '21', r.image.sha256].join(':'))
+    },
+  ]) {
+    state.edit = edit
+    await assert.rejects(capture(), /ANDROID_IMAGE_INVALID/)
+  }
+  assert.equal(saved.length, 0)
+  assert.equal(state.ops.length, 7)
+})
+
+test('native Rust RGB and cache receipt round-trip through the RC2 provider', {
+  skip: process.env.CUA_NATIVE_FIXTURE !== '1',
+}, async t => {
+  const { capture, render, saved, state } = await setupShot(t)
+  state.nativeFixture = true
+  const result = await capture()
+  assert.equal(state.ops.length, 1)
+  assert.equal(saved.length, 1)
+  assert.equal(result.data, state.nativeBytes.toString('base64'))
+  assert.equal(render(result)[1].attachment.id, 'original')
+})

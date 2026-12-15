@@ -349,7 +349,8 @@ internal class NativeAccessibilityPlatform(
     verifyNode: (RawNode) -> Boolean,
     finalAuthorize: () -> Boolean,
     longClick: Boolean = false,
-  ): CompletableFuture<ActionOutcome> = nodeAction(target, nodeTarget) { node ->
+    traceCallId: String? = null,
+  ): CompletableFuture<ActionOutcome> = nodeAction(target, nodeTarget, traceCallId) { node ->
     if (longClick && !node.isLongClickable) return@nodeAction ActionOutcome.no("node-not-long-clickable")
     if (!longClick && !node.isClickable) return@nodeAction ActionOutcome.no("node-not-clickable")
     val raw = captureNode(node, nodeTarget.path)
@@ -357,7 +358,7 @@ internal class NativeAccessibilityPlatform(
     if (!safeAuthorize(finalAuthorize)) return@nodeAction ActionOutcome.no("authorize-denied")
     try {
       val action = if (longClick) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
-      if (node.performAction(action)) {
+      if (NativeScreenshotTrace.measureClick("action-return", traceCallId) { node.performAction(action) }) {
         ActionOutcome.yes(if (longClick) "node-long-click-accepted" else "node-click-accepted")
       } else {
         ActionOutcome.no("node-click-rejected")
@@ -859,6 +860,7 @@ internal class NativeAccessibilityPlatform(
   private fun nodeAction(
     target: RawTarget,
     nodeTarget: RawNodeTarget,
+    traceCallId: String? = null,
     block: (AccessibilityNodeInfo) -> ActionOutcome,
   ): CompletableFuture<ActionOutcome> {
     target.rejection()?.let { return completedAction(ActionOutcome.no(it, "target rejected")) }
@@ -867,7 +869,9 @@ internal class NativeAccessibilityPlatform(
     val future = CompletableFuture<ActionOutcome>()
     val posted = main.post {
       val outcome = try {
-        when (val resolved = resolveNode(target, nodeTarget)) {
+        when (val resolved = NativeScreenshotTrace.measureClick("node-resolve", traceCallId) {
+          resolveNode(target, nodeTarget)
+        }) {
           is NodeResult.Rejected -> ActionOutcome.no(resolved.code, resolved.detail)
           is NodeResult.Ok -> {
             try {

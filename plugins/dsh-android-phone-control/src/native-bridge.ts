@@ -8,6 +8,7 @@
  * 不依赖旧控制队列、HTTP pending/result、ADB 或视觉回落。传输层见
  * native-client.ts（逐字复制自 dsh-android-bridge，来源说明在该文件头）。
  */
+import { performance } from 'node:perf_hooks'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { assertNativeEndpoint, createNativeClient, type NativeClient } from './native-client.js'
@@ -31,6 +32,7 @@ export interface PhoneControlBridge {
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
+    expected?: { epoch: string; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
   ): Promise<NativeControlReply>
 }
 
@@ -153,7 +155,8 @@ export function createPhoneControlBridge(
       return facts.response as NativeControlReply
     },
 
-    async nativeControlExecute(operation, screenId, args, session, signal) {
+    async nativeControlExecute(operation, screenId, args, session, signal, expected) {
+      const trace = operation === 'click' ? expected?.trace : undefined
       const reject = (code: string, executed = 'no') =>
         ({ ok: false, code, executed, screenId })
       if (client === undefined) return reject(clientError ?? 'native-control-unavailable')
@@ -167,7 +170,8 @@ export function createPhoneControlBridge(
       if (args === null || typeof args !== 'object' || Array.isArray(args)) return reject('args-invalid')
       if (!allowed(session)) return reject('session-permission-denied')
 
-      const facts = await client.capabilities({ signal })
+      const preflightStart = performance.now()
+      const facts = await client.capabilities({ signal }).finally(() => trace?.('bridge-preflight', preflightStart))
       if (!facts.ok || !facts.response?.ok) {
         return reject(facts.response?.code ?? facts.error?.code ?? 'native-facts-unavailable')
       }
@@ -187,17 +191,31 @@ export function createPhoneControlBridge(
       // 原样回传字符串，不做数值归一化；缺代次时拒绝，绝不猜目标屏。
       const newVirtual = operation === 'vdCreate' || operation === 'vdInfo'
       if (!isU64(epoch) || (!newVirtual && !shared && !isU64(screen?.generation))) return reject('screen-not-ready')
+      // An observed CUA display is not a reusable alias. Validate the actual
+      // facts sent to execute; a separate preflight alone would race recreation.
+      if (expected) {
+        const current = screen as Record<string, unknown> | undefined
+        if (facts.response.scope !== 'virtual-only' || !current || epoch !== expected.epoch ||
+            current.generation !== expected.generation || current.displayId !== expected.displayId ||
+            current.width !== expected.width || current.height !== expected.height ||
+            current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation)) {
+          return reject('stale-target')
+        }
+      }
       if (signal?.aborted) return reject('operation-aborted')
       if (!allowed(session)) return reject('session-permission-denied')
 
       const sessionId = (session as { id: string }).id
       const payload = operation.startsWith('vd') ? { ...args, session: sessionId } : args
       const shell = operation === 'shExec' || operation === 'rootExec' || operation === 'termuxExec' || operation === 'prepareEnvironment'
+      const callId = randomUUID()
+      const dispatchStart = performance.now()
       const result = await client.execute({
-        callId: randomUUID(), operation, epoch, ...(!shared ? { screenId } : {}),
+        callId, operation, epoch, ...(!shared ? { screenId } : {}),
         ...(!newVirtual && !shared && screen ? { generation: screen.generation as string } : {}), args: payload,
         ...(shell ? { timeoutMs: 25_000 } : {}),
       }, { signal, ...(shell ? { timeoutMs: 27_000 } : {}) })
+        .finally(() => trace?.('dispatch-receipt', dispatchStart, callId))
       if (!allowed(session)) return reject('session-permission-revoked', result.executed)
       return result.response ?? reject(result.error?.code ?? 'native-result-unavailable', result.executed)
     },

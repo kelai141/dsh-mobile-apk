@@ -1,6 +1,9 @@
 """Exercise the candidate APK inventories without an Android SDK."""
 from hashlib import sha256
 import io
+import json
+import posixpath
+import tarfile
 from pathlib import Path
 import runpy
 import tempfile
@@ -9,7 +12,7 @@ import warnings
 import zipfile
 
 verifier = runpy.run_path(str(Path(__file__).with_name("verify-rc1-apk.py")))
-
+check_engine = verifier["check_engine"]
 
 def apk(entries):
     buf = io.BytesIO()
@@ -116,6 +119,79 @@ class NativeInventoryTest(unittest.TestCase):
                 entries[i] = (name, data + b"drift")
                 with self.assertRaisesRegex(ValueError, "wrong loader digest|wrong Bionilux manifest"):
                     self.check(entries)
+
+
+class CuaInventoryTest(unittest.TestCase):
+    def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False):
+        base = "usr/lib/node_modules/@deepseek-ai/dsh/"
+        home = "home/.dsh/profiles/"
+        package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
+                         "dsh-web-app", "dsh-computer-use", "dsh-cua", "dsh-agent-loop",
+                         "dsh-client-ui-session-panel"]
+        version = "0.3.0-rc.2"
+        pkgs = {f"@deepseek-ai/{p}": version for p in package_names}
+        pkgs |= {"@earendil-works/pi-ai": "1.9.0", "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5",
+                 "koffi": "3.2.1", "@koromix/koffi-android-arm64": "3.2.1"}
+        def manifest(name, v):
+            return json.dumps({"name": name, "version": v}).encode()
+        def add(tar, name, data):
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+        assets = {"cua.patch.yml": sha256(b"upstream").hexdigest()}
+        files = ["@koromix/koffi-android-arm64/android_arm64/koffi.node",
+                 "@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm"]
+        for i in range(7):
+            assets[f"assets/{i}.js"] = "f" * 64
+            files.append(f"@deepseek-ai/dsh-web-frontend/dist/assets/{i}.js")
+        bytes_ = io.BytesIO()
+        with tarfile.open(fileobj=bytes_, mode="w") as tar:
+            add(tar, base + "package.json", manifest("@deepseek-ai/dsh", version))
+            for pkg, v in pkgs.items():
+                add(tar, f"{base}node_modules/{pkg}/package.json", manifest(pkg, v))
+            for path in files:
+                add(tar, f"{base}node_modules/{path}", b"fixture")
+            add(tar, base + "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml", b"upstream")
+            for profile in ("web", "headless"):
+                config = "- id: android-phone-control\n"
+                plugin = f"{home}{profile}/node_modules/@dsh-android/dsh-android-phone-control/lib/"
+                if packaged:
+                    config += f"    androidCuaProfile: virtual-rc2\n    screenId: {packaged}\n"
+                    if timings:
+                        config += "    traceTimings: true\n"
+                    config += "- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n"
+                    add(tar, plugin + "index.js", b"export * from './android-cua.mjs'")
+                    add(tar, plugin + "android-cua.mjs", b"fixture")
+                    add(tar, plugin + "virtual.mjs", b"fixture")
+                else:
+                    add(tar, plugin + "index.js", b"export * from './legacy.js'")
+                add(tar, f"{home}{profile}/cordis.patch.yml", config.encode())
+            if packaged:
+                for peer in ("dsh-cua", "dsh-computer-use"):
+                    entry = tarfile.TarInfo(f"{home}node_modules/@deepseek-ai/{peer}")
+                    entry.type = tarfile.SYMTYPE
+                    entry.linkname = posixpath.relpath(f"{base}node_modules/@deepseek-ai/{peer}",
+                                                      posixpath.dirname(entry.name))
+                    if bad_peer:
+                        entry.linkname = "/wrong"
+                    tar.addfile(entry)
+        bytes_.seek(0)
+        with tarfile.open(fileobj=bytes_, mode="r|") as tar:
+            return check_engine(tar, "arm64", version, assets, target, timings)
+
+    def test_explicit_cua_keeps_both_profile_proofs(self):
+        proof = self.check()["androidCua"]
+        self.assertEqual(proof["screenId"], "virtual-4")
+        self.assertEqual(len(proof["profiles"]), 2)
+        self.assertNotIn("androidCua", self.check(target="", packaged="", timings=False))
+
+    def test_cua_cannot_leak_to_baseline_or_mismatch_target_or_peers(self):
+        with self.assertRaisesRegex(ValueError, "unexpected Android CUA profile|wrong active Android provider"):
+            self.check(target="")
+        with self.assertRaisesRegex(ValueError, "wrong Android CUA screen"):
+            self.check(packaged="virtual-5")
+        with self.assertRaisesRegex(ValueError, "wrong Android CUA peer link"):
+            self.check(bad_peer=True)
 
 
 if __name__ == "__main__":

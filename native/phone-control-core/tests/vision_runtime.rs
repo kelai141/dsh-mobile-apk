@@ -679,7 +679,7 @@ fn png_preserves_logical_bounds_and_refuses_large_noise_without_retry() {
     assert!(ctl.read_visual("png-noise").is_err());
 }
 
-/// Diagnostic only: cargo test --locked --release --test vision_runtime -- --ignored --nocapture
+/// Diagnostic only: cargo test --locked --release --test vision_runtime paired_screenshot_codec_report -- --ignored --nocapture
 /// Measures Rust validate + transform + encode, not Kotlin capture or CUA delivery.
 #[test]
 #[ignore = "release-only paired codec timings; no device performance claim"]
@@ -724,4 +724,22 @@ fn paired_screenshot_codec_report() {
             }
         }
     }
+}
+
+/// Synthetic cross-language fixture. Never reads a device or a real screenshot.
+#[test]
+#[ignore = "invoked explicitly by the Android CUA contract test"]
+fn export_synthetic_cua_receipt() {
+    let call_id = std::env::var("CUA_FIXTURE_CALL_ID").unwrap_or_else(|_| "synthetic".into());
+    let mut ticket = direct_ticket(&call_id, "virtual-1", 2, 21, 360, 800, None);
+    ticket.target.epoch = 11;
+    ticket.plan.epoch = 11;
+    ticket.format = dsh_phone_control_core::vision::Encoding::Png;
+    let (raw, stride) = quadrants(360, 800, 8);
+    let image = encode_frame(&ticket, &raw, stride);
+    let mut cache = ImageCache::default();
+    let meta = cache.insert(ticket, image).unwrap();
+    let entry = cache.get(&call_id).unwrap();
+    assert_eq!(decode(&entry.encoded).dimensions(), (360, 800));
+    println!("CUA_FIXTURE {}", json!({"meta":meta,"pixels":entry.encoded}));
 }
