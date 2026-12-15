@@ -449,6 +449,7 @@ export function parseRootReply(raw: string | undefined): Record<string, unknown>
 }
 
 interface BridgeAnswer {
+  requested?: boolean
   ok?: boolean
   reason?: string
   message?: string
@@ -974,14 +975,17 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
    * 本入口在 UI 线程发起请求，对话框随即出现。
    */
   const requestShizukuPermission = useCallback(() => {
-    runShizukuAction(
-      window.androidBridge?.requestShizukuPermission
-        ? () => window.androidBridge!.requestShizukuPermission!()
-        : undefined,
-      tr('已发起 Shizuku 授权请求——请在弹窗上点「允许」（本页每 2 秒自动刷新）。', 'Shizuku grant requested; tap Allow in the dialog. This page refreshes every 2 seconds.'),
-      tr('请求 Shizuku 授权失败', 'The Shizuku grant request failed'),
-    )
-  }, [runShizukuAction])
+    // The native reply is a status snapshot plus requested. Only the status poll
+    // can establish a grant or a ready channel after the system dialog closes.
+    let answer: BridgeAnswer | undefined
+    try { answer = parseAnswer(window.androidBridge?.requestShizukuPermission?.()) } catch { answer = undefined }
+    const requested = answer?.requested === true
+    setShizukuOk(requested)
+    setShizukuMsg(requested
+      ? tr('已发起 Shizuku 授权请求。授权结果请查看上方通道状态。', 'Shizuku access requested. Check the channel status above for the result.')
+      : tr('未能发起 Shizuku 授权请求，请检查服务状态后重试。', 'Could not request Shizuku access. Check the service and try again.'))
+    refreshShizuku()
+  }, [refreshShizuku])
 
   /**
    * 「重置链接」：强制移除 Shizuku 侧 UserService 并清空绑定态。
