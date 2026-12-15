@@ -81,15 +81,6 @@ async function waitFor(predicate, timeoutMs = 3000) {
   return predicate()
 }
 
-async function missing(path) {
-  try {
-    await stat(path)
-    return false
-  } catch {
-    return true
-  }
-}
-
 test('deferred maintenance runs after the delay and shares one scan for occupancy + projection', async (t) => {
   const { home, quarantined, liveCache, orphanCache } = await fixture(t)
   const lines = []
@@ -100,9 +91,11 @@ test('deferred maintenance runs after the delay and shares one scan for occupanc
   // 定时器未到点：清理不得提前发生。
   assert.equal(existsSync(orphanCache), true, '延后窗口内不得开始删除')
 
-  assert.equal(await waitFor(() => missing(orphanCache)), true, '延后任务必须清掉孤儿缓存')
-  assert.equal(lines.includes('quarantine occupancy'), true, '隔离件容量统计必须跑（且只读）')
-  assert.equal(lines.includes('swept orphan session projection cache entries'), true, '投影核对必须在同一轮跑')
+  // An unlink can be visible before the sweep has visited the remaining entries.
+  const reported = await waitFor(() => lines.includes('swept orphan session projection cache entries'))
+  assert.equal(reported, true, 'The deferred sweep must report its result')
+  assert.equal(lines.includes('quarantine occupancy'), true, 'The same run must report occupancy')
+  await assert.rejects(stat(orphanCache), { code: 'ENOENT' })
   assert.equal(existsSync(liveCache), true, '身份匹配的活会话缓存必须保留')
   assert.equal(existsSync(quarantined), true, '清点只读：隔离件不得被删')
 })
