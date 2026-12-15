@@ -35,7 +35,24 @@ function mockDevice({ width = 1080, height = 1920, density = 2, bug = '', attrs 
   const draft = { sessionId: 'session-real-fixture', text: 'sensitive fixture draft', selectionStart: 3, selectionEnd: 8, attachmentIds: ['ref-1'] }
   const inputBounds = frame(composer.left + Math.round(56 * d), composer.top + Math.round(40 * d), composer.right - Math.round(56 * d), composer.bottom - Math.round(8 * d))
   const plusBounds = frame(composer.left + Math.round(4 * d), inputBounds.top, inputBounds.left, inputBounds.bottom)
-  const fileBounds = () => frame(width - Math.round(130 * d), height - Math.round(180 * d), width - Math.round(16 * d), height - Math.round(130 * d))
+  const drawerBottom = chips.workspace.top - Math.round(10 * d)
+  const drawer = frame(composer.left, Math.max(top, drawerBottom - Math.round(212 * d)), composer.right, drawerBottom)
+  const fileBounds = frame(drawer.right - Math.round(114 * d), drawer.top + Math.round(40 * d), drawer.right - Math.round(4 * d), drawer.top + Math.round(90 * d))
+  function interaction(slot) {
+    const composerSlot = slot === 'composer'
+    if (pickerActive) {
+      return {
+        flags: composerSlot && bug === 'picker-keeps-touch' ? 0 : 0x18,
+        alpha: composerSlot && bug === 'picker-stays-visible' ? 0.2 : 0,
+      }
+    }
+    const staleFlags = (composerSlot && bug === 'flags-not-restored') ||
+      (slot === 'session' && bug === 'chip-flags-not-restored')
+    return {
+      flags: changed && staleFlags ? 0x18 : 0,
+      alpha: changed && composerSlot && bug === 'alpha-not-restored' ? 0.2 : 1,
+    }
+  }
   const native = () => ({
     motion: { topLimitPx: pillTop, cardCollapseDistancePx: 84 * d, topTolerancePx: 12 * d, topFadeDistancePx: 28 * d },
     schemaVersion: 1, processId: bug === 'restarted-process' && changed ? 999 : 123,
@@ -43,8 +60,7 @@ function mockDevice({ width = 1080, height = 1920, density = 2, bug = '', attrs 
     views: Object.fromEntries(Object.keys(windows).map(slot => [slot, {
       viewId: slot + ((bug === 'recreated-view' && changed && slot === 'composer') || (bug === 'recreated-chip' && changed && slot === 'workspace') ? '-new' : '-original'),
       attached: !(bug === 'detached-view' && changed && slot === 'composer'),
-      flags: pickerActive ? 0x18 : ((bug === 'flags-not-restored' && changed && slot === 'composer') || (bug === 'chip-flags-not-restored' && changed && slot === 'session') ? 0x18 : 0),
-      alpha: pickerActive ? 0.2 : (bug === 'alpha-not-restored' && changed && slot === 'composer' ? 0.2 : 1),
+      ...interaction(slot),
     }])),
     draft: { ...draft,
       text: bug === 'changed-text' && changed ? 'different' : draft.text,
@@ -57,7 +73,7 @@ function mockDevice({ width = 1080, height = 1920, density = 2, bug = '', attrs 
       ...(windows.card ? [{ tag: 'overlay-card-handle', viewId: 'original-handle', bounds: frame(windows.card.left, windows.card.bottom - Math.round(44 * d), windows.card.right, windows.card.bottom) }] : []),
       { tag: 'overlay-composer-input', viewId: bug === 'recreated-editor' && changed ? 'new-editor' : 'original-editor', bounds: inputBounds },
       { tag: 'overlay-composer-plus', viewId: 'original-plus', bounds: plusBounds },
-      ...(windows.drawer ? [{ tag: 'overlay-drawer-attach-file', viewId: 'file-tile', bounds: fileBounds() }] : []),
+      ...(windows.drawer ? [{ tag: 'overlay-drawer-attach-file', viewId: 'file-tile', bounds: fileBounds }] : []),
     ],
   })
   const spawn = (_exe, argv, options) => {
@@ -88,19 +104,23 @@ function mockDevice({ width = 1080, height = 1920, density = 2, bug = '', attrs 
       const action = args[2]
       if (action === 'keyevent') {
         assert.equal(args[3], 'KEYCODE_BACK')
-        if (pickerActive) { pickerActive = false; if (bug === 'picker-removes-sheet') delete windows.drawer }
-        else if (windows.composer) { delete windows.composer; delete windows.drawer; delete windows.workspace; delete windows.session }
+        if (pickerActive) {
+          pickerActive = false
+          if (bug === 'picker-reopens-drawer') windows.drawer = drawer
+        } else if (windows.composer) { delete windows.composer; delete windows.drawer; delete windows.workspace; delete windows.session }
         else delete windows.card
       } else if (action === 'tap') {
         const [x, y] = args.slice(3).map(Number)
         validatePoint({ x, y }, screen)
         if (latest && windows.composer && contains(plusBounds, x, y) && !windows.drawer) {
-          windows.drawer = frame(Math.round(12 * d), height - Math.round(220 * d), width - Math.round(12 * d), height - Math.round(8 * d))
+          windows.drawer = drawer
           if (bug === 'sheet-shifts-chip') windows.workspace = frame(chips.workspace.left, chips.workspace.top - 5, chips.workspace.right, chips.workspace.bottom - 5)
           if (bug === 'sheet-shifts-composer') windows.composer = frame(composer.left, composer.top - 100, composer.right, composer.bottom - 100)
-          if (bug === 'sheet-does-not-overlap') windows.drawer = frame(12, top + 10, width - 12, composer.top - 10)
-        } else if (latest && windows.drawer && contains(fileBounds(), x, y)) {
-          pickerActive = bug !== 'picker-not-launched'; changed = true
+          if (bug === 'sheet-covers-chip') windows.drawer = frame(drawer.left, drawer.top, drawer.right, chips.workspace.top + 1)
+        } else if (latest && windows.drawer && contains(fileBounds, x, y)) {
+          if (bug !== 'picker-keeps-drawer') delete windows.drawer
+          pickerActive = bug !== 'picker-not-launched'
+          changed = true
           if (bug === 'picker-removes-composer') delete windows.composer
           if (bug === 'picker-removes-chip') delete windows.session
         } else if (contains(windows.entry, x, y)) {
@@ -286,10 +306,43 @@ for (const bug of ['duplicate', 'outside-closes-top', 'slow-collapse-broken', 'a
     assert.equal(JSON.parse(mock.writes.get('report.json')).status, 'FAILED')
   })
 }
-for (const bug of ['sheet-shifts-composer', 'sheet-shifts-chip', 'sheet-does-not-overlap', 'picker-not-launched', 'picker-removes-composer', 'picker-removes-sheet', 'picker-removes-chip', 'recreated-chip', 'chip-flags-not-restored', 'outside-leaves-chip', 'recreated-view', 'detached-view', 'recreated-editor', 'restarted-process', 'changed-text', 'changed-session', 'changed-selection', 'lost-attachment', 'flags-not-restored', 'alpha-not-restored', 'outside-closes-top']) {
+const chipPair = /Independent chip windows must occur as a pair with composer/
+const changedDraft = /Native session\/text\/selection\/attachments changed/
+const composerIdentity = /composer: native View was detached\/recreated/
+const restoreComposer = /composer: original interaction flags\/alpha not restored/
+
+// A later fault must not pass because the fixture failed an earlier check.
+const pickerFaults = [
+  ['sheet-shifts-composer', 1, /composer: actual frame moved/],
+  ['sheet-shifts-chip', 1, /workspace: Window frame exceeds actual bounded chip View/],
+  ['sheet-covers-chip', 1, /Drawer must leave its original controls touchable/],
+  ['picker-not-launched', 2, /File picker interaction lease not observed/],
+  ['picker-removes-composer', 2, chipPair],
+  ['picker-keeps-drawer', 2, /Window should be removed: drawer/],
+  ['picker-keeps-touch', 2, /composer: did not yield focus\/touch/],
+  ['picker-stays-visible', 2, /composer: overlay still visible/],
+  ['picker-removes-chip', 2, chipPair],
+  ['recreated-chip', 2, /workspace: native View was detached\/recreated/],
+  ['recreated-view', 2, composerIdentity],
+  ['detached-view', 2, composerIdentity],
+  ['recreated-editor', 2, /Native editor View was recreated/],
+  ['restarted-process', 2, /Native process changed/],
+  ['changed-text', 2, changedDraft],
+  ['changed-session', 2, changedDraft],
+  ['changed-selection', 2, changedDraft],
+  ['lost-attachment', 2, changedDraft],
+  ['picker-reopens-drawer', 3, /Window should be removed: drawer/],
+  ['chip-flags-not-restored', 3, /session: original interaction flags\/alpha not restored/],
+  ['flags-not-restored', 3, restoreComposer],
+  ['alpha-not-restored', 3, restoreComposer],
+  ['outside-leaves-chip', 4, chipPair],
+  ['outside-closes-top', 4, /Missing required window: card/],
+]
+for (const [bug, inputCount, reason] of pickerFaults) {
   test('controlled fixture latest-ui negative: ' + bug, async () => {
     const mock = mockDevice({ bug, latest: true })
-    await assert.rejects(runVerification(parseArgs(['--serial', 'mock', '--scenario', 'latest-ui']), mock))
+    await assert.rejects(runVerification(parseArgs(['--serial', 'mock', '--scenario', 'latest-ui']), mock), reason)
+    assert.deepEqual(mock.inputs.map(args => args[0]), ['tap', 'tap', 'keyevent', 'tap'].slice(0, inputCount))
     assert.equal(JSON.parse(mock.writes.get('report.json')).status, 'FAILED')
   })
 }
