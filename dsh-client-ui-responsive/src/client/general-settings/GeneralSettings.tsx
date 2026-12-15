@@ -147,7 +147,7 @@ export function GeneralSettings(_props: GeneralSettingsProps) {
   }, [refreshImmersive])
 
   return (
-    <div data-plugin="android-general">
+    <div data-plugin="android-general" data-dsh-apk-settings="rows">
       <div className="dsh-gs-row" data-dsh-immersive="">
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">{tr('沉浸式状态栏', 'Immersive status bar')}</div>

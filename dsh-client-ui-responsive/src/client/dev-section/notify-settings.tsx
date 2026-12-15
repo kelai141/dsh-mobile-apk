@@ -482,7 +482,7 @@ export function NotifySettingsSection(_props: PropsRuntime<'settings.section'>) 
   const [, refreshLanguage] = useState(0)
   useEffect(() => observeDocumentLanguage(() => refreshLanguage(revision => revision + 1)), [])
   return (
-    <section aria-label={tr('通知', 'Notifications')}>
+    <section data-dsh-apk-settings="page" aria-label={tr('通知', 'Notifications')}>
       <OverlaySettings />
       <NotifySettingsRow />
     </section>

@@ -477,6 +477,7 @@ export function LinuxEnvironmentSection({ close, sidebar = false, downloads }: L
       ref={sectionRef}
       className="dsh-linux-env"
       data-plugin="linux-environment"
+      data-dsh-apk-settings={sidebar ? undefined : 'page'}
       data-linux-environment="true"
       data-phase={phase}
       data-installed={installed ? 'true' : 'false'}

@@ -195,8 +195,17 @@ function shizukuRowHint(status: ShizukuStatus): string {
   if (!status.installed) return tr('未安装；进入可下载 Shizuku。', 'Not installed. Open to download Shizuku.')
   if (!status.running) return tr('已安装但未启动；进入可打开 Shizuku。', 'Installed but not running. Open to start it.')
   if (!status.granted) return tr('已启动但未授权；进入可发起官方授权请求。', 'Running but not granted. Open to request access.')
-  if (status.bound) return tr('特权通道已就绪。', 'The privileged channel is ready.')
-  return tr('已授权，通道仍在建立。', 'Granted; the channel is still connecting.')
+  if (!status.bound || status.readyState === 'not-ready') {
+    return tr('进入查看连接诊断和恢复操作。', 'Open for diagnostics and reconnection options.')
+  }
+  if (status.readyState === 'unknown') return tr('等待服务响应。', 'Waiting for the service to respond.')
+  return tr('已授权，进入查看连接详情。', 'Access granted. Open for connection details.')
+}
+
+// A live probe takes priority over an older service hint cached by the shell.
+function shizukuGuidance(status: ShizukuStatus): string {
+  if (status.readyState === 'not-ready' || status.readyState === 'unknown') return shizukuStepHint(status)
+  return status.guidance || shizukuStepHint(status)
 }
 
 function vdisplayIsReadable(status: VdisplayStatus): boolean {
@@ -769,7 +778,7 @@ export function rootGrantChannelHint(status: RootGrantStatus): { text: string; k
 
 function a11yRowState(status: A11yStatus): string {
   if (!status.readable) return tr('状态不可读', 'Unreadable')
-  if (status.enabled) return tr('已开启', 'On')
+  if (status.enabled) return tr('已连接', 'Connected')
   if (status.systemEnabled === true) return tr('已允许，未连接', 'Allowed, disconnected')
   return status.systemEnabled === false ? tr('未开启', 'Off') : tr('未连接', 'Disconnected')
 }
@@ -1367,6 +1376,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   if (view !== 'home') return (
     <div
       data-plugin="dev-phone-control"
+      data-dsh-apk-settings="page"
       data-native-control-protected=""
       /* 登记「本分区自己还有一层下级页」：分层容器（mobile/settings-nav.ts）读这两个属性决定
          系统返回弹本层还是直接退到设置首页。属性缺席 = 停在「手机控制」这一层。 */
@@ -1424,7 +1434,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               </span>
             </div>
             <p className="dsh-dev-hint">
-              {shizuku.guidance !== '' ? shizuku.guidance : shizukuStepHint(shizuku)}
+              {shizukuGuidance(shizuku)}
             </p>
             {shizukuAction === 'download' ? (
               <button type="button" className="dsh-dev-btn dsh-pc-primary" onClick={downloadShizuku}>
@@ -1573,7 +1583,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               <span>{shizukuStateLabel(shizuku)}</span>
             </div>
             <p className="dsh-dev-hint">
-              {shizuku.guidance !== '' ? shizuku.guidance : shizukuStepHint(shizuku)}
+              {shizukuGuidance(shizuku)}
             </p>
             {shizuku.diagnostics ? (
               <details className="dsh-dev-diag">
@@ -1767,11 +1777,24 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     <section
       ref={homePanel}
       data-plugin="dev-phone-control"
+      data-dsh-apk-settings="page"
       data-native-control-protected=""
       aria-labelledby="dsh-phone-control-title"
       {...(vdisplay.displayId === undefined ? {} : { 'data-display-id': String(vdisplay.displayId) })}
     >
       <style>{PHONE_CONTROL_CSS}</style>
+      {/* Only the separate RC2 test profile owns provider registration. No UI opt-in
+          until runtime registration and revocation can both be verified. */}
+      <div className="dsh-gs-row" data-dsh-cua-gate="">
+        <div className="dsh-gs-text">
+          <div className="dsh-gs-title">{tr('实验性手机操控', 'Experimental phone control')}</div>
+          <div className="dsh-gs-desc">
+            {tr('暂不能启用 CUA，不影响现有工具和授权。',
+              'CUA cannot be enabled here yet. Existing tools and permissions are unchanged.')}
+          </div>
+        </div>
+        <Switch checked={false} disabled label={tr('实验性手机操控', 'Experimental phone control')} onChange={() => {}} />
+      </div>
       <div className="dsh-pc-screen">
         <div className="dsh-pc-screen-head">
           <strong id="dsh-phone-control-title" className="dsh-gs-title">{tr('屏幕访问范围', 'Screen access')}</strong>
@@ -1804,7 +1827,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
         tr('无障碍通道', 'Accessibility channel'),
         a11y.readable && a11y.enabled
           ? tr('语义读取、点击与输入已可用。', 'Semantic read, tap and type are available.')
-          : tr('系统无障碍服务，用于读取语义、点击与输入。', 'The system accessibility service for semantics, taps and typing.'),
+          : tr('进入查看连接指引或打开系统无障碍设置。', 'Open for connection help or system accessibility settings.'),
         a11yRowState(a11y),
         () => setView('a11y'),
         { dataCode: a11y.readable ? undefined : 'a11y-status-unreadable', unreadable: !a11y.readable },

@@ -163,7 +163,7 @@ export function RuntimeCacheRow() {
   const items = report !== null && Array.isArray(report.items) ? report.items : []
 
   return (
-    <div className="dsh-dev-cache" data-plugin="dev-runtime-cache">
+    <div className="dsh-dev-cache" data-plugin="dev-runtime-cache" data-dsh-apk-settings="rows">
       <div className="dsh-dev-row" data-scan-state={scanState}>
         <span>
           {scanState === 'ok'

@@ -375,3 +375,21 @@ LinuxRootfsBlocks.kt reconstructs changed multi-block XZ assets using the privat
 主页面由 dsh-client-ui-responsive/src/client/composer-ime-motion.ts 消费 MainActivity 的 dsh-page-ime-change 事件。Android 同时提供目标高度和当前遮挡高度时，活动会话按底边定位，使用当前遮挡量推进 transform，只在展开布局或到达目标时提交布局高度。无采样时保留定时动画，缺失结束帧时超时归位。首页居中布局单独计算位移。
 
 shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更新，设置、顶栏、工作区和终端等外围观察器跳过纯消息批次。混合批次、会话整体挂载和外部浮层仍触发同步。表单和图片预览额外识别消息内部的模态框。回归用例见 tests/chat-flow-budget.spec.ts 和 tests/composer-ime-motion.spec.ts。
+
+## APK 设置的组件边界
+
+`dsh-client-ui-responsive/src/client/index.ts` 通过 `settings.section` 注册下列页面。保留宿主导航和页标题，`apk-settings.css.ts` 随 Android 通用设置样式加载，按 `data-dsh-apk-settings` 标记区分整页与局部行。开发者容器仅增加底部安全区。
+
+| 注册 id | 自有组件和范围 |
+|---|---|
+| android-phone-control | PhoneControlSection 及无障碍、Shizuku、虚拟屏、诊断和 Root 子视图 |
+| android-notify | NotifySettingsSection，含悬浮入口与通知渠道 |
+| android-apk-update | ApkUpdateSection，含安装说明 |
+| linux-environment | LinuxEnvironmentSection 设置入口，排除 sidebar 模式和终端内容 |
+| android-about | AboutSection 的版本和链接行 |
+| android-dev | DevSection 自有操作行与 RuntimeCacheRow，排除 settings.dev.item 注入内容 |
+| android-general | 由 settings.general.item 注册的 GeneralSettings，限沉浸状态栏、真全屏、左右侧栏滑动和反馈行 |
+
+账号与余额、模型、Agent 预设、通用宿主和官方远程连接归上游。插件订阅、市场与外部插槽由各插件维护。Android 系统授权页由系统维护。以上来源均不添加本表的样式标记。
+
+手机控制沿用原桥读取无障碍绑定、系统允许状态及 Shizuku 授权、绑定和功能探测。功能探测失败或未完成时优先显示探测结果，旧壳无探测字段时保留原绑定口径。页面恢复只刷新状态，不代用户授权。实验开关禁用，不写配置、不装配工具，也不能控制独立测试包。默认配置沿用旧工具。独立 `virtual-rc2` 测试配置的装配入口是 `plugins/dsh-android-phone-control/cua-rc2/stage.mjs` 和同目录的 `index.mjs`。开放开关前须另验注册与热卸载、断连取消且不重放、虚拟屏隔离、双 ABI 干净构建、PNG 递交与预览、点击计时和真机操作。
