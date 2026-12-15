@@ -710,6 +710,15 @@
       "test": "scripts/patches/tests/custom-provider-form-960.test.mjs"
     },
     {
+      "id": "mobile-preview-notice",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js",
+      "scope": "engine",
+      "summary": "首次启动的预览说明使用 Android 文案，保留原有反馈提示、开发者设置说明与确认状态",
+      "provenance": "issue #2073，预览说明在移动端仍显示固定的 0.2 版本和桌面版指引",
+      "marker": "DeepSeek Harness for Android",
+      "test": "scripts/patches/tests/mobile-preview-notice.test.mjs"
+    },
+    {
       "id": "chat-tail-metrics",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
       "scope": "engine",
