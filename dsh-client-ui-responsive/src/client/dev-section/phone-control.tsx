@@ -793,7 +793,15 @@ export function readA11y(): A11yStatus {
       const systemEnabled = typeof parsed.systemEnabled === 'boolean'
         ? parsed.systemEnabled : ('systemEnabled' in parsed ? null : undefined)
       let hint = typeof parsed.hint === 'string' ? parsed.hint : ''
-      if (!parsed.enabled && systemEnabled === true) {
+      // Only prefer lifecycle evidence from a matching, versioned native response.
+      const hasHistory = parsed.healthState === 'enabled-unbound-never-connected'
+        || parsed.healthState === 'enabled-unbound-no-disconnect-record'
+        || parsed.healthState === 'enabled-unbound-disconnected'
+      if (!parsed.enabled && systemEnabled === true && hasHistory
+        && typeof parsed.hintZh === 'string' && parsed.hintZh.trim()
+        && typeof parsed.hintEn === 'string' && parsed.hintEn.trim()) {
+        hint = tr(parsed.hintZh, parsed.hintEn)
+      } else if (!parsed.enabled && systemEnabled === true) {
         hint = tr(
           '系统开关已打开，服务尚未连接。请稍等片刻；若仍未恢复，可到系统无障碍设置中关闭再开启本服务，让系统重新连接。',
           'The system switch is on, but the service is not connected. Wait a moment. If needed, turn the service off and on again in Accessibility settings to reconnect.',

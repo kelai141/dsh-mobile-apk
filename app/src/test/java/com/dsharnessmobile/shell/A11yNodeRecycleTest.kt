@@ -169,7 +169,11 @@ class A11yNodeRecycleTest {
 
   @Test fun serviceTeardownDoesNotRecycleInFlightHandles() {
     val service = code("DeviceControlService.kt")
-    assertTrue(service.contains("if (instance === this) instance = null"))
+    val teardown = service.substringAfter("private fun teardown(").substringBefore("\n  }")
+    val guard = teardown.indexOf("if (instance !== this) return")
+    val clear = teardown.indexOf("instance = null")
+    val persist = teardown.indexOf("setEnabledFlag(this, false, disconnectReason = reason)")
+    assertTrue("仅当前实例能清空绑定，重复回调不能覆写首次断开原因", guard in 0 until clear && clear < persist)
     assertTrue("服务不跨请求持有节点", !service.contains("AccessibilityNodeInfo"))
     val platform = code("nativecontrol/NativeAccessibilityPlatform.kt")
     assertTrue("节点操作必须使用统一回收入口", platform.contains("private fun recycle(node: AccessibilityNodeInfo?)"))
