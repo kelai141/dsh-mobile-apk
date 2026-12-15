@@ -106,7 +106,8 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
       }
     }
     val future = when (operation) {
-      "click", "longClick" -> if (node != null) platform.clickNode(target, node, verify, authorize, operation == "longClick")
+      "click", "longClick" -> if (node != null) platform.clickNode(target, node, verify, authorize, operation == "longClick",
+        traceCallId = callId.takeIf { operation == "click" })
         else if (operation == "click") platform.clickAt(target, args.getInt("x"), args.getInt("y"), authorize)
         else platform.longClickAt(target, args.getInt("x"), args.getInt("y"), 600L, authorize)
       "setText" -> if (node != null) platform.setTextNode(target, node, args.getString("text"), args.getBoolean("clear"), verify, authorize)

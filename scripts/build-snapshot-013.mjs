@@ -1326,6 +1326,13 @@ const PROFILE_SHARED_LINKS = [
   // 插件把 undici 声明为 peer（见 vendor/dsh-plugin-subscriptions/PROVENANCE.md），由引擎提供。
   'undici',
 ]
+const ANDROID_CUA_PROFILE = /^ *androidCuaProfile: virtual-rc2$/m.test(readFileSync(cordisTpl, 'utf8'))
+const ANDROID_CUA_PEERS = ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']
+if (ANDROID_CUA_PROFILE) {
+  const contract = JSON.parse(readFileSync(join(ROOT, 'scripts/contract.json'), 'utf8'))
+  if (contract.baseline !== '0.3.0-rc.2') throw new Error('Android CUA requires the RC2 candidate')
+  PROFILE_SHARED_LINKS.push(...ANDROID_CUA_PEERS)
+}
 {
   const farm = join(STAGE_ROOT, 'home', '.dsh', 'profiles', 'node_modules')
   if (existsSync(farm)) {
@@ -1333,12 +1340,22 @@ const PROFILE_SHARED_LINKS = [
     let kept = 0
     for (const name of PROFILE_SHARED_LINKS) {
       const target = join(ENGINE_NM_STAGE, name)
+      if (ANDROID_CUA_PROFILE && ANDROID_CUA_PEERS.includes(name)) {
+        const pkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'))
+        if (pkg.name !== name || pkg.version !== '0.3.0-rc.2') throw new Error('Wrong Android CUA peer: ' + name)
+      }
       if (!existsSync(join(target, 'package.json'))) {
         console.warn('  警告: 共享农场依赖在引擎树缺席: ' + name + '（' + target + '）')
         continue
       }
       const link = join(farm, name)
-      const want = relative(farm, target)
+      if (ANDROID_CUA_PROFILE && ANDROID_CUA_PEERS.includes(name)) {
+        if (lstatSync(farm).isSymbolicLink()) throw new Error('Android CUA profile farm must be a directory')
+        mkdirSync(dirname(link), { recursive: true })
+        if (!lstatSync(dirname(link)).isDirectory()) throw new Error('Android CUA scoped farm must be a directory')
+        if (existsSync(link) && !lstatSync(link).isSymbolicLink()) throw new Error('Conflicting Android CUA peer: ' + name)
+      }
+      const want = relative(dirname(link), target)
       let ok = false
       try { ok = readlinkSync(link) === want } catch { /* 缺席或非链接 */ }
       if (ok) { kept++; continue }
@@ -1351,6 +1368,7 @@ const PROFILE_SHARED_LINKS = [
     }
     log('profile 共享农场: 建链 ' + made + ' 条 / 已就位 ' + kept + ' 条（' + PROFILE_SHARED_LINKS.join(', ') + '）')
   } else {
+    if (ANDROID_CUA_PROFILE) throw new Error('Android CUA profile dependency farm missing')
     console.warn('  警告: profiles/node_modules 农场不在场，共享依赖链未建（' + farm + '）')
   }
 }

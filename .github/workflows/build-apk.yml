@@ -40,6 +40,14 @@ on:
         description: '仅验证完整 DSH 0.3.0-rc.2（main，安装号 87，后缀 -test2，Android 9+；不发布）'
         type: boolean
         default: false
+      android_cua_screen:
+        description: '仅 RC2 测试包：显式指定已授权虚拟屏 virtual-N；空值保留现用手机控制'
+        type: string
+        default: ''
+      android_cua_timings:
+        description: '仅虚拟屏 CUA 测试包：输出工具各阶段耗时（不记录输入或屏幕）'
+        type: boolean
+        default: false
       source_audit:
         description: '仅在来源审计 PR 分支上运行固定源码/签名输入构建'
         type: boolean
@@ -56,11 +64,11 @@ permissions:
 
 jobs:
   source-audit:
-    if: ${{ inputs.source_audit && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 }}
+    if: ${{ inputs.source_audit && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
     uses: ./.github/workflows/build-apk-source.yml
 
   build:
-    if: ${{ !inputs.source_audit || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 }}
+    if: ${{ !inputs.source_audit || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
     runs-on: ubuntu-latest
     # 实测：build job 历史最长 23 分 47 秒（2026-08-27 run 33098313385 / 33146339496），
     # 取 60 分钟，约 2.5 倍余量。原先是平台默认 360 分钟，卡死一次会白烧 6 小时 runner。
@@ -79,6 +87,9 @@ jobs:
         run: exit 1
       - name: 限定 RC2 来源及版本，禁止混用候选
         if: ${{ inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        run: exit 1
+      - name: 仅在明确选择 RC2 候选时允许 CUA 测试选项
+        if: ${{ (inputs.android_cua_screen != '' && !inputs.harness_rc2) || (inputs.android_cua_timings && inputs.android_cua_screen == '') }}
         run: exit 1
       - name: 限定候选验证为双 ABI、非发布路径
         if: ${{ inputs.node_candidate && (inputs.abi != 'both' || inputs.source_audit || inputs.suffix != '-node24-test') }}
@@ -156,6 +167,21 @@ jobs:
           node scripts/check-dead-tokens.mjs --require
           echo "tree=$PWD" >> "$GITHUB_OUTPUT"
           echo "DSH_APK_DIR=$PWD" >> "$GITHUB_ENV"
+      - name: 装配显式指定的 RC2 虚拟屏 CUA 测试配置
+        if: ${{ inputs.harness_rc2 && inputs.android_cua_screen != '' }}
+        working-directory: ${{ steps.rc1.outputs.tree }}
+        shell: bash
+        env:
+          CUA_SCREEN: ${{ inputs.android_cua_screen }}
+          CUA_TIMINGS: ${{ inputs.android_cua_timings }}
+        run: |
+          set -euo pipefail
+          plugin=plugins/dsh-android-phone-control
+          node scripts/source-build/install-project-dependencies.mjs "$plugin" .deploy-tmp/source-build/cua-profile-test-install.json
+          (cd "$plugin/cua-rc2" && npm ci --ignore-scripts && npm test)
+          opts=()
+          [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
+          node "$GITHUB_WORKSPACE/$plugin/cua-rc2/stage.mjs" --out "$PWD" --screen "$CUA_SCREEN" "${opts[@]}"
       - name: 检出合同钉定的上游源码供打包门禁核对
         if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 }}
         shell: bash
@@ -357,6 +383,8 @@ jobs:
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
+          DSH_CUA_EXPECTED_SCREEN: ${{ inputs.android_cua_screen }}
+          DSH_CUA_EXPECTED_TIMINGS: ${{ inputs.android_cua_timings }}
         shell: bash
         run: |
           set -euo pipefail
@@ -371,7 +399,7 @@ jobs:
         if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2
+          name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}
           path: rc1-upload/
           if-no-files-found: error
           retention-days: 14

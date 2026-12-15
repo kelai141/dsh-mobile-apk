@@ -826,7 +826,21 @@ console.log('== 8. 上游行面不变量（G-4：我们禁用的行必须还在�
        * 我们禁用一条上游已改名/已删除的行 = 这行 YAML 变成无害的空指向，而上游那条真行**照常挂载**
        * —— 0.14.1 的 client-hmr 与 rc.1 的 hmr/dsh-hmr 换名就是这个形态。 */
       const ourDisabled = ourRows.filter(r => !r.inInsert && r.disabled)
-      const ghost = ourDisabled.filter(r => !upRows.has(r.id))
+      // RC2 ships the desktop CUA rows in a separate, conditionally loaded patch.
+      // Count them only as valid override targets for the explicit Android
+      // candidate; do not change the standard row inventory or waive missing IDs.
+      const extraTargets = new Set()
+      if (contract.baseline === '0.3.0-rc.2' &&
+          /^ *androidCuaProfile: virtual-rc2$/m.test(readFileSync(PROFILE_PATCH_PATH, 'utf8'))) {
+        const patch = join(root, contract.upstreamRepo, 'packages/bundle/web-app/cua.patch.yml')
+        try {
+          for (const row of parseCordisRows(readFileSync(patch, 'utf8'), 'upstream RC2 CUA bundle')) {
+            if (['ui-cua', 'cua-runtime'].includes(row.id)) extraTargets.add(row.id)
+          }
+          if (extraTargets.size !== 2) fail('Android CUA override targets missing in the pinned RC2 patch')
+        } catch (e) { fail(String(e.message ?? e)) }
+      }
+      const ghost = ourDisabled.filter(r => !upRows.has(r.id) && !extraTargets.has(r.id))
       if (ourDisabled.length === 0) fail('profile patch 解析出 0 条 disabled 顶层行——与现网形态不符（0.14.2-fx-2 起实测为 6 条：agent-default-model 改走同 id config 覆盖后由 7 减为 6），判红不放行')
       else if (ghost.length > 0) {
         fail('profile patch 禁用了上游不存在的行（禁用即空指向，上游那条真行照常挂载）: '

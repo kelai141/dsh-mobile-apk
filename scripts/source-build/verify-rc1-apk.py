@@ -1,8 +1,9 @@
 """Validate the delivered APK, then emit one APK plus one proof. Never publish."""
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ def check_manifest(text):
     require("application-debuggable" not in text, "unexpected debuggable candidate")
 
 
-def check_engine(tar, abi, version, assets):
+def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
     prefix = "usr/lib/node_modules/@deepseek-ai/dsh/"
     native = "android_arm64" if abi == "arm64" else "android_x64"
     koffi = "@koromix/koffi-" + native.replace("_", "-")
@@ -56,8 +57,44 @@ def check_engine(tar, abi, version, assets):
             files.add("node_modules/@deepseek-ai/dsh-web-frontend/dist/" + key)
     require(len(files) >= 10, "missing shipped React and web asset inventory")
     checked = {}
+    profile_root = "home/.dsh/profiles/"
+    profiles = {f"{profile_root}{kind}/cordis.patch.yml" for kind in ("web", "headless")}
+    cua_members = {f"{profile_root}{kind}/node_modules/@dsh-android/dsh-android-phone-control/lib/{name}"
+                   for kind in ("web", "headless") for name in ("index.js", "android-cua.mjs", "virtual.mjs")}
+    cua_peers = {f"{profile_root}node_modules/@deepseek-ai/dsh-{kind}":
+                 f"{prefix}node_modules/@deepseek-ai/dsh-{kind}" for kind in ("cua", "computer-use")}
+    seen_cua = set()
+    profile_digests = {}
+    if cua_screen:
+        require(version == "0.3.0-rc.2" and re.fullmatch(r"virtual-[1-9][0-9]{0,19}", cua_screen)
+                and int(cua_screen[8:]) <= 2**64 - 1, "invalid Android CUA candidate")
     for entry in tar:
         name = entry.name.removeprefix("./")
+        if name in profiles:
+            require(entry.isfile() and name not in profile_digests and entry.size < 1 << 20, "invalid profile")
+            content = tar.extractfile(entry).read()
+            text = content.decode("utf-8")
+            expected = re.findall(r"^ +androidCuaProfile: (\S+)$", text, re.M)
+            require(expected == (["virtual-rc2"] if cua_screen else []), "unexpected Android CUA profile")
+            if cua_screen:
+                require(re.findall(r"^ +screenId: (virtual-\d+)$", text, re.M) == [cua_screen] and
+                        re.findall(r"^ +traceTimings: (\S+)$", text, re.M) == (["true"] if cua_timings else []),
+                        "wrong Android CUA screen or timing flag")
+                for row in ("ui-cua", "cua-runtime"):
+                    require(f"- id: {row}\n  disabled: true" in text, "desktop CUA not disabled")
+            profile_digests[name] = sha256(content).hexdigest()
+        if name in cua_members or name in cua_peers:
+            require(name not in seen_cua, "duplicate Android CUA entry")
+            seen_cua.add(name)
+            if name in cua_peers and cua_screen:
+                require(entry.issym() and not entry.linkname.startswith("/") and
+                        posixpath.normpath(posixpath.join(posixpath.dirname(name), entry.linkname)) == cua_peers[name],
+                        "wrong Android CUA peer link")
+            elif name.endswith("/index.js") or name in cua_members:
+                require(entry.isfile() and entry.size < 1 << 20, "invalid Android CUA provider entry")
+                if name.endswith("/index.js"):
+                    require((b"./android-cua.mjs" in tar.extractfile(entry).read()) == bool(cua_screen),
+                            "wrong active Android provider")
         if not name.startswith(prefix):
             continue
         relative = name[len(prefix):]
@@ -72,6 +109,13 @@ def check_engine(tar, abi, version, assets):
         else:
             checked[relative] = file_digest(stream, "sha256").hexdigest()
     require(set(checked) == set(targets) | files, "incomplete engine: " + str((set(targets) | files) - set(checked)))
+    if cua_screen:
+        require(set(profile_digests) == profiles and seen_cua == cua_members | set(cua_peers),
+                "missing Android CUA profile, provider files, or peer links")
+        checked["androidCua"] = {"screenId": cua_screen, "traceTimings": cua_timings, "profiles": profile_digests}
+    else:
+        require(not any(name.endswith(("/android-cua.mjs", "/virtual.mjs")) for name in seen_cua),
+                "unexpected Android CUA provider files")
     if version == "0.3.0-rc.2":
         require(checked[cua_patch] == assets.get("cua.patch.yml"), "wrong embedded CUA patch")
     return checked
@@ -155,7 +199,9 @@ def main():
                 require(file_digest(stream, "sha256").hexdigest() == sha, "stale runtime override " + path)
         require(archive.namelist().count("assets/snapshot.tar.xz") == 1, "missing or ambiguous snapshot")
         with archive.open("assets/snapshot.tar.xz") as raw, tarfile.open(fileobj=raw, mode="r|xz") as tar:
-            engine = check_engine(tar, abi, lock["version"], assets["assets"])
+            engine = check_engine(tar, abi, lock["version"], assets["assets"],
+                                  os.environ.get("DSH_CUA_EXPECTED_SCREEN", ""),
+                                  os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "true")
     proof.update(stage="apk-not-device-tested", apkSha256=node["apkSha256"], nodeVersion=node["version"],
                  node=node, engine=engine, native=native, licenseAssets=licenses, minSdk=28,
                  upstreamAssets=assets["assets"])

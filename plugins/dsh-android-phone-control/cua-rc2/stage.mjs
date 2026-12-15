@@ -1,0 +1,55 @@
+// Run only against the isolated output of prepare-harness-rc1.mjs, before tsc.
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+
+const read = file => readFileSync(file, 'utf8')
+const json = file => JSON.parse(read(file))
+const version = '0.3.0-rc.2'
+const commit = '3c8592f5417a5cb74e52832ac656260f3a3b58ee'
+
+export function stage(out, screenId, traceTimings = false) {
+  assert(typeof traceTimings === 'boolean', 'Android CUA: invalid timing flag')
+  const root = realpathSync(out)
+  assert(/^virtual-[1-9]\d{0,19}$/.test(screenId) && BigInt(screenId.slice(8)) <= 0xffffffffffffffffn,
+    'Android CUA: expected --screen virtual-N')
+  assert(root !== resolve(import.meta.dirname, '../../..'), 'Refusing to overwrite source checkout')
+  const input = json(join(root, '.deploy-tmp/rc1-inputs.json'))
+  const contract = json(join(root, 'scripts/contract.json'))
+  assert(input.stage === 'inputs-only' && input.version === version && input.commit === commit &&
+    contract.baseline === version && contract.upstream.commit === commit, 'Android CUA: wrong RC2 stage')
+  const plugin = join(root, 'plugins/dsh-android-phone-control')
+  const profile = join(root, 'scripts/profile-web.cordis.patch.yml')
+  const source = join(plugin, 'src/index.ts')
+  const compiler = join(plugin, 'tsconfig.json')
+  const tsconfig = json(compiler)
+  const base = read(profile).replaceAll('\r\n', '\n')
+  const anchor = "    - id: android-phone-control\n      name: '@dsh-android/dsh-android-phone-control'\n"
+  assert(base.split(anchor).length === 2 && !/id: (ui-cua|cua-runtime)|androidCuaProfile:/.test(base),
+    'Android CUA: ambiguous or already staged profile')
+  assert(!existsSync(join(plugin, 'lib/index.js')) && read(source).includes('registerPhoneControlTools'),
+    'Android CUA: stage before plugin compilation, on fresh inputs')
+  const runtime = ['index.mjs', 'virtual.mjs'].map(name => {
+    const checked = read(join(import.meta.dirname, name))
+    assert.equal(read(join(plugin, 'cua-rc2', name)), checked, 'Android CUA: source mismatch')
+    return checked
+  })
+  // Same package entry as the audited mobile patch. Only this disposable
+  // build tree gets a different implementation. No post-build JS rewriting.
+  tsconfig.compilerOptions.allowJs = true
+  writeFileSync(join(plugin, 'src/android-cua.mjs'), runtime[0].replace('../lib/native-bridge.js', './native-bridge.js'), { flag: 'wx' })
+  writeFileSync(join(plugin, 'src/virtual.mjs'), runtime[1], { flag: 'wx' })
+  writeFileSync(compiler, JSON.stringify(tsconfig, null, 2) + '\n')
+  writeFileSync(source, "export { name, inject, apply } from './android-cua.mjs'\n")
+  writeFileSync(profile, base.replace(anchor, anchor +
+    '      config:\n        androidCuaProfile: virtual-rc2\n        screenId: ' + screenId + '\n' + (traceTimings ? '        traceTimings: true\n' : '')) +
+    '\n# The composite owns activation and the exclusive registry. No desktop providers.\n' +
+    '- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n')
+  return profile
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  const { values } = parseArgs({ options: { out: { type: 'string' }, screen: { type: 'string' }, 'trace-timings': { type: 'boolean' } } })
+  console.log('Staged isolated Android CUA profile:', stage(values.out, values.screen, values['trace-timings']))
+}

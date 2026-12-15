@@ -1,0 +1,102 @@
+# Android virtual display provider · RC2 integration candidate
+
+Stacked on #2054. This is an opt-in replacement rehearsal, not a default
+APK change. Use a fresh, detached RC2 input tree prepared with
+DSH_CANDIDATE_VERSION=0.3.0-rc.2 and scripts/source-build/prepare-harness-rc1.mjs.
+From the original checkout, before compiling any plugins in that output:
+
+    node plugins/dsh-android-phone-control/cua-rc2/stage.mjs --out /path/to/isolated-rc2-stage --screen virtual-1
+
+This modifies only the prepared build tree. Discard it on failure. Do not run
+the normal APK release flow on this diagnostic tree. The same package entry
+now exports the candidate rather than the legacy tools, and its Cordis row
+must pass the explicit virtual-rc2 selector. Disable both inherited desktop
+rows so they cannot activate a second registry. The composite statically
+imports the official dependencies, verifies versions, activates the official
+plugin with enabled=true, and owns the exclusive registry. If either package
+is absent, module loading fails; no legacy fallback is selected.
+
+## Isolated profile contract
+
+Load this composite entrypoint with an explicitly selected existing virtual-N.
+It requires the exact official dsh-cua RC2 package and activates its own official
+configuration with enabled=true and blockSystemInput=true. No independent
+desktop provider, helper, legacy phone tools or automatic consent. An existing
+CUA registration or an invalid screen stops setup. A marker alone is not
+proof: the live settings and service must be present and getCapabilities must
+succeed through the registered tool before selecting a target. The handshake is lazy: before a trusted session exists there is no native
+operation or grant prompt. Backend mismatch refuses tool use. Full upstream
+bundle composition, boot diagnostics UI and on-device assembly remain untested.
+
+Only virtual-only policy and an accessible display advertising all three native
+operations qualify. The approval names the entire virtual display, not a
+particular application. No persisted grant is requested. The host's trusted
+session and full-access checks, OS grants and Rust policy remain authoritative.
+A selection is bound to the display epoch, generation, geometry and rotation.
+getState reads complete compact native trees; invoke and string setValue use
+one-shot native references. No raw coordinate input, keyboard injection,
+shell, process launch, real-screen access, or retry on uncertainty.
+
+## Repeatable checks
+
+From plugins/dsh-android-phone-control on Node 24:
+
+    npm ci --ignore-scripts
+    npm run build
+    cd cua-rc2
+    npm ci --ignore-scripts
+    npm test
+
+The stage fixture loads the mobile YAML
+patch, verifies its selected row and compiles that isolated plugin, then
+mounts the module in real Cordis with the official RC2 registry. It checks
+two start/stop cycles, missing dependencies, a misleading service marker,
+wrong backend, and Android handshake. The private client's v1 framing runs
+against a test Duplex instead of a real Android socket. The action tests
+use a fixture socket client and human-answer stand-ins. No APK, real
+device, live full DSH loader or OS consent dialog is exercised by these tests.
+
+## Android PNG contract
+
+The explicit RC2 provider now supports the official screenshot method when
+the authorized virtual screen advertises screenshot support on A11y.
+The method list describes protocol support; consult the current
+permissions.screenRecording before use. The selected window and lease,
+session, display generation and native capabilities are checked again.
+The APK receives one screenshot operation with args {"format":"png"}.
+Default {} and readRegion remain JPEG. No desktop schema changes.
+
+The capture stays in the original Kotlin RGBA → Rust path. For unscaled
+identity frames, PNG uses a stride-aware RGB conversion. Other frames use
+the existing rotation, alpha and bounded resampling path. The PNG encoder
+uses fast compression and a vertical filter. The 1600 pixel long-edge
+limit, 1 MiB per image, cache lifetime and native authorization still apply.
+If the lossless image is too large, the request explicitly fails. It does
+not recapture, relabel JPEG, fall back to a different screen or increase
+the IPC budget.
+
+The bridge checks logical bounds separately from encoded pixel dimensions,
+the receipt and call-derived image ID, digest, header and PNG chunk CRCs.
+Official CUA owns image admission and model normalization. Its renderer
+returns one image reference, not a path, inline base64 text or a second
+legacy attachment. If the model needs a smaller image, RC2 may store a
+normalized variant of the source. The test store simulates this case;
+it does not prove a real model request or visible Android preview.
+
+From native/phone-control-core, fetch locked dependencies and test:
+
+    cargo test --locked
+    cargo test --locked --offline --release --test vision_runtime paired_screenshot_codec_report -- --ignored --nocapture
+
+After building the plugin as above, from its cua-rc2 directory:
+
+    CUA_NATIVE_FIXTURE=1 npm test
+
+The optional fixture generates synthetic padded RGBA in Rust, uses the
+actual image cache and receipt, and delivers it through the provider
+using the fixture socket and attachment store. Device acceptance and
+evidence requirements are in scripts/android-cua-screenshot-bench/README.md.
+The ignored release comparison measures only native frame processing;
+both encoders can reject noisy content under the 1 MiB budget. Do not
+count a rejected image as a successful latency or extrapolate host
+results to Android hardware.

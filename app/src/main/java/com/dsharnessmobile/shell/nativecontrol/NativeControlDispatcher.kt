@@ -39,6 +39,11 @@ internal class NativeControlDispatcher(
         dispatch(request, cancellation)
       }
     }
+    if (request.optString("operation") == "click" && request.getString("method") == "execute") {
+      return NativeScreenshotTrace.measureClick("native-total", request.getString("callId")) {
+        dispatch(request, cancellation)
+      }
+    }
     return dispatch(request, cancellation)
   }
 
