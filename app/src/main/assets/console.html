@@ -218,6 +218,13 @@
    */
   var term = null;
   var fitAddon = null;
+  var terminalDark = window.matchMedia('(prefers-color-scheme: dark)');
+  function terminalContrastRatio() {
+    // Explicit ANSI colors (including indexed and RGB) don't follow the CSS
+    // foreground. Have xterm adjust only low-contrast glyphs on the light theme,
+    // against each cell's actual background. Leave the dark palette unchanged.
+    return terminalDark.matches ? 1 : 4.5;
+  }
   function terminalTheme() {
     var colors = getComputedStyle(document.documentElement);
     var ink = colors.getPropertyValue('--ds-text-primary').trim();
@@ -268,6 +275,7 @@
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         fontSize: 13,
         theme: terminalTheme(),
+        minimumContrastRatio: terminalContrastRatio(),
       });
       if (window.FitAddon && window.FitAddon.FitAddon) {
         fitAddon = new window.FitAddon.FitAddon();
@@ -276,8 +284,10 @@
       output.classList.add('vt');
       term.open(holder);
       bindScroll(holder);
-      window.matchMedia('(prefers-color-scheme: dark)').addListener(function () {
-        if (term) term.options.theme = terminalTheme();
+      terminalDark.addListener(function () {
+        if (!term) return;
+        term.options.minimumContrastRatio = terminalContrastRatio();
+        term.options.theme = terminalTheme();
       });
       term.onScroll(syncScroll);
       // TUI 交互键：xterm 的原始字节经编码后送进 PTY（writeKeys 走 ConsoleKeyCodec 解码）。
