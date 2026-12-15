@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {writeFileSync, readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {modelFixture} from './provider.mjs'
-import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapWebView,waitFor} from './session.mjs'
+import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapControl,waitFor} from './session.mjs'
 
 const pkg = 'com.dsharnessmobile.shell'
 const dir = '.deploy-tmp/avd/'
@@ -190,10 +190,11 @@ async function main() {
   const inventory = await rpc(evaluate,'pluginInventory/list',{})
   assertPlugins(inventory.entries)
   note('Active mobile plugins: ' + required.join(', '))
+  const device = {shell,pkg,evaluate,hierarchy}
   const session = await exercise({evaluate,capture,stage,
     path:'/data/data/' + pkg + '/files/home/MobileSmoke',
-    tap: async p => tapWebView(shell,await hierarchy(),p),
-    send: sid => sendDraft({shell,pkg,evaluate,hierarchy},sid),
+    tap: label => tapControl(device,label),
+    send: sid => sendDraft(device,sid),
     type: value => shell('input','text',value)})
   if (!state.turns || !await engine(uid)) throw Error('missing local provider or engine')
   stage('companion-confirm')

@@ -102,14 +102,14 @@ export function point(target) {
     if (!selectors[target] && label !== target) continue
     if (target === 'send' && !['Send message','发送消息'].includes(label)) continue
     if ((target === 'selected' || target === 'MobileSmoke') && el.innerText.trim() !== 'MobileSmoke') continue
-    if (target === 'selected' && el.getAttribute('aria-expanded') !== 'false') continue
+    if ((target === 'selected' || target === 'workspace') && el.getAttribute('aria-expanded') !== 'false') continue
     if (target === 'flash' && !el.querySelector(model)) continue
     const unset = label === 'Select model' || label === '请选择模型'
     if (target === 'model' && ((!unset && !el.querySelector('[data-provider-id="deepseek-official"][data-model-id]')) ||
         el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') !== 'false')) continue
     const r = el.getBoundingClientRect()
     const x = r.x + r.width / 2, y = r.y + r.height / 2
-    if (target === 'send' && window.visualViewport) {
+    if (window.visualViewport) {
       const view = window.visualViewport
       if (x < view.offsetLeft || y < view.offsetTop ||
           x >= view.offsetLeft + view.width || y >= view.offsetTop + view.height) continue
@@ -146,11 +146,44 @@ async function keyboardShown(shell, pkg) {
   return shown[0][1] === 'true'
 }
 
-export async function sendDraft({shell, pkg, evaluate, hierarchy}, sid) {
+async function dismissKeyboard(shell, pkg) {
   if (await keyboardShown(shell,pkg)) {
     await shell('input','keyevent','KEYCODE_BACK')
     await waitFor('keyboard dismissal', async () => !await keyboardShown(shell,pkg), 8)
   }
+}
+
+// The search field and the list are siblings in the workspace popup. The
+// keyboard can cover the whole list without changing WebView 83's viewport.
+function workspaceSearchFocused() {
+  const field = document.activeElement
+  if (!field?.matches('input[role=searchbox]')) return false
+  const popup = field.closest('[data-menu-popup]')
+  return !!popup && [...popup.querySelectorAll('button[role=menuitem]')]
+    .some(row => row.innerText.trim() === 'MobileSmoke')
+}
+
+// A hierarchy dump can span a keyboard resize or an entire popup transition.
+// Only the second DOM hit may supply coordinates for native input.
+export async function tapControl({shell, pkg, evaluate, hierarchy}, target) {
+  const trigger = target === 'workspace' || target === 'model'
+  const menuItem = target === 'MobileSmoke' || target === 'flash'
+  if (trigger || (target === 'MobileSmoke' && await evaluate(workspaceSearchFocused))) {
+    await dismissKeyboard(shell,pkg)
+  }
+  if (!await evaluate(point,target)) return false
+  const xml = await hierarchy()
+  if ((trigger || menuItem) && await keyboardShown(shell,pkg)) {
+    throw Error('Keyboard reopened during menu selection')
+  }
+  const hit = await evaluate(point,target)
+  if (!hit || (target === 'model' && !hit.unset)) return false
+  await tapWebView(shell,xml,hit)
+  return true
+}
+
+export async function sendDraft({shell, pkg, evaluate, hierarchy}, sid) {
+  await dismissKeyboard(shell,pkg)
   await waitFor('send', () => evaluate(point,'send'))
   // The native hierarchy read can outlast a WebView resize. Recompute the
   // target after it and never retry a dispatched tap.
@@ -171,9 +204,7 @@ export async function sendDraft({shell, pkg, evaluate, hierarchy}, sid) {
 export async function exercise({evaluate, tap, type, capture, path, stage, send}) {
   const click = async label => {
     stage('tap-' + label)
-    const p = await evaluate(point,label)
-    if (!p) return false
-    await tap(p)
+    if (!await tap(label)) return false
     await delay(650)
     return true
   }
@@ -203,7 +234,7 @@ export async function exercise({evaluate, tap, type, capture, path, stage, send}
   const trigger = await waitFor('local model selector', () => evaluate(point,'model'))
   if (trigger.unset) {
     stage('tap-model')
-    await tap(trigger)
+    if (!await tap('model')) throw Error('Model selector changed before tap')
     await waitFor('local Flash model', () => click('flash'))
     stage('model-selected')
     await waitFor('selected Flash model', async () => (await evaluate(point,'model'))?.unset === false)
