@@ -712,11 +712,26 @@ class FactoryProfilePatchTest {
     assertTrue("零改动时不得有改动说明", result.changes.isEmpty())
 
     val blocks = FactoryProfilePatch.topLevelBlocks(text)
-    // 21 = 20 个 `- ` 顶层条目 + 1 个「首个条目之前的注释头」块。
-    // 历史锚点：0.14.2 时代 20 个条目 ⇒ 21 块；0.14.8 退役 undo 装配项后仍为 20 个条目；
-    // 0.14.3 起 22 个条目（+2 遥测/分析禁用行）；issue #1344 起 23 个条目（+1 pwsh 入口禁用行），原生手机控制合并后移除独立 vdisplay 条目。
-    // Harness rc.3 删除了 office-to-pdf 和 optional-terminal-pwsh，本地两个禁用条目随之删除。
-    assertEquals("顶层条目数（工厂件结构改变时同步本断言）", 21, blocks.size)
+    // 常规工厂件：20 个顶层条目 + 头部注释；显式 RC2 CUA 预览另加两个禁用项。
+    // 用工厂件内容识别候选，三个信号缺一就判红，不因存在任意额外行而放行。
+    val desktopCuaIds = setOf("ui-cua", "cua-runtime")
+    val phoneRow = blocks.single { FactoryProfilePatch.blockIds(it) == listOf("android-phone-control") }
+    val profileSelector = Regex("""(?m)^ {8}androidCuaProfile:\s*virtual-rc2\s*$""")
+    val screenSelector = Regex("""(?m)^ {8}screenId:\s*virtual-[1-9]\d{0,19}\s*$""")
+    val extra = blocks.filter { FactoryProfilePatch.blockIds(it).any(desktopCuaIds::contains) }
+    if (extra.isNotEmpty() || Regex("""(?m)^\s*androidCuaProfile:""").containsMatchIn(text)) {
+      assertEquals("RC2 CUA 必须显式选中虚拟屏配置", 1, profileSelector.findAll(phoneRow).count())
+      assertEquals("RC2 CUA 必须且只能指定一个虚拟屏", 1, screenSelector.findAll(phoneRow).count())
+      assertEquals("RC2 CUA 恰有两条顶层桌面禁用项", 2, extra.size)
+      assertEquals(desktopCuaIds, extra.flatMap { FactoryProfilePatch.blockIds(it) }.toSet())
+      for (block in extra) {
+        assertTrue("桌面 CUA 项必须独立置于顶层", block.startsWith("- id: "))
+        assertEquals("不得激活第二套注册表", true, FactoryProfilePatch.disabledValue(block))
+      }
+      assertEquals("RC2 CUA 候选仅比常规工厂件多两条", 23, blocks.size)
+    } else {
+      assertEquals("常规工厂件无 CUA 候选条目", 21, blocks.size)
+    }
     val groups = blocks.map { FactoryProfilePatch.blockIds(it) }.filter { it.size > 1 }
     assertEquals("唯一多子条目组 = shell-termux + host-web-compat", 1, groups.size)
     assertEquals(listOf("shell-termux", "host-web-compat"), groups.single())

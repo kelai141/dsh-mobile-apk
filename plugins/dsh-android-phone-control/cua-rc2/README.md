@@ -16,6 +16,11 @@ imports the official dependencies, verifies versions, activates the official
 plugin with enabled=true, and owns the exclusive registry. If either package
 is absent, module loading fails; no legacy fallback is selected.
 
+Use a clean test install/profile for the comparison. The shell intentionally keeps
+live plugin configuration during snapshot refresh; an old phone-control row is not
+converted into the opt-in CUA config by installing over that profile. Do not ingest
+the experimental profile into a user's normal installation.
+
 ## Isolated profile contract
 
 Load this composite entrypoint with an explicitly selected existing virtual-N.
