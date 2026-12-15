@@ -712,25 +712,36 @@ class FactoryProfilePatchTest {
     assertTrue("零改动时不得有改动说明", result.changes.isEmpty())
 
     val blocks = FactoryProfilePatch.topLevelBlocks(text)
-    // 常规工厂件：20 个顶层条目 + 头部注释；显式 RC2 CUA 预览另加两个禁用项。
-    // 用工厂件内容识别候选，三个信号缺一就判红，不因存在任意额外行而放行。
+    // Match the rows emitted by stage.mjs. A nested config.disabled flag does
+    // not disable its parent. Ignore comments but preserve field indentation.
+    fun content(block: String) = block.lineSequence()
+      .map { it.trimEnd() }
+      .filterNot { it.isEmpty() || it.trimStart().startsWith("#") }
+      .toList()
+
     val desktopCuaIds = setOf("ui-cua", "cua-runtime")
     val phoneRow = blocks.single { FactoryProfilePatch.blockIds(it) == listOf("android-phone-control") }
-    val profileSelector = Regex("""(?m)^ {8}androidCuaProfile:\s*virtual-rc2\s*$""")
-    val screenSelector = Regex("""(?m)^ {8}screenId:\s*virtual-[1-9]\d{0,19}\s*$""")
+    val phone = content(phoneRow)
     val extra = blocks.filter { FactoryProfilePatch.blockIds(it).any(desktopCuaIds::contains) }
-    if (extra.isNotEmpty() || Regex("""(?m)^\s*androidCuaProfile:""").containsMatchIn(text)) {
-      assertEquals("RC2 CUA 必须显式选中虚拟屏配置", 1, profileSelector.findAll(phoneRow).count())
-      assertEquals("RC2 CUA 必须且只能指定一个虚拟屏", 1, screenSelector.findAll(phoneRow).count())
-      assertEquals("RC2 CUA 恰有两条顶层桌面禁用项", 2, extra.size)
-      assertEquals(desktopCuaIds, extra.flatMap { FactoryProfilePatch.blockIds(it) }.toSet())
-      for (block in extra) {
-        assertTrue("桌面 CUA 项必须独立置于顶层", block.startsWith("- id: "))
-        assertEquals("不得激活第二套注册表", true, FactoryProfilePatch.disabledValue(block))
-      }
-      assertEquals("RC2 CUA 候选仅比常规工厂件多两条", 23, blocks.size)
+    val selectors = text.lineSequence().count { it.trimStart().startsWith("androidCuaProfile:") }
+    val screen = phone.filter { it.trimStart().startsWith("screenId:") }
+    val timings = phone.any { it.trimStart().startsWith("traceTimings:") }
+    if (extra.isNotEmpty() || selectors != 0 || screen.isNotEmpty() || timings) {
+      assertEquals("Expected a single CUA profile selector", 1, selectors)
+      val screenNumber = screen.singleOrNull()?.substringAfter("screenId: virtual-", "")?.toULongOrNull()
+      assertTrue("Expected one positive uint64 virtual screen number", screenNumber != null && screenNumber > 0uL)
+      val expected = listOf(
+        "      config:",
+        "        androidCuaProfile: virtual-rc2",
+        "        screenId: virtual-$screenNumber",
+      ) + if (timings) listOf("        traceTimings: true") else emptyList()
+      assertEquals("Expected the staged phone-control config", expected, phone.dropWhile { it != "      config:" })
+      assertEquals("Expected both desktop providers", 2, extra.size)
+      val disabledRows = desktopCuaIds.map { listOf("- id: $it", "  disabled: true") }.toSet()
+      assertEquals("Expected disabled top-level desktop providers", disabledRows, extra.map(::content).toSet())
+      assertEquals("Expected the standard profile plus both desktop exclusions", 23, blocks.size)
     } else {
-      assertEquals("常规工厂件无 CUA 候选条目", 21, blocks.size)
+      assertEquals("Expected the standard profile", 21, blocks.size)
     }
     val groups = blocks.map { FactoryProfilePatch.blockIds(it) }.filter { it.size > 1 }
     assertEquals("唯一多子条目组 = shell-termux + host-web-compat", 1, groups.size)
