@@ -6,6 +6,7 @@
 `setFullScreenDisplay(enable: boolean): boolean` 返回保存后的值，通知窗口重新分发安全区。
 开启时只忽略挖孔预留，仍避让可见系统栏和输入法。沉浸式状态栏开关独立控制状态栏显隐。
 控制台沿用此偏好，通过 `__consoleInsets(top, bottom, ime, left, right)` 更新布局。
+控制台的 xterm 实例仅在浅色主题启用字形对比度校正（ANSI 索引色与 RGB）；随主题变化复算，不更改转发的 PTY 字节。
 
 ## fx2 插件特权服务边界
 

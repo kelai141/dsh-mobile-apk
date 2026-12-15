@@ -22,6 +22,16 @@ class ConsoleThemeSourceTest {
   }
 
   @Test
+  fun lightTerminalCorrectsExplicitAnsiColorsAndRecomputesOnThemeChange() {
+    val html = find("src/main/assets/console.html").readText()
+    assertTrue(html.contains("return terminalDark.matches ? 1 : 4.5;"))
+    assertTrue(html.contains("minimumContrastRatio: terminalContrastRatio(),"))
+    val listener = html.substringAfter("terminalDark.addListener(function () {").substringBefore("});")
+    assertTrue(listener.contains("term.options.minimumContrastRatio = terminalContrastRatio();"))
+    assertTrue(listener.contains("term.options.theme = terminalTheme();"))
+  }
+
+  @Test
   fun consoleKeepsItsWorkingControlsAndKeyboardInsetContract() {
     val html = find("src/main/assets/console.html").readText()
     for (id in listOf("close", "enginePill", "copyBtn", "clearBtn", "restartBtn", "output", "chips", "cmd", "send")) {
