@@ -272,7 +272,7 @@ export function DevSection({ renderSlot }: DevSectionProps) {
           the hard-cut migration is verified. */}
       {renderSlot?.('settings.dev.item', {})}
 
-      <div className="dsh-gs-row dsh-gs-stacked">
+      <div data-dsh-apk-settings="rows" className="dsh-gs-row dsh-gs-stacked">
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">{tr('运行时', 'Runtime')}</div>
           <div className="dsh-gs-desc">{tr('重启引擎、关闭引擎、重载界面或打开控制台。', 'Restart the engine, stop it, reload the page, or open the console.')}</div>
@@ -289,7 +289,7 @@ export function DevSection({ renderSlot }: DevSectionProps) {
 
       {actionMsg !== null && <p className="dsh-dev-warn" {...noticeDataAttrs(actionMsg)}>{actionMsg.text}</p>}
 
-      <div className="dsh-gs-row">
+      <div data-dsh-apk-settings="rows" className="dsh-gs-row">
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">{tr('调试日志', 'Debug log')}</div>
           <div className="dsh-gs-desc">{logPathHint}</div>
@@ -300,7 +300,7 @@ export function DevSection({ renderSlot }: DevSectionProps) {
       </div>
 
       {/* 0.13.1 W4：配置导入/导出（安全手改通道；引擎读私有目录，改共享目录副本无效） */}
-      <div className="dsh-gs-row dsh-gs-stacked">
+      <div data-dsh-apk-settings="rows" className="dsh-gs-row dsh-gs-stacked">
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">{tr('配置文件', 'Config file')}</div>
           <div className="dsh-gs-desc">
@@ -337,7 +337,7 @@ export function DevSection({ renderSlot }: DevSectionProps) {
 
       {/* F5.1/D15：文件直达临时工作区（占用展示 + 一键清理；PRD R16 手动清理 + 占用展示） */}
       {incomingBytes !== null && (
-        <div className="dsh-gs-row">
+        <div data-dsh-apk-settings="rows" className="dsh-gs-row">
           <div className="dsh-gs-text">
             <div className="dsh-gs-title">{tr('文件直达临时工作区', 'Temporary workspace')}</div>
             <div className="dsh-gs-desc">

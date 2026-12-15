@@ -49,11 +49,10 @@ export const PHONE_CONTROL_CSS: string = `
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 13px;
-  line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: max(13px, .8125rem);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -137,7 +136,6 @@ button[data-plugin='dev-phone-control'] .dsh-pc-row,
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 8px;
   max-width: 48%;
 }
 
@@ -183,7 +181,6 @@ button[data-plugin='dev-phone-control'] .dsh-pc-row,
 [data-plugin='dev-phone-control'] .dsh-pc-subhead {
   display: flex;
   align-items: center;
-  gap: 10px;
   min-height: 36px;
   padding: 4px 0 8px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
@@ -201,8 +198,8 @@ button[data-plugin='dev-phone-control'] .dsh-pc-row,
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 2px;
-  min-height: 32px;
+  margin-inline-end: 10px;
+  min-height: 44px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -214,6 +211,7 @@ button[data-plugin='dev-phone-control'] .dsh-pc-row,
 }
 
 [data-plugin='dev-phone-control'] .dsh-pc-back > span {
+  margin-inline-end: 3px;
   font-size: 18px;
   line-height: 18px;
 }
@@ -262,11 +260,23 @@ html[data-dsh-mobile-form] [data-plugin='dev-phone-control'] .dsh-pc-subhead > s
   line-height: 20px;
 }
 
+/* Grid keeps label and action spacing even when flex gaps are unavailable. */
+@media (min-width: 481px) {
+  [data-plugin='dev-phone-control'] .dsh-pc-state + .dsh-pc-chevron {
+    margin-inline-start: 8px;
+  }
+}
+
+[data-plugin='dev-phone-control'] .dsh-pc-detail .dsh-screen-control-detail,
+[data-plugin='dev-phone-control'] .dsh-pc-detail > .dsh-dev-row,
 [data-plugin='dev-phone-control'] .dsh-pc-detail {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
+}
+
+[data-plugin='dev-phone-control'] .dsh-pc-detail {
   padding: 16px 0;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
@@ -278,6 +288,16 @@ html[data-dsh-mobile-form] [data-plugin='dev-phone-control'] .dsh-pc-subhead > s
 [data-plugin='dev-phone-control'] .dsh-pc-detail p {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+[data-plugin='dev-phone-control'] .dsh-pc-detail > .dsh-dev-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+}
+
+[data-plugin='dev-phone-control'] .dsh-pc-detail .dsh-screen-control-detail strong {
+  color: var(--dsw-alias-label-primary);
+  font-size: max(14px, .875rem);
+  line-height: 1.45;
 }
 
 [data-plugin='dev-phone-control'] .dsh-pc-destructive {
@@ -296,7 +316,7 @@ html[data-dsh-mobile-form] [data-plugin='dev-phone-control'] .dsh-pc-subhead > s
     max-width: 52%;
   }
   [data-plugin='dev-phone-control'] .dsh-pc-segment > button {
-    font-size: 12px;
+    font-size: max(12px, .75rem);
   }
 }
 `

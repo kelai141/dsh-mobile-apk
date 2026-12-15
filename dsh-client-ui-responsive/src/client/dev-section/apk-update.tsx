@@ -303,7 +303,7 @@ export function ApkUpdateRow() {
   const hasInstallAction = row.installLabel !== null
 
   return (
-    <div data-plugin="dev-apk-update">
+    <div data-plugin="dev-apk-update" data-dsh-apk-settings="page">
       <div className="dsh-gs-row" data-apk-state={status === null ? 'unavailable' : state}>
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">

@@ -114,7 +114,7 @@ export function AboutSection(_props: PropsRuntime<'settings.section'>) {
   const shell = getShellVersion()
   const engine = getEngineVersion()
   return (
-    <div className="dsh-about-page" data-plugin="android-about" ref={pageRef}>
+    <div className="dsh-about-page" data-plugin="android-about" data-dsh-apk-settings="page" ref={pageRef}>
       <div className="dsh-about-brand">
         <img className="dsh-about-logo" src={ABOUT_LOGO_DATA_URL} alt="" width={148} height={148} />
         <div className="dsh-about-name">DeepCode</div>

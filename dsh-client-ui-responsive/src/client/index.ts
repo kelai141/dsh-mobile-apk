@@ -69,6 +69,7 @@ import { registerMarketplaceAction } from './marketplace/marketplace-entry.tsx'
 import { installAboutEntry } from './mobile/about-entry.ts'
 import { ABOUT_ENTRY_CSS } from './mobile/about-entry.css.ts'
 import { GeneralSettings } from './general-settings/GeneralSettings.tsx'
+import { APK_SETTINGS_CSS } from './apk-settings.css.ts'
 import { GENERAL_SETTINGS_CSS } from './general-settings/general-settings.css.ts'
 import { observeDocumentLanguage, tr } from './i18n.ts'
 import { ThemeBridge } from './theme-bridge.ts'
@@ -494,7 +495,7 @@ export function apply(ctx: ClientContext): void {
   // 行骨架走独立样式表：本分区与上游通用设置同页，必须共用同一套行规
   // （14/20 标题 + 12/18 说明 + 右侧控件 + 0.5px 分隔线），不能沿用开发者选项那套
   // 动作行样式（用户反馈「设置页有些 UI 很突兀」）。
-  ctx.effect(() => injectStyle('general-settings', GENERAL_SETTINGS_CSS), 'ui-responsive: android general-settings styles')
+  ctx.effect(() => injectStyle('general-settings', GENERAL_SETTINGS_CSS + APK_SETTINGS_CSS), 'ui-responsive: android general-settings styles')
 
   // 插件市场（设置 → 内置插件）由第三方插件 dshmarketplace-plugin 渲染，自带一套
   // 「纸色 + 铜色」主题（等宽标题、1px 直角描边、38px 搜索框）。这里只做样式覆盖，

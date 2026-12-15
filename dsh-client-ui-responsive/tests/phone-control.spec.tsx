@@ -137,7 +137,45 @@ afterEach(async () => {
 })
 
 describe('PhoneControlSection（手机控制设置页）', () => {
-  it('首屏顺序固定：屏幕范围、无障碍、Shizuku、虚拟屏、高级、Root', async () => {
+  it('只展示当前通道事实，双路、单路、失联和恢复都不能启用实验工具或代用户授权', async () => {
+    let accessibility = true
+    let readyState = 'ready'
+    const write = vi.fn()
+    const el = await render({
+      a11yStatus: () => JSON.stringify({ enabled: accessibility, systemEnabled: true }),
+      shizukuStatus: () => shizukuJson({ readyState }),
+      getScreenScope: () => 'virtual-only',
+      setScreenScope: write,
+      requestShizukuPermission: write,
+      openAccessibilitySettings: write,
+    })
+    for (const [connected, probe] of [
+      [true, 'ready'], [true, 'not-ready'], [false, 'not-ready'],
+      [false, 'unknown'], [false, 'ready'], [true, 'ready'],
+    ] as const) {
+      accessibility = connected
+      readyState = probe
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      const [a11y, shizuku] = el.querySelectorAll('.dsh-pc-row')
+      expect(a11y.textContent).toContain(connected ? '已连接' : '已允许，未连接')
+      expect(a11y.textContent?.includes('语义读取、点击与输入已可用')).toBe(connected)
+      expect(shizuku.textContent?.includes('通道就绪')).toBe(probe === 'ready')
+      if (probe !== 'ready') expect(shizuku.textContent).not.toContain('已就绪')
+      const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
+      expect(gate.disabled).toBe(true)
+      expect(gate.getAttribute('aria-checked')).toBe('false')
+      gate.click()
+    }
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('探测失败后不复述上一次就绪提示', async () => {
+    const el = await renderShizuku({ shizukuStatus: () => shizukuJson({ readyState: 'not-ready' }) })
+    expect(el.textContent).toContain('用户服务不应答')
+    expect(el.textContent).not.toContain('UserService 已就绪')
+  })
+
+  it('首屏顺序固定：实验开关、屏幕范围、无障碍、Shizuku、虚拟屏、高级、Root', async () => {
     const el = await render({
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
@@ -1654,10 +1692,11 @@ describe('手机控制页即时语言与首屏收敛', () => {
     expect(el.textContent).toContain('屏幕访问范围')
   })
 
-  it('首屏不铺按钮墙：只有三段 selector 与五行导航，动作都收进次级视图', async () => {
+  it('首屏不铺按钮墙：只有实验开关、三段 selector 与五行导航，动作都收进次级视图', async () => {
     const el = await render(readyBridge())
     const buttons = [...el.querySelectorAll('button')]
-    expect(buttons).toHaveLength(8)
+    expect(buttons).toHaveLength(9)
+    expect(el.querySelectorAll('[data-dsh-cua-gate] [role="switch"]:disabled')).toHaveLength(1)
     expect(el.querySelectorAll('.dsh-pc-segment button')).toHaveLength(3)
     expect(el.querySelectorAll('button.dsh-pc-row')).toHaveLength(5)
     expect(el.querySelectorAll('details')).toHaveLength(0)
