@@ -922,6 +922,14 @@ function projectDir(root, cwd) {
 function sessionDir(root, cwd, id) {
 	return join(projectDir(root, cwd), encodeSegment(id));
 }
+/* dsh-mobile session delete staging */
+function dshMobileIsDeleteStage(root, path, header) {
+	if (!path.includes(".deleting-")) return false;
+	const dir = dirname(path);
+	const suffix = /(?:\.deleting-[0-9a-z]+)+$/.exec(dir);
+	if (!suffix || !/^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(header.id)) return false;
+	return dir.slice(0, suffix.index) === sessionDir(root, header.cwd, header.id);
+}
 /**
 * Build one immutable Session format generation path.
 * @param root - the backend's session root directory.
@@ -3310,6 +3318,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 		}
 		if (result.status === "malformed") return void 0;
 		const header = this.currentHeader(result.header);
+		if (expectedId === void 0 && dshMobileIsDeleteStage(this.root, selected.sourcePath, header)) return void 0;
 		await this.assertStoredIdentity(selected.sourcePath, selected.sourceVersion, header, expectedId, signal);
 		return {
 			header,
@@ -3664,7 +3673,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 			signal?.throwIfAborted();
 			const entries = await readdir(this.root, { withFileTypes: true });
 			signal?.throwIfAborted();
-			return entries.filter((e) => e.isDirectory()).map((e) => join(this.root, e.name));
+			return entries.filter((e) => e.isDirectory() && !/^\.trash-(?:\d{8}-\d{6}|\d{13})-delete$/.test(e.name)).map((e) => join(this.root, e.name));
 		} catch (error) {
 			if (isENOENT(error)) return [];
 			throw error;

@@ -1,7 +1,7 @@
 // spj-compaction-dedup-C5.test.mjs — Compaction deduplication & lossless roundtrip regression test
 //
 // Verifies:
-// 1. Applying spj-migration-link-F5 + publish-exclusive-F7 + spj-compaction-dedup-C5 on fixture
+// 1. Applying all registered JSONL patches to the pinned fixture
 //    matches runtime asset app/src/main/assets/patched/session-persistence-jsonl-index.js bytes.
 // 2. Physical line encoding omits duplicate rawOutput (when equal to summary) and duplicate
 //    checkpoint user/message middle summary blocks, yielding significant byte & slope reduction
@@ -96,13 +96,13 @@ test('spj-compaction-dedup-C5 patch output matches runtime asset and passes synt
     const applied = spawnSync(
       process.execPath,
       [join(repoRoot, 'scripts', 'patches', 'apply-patches.mjs'), scratch, '--apply', '--scope', 'engine',
-        '--only', 'spj-migration-link-F5,publish-exclusive-F7,spj-compaction-dedup-C5'],
+        '--only', 'spj-migration-link-F5,publish-exclusive-F7,spj-compaction-dedup-C5,session-delete-staging'],
       { encoding: 'utf8' },
     )
     assert.equal(applied.status, 0, applied.stderr)
     const patched = readFileSync(target, 'utf8')
     const asset = readFileSync(ASSET, 'utf8').replace(/\r\n/g, '\n')
-    assert.equal(patched, asset, 'fixture patched with F5+F7+C5 must equal assets/patched/session-persistence-jsonl-index.js')
+    assert.equal(patched, asset, 'patched fixture must equal assets/patched/session-persistence-jsonl-index.js')
 
     const syntax = spawnSync(process.execPath, ['--check', ASSET], { encoding: 'utf8' })
     assert.equal(syntax.status, 0, syntax.stderr)

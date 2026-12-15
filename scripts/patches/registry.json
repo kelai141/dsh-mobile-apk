@@ -726,6 +726,15 @@
       "provenance": "0.2.2-rc.3 聊天包：scrollToBottom 在 reclaimBelow 零高度直接返回时仍重复读取视口高度和内容高度",
       "marker": "dsh-mobile chat tail metrics",
       "test": "scripts/patches/tests/chat-tail-metrics.test.mjs"
+    },
+    {
+      "id": "session-delete-staging",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+      "scope": "engine",
+      "summary": "Exclude timestamped deletion bins and confirmed pending session deletions from discovery without changing stored logs or direct reads.",
+      "provenance": "#2107 A renamed session log can fail workspace indexing before the asynchronous deletion sweep completes.",
+      "marker": "dsh-mobile session delete staging",
+      "test": "scripts/patches/tests/session-delete-staging.test.mjs"
     }
   ],
   "retired": [
