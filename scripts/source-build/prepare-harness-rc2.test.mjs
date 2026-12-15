@@ -93,3 +93,10 @@ test('RC2 is opt-in, main only, not combinable with other candidates or release 
   assert.match(workflow, /--branch "dsh-v\$DSH_CANDIDATE_VERSION"/)
   assert.match(workflow, /上传 APK 产物[^\n]+\n +if: .* !inputs.harness_rc1 && !inputs.harness_rc2 /)
 })
+
+test('RC2 CUA gate builds the parent and primes the offline Rust fixture outside the staging tree', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/build-apk.yml'), 'utf8')
+  const gate = workflow.split('plugin=plugins/dsh-android-phone-control')[1].split('opts=()')[0]
+  assert.match(gate, /cp -R --parents "\$plugin" native\/phone-control-core scripts\/profile-web.cordis.patch.yml/)
+  assert.match(gate, /\(\s+cd "\$test_root"[^]*install-project-dependencies\.mjs[^]*npm --prefix "\$plugin" run build[^]*cargo fetch --locked[^]*cd "\$plugin\/cua-rc2"\s+npm ci --ignore-scripts\s+CUA_NATIVE_FIXTURE=1 npm test\s+\)\s*$/)
+})
