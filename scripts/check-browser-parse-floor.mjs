@@ -17,7 +17,7 @@
 // 没有任何单一 ecmaVersion 能表达这个组合，故判据分两层（见 ECMA_VERSION 处的详细说明）。
 //
 // ── 判据 ───────────────────────────────────────────────────────────────────
-//   1. 清单与 check-browser-syntax-floor 同源（dist/**/*.js + 每个 lib/client.js），
+//   1. 清单与 check-browser-syntax-floor 同源（dist/**/*.js + lib/client.js + 浏览器懒加载分片），
 //      不另立一套口径——两套口径就是两个真源，迟早漂移。
 //   2. 每个文件必须能被 acorn 以 ecmaVersion=12（ES2021，Chromium 87 的语法档位）
 //      解析为 module；parse 抛错即判红，并给出 行:列 + 错误原文。
@@ -66,14 +66,8 @@ const die = (msg, code = 2) => { console.error('CHECK-BROWSER-PARSE-FLOOR 无法
 const ECMA_VERSION = 13
 const ECMA_LABEL = 'ES2022'
 
-/** 清单与 check-browser-syntax-floor 同源：dist/**\/*.js + 每个 lib/client.js。 */
-const isBrowserFace = (rel) => {
-  const p = rel.split(sep).join('/')
-  if (!p.endsWith('.js')) return false
-  if (/(^|\/)dsh-web-frontend\/dist\//.test(p)) return true
-  if (/(^|\/)lib\/client\.js$/.test(p)) return true
-  return false
-}
+import { classifyBrowserAsset } from './lib/browser-syntax-target.mjs'
+const isBrowserFace = rel => classifyBrowserAsset(rel.split(sep).join('/')) !== null
 
 const walkDir = (base, rel, out) => {
   const abs = rel === '' ? base : join(base, rel)
@@ -117,7 +111,7 @@ const materialize = (input) => {
   // `usr/lib/*.so`、`usr/bin/*` 这类成员，落到 NTFS 上是非法文件名（实测：
   //   usr/lib/libgobject-2.0.so.0: Can't create '...': Invalid argument
   // ），整条命令 status!==0 ⇒ 本门 exit 2。Linux/CI 不复现，只有本地跑真产物才看得见。
-  // 而本门只需要 `dist/**/*.js` 与各 `lib/client.js`——它们都在 node_modules 里，路径合法。
+  // 而本门只需要 `dist/**/*.js` 与各 `lib/client.js` 及其浏览器分片——它们都在 node_modules 里，路径合法。
   const wanted = tarMembers(input).filter((m) => isBrowserFaceTarMember(m))
   if (wanted.length === 0) die('tar 内没有浏览器面成员（清单口径与 check-browser-syntax-floor 同源）：' + input)
   // 用 -T <清单文件> 精确解包：成员可能上百个，塞命令行会撞长度上限；也不能用 `-T -`
@@ -266,7 +260,7 @@ const selfTest = async () => {
   t('tar 成员：usr/lib/libmenu.so 不命中（Windows 非法文件名，绝不能进解包清单）', isBrowserFaceTarMember('usr/lib/libmenu.so') === false)
   t('tar 成员：usr/lib/libgobject-2.0.so.0 不命中（同上，带多段版本号的 .so）', isBrowserFaceTarMember('usr/lib/libgobject-2.0.so.0') === false)
   t('tar 成员：usr/bin/bash 不命中', isBrowserFaceTarMember('usr/bin/bash') === false)
-  // 真实解包负控：造一个同时含 .so 与 client.js 的 tar.xz，断言只解出 client.js 且内容可读。
+  // 真实解包负控：只在 PDF 分片放入不兼容的静态块。
   // 这条直接钉住「只解浏览器面成员」这个行为，而不只是钉住判定函数。
   let tarOk = false
   let tarDetail = '（跳过：无 tar）'
@@ -278,23 +272,30 @@ const selfTest = async () => {
       mkdirSync(join(src, 'usr', 'lib', 'node_modules', '@deepseek-ai', 'dsh-client-ui-x', 'lib'), { recursive: true })
       writeFileSync(join(src, 'usr', 'lib', 'libmenu.so'), 'not really an elf')
       writeFileSync(join(src, 'usr', 'lib', 'node_modules', '@deepseek-ai', 'dsh-client-ui-x', 'lib', 'client.js'), 'export const ok = 1\n')
+      const lib = join(src, 'usr', 'lib', 'node_modules', '@deepseek-ai', 'dsh-client-ui-x', 'lib')
+      writeFileSync(join(lib, 'client.pdf.js'), 'class Preview { static {} }')
+      writeFileSync(join(lib, 'client.node.js'), 'not browser JS')
       const tarPath = join(tdir, 'probe.tar.xz')
       const made = spawnSync('tar', ['-cJf', tarPath, '-C', src, 'usr'], { encoding: 'utf8' })
       if (made.status === 0) {
         const m = materialize(tarPath)
         try {
-          tarOk = m.rels.length === 1
-            && /dsh-client-ui-x\/lib\/client\.js$/.test(m.rels[0])
-            && readFileSync(join(m.root, m.rels[0].split('/').join(sep)), 'utf8').includes('ok = 1')
+          const result = await runScan(m.root, m.rels)
+          tarOk = m.rels.length === 2 && result.parsed === 2
+            && m.rels.some(rel => rel.endsWith('/lib/client.js'))
+            && result.staticBlocks.length === 1 && result.staticBlocks[0].rel.endsWith('/lib/client.pdf.js')
           tarDetail = 'rels=' + JSON.stringify(m.rels)
         } finally { m.cleanup() }
       } else { tarDetail = '（跳过：打包失败 ' + (made.stderr || '').slice(0, 120) + '）' }
     } finally { rmSync(tdir, { recursive: true, force: true }) }
   }
-  t('tar 直读：含 .so 与 client.js 的归档只解出 client.js 且内容可读（' + tarDetail + '）', tarOk)
+  t('tar 直读：懒加载分片的静态块必须检出，排除 .so 和 Node 专用脚本（' + tarDetail + '）', tarOk)
   // 清单判据：口径与 check-browser-syntax-floor 同源
   t('清单：dsh-web-frontend/dist/**/*.js 命中', isBrowserFace('node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-abc.js') === true)
   t('清单：任意包 lib/client.js 命中', isBrowserFace('node_modules/@deepseek-ai/dsh-client-ui-foo/lib/client.js') === true)
+  t('清单：终端分片命中', isBrowserFace('pkg/lib/client.terminal.js'))
+  t('清单：名字以 nodejs 开头的浏览器分片命中', isBrowserFace('pkg/lib/client.nodejs-1.js'))
+  t('清单：Node 专用分片不命中', !isBrowserFace('pkg/lib/client.node.internal.js'))
   t('清单：lib/index.js 不命中（不是浏览器面）', isBrowserFace('node_modules/@deepseek-ai/dsh-foo/lib/index.js') === false)
   t('清单：dist 下非 dsh-web-frontend 不命中', isBrowserFace('node_modules/@deepseek-ai/dsh-foo/dist/x.js') === false)
   if (fails.length > 0) {

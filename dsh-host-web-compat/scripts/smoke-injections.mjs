@@ -87,7 +87,22 @@ try {
         breakType() { return this.part.isWordLike ? 'word' : 'none' }
       } },
     }
+    runInNewContext('delete Promise.try', realm)
     runInNewContext(legacyCode, realm)
+    const PagePromise = runInNewContext('Promise', realm)
+    const pageTry = PagePromise.try
+    let dispatched = false
+    const reply = PagePromise.try((data, sink) => {
+      dispatched = true
+      return sink(data)
+    }, 14, n => PagePromise.resolve(n * 3))
+    check('PDF page dispatch is synchronous and adopts async replies', dispatched && await reply === 42)
+    const reason = new Error('PDF callback failed')
+    check('PDF callback throws become rejections',
+      await PagePromise.try(() => { throw reason }).catch(error => error) === reason)
+    runInNewContext(legacyCode, realm)
+    check('page Promise.try is non-enumerable and idempotent',
+      pageTry === PagePromise.try && !Object.keys(PagePromise).includes('try'))
     const original = new Error('test failure')
     const failure = new realm.AggregateError([original], 'boot failed')
     check('legacy error preserves reason', failure.name === 'AggregateError'
@@ -105,13 +120,15 @@ try {
     check('legacy resize yields a box list', size.borderBoxSize[0].inlineSize === 380)
     size.target.mode = 'vertical-lr'
     check('vertical text uses the block width', size.borderBoxSize[0].blockSize === 380)
-    const native = { AggregateError, Intl, Element: class { replaceChildren() {} },
+    class ModernPromise extends Promise { static try() {} }
+    const originalTry = ModernPromise.try
+    const native = { AggregateError, Intl, Promise: ModernPromise, Element: class { replaceChildren() {} },
       DocumentFragment: class { replaceChildren() {} }, ResizeObserverEntry: class { get borderBoxSize() { return 1 } } }
     const replace = native.Element.prototype.replaceChildren
     const segmenter = Intl.Segmenter
     runInNewContext(legacyCode, native)
     check('modern implementations keep their identity', native.Element.prototype.replaceChildren === replace
-      && native.AggregateError === AggregateError && native.Intl.Segmenter === segmenter
+      && native.AggregateError === AggregateError && native.Intl.Segmenter === segmenter && ModernPromise.try === originalTry
       && new native.ResizeObserverEntry().borderBoxSize === 1)
   }
 
