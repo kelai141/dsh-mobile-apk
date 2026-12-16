@@ -13,6 +13,17 @@
 name: build-apk
 
 on:
+  workflow_call:
+    inputs:
+      node_candidate: {type: boolean, default: false}
+      harness_rc1: {type: boolean, default: false}
+      source_audit: {type: boolean, default: false}
+      android_cua_screen: {type: string, default: ''}
+      android_cua_timings: {type: boolean, default: false}
+      abi: {type: string, required: true}
+      suffix: {type: string, required: true}
+      version_code: {type: string, required: true}
+      harness_rc2: {type: boolean, required: true}
   workflow_dispatch:
     inputs:
       abi:
@@ -37,7 +48,7 @@ on:
         type: boolean
         default: false
       harness_rc2:
-        description: '仅验证完整 DSH 0.3.0-rc.2（main，安装号 87，后缀 -test2，Android 9+；不发布）'
+        description: '仅验证完整 DSH 0.3.0-rc.2（main：87/-test2，或 both 90/-2 旧手机控制；Android 9+；不发布）'
         type: boolean
         default: false
       android_cua_screen:
@@ -80,13 +91,17 @@ jobs:
     env:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
+      DSH_RC2_PREVIEW_2: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v0.15.0-preview-2') && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '-2' && inputs.version_code == '90' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc2 && '0.3.0-rc.2' || '0.3.0-rc.1' }}
     steps:
       - name: 限定完整候选来源及版本（仅正式主干构建，不发布）
         if: ${{ inputs.harness_rc1 && (github.ref != 'refs/heads/main' || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
+      - name: 禁止其他引擎、来源或 CUA 使用 preview-2
+        if: ${{ (inputs.suffix == '-2' || github.ref == 'refs/tags/v0.15.0-preview-2') && env.DSH_RC2_PREVIEW_2 != 'true' }}
+        run: exit 1
       - name: 限定 RC2 来源及版本，禁止混用候选
-        if: ${{ inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
       - name: 仅在明确选择 RC2 候选时允许 CUA 测试选项
         if: ${{ (inputs.android_cua_screen != '' && !inputs.harness_rc2) || (inputs.android_cua_timings && inputs.android_cua_screen == '') }}
@@ -108,7 +123,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: base
-          key: lfsbase-${{ matrix.abi }}-${{ hashFiles(format('base/base-dsh.tar.xz'), format('base/base-usr-{0}.tar.xz', matrix.abi)) }}
+          key: lfsbase-${{ matrix.abi }}-${{ hashFiles('base/base-dsh.tar.xz', format('base/base-usr-{0}.tar.xz', matrix.abi)) }}
       - name: 按需拉取 LFS 底座（仅本 ABI，未命中缓存时）
         if: steps.lfs-base.outputs.cache-hit != 'true'
         shell: bash
@@ -351,7 +366,7 @@ jobs:
         # 让 `-Suffix` 变成半截字符串）。走 env 传参，run 里只引用 "$SUFFIX"，shell 不会二次求值。
         env:
           ABI: ${{ matrix.abi }}
-          SUFFIX: ${{ github.event.inputs.suffix }}
+          SUFFIX: ${{ inputs.suffix }}
         run: |
           set -euo pipefail
           node scripts/build-apk.mjs --abi "$ABI" --suffix "$SUFFIX"
@@ -407,8 +422,32 @@ jobs:
             --check-apk "${apks[0]}"
           node scripts/check-native-linux-loader.mjs --apk "${apks[0]}" --abi "$ABI" --require
           python3 scripts/source-build/verify-rc1-apk.py "${apks[0]}" "$ABI" "$GITHUB_SHA" "$GITHUB_WORKSPACE/rc1-upload"
+      - name: 归集 preview-2 签名前材料（不接触发布密钥）
+        if: env.DSH_RC2_PREVIEW_2 == 'true'
+        working-directory: ${{ steps.rc1.outputs.tree }}
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          dest="$GITHUB_WORKSPACE/rc1-upload"
+          cp .deploy-tmp/source-build/plugin-lock-resolution-build.json "$dest/plugin-lock-resolution-$ABI.json"
+          if [[ "$ABI" == arm64 ]]; then
+            cp "$DSH_NATIVE_LINUX_LOADER_DIR/BUILD_INFO.json" "$dest/bionilux-build-info.json"
+            cp "$DSH_LINUX_PINNED_MANIFEST_DIR/linux-release.json" "$dest/bionilux-linux-release.json"
+            (cd "$DSH_NATIVE_LINUX_LOADER_DIR" && sha256sum bionilux-loader-aarch64.so bionilux-loader-x86_64.so) > "$dest/bionilux-loader-sha256.txt"
+            for d in dsh-shell-termux dsh-client-ui-responsive dsh-host-web-compat; do
+              (cd "$d" && npm pack --pack-destination "$dest")
+            done
+          fi
+      - uses: actions/upload-artifact@v4
+        if: env.DSH_RC2_PREVIEW_2 == 'true'
+        with:
+          name: preview-2-input-${{ matrix.abi }}
+          path: rc1-upload/
+          if-no-files-found: error
+          retention-days: 7
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2) }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}

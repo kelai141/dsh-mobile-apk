@@ -23,6 +23,16 @@ def apk(entries):
     return zipfile.ZipFile(buf)
 
 
+class CandidateIdentityTest(unittest.TestCase):
+    def test_distinct_preview_versions(self):
+        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 90, "0.15.0-preview-2")]:
+            text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
+                    f"versionName='{name}'\nminSdkVersion:'28'\n")
+            self.assertEqual(verifier["check_manifest"](text, mode), (code, name))
+            with self.assertRaisesRegex(ValueError, "wrong APK identity"):
+                verifier["check_manifest"](text, not mode)
+
+
 class LicenseInventoryTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
