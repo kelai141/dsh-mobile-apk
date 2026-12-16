@@ -74,7 +74,7 @@ object VdisplayController {
     /** 归属会话（0.14.0 按会话隔离：每块屏只服务创建它的会话）。 */
     val owner: String? = null,
     /** 最近一次被本会话使用（创建/选择/启动/取树）的时间戳，供空闲回收判定。 */
-    var lastUsedAt: Long = android.os.SystemClock.elapsedRealtime(),
+    val usage: IdleUse = IdleUse(allocationId, android.os.SystemClock.elapsedRealtime()),
   )
 
   private val lock = Any()
@@ -98,11 +98,34 @@ object VdisplayController {
    */
   private const val IDLE_RECLAIM_MS = 10 * 60 * 1000L
 
+  /** Registry lock guards all accesses. Keep allocation identity even when Android reuses a display ID. */
+  internal class IdleUse(private val allocationId: Long, var lastUsedAt: Long) {
+    fun renew(expectedAllocationId: Long, now: Long) {
+      if (allocationId == expectedAllocationId) lastUsedAt = now
+    }
+
+    fun expired(now: Long): Boolean = now - lastUsedAt >= IDLE_RECLAIM_MS
+  }
+
   /** 刷新某块屏（或全部）的使用时间；由所有会「用到屏」的操作调用。 */
   private fun touch(alias: String?) = synchronized(lock) {
     val now = android.os.SystemClock.elapsedRealtime()
-    if (alias == null) records.values.forEach { it.lastUsedAt = now }
-    else records[alias]?.lastUsedAt = now
+    if (alias == null) records.values.forEach { it.usage.lastUsedAt = now }
+    else records[alias]?.usage?.lastUsedAt = now
+  }
+
+  // Capture identity before dispatch. A delayed receipt must not keep a
+  // replacement display alive even if Android reuses the display ID.
+  internal fun nativeUseReceipt(alias: String, displayId: Int): (() -> Unit)? = synchronized(lock) {
+    val record = records[alias] ?: return@synchronized null
+    if (record.display.display?.displayId != displayId) return@synchronized null
+    val allocation = record.allocationId
+    val refresh: () -> Unit = {
+      synchronized(lock) {
+        records[alias]?.usage?.renew(allocation, android.os.SystemClock.elapsedRealtime())
+      }
+    }
+    refresh
   }
 
   /**
@@ -112,14 +135,14 @@ object VdisplayController {
    */
   fun reclaimIdle(context: Context): List<String> = synchronized(lock) {
     val now = android.os.SystemClock.elapsedRealtime()
-    val stale = records.values.filter { now - it.lastUsedAt >= IDLE_RECLAIM_MS }.map { it.alias }
+    val stale = records.values.filter { it.usage.expired(now) }.map { it.alias }
     for (alias in stale) {
       val record = records.remove(alias) ?: continue
       runCatching { record.display.release() }
       runCatching { record.reader.close() }
       runCatching { record.thread.quitSafely() }
       record.viewerId?.let { viewerBounds.remove(it) }
-      Log.i(TAG, "reclaimed idle alias=$alias (idle ${(now - record.lastUsedAt) / 1000}s)")
+      Log.i(TAG, "reclaimed idle alias=$alias (idle ${(now - record.usage.lastUsedAt) / 1000}s)")
     }
     if (stale.isNotEmpty()) {
       if (selectedAlias != null && !records.containsKey(selectedAlias)) selectedAlias = records.keys.firstOrNull()

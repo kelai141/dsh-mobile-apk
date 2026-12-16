@@ -1,6 +1,7 @@
 package com.dsharnessmobile.shell.nativecontrol
 
 import com.dsharnessmobile.shell.DeviceControlService
+import com.dsharnessmobile.shell.VdisplayController
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
 
@@ -36,6 +37,14 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
       epoch = plan.getString("epoch"),
       generation = plan.getString("generation"),
     )
+    val refreshUse = VdisplayController.nativeUseReceipt(target.screenId, target.displayId)
+    return dispatch(callId, plan, args, refreshFacts, authorize, service, target)
+      .thenApply { receipt -> recordNativeUse(receipt, refreshUse) }
+  }
+
+  private fun dispatch(callId: String, plan: JSONObject, args: JSONObject, refreshFacts: () -> Boolean,
+    authorize: () -> Boolean, service: android.accessibilityservice.AccessibilityService,
+    target: NativeAccessibilityPlatform.RawTarget): CompletableFuture<JSONObject> {
     val platform = NativeAccessibilityPlatform(service)
     if (plan.getString("operation") == "snapshot") {
       return platform.snapshot(target, authorize).thenApply { outcome ->
@@ -134,4 +143,9 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
   private fun rejected(code: String): CompletableFuture<JSONObject> = CompletableFuture.completedFuture(
     JSONObject().put("ok", false).put("code", code).put("executed", "no"),
   )
+}
+
+internal fun recordNativeUse(receipt: JSONObject, refresh: (() -> Unit)?): JSONObject {
+  if (receipt.optBoolean("ok") && receipt.optString("executed") == "yes") refresh?.invoke()
+  return receipt
 }
