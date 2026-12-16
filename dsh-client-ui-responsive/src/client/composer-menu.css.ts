@@ -71,6 +71,19 @@ body [data-dsh-android-model-menu][data-menu-material='translucent'] > [aria-hid
   backdrop-filter: none;
 }
 
+/* Legacy WebViews ignore the upstream :has() search width and inset shorthand. */
+body [data-dsh-workspace-picker][data-menu-popup] {
+  min-width: min(216px, var(--dsh-workspace-available-width));
+}
+body [data-dsh-workspace-picker][data-menu-material='translucent'] > [aria-hidden='true'] {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--dsw-alias-bg-module-platform);
+  backdrop-filter: none;
+}
+
 /* Containment: the guard marks the painted card of every open popup and writes
    its shifts, keeping the card inside the viewport. The Y half of the pair is
    what moves a portaled model menu out from under the soft keyboard: ModelSelect

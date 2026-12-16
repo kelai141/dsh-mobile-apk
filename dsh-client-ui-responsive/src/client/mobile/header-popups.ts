@@ -16,6 +16,9 @@ const SUBAGENT_PANEL = '[data-subagent-panel]'
 const SUBAGENT_TRIGGER = '[data-subagent-action] button[aria-expanded="true"]'
 const VIEW_OPTIONS_MENU = '[role="menu"][class*="_viewOptionsMenu"]'
 const VIEW_OPTIONS_TRIGGER = '[data-sidebar-workspace-header] svg[data-icon="dsw-icon-sliders-two-outline-regular"]'
+const WORKSPACE_SLOT = '[data-composer-seat] button[aria-haspopup="menu"][aria-expanded="true"] + [data-slot="conversation.hero.workspace"]'
+const WORKSPACE_PORTAL = ':scope > [data-anchor-side="bottom"][data-anchor-align="start"]:not([data-context-menu])'
+const WORKSPACE_PICKER = 'data-dsh-workspace-picker'
 export const SESSION_MENU_TRIGGER = 'button[data-context-menu-trigger][class*="headerMenuButton"]'
 const SESSION_MENU = '[data-context-menu][role="menu"]'
 const MARKER = 'data-dsh-header-popup'
@@ -59,6 +62,7 @@ export class HeaderPopups {
   private active: HTMLUListElement | null = null
   private catalog: HTMLElement | null = null
   private viewOptions: HTMLElement | null = null
+  private workspacePicker: HTMLElement | null = null
   private sessionMenu: HTMLElement | null = null
   private statDialog: HTMLElement | null = null
   private statTrigger: HTMLElement | null = null
@@ -70,7 +74,7 @@ export class HeaderPopups {
 
   private readonly onViewportChange = (): void => { this.schedule() }
   private readonly onImeChange = (): void => {
-    if (this.active !== null || this.catalog !== null || this.viewOptions !== null || this.sessionMenu !== null || this.statDialog !== null) {
+    if (this.active || this.catalog || this.viewOptions || this.workspacePicker || this.sessionMenu || this.statDialog) {
       this.schedule()
     }
   }
@@ -86,7 +90,8 @@ export class HeaderPopups {
   private readonly onScroll = (event: Event): void => {
     const affects = (panel: HTMLElement | null): boolean =>
       panel !== null && !(event.target instanceof Node && panel.contains(event.target))
-    if (this.active !== null || affects(this.catalog) || affects(this.viewOptions) || affects(this.sessionMenu) || affects(this.statDialog)) {
+    if (this.active || affects(this.catalog) || affects(this.viewOptions) || affects(this.workspacePicker) ||
+      affects(this.sessionMenu) || affects(this.statDialog)) {
       this.schedule()
     }
   }
@@ -95,13 +100,19 @@ export class HeaderPopups {
     if (this.attached) return
     this.attached = true
     this.generation++
-    this.observer = new MutationObserver(records => { if (affectsShell(records)) this.schedule() })
+    this.observer = new MutationObserver(records => {
+      if (!this.workspacePicker && records.every(record => record.target === document.documentElement)) return
+      if (affectsShell(records)) this.schedule()
+    })
     this.observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ['aria-expanded'],
     })
+    // On keyboard dismissal the overlap can reach zero before the composer
+    // returns to its full height. The final IME flag change has no inset event.
+    this.observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dsh-ime'] })
     window.addEventListener('resize', this.onViewportChange)
     window.addEventListener('dsh-page-ime-change', this.onImeChange)
     window.addEventListener('scroll', this.onScroll, true)
@@ -126,10 +137,12 @@ export class HeaderPopups {
     this.restore()
     this.clearAnchoredStyles(this.catalog)
     this.clearAnchoredStyles(this.viewOptions)
+    this.clearAnchoredStyles(this.workspacePicker)
     this.clearAnchoredStyles(this.sessionMenu)
     this.clearAnchoredStyles(this.statDialog)
     this.catalog = null
     this.viewOptions = null
+    this.workspacePicker = null
     this.sessionMenu = null
     this.statDialog = null
     this.statTrigger = null
@@ -146,6 +159,7 @@ export class HeaderPopups {
       this.sync()
       this.syncCatalog()
       this.syncViewOptions()
+      this.syncWorkspacePicker()
       this.syncSessionMenu()
       this.syncStatDialog()
     })
@@ -233,6 +247,20 @@ export class HeaderPopups {
     this.viewOptions = this.syncAnchoredPopup(this.viewOptions, panel, trigger, 200, true)
   }
 
+  private syncWorkspacePicker(): void {
+    if (globalThis.CSS?.supports?.('top', 'anchor(bottom)')) return
+    // The workspace chip precedes its slot outside the composer card. Its
+    // body portal has no aria-controls link, and search moves the menu role
+    // inside the surface. Never choose between competing portals.
+    const trigger = document.querySelector(WORKSPACE_SLOT)?.previousElementSibling
+    const panels = trigger ? [...document.body.querySelectorAll<HTMLElement>(WORKSPACE_PORTAL)]
+      .filter(panel => panel.matches('[data-menu-popup], [role="menu"]') &&
+        panel.style.getPropertyValue('--dsh-menu-visible-rows') !== '') : []
+    const panel = panels.length === 1 ? panels[0] ?? null : null
+    panel?.toggleAttribute(WORKSPACE_PICKER, true)
+    this.workspacePicker = this.syncAnchoredPopup(this.workspacePicker, panel, trigger, 360, false, true)
+  }
+
   private syncSessionMenu(): void {
     if (globalThis.CSS?.supports?.('top', 'anchor(bottom)')) return
     const trigger = document.querySelector(`${SESSION_MENU_TRIGGER}[aria-expanded="true"]`)
@@ -278,8 +306,12 @@ export class HeaderPopups {
     const safe = getComputedStyle(root)
     const inset = (edge: string): number => parseFloat(safe.getPropertyValue(edge)) || 0
     const navBottom = root.hasAttribute('data-dsh-ime') ? 0 : inset('--dsh-android-navbar-bottom')
+    // Search focuses on open. A letterboxed WebView can report less page
+    // overlap than the keyboard covers in its fixed layout viewport.
+    const workspace = panel.hasAttribute(WORKSPACE_PICKER)
+    const ime = workspace && inset('--dsh-android-page-ime-overlap') > 0 ? inset('--dsh-android-ime-bottom') : 0
     const safeTop = Math.max(viewport.top, inset('--dsh-android-system-top')) + VIEWPORT_MARGIN
-    const safeBottom = Math.min(viewport.top + viewport.height, window.innerHeight - navBottom) - VIEWPORT_MARGIN
+    const safeBottom = Math.min(viewport.top + viewport.height, window.innerHeight - Math.max(navBottom, ime)) - VIEWPORT_MARGIN
     const anchor = trigger.getBoundingClientRect()
     const top = Math.min(safeBottom, Math.max(safeTop, anchor.bottom + POPUP_GAP))
     const bottom = Math.max(safeTop, Math.min(safeBottom, anchor.top - POPUP_GAP))
@@ -293,6 +325,7 @@ export class HeaderPopups {
       window.innerWidth - inset('--dsh-android-system-right'),
     ) - VIEWPORT_MARGIN
     const availableWidth = Math.max(1, rightEdge - leftEdge)
+    if (workspace) panel.style.setProperty('--dsh-workspace-available-width', `${availableWidth}px`)
     const measuredWidth = naturalWidth && panel.offsetWidth > 0 ? panel.offsetWidth : preferredWidth
     const width = Math.min(measuredWidth, availableWidth)
     const anchorLeft = alignEnd ? anchor.right - width : anchor.left
@@ -312,6 +345,10 @@ export class HeaderPopups {
 
   private clearAnchoredStyles(panel: HTMLElement | null): void {
     if (panel === null) return
+    if (panel.hasAttribute(WORKSPACE_PICKER)) {
+      panel.removeAttribute(WORKSPACE_PICKER)
+      panel.style.removeProperty('--dsh-workspace-available-width')
+    }
     for (const prop of ANCHORED_STYLES) panel.style.removeProperty(prop)
   }
 }
