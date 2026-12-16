@@ -482,7 +482,9 @@ internal class OverlayCardView(
       if (row.id in plan.changedIds) bindTranscriptRow(holder, row)
       if (transcriptColumn.indexOfChild(holder.root) != index) {
         if (holder.root.parent === transcriptColumn) transcriptColumn.removeView(holder.root)
-        transcriptColumn.addView(holder.root, index, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        transcriptColumn.addView(holder.root, index, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+          bottomMargin = dp(if (row.role == "tool") 2 else 8)
+        })
       }
       // 只有真正新增的消息才淡入；流式追加与重排沿用原位（否则读历史时整列会闪）。
       if (fresh) rowReveal.reveal(holder.root, index, revealEnabled())
@@ -513,15 +515,17 @@ internal class OverlayCardView(
         null -> colorTextSecondary
       })
     }
-    holder.root.background = if (tool || row.role == "user") GradientDrawable().apply {
+    // Durable tools replace live summaries in the same V2 card; keep the compact, bare styling.
+    holder.root.background = if (row.role == "user") GradientDrawable().apply {
       cornerRadius = dp(12).toFloat()
-      setColor(withAlpha(colorChip, if (tool) 0.7f else 0.5f))
-      if (tool) setStroke(dp(1), colorBorder)
+      setColor(withAlpha(colorChip, 0.5f))
     } else null
     // A tool row is a summary line first: chevron affordance, expanded detail only on tap.
     holder.detail.visibility = if (tool && holder.expanded) View.VISIBLE else View.GONE
-    val inset = if (tool || row.role == "user") dp(10) else 0
-    holder.root.setPadding(inset, dp(8), inset, dp(10))
+    val inset = if (row.role == "user") dp(10) else 0
+    holder.root.setPadding(inset, dp(if (tool) 3 else 8), inset, dp(if (tool) 3 else 10))
+    holder.role.textSize = if (tool) 12f else 13f
+    holder.role.setTypeface(null, if (tool) Typeface.NORMAL else Typeface.BOLD)
     holder.body.visibility = if (tool) View.GONE else View.VISIBLE
     var markdownTruncated = false
     if (row.role == "assistant") {
@@ -538,7 +542,7 @@ internal class OverlayCardView(
       val hint = overlaySingleLine(OverlayToolSummary.hint(row.arguments))
       holder.role.text = (if (holder.expanded) "\u25BE " else "\u25B8 ") + label +
         if (hint.isEmpty()) "" else "  \u00B7  " + hint
-      holder.role.contentDescription = UiText.t(
+      holder.role.contentDescription = label + " · " + UiText.t(
         context,
         if (holder.expanded) "收起工具详情" else "展开工具详情",
         if (holder.expanded) "Collapse tool details" else "Expand tool details",
@@ -550,6 +554,7 @@ internal class OverlayCardView(
         bindTranscriptRow(holder, sameRow)
       }
     } else {
+      holder.role.contentDescription = null
       holder.root.setOnClickListener(null)
     }
     holder.arguments.setTextIfChanged(if (tool) row.arguments else "")
@@ -605,8 +610,7 @@ internal class OverlayCardView(
       if (monospace) typeface = Typeface.MONOSPACE
     }
     fun bodyParams() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) }
-    // Hierarchy by type, not decoration: tool name is the primary line (13sp bold),
-    // state/labels are 10.5sp tertiary, argument and result bodies are 11.5sp monospace secondary.
+    // Bind applies compact tool or message heading style. State labels and literal detail stay separate.
     val role = label().apply {
       tag = "overlay-card-row-role"
       textSize = 13f
