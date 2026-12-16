@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
       harness_rc2:
-        description: '仅验证完整 DSH 0.3.0-rc.2（main，安装号 87，后缀 -test2，Android 9+；不发布）'
+        description: '仅验证完整 DSH 0.3.0-rc.2（main: 87/-test2；test/preview-2-rc2-arm64-90: arm64 90/-2 旧手机控制；不发布）'
         type: boolean
         default: false
       android_cua_screen:
@@ -80,13 +80,17 @@ jobs:
     env:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
+      DSH_RC2_PREVIEW_2: ${{ github.ref == 'refs/heads/test/preview-2-rc2-arm64-90' && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-2' && inputs.version_code == '90' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc2 && '0.3.0-rc.2' || '0.3.0-rc.1' }}
     steps:
       - name: 限定完整候选来源及版本（仅正式主干构建，不发布）
         if: ${{ inputs.harness_rc1 && (github.ref != 'refs/heads/main' || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
+      - name: 禁止 preview-2 误走旧引擎或混入实验 CUA
+        if: ${{ (github.ref == 'refs/heads/test/preview-2-rc2-arm64-90' || (inputs.suffix == '-2' && inputs.version_code == '90')) && env.DSH_RC2_PREVIEW_2 != 'true' }}
+        run: exit 1
       - name: 限定 RC2 来源及版本，禁止混用候选
-        if: ${{ inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
       - name: 仅在明确选择 RC2 候选时允许 CUA 测试选项
         if: ${{ (inputs.android_cua_screen != '' && !inputs.harness_rc2) || (inputs.android_cua_timings && inputs.android_cua_screen == '') }}
@@ -407,8 +411,16 @@ jobs:
             --check-apk "${apks[0]}"
           node scripts/check-native-linux-loader.mjs --apk "${apks[0]}" --abi "$ABI" --require
           python3 scripts/source-build/verify-rc1-apk.py "${apks[0]}" "$ABI" "$GITHUB_SHA" "$GITHUB_WORKSPACE/rc1-upload"
+      - name: 上传 preview-2 旧手机控制测试包和核对记录
+        if: ${{ env.DSH_RC2_PREVIEW_2 == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-mobile-apk-arm64-preview-2-rc2
+          path: rc1-upload/
+          if-no-files-found: error
+          retention-days: 14
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2) }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}

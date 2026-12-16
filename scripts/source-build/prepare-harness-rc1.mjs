@@ -236,7 +236,10 @@ async function main() {
   const config = readFileSync(gradle, 'utf8')
   assert.equal(config.match(/^    minSdk = 26$/gm)?.length, 1)
   writeFileSync(gradle, config.replace(/^    minSdk = 26$/m, '    minSdk = 28'))
-  const summary = { stage: 'inputs-only', versionCode: 87, versionName: '0.15.0-preview-test2', source, version, commit, overlay: digest(overlay),
+  const preview2 = process.env.DSH_RC2_PREVIEW_2 === 'true'
+  if (preview2) assert(version === '0.3.0-rc.2' && opt.abi === 'arm64', 'invalid preview-2 target')
+  const summary = { stage: 'inputs-only', versionCode: preview2 ? 90 : 87,
+    versionName: preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2', source, version, commit, overlay: digest(overlay),
     contract: digest(contractPath), lock: lock.lockSha256, bases: lock.nodeBases, assets: lock.assetsSha256[opt.abi], abi: opt.abi }
   write(join(out, '.deploy-tmp/rc1-inputs.json'), summary)
   console.log(summary)
