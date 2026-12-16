@@ -1746,6 +1746,21 @@ describe('手机控制页即时语言与首屏收敛', () => {
     expect(el.textContent).toContain('无法在未 root 的设备上赋予该权限')
   })
 
+  it.each([true, false])('按 requested=%s 区分请求派发和实际授权', async (requested) => {
+    const status = { installed: true, running: true, granted: false, bound: false }
+    const requestShizukuPermission = vi.fn(() => JSON.stringify({ ...status, requested }))
+    const el = await renderShizuku({
+      shizukuStatus: () => shizukuJson(status),
+      requestShizukuPermission,
+    })
+    const button = [...el.querySelectorAll('button')].find(b => b.textContent === '请求 Shizuku 授权')!
+    await act(async () => { button.click() })
+    expect(requestShizukuPermission).toHaveBeenCalledTimes(1)
+    expect(el.textContent).toContain(requested ? '已发起 Shizuku 授权请求' : '未能发起 Shizuku 授权请求')
+    expect(el.textContent).not.toContain('请求 Shizuku 授权失败')
+    expect(el.textContent).not.toContain('通道已就绪')
+  })
+
   it('Shizuku 依据 installed/running/granted 只给一个显式入口，绝不自动请求', async () => {
     const requestShizukuPermission = vi.fn(() => JSON.stringify({ ok: true }))
     const states = [
