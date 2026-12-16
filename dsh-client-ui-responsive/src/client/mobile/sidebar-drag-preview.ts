@@ -51,8 +51,7 @@ function slideTargets(side: 'left' | 'right'): HTMLElement[] {
 /** 右栏收起的行程：与上游 `translateX(var(--dsh-sidebar-width))` 同一参照（fullscreen 为
  * 面板宽度 = 100vw，push 为列宽）。不能再用百分比：split 下每个 host 只有面板一半宽、
  * 气泡头更是与 host 同宽不同，百分比会让同一帧里各元素位移各不相同。 */
-function rightSlideDistance(): number {
-  const panel = document.querySelector<HTMLElement>(RIGHT_PANEL_SELECTOR)
+function rightSlideDistance(panel: HTMLElement | null): number {
   const measured = panel?.getBoundingClientRect().width ?? 0
   return measured > 0 ? measured : document.documentElement.clientWidth || window.innerWidth || 0
 }
@@ -62,13 +61,13 @@ function rightSlideDistance(): number {
  * @param progress - 0..1，1 = 完全展开。
  * @param side - 哪一根侧栏。
  */
-function paint(progress: number, side: 'left' | 'right'): void {
+function paint(progress: number, side: 'left' | 'right', targets: HTMLElement[], width = 0): void {
   const clamped = progress < 0 ? 0 : progress > 1 ? 1 : progress
   // 左抽屉收起在 -100%（百分比参照自身宽度，即抽屉宽）。右栏按像素行程统一换算。
   const transform = side === 'left'
     ? `translateX(-${(1 - clamped) * 100}%)`
-    : `translateX(${(1 - clamped) * rightSlideDistance()}px)`
-  for (const element of slideTargets(side)) {
+    : `translateX(${(1 - clamped) * width}px)`
+  for (const element of targets) {
     element.style.transform = transform
     // 右栏收起态是 visibility:hidden（上游规则），不翻回来的话向右侧拖动时它根本不可见，
     // 跟手就成了"看不见的位移"。拖动期间一律可见，松手后由 endPreview 交还 CSS：展开态
@@ -82,53 +81,60 @@ function settingsPinned(): boolean {
   return document.documentElement.hasAttribute('data-dsh-settings-open')
 }
 
-/**
- * 手势源需要的三个回调，绑定到当前 DOM 的侧栏元素上。
- *
- * 元素每次查询而不缓存：上游重挂载会换掉 panel 节点（React 重建），缓存会写到已脱离的节点上，
- * 表现为"偶尔某次拖动不跟手"。
- */
+/** Cache only for the current gesture. React can replace either drawer mid-drag. */
 export class SidebarDragPreview {
-  /** 左抽屉是否写过内联位移（决定 endPreview 要不要清它）。 */
-  private leftPainted = false
-  /** 右栏是否写过内联位移。 */
-  private rightPainted = false
+  private left: HTMLElement[] = []
+  private right: HTMLElement[] = []
+  private width = 0
+  private panel: HTMLElement | null = null
+  private observer: MutationObserver | null = null
+  private dirty = false
+  private progress = 0
 
-  /**
-   * 左抽屉实时展开度。
-   * @param progress - 0..1。
-   */
   readonly previewLeft = (progress: number): void => {
-    // 设置面板态由 CSS 钉住抽屉（transform:none），内联位移会把它拖走 —— 不落点。
     if (settingsPinned()) return
-    this.leftPainted = true
-    paint(progress, 'left')
+    if (!this.left[0]?.isConnected) this.left = slideTargets('left')
+    paint(progress, 'left', this.left)
   }
 
-  /**
-   * 右栏实时展开度。
-   * @param progress - 0..1。
-   */
   readonly previewRight = (progress: number): void => {
-    this.rightPainted = true
-    paint(progress, 'right')
-  }
-
-  /**
-   * 松手 / 取消 / 多指打断 / detach 的唯一复位出口：清掉内联位移，把位移权交回 CSS 过渡。
-   * 不触碰任何开合状态 —— 状态提交已由手势源在同一帧先完成。
-   */
-  readonly endPreview = (): void => {
-    if (this.leftPainted) {
-      this.leftPainted = false
-      for (const element of slideTargets('left')) element.style.transform = ''
-    }
-    if (this.rightPainted) {
-      this.rightPainted = false
-      for (const element of slideTargets('right')) {
-        element.style.transform = ''
-        element.style.visibility = ''
+    this.progress = progress
+    if (!this.panel?.isConnected || this.dirty || this.observer?.takeRecords().length) {
+      this.observer?.disconnect()
+      const panel = document.querySelector<HTMLElement>(RIGHT_PANEL_SELECTOR)
+      const next = slideTargets('right')
+      for (const element of this.right) {
+        if (!next.includes(element)) {
+          element.style.transform = ''
+          element.style.visibility = ''
+        }
+      }
+      if (panel !== this.panel || !this.width) this.width = rightSlideDistance(panel)
+      this.panel = panel
+      this.right = next
+      this.dirty = false
+      if (panel) {
+        this.observer ??= new MutationObserver(() => {
+          this.dirty = true
+          this.previewRight(this.progress)
+        })
+        this.observer.observe(panel, { childList: true, subtree: true, attributes: true,
+          attributeFilter: ['data-dockkit-host', 'data-dockkit-empty', 'data-dockkit-divider', 'data-dsh-bubble-nav'] })
       }
     }
+    paint(progress, 'right', this.right, this.width)
+  }
+
+  readonly endPreview = (): void => {
+    this.observer?.disconnect()
+    this.panel = null
+    this.width = 0
+    for (const element of this.left) element.style.transform = ''
+    for (const element of this.right) {
+      element.style.transform = ''
+      element.style.visibility = ''
+    }
+    this.left = []
+    this.right = []
   }
 }

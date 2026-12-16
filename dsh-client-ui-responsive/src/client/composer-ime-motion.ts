@@ -56,7 +56,11 @@ export class ComposerImeMotion {
           this.clearMotion()
         } else if (flight.timeout !== undefined) {
           const progress = (overlap - flight.start) / (target - flight.start)
-          flight.animation.currentTime = flight.duration * Math.max(0, Math.min(1, progress))
+          const expected = flight.duration * Math.max(0, Math.min(1, progress))
+          // Let the compositor bridge delayed samples. Catch up immediately, but
+          // do not rewind for a sample that is only one display frame late.
+          const painted = Number(flight.animation.currentTime)
+          if (painted < expected || painted > expected + 16) flight.animation.currentTime = expected
         }
       }
       return
@@ -116,9 +120,8 @@ export class ComposerImeMotion {
     }
     this.flight = { animation, clip, start: overlap, duration }
     if (sampled) {
-      // Native insets already carry the IME easing. Seek only the transform,
+      // Native insets carry the IME easing. Correct only the running transform,
       // never the layout. A dropped last event must not leave the seat raised.
-      animation.pause()
       animation.currentTime = 0
       this.flight.timeout = window.setTimeout(settle, duration + 100)
     } else {
