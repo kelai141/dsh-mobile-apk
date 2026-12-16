@@ -41,7 +41,7 @@ import androidx.core.content.ContextCompat
  *
  * 结构（自上而下）：
  *  1. 紧凑状态行：stateLabel + 工具数；无关闭/隐藏/形态按钮或其命中占位；
- *  2. ScrollView（weight=1）内保留思考/工具/待答和真实多行对话，内容再长也不挤掉把手；
+ *  2. ScrollView（weight=1）内先显示历史导航与真实多行对话，再接实时思考/工具/待答，内容再长也不挤掉把手；
  *  3. 单行思考（13sp 次文字，空则 GONE）与工具行（状态点 + 标题/详情，上限 50 行）；
  *  4. 说明行 footerLine（11sp，空则 GONE）；
  *  5. 待答区：approval 渲染「允许」「拒绝」，question 只渲染「回答」；
@@ -204,12 +204,12 @@ internal class OverlayCardView(
 
   private val scrollBody = LinearLayout(context).apply {
     orientation = LinearLayout.VERTICAL
+    addView(historyControls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    addView(transcriptColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     addView(thinkingLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     addView(rowsColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     addView(footerLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     addView(pendingColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    addView(historyControls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    addView(transcriptColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
   }
   private val scrollView = ScrollView(context).apply {
     isFillViewport = false
