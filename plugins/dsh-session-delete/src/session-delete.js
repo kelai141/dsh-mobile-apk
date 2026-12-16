@@ -277,7 +277,7 @@ async function deleteResolvedSessionDir({ sessionId, dir, log, removeDir, afterR
  *   incomplete: boolean,
  *   problems: string[],
  *   quarantineEntries: string[],
- *   graveyardTargets: string[],
+ *   graveyardTargets: Array<{ path: string, sessionId?: string }>,
  *   liveDirsById: Map<string, string>,
  *   protectedIds: Set<string>,
  * }>} 扫描快照。
@@ -342,16 +342,15 @@ async function scanStoredStorage(home, options = {}) {
           const target = join(trash, candidate.name)
           snapshot.quarantineEntries.push(target)
           // 只有「明确删除留下的」隔离墓地参与清扫；可恢复隔离件永不过期（issue #1587）。
-          if (QUARANTINED_GRAVEYARD_PATTERN.test(candidate.name)) snapshot.graveyardTargets.push(target)
+          if (QUARANTINED_GRAVEYARD_PATTERN.test(candidate.name)) snapshot.graveyardTargets.push({ path: target })
         }
         continue
       }
-      if (GRAVEYARD_PATTERN.test(entry.name)) {
-        const dot = entry.name.indexOf('.deleting-')
-        const id = dot > 0 ? entry.name.slice(0, dot) : ''
-        if (SESSION_ID_PATTERN.test(id)) snapshot.protectedIds.add(id)
+      const owner = graveyardSessionId(entry.name)
+      if (owner) {
+        snapshot.protectedIds.add(owner)
+        snapshot.graveyardTargets.push({ path: join(workspaceDir, entry.name), sessionId: owner })
       }
-      if (entry.name.includes('.deleting-')) snapshot.graveyardTargets.push(join(workspaceDir, entry.name))
       if (SESSION_ID_PATTERN.test(entry.name)) snapshot.liveDirsById.set(entry.name, join(workspaceDir, entry.name))
     }
   }
@@ -364,11 +363,9 @@ async function scanStoredStorage(home, options = {}) {
  * `deleteStoredSession` renames the session directory to
  * `<dir>.deleting-<t>` before removing it; if the process dies (or `rm` fails)
  * between the two steps the graveyard stays forever with nothing to clean it
- * up. Directories carrying the `.deleting-` marker are only ever produced by
- * that rename step, so the suffix alone identifies them — normal session
- * directories and unrelated files are never touched. Best-effort: every
- * failure (missing root, unreadable workspace, busy file) is swallowed; the
- * sweep must never break route registration.
+ * up. Workspace directories may also contain independent dotted ids.
+ * Check their logs immediately before removal. Quarantine has its own
+ * timestamped namespace. Leave unreadable candidates for a later retry.
  *
  * @param {string} home - absolute `DSH_HOME`.
  * @returns {Promise<string[]>} removed graveyard paths (empty when none).
@@ -377,10 +374,11 @@ export async function sweepGraveyards(home) {
   const removed = []
   if (typeof home !== 'string' || home === '') return removed
   const snapshot = await scanStoredStorage(home)
-  for (const target of snapshot.graveyardTargets) {
+  for (const { path, sessionId } of snapshot.graveyardTargets) {
     try {
-      await rm(target, { recursive: true, force: true })
-      removed.push(target)
+      if (sessionId && !await matchesGraveyardOwner(path, sessionId)) continue
+      await rm(path, { recursive: true, force: true })
+      removed.push(path)
     } catch {
       /* busy or unreadable: leave it for the next sweep */
     }
@@ -457,7 +455,26 @@ async function directoryBytes(dir, shouldStop = () => false) {
  * 实测（当前 main）：仅剩 `<id>.deleting-abc` 时 deleteStoredSession 抛 not-found，
  * 目录存在=true。
  */
-const GRAVEYARD_PATTERN = /\.deleting-[0-9a-z]+$/i
+function graveyardSessionId(name) {
+  const dot = name.indexOf('.')
+  if (dot < 0 || !/^(?:\.deleting-[0-9a-z]+)+$/.test(name.slice(dot))) return null
+  const id = name.slice(0, dot)
+  return SESSION_ID_PATTERN.test(id) ? id : null
+}
+
+// A retry can append a second suffix. Every surviving log must still
+// belong to the original id. A partial removal may leave only lock files.
+async function matchesGraveyardOwner(dir, sessionId) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const match = LOG_NAME_RE.exec(entry.name)
+    if (!match) continue
+    if (!entry.isFile()) throw new Error('session log is not a regular file')
+    const header = await readSessionLogHeader(join(dir, entry.name), Boolean(match[2]))
+    if (typeof header?.id !== 'string' || !header.id) throw new Error('missing session log identity')
+    if (header.id !== sessionId) return false
+  }
+  return true
+}
 
 /**
  * 找出某个会话**已被移出扫描路径**的墓地目录（`<工作区>/<id>.deleting-*`）。
@@ -488,10 +505,15 @@ export async function findGraveyardDirs(root, sessionId, options = {}) {
       continue
     }
     for (const entry of entries) {
-      if (!entry.name.startsWith(sessionId + '.') || !GRAVEYARD_PATTERN.test(entry.name)) continue
+      if (graveyardSessionId(entry.name) !== sessionId) continue
       // 链接不是本插件产生的形态（rename 只会搬目录）：跳过，绝不顺着它删到树外。
       if (!entry.isDirectory()) continue
-      hits.push(join(root, workspace.name, entry.name))
+      const dir = join(root, workspace.name, entry.name)
+      try {
+        if (await matchesGraveyardOwner(dir, sessionId)) hits.push(dir)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') options.onProblem?.('cannot establish deletion ownership: ' + dir)
+      }
     }
   }
   return hits.sort()
@@ -778,6 +800,26 @@ async function readZstdFirstLine(filePath) {
   }
 }
 
+/** Read only the bounded first line, even for large or damaged logs. */
+async function readSessionLogHeader(filePath, zstd) {
+  if (zstd) {
+    const line = await readZstdFirstLine(filePath)
+    if (line === null) throw new Error('unreadable compressed session header')
+    return JSON.parse(line)
+  }
+  const handle = await open(filePath, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(SESSION_LOG_HEADER_MAX_BYTES)
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0)
+    if (!bytesRead) return undefined
+    const slice = buf.subarray(0, bytesRead)
+    const nl = slice.indexOf(10)
+    return JSON.parse(slice.toString('utf8', 0, nl < 0 ? bytesRead : nl))
+  } finally {
+    await handle.close()
+  }
+}
+
 /** Read the header line identity `{ createdAt, formatVersion }` from a session's active log file. */
 async function readSessionLogIdentity(sessionDir) {
   let entries
@@ -799,25 +841,7 @@ async function readSessionLogIdentity(sessionDir) {
   for (const candidate of candidates) {
     const filePath = join(sessionDir, candidate.name)
     try {
-      let headerText
-      if (!candidate.zstd) {
-        const handle = await open(filePath, 'r')
-        try {
-          const buf = Buffer.allocUnsafe(SESSION_LOG_HEADER_MAX_BYTES)
-          const { bytesRead } = await handle.read(buf, 0, buf.length, 0)
-          if (bytesRead <= 0) continue
-          const slice = buf.subarray(0, bytesRead)
-          const nl = slice.indexOf(10)
-          headerText = (nl >= 0 ? slice.subarray(0, nl) : slice).toString('utf8')
-        } finally {
-          await handle.close()
-        }
-      } else {
-        headerText = await readZstdFirstLine(filePath)
-        // 取不到首行 = 身份未知：原样交给调用方保留缓存（fail-closed）。
-        if (headerText === null) return null
-      }
-      const header = JSON.parse(headerText)
+      const header = await readSessionLogHeader(filePath, candidate.zstd)
       if (header && typeof header === 'object' && !Array.isArray(header)) {
         return {
           createdAt: typeof header.createdAt === 'number' && Number.isSafeInteger(header.createdAt) ? header.createdAt : undefined,

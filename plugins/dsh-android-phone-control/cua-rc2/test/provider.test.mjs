@@ -75,7 +75,7 @@ function app(t, answer = 'Allow for this session', traceTimings = false) {
     return () => registrations.delete(tool.name)
   } })
   ctx.provide('computerUse', { get providerName() { return state.provider }, register(name) { state.provider = name; return () => { state.provider = undefined } } })
-  ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: () => () => {} })
+  ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: section => { state.guidance = section.text(); return () => {} } })
   ctx.provide('userQuestions', { async ask({questions}) {
     state.approved++
     assert.match(questions[0].question, /virtual-1/)
@@ -95,6 +95,12 @@ function app(t, answer = 'Allow for this session', traceTimings = false) {
   }
   return { api, state, select, screen, send, ctx, bridge, session, tool }
 }
+
+test('raw CUA instructions name the registered screenshot method', t => {
+  const { state } = app(t)
+  assert.match(state.guidance, /call screenshot with appHandle and windowId/)
+  assert.doesNotMatch(state.guidance, /getScreenshot/)
+})
 
 test('real RC2 tool and native bridge with a fixture socket client: inspect, invoke, replace and observe', async t => {
   const { api, state, select } = app(t)

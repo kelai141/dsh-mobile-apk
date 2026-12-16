@@ -58,8 +58,12 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
   installCua(ctx, CuaConfig({ agentPreset: false, blockSystemInput: true, offerSkill: false }), {
     helperPath: 'android:private-native-control',
     capabilities: startup,
-    getGuidance: () => 'Android virtual display only. Call getCapabilities, getApp("' + screenId +
-      '"), listWindows, then getState on that window. Use a fresh element for each invoke or setValue. When screenRecording is true, use getScreenshot on that window. No coordinate input.',
+    getGuidance: mode => 'Android virtual display only. Call getCapabilities, getApp("' + screenId +
+      '"), listWindows, then getState on that window. Use a fresh element for each invoke or setValue. ' +
+      (mode === 'raw'
+        ? 'When screenRecording is true, call screenshot with appHandle and windowId.'
+        : 'When screenRecording is true, call getScreenshot() on that window.') +
+      ' No coordinate input.',
     createChannel: () => channel(screenId, bridge, () => {
       const call = active.getStore()
       if (!enabled() || !call?.open || call.agent.session !== call.session ||

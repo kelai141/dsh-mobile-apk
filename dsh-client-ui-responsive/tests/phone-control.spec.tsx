@@ -594,6 +594,31 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).not.toContain('语义读取、点击与输入已可用')
   })
 
+  it.each([
+    ['enabled-unbound-never-connected', '尚无成功连接记录。'],
+    ['enabled-unbound-no-disconnect-record', '上次连接后没有完整的断开记录，原因未知。'],
+    ['enabled-unbound-disconnected', '上次连接已解绑。'],
+  ])('保留原生诊断 %s，不用通用提示覆盖', async (healthState, hintZh) => {
+    const el = await renderA11y({
+      a11yStatus: () => JSON.stringify({
+        enabled: false, systemEnabled: true, restrictedSettingsApplies: true,
+        healthState, hintZh, hintEn: 'Disconnected.', hint: 'generic',
+      }),
+    })
+    expect(el.textContent).toContain(hintZh)
+    expect(el.textContent).not.toContain('generic')
+    expect(el.textContent).not.toContain('受限设置')
+  })
+
+  it('证据不完整时保留旧版重新连接指引', async () => {
+    const el = await renderA11y({
+      a11yStatus: () => JSON.stringify({
+        enabled: false, systemEnabled: true, healthState: 'enabled-unbound-disconnected', hintZh: '  ', hintEn: 'Offline',
+      }),
+    })
+    expect(el.textContent).toContain('重新连接')
+  })
+
   it('读不到系统开关时不推断限制或提示特权操作', async () => {
     const el = await renderA11y({
       a11yStatus: () => JSON.stringify({ enabled: false, systemEnabled: null, restrictedSettingsApplies: true }),
@@ -1719,6 +1744,21 @@ describe('手机控制页即时语言与首屏收敛', () => {
     expect(el.textContent).not.toContain('无法在未 root 的设备上赋予该权限')
     await enter(el, 'Root 权限')
     expect(el.textContent).toContain('无法在未 root 的设备上赋予该权限')
+  })
+
+  it.each([true, false])('按 requested=%s 区分请求派发和实际授权', async (requested) => {
+    const status = { installed: true, running: true, granted: false, bound: false }
+    const requestShizukuPermission = vi.fn(() => JSON.stringify({ ...status, requested }))
+    const el = await renderShizuku({
+      shizukuStatus: () => shizukuJson(status),
+      requestShizukuPermission,
+    })
+    const button = [...el.querySelectorAll('button')].find(b => b.textContent === '请求 Shizuku 授权')!
+    await act(async () => { button.click() })
+    expect(requestShizukuPermission).toHaveBeenCalledTimes(1)
+    expect(el.textContent).toContain(requested ? '已发起 Shizuku 授权请求' : '未能发起 Shizuku 授权请求')
+    expect(el.textContent).not.toContain('请求 Shizuku 授权失败')
+    expect(el.textContent).not.toContain('通道已就绪')
   })
 
   it('Shizuku 依据 installed/running/granted 只给一个显式入口，绝不自动请求', async () => {

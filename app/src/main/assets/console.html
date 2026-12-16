@@ -186,6 +186,20 @@
       <button id="send" type="button">发送</button>
     </div>
   </div>
+<script id="console-dom-compat">
+// WebView 83 lacks the row replacement API used by the xterm DOM renderer.
+// The console has its own file:// document, separate from the workbench.
+if (!Element.prototype.replaceChildren) {
+  Object.defineProperty(Element.prototype, 'replaceChildren', {
+    configurable: true,
+    writable: true,
+    value: function (...nodes) {
+      this.textContent = '';
+      this.append(...nodes);
+    }
+  });
+}
+</script>
 <script src="xterm/xterm.js"></script>
 <script src="xterm/addon-fit.js"></script>
 <script>
