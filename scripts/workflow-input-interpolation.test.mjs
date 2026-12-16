@@ -61,7 +61,7 @@ test('#1614 build-apk.yml：构建步骤的 run: 不得内插表达式（人填�
   // 正控：env 中转必须真的存在 —— 否则「整段删掉 run:」也会让上面的断言变绿（空集恒真）。
   assert.match(block, /env:/)
   assert.match(block, /ABI: \$\{\{ matrix\.abi \}\}/)
-  assert.match(block, /SUFFIX: \$\{\{ github\.event\.inputs\.suffix \}\}/)
+  assert.match(block, /SUFFIX: \$\{\{ inputs\.suffix \}\}/)
   assert.match(run, /--abi "\$ABI"/)
   assert.match(run, /--suffix "\$SUFFIX"/)
 })

@@ -50,6 +50,7 @@ jobs:
   # ── J1 从源重建快照（双 ABI）─────────────────────────────────────────────
   # 独立 job：这是整链最重的一段（本地约 4 分钟/ABI），且不需要 gradle；失败时可只重跑它。
   snapshot:
+    if: inputs.version != '0.15.0-preview-2'
     runs-on: ubuntu-latest
     # 实测：snapshot job 历史最长 4 分 39 秒（2026-10-22 run 39780515378），取 30 分钟约 6 倍余量。
     timeout-minutes: 30
@@ -427,8 +428,76 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  preview-build:
+    if: inputs.version == '0.15.0-preview-2'
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      abi: both
+      suffix: '-2'
+      version_code: '90'
+      harness_rc2: true
+
+  preview-assemble:
+    needs: [preview-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: preview-2-input-*
+          path: inputs
+      - name: 复核双 ABI、源码和 Bionilux，直接从验证过的 APK 取快照
+        env:
+          RELEASE_NOTES: ${{ inputs.notes }}
+          BIONILUX_TAG: ${{ inputs.bionilux_tag }}
+          MANIFEST_SHA: ${{ inputs.bionilux_manifest_sha256 }}
+          LOADER_SHA: ${{ inputs.bionilux_loader_sha256 }}
+        run: |
+          set -euo pipefail
+          ver=0.15.0-preview-2
+          test "$GITHUB_REF" = "refs/tags/v$ver"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/check-release-tag.sh --self-test
+          bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$ver" "$GITHUB_SHA"
+          out="release/v$ver"
+          mkdir -p "$out"/{apk,snapshot,plugins,provenance}
+          test -n "$RELEASE_NOTES"
+          printf '%s' "$RELEASE_NOTES" > "$out/notes.md"
+          cp inputs/preview-2-input-arm64/bionilux-* "$out/provenance/"
+          test "$(jq -er .tag "$out/provenance/bionilux-build-info.json")" = "$BIONILUX_TAG"
+          test "$(sha256sum "$out/provenance/bionilux-linux-release.json" | cut -d' ' -f1)" = "$MANIFEST_SHA"
+          test "$(cut -d' ' -f1 "$out/provenance/bionilux-loader-sha256.txt" | paste -sd ' ')" = "$LOADER_SHA"
+          cp inputs/preview-2-input-arm64/*.tgz "$out/plugins/"
+          test "$(find "$out/plugins" -name '*.tgz' | wc -l)" -eq 3
+          for abi in arm64 x86_64; do
+            dir="inputs/preview-2-input-$abi"
+            apk="$dir/dsh-mobile-apk-v$ver-$abi.apk"
+            hash=$(sha256sum "$apk" | cut -d' ' -f1)
+            jq -e --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg abi "$abi" --arg ver "$ver" \
+              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == 90 and .versionName == $ver and .version == "0.3.0-rc.2" and .minSdk == 28' "$dir/rc1-proof.json" >/dev/null
+            cp "$dir/rc1-proof.json" "$out/provenance/pre-sign-$abi.json"
+            cp "$dir/plugin-lock-resolution-$abi.json" "$out/provenance/"
+            cp "$apk" "$out/apk/"
+            unzip -p "$apk" assets/snapshot.tar.xz > "$out/snapshot/snapshot-$abi.tar.xz"
+            test -s "$out/snapshot/snapshot-$abi.tar.xz"
+            unzip -p "$apk" assets/linux-release.json | cmp - "$out/provenance/bionilux-linux-release.json"
+          done
+          jq -n --arg commit "$GITHUB_SHA" --arg tag "v$ver" '{commit:$commit,tag:$tag}' > "$out/provenance/apk-source.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-signing-input-v${{ inputs.version }}
+          path: release/v${{ inputs.version }}/
+          if-no-files-found: error
+          retention-days: 1
+
   sign:
-    needs: [release]
+    needs: [release, preview-assemble]
+    if: >-
+      !cancelled() && !failure() &&
+      ((inputs.version == '0.15.0-preview-2' && needs.preview-assemble.result == 'success' && needs.release.result == 'skipped') ||
+       (inputs.version != '0.15.0-preview-2' && needs.release.result == 'success' && needs.preview-assemble.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: apk-release-signing
     timeout-minutes: 20
@@ -488,6 +557,7 @@ jobs:
 
   publish:
     needs: [sign]
+    if: ${{ !cancelled() && !failure() && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     # 实测：publish job 历史约 49 秒，取 20 分钟。上传大资产受网络影响，不宜贴着实测值定。
     timeout-minutes: 20

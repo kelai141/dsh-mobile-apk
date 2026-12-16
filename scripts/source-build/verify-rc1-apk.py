@@ -22,12 +22,14 @@ def digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def check_manifest(text):
+def check_manifest(text, preview2=False):
+    code, name = (90, "0.15.0-preview-2") if preview2 else (87, "0.15.0-preview-test2")
     package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
-    for field in ("name='com.dsharnessmobile.shell'", "versionCode='87'", "versionName='0.15.0-preview-test2'"):
+    for field in ("name='com.dsharnessmobile.shell'", f"versionCode='{code}'", f"versionName='{name}'"):
         require(field in package.split(), "wrong APK identity: " + field)
     require(re.search("^minSdkVersion:'28'$", text, re.M), "Koffi requires API 28 on this candidate")
     require("application-debuggable" not in text, "unexpected debuggable candidate")
+    return code, name
 
 
 def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
@@ -196,7 +198,14 @@ def main():
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
     aapt = max((p for p in tools.glob("*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
                key=lambda p: tuple(map(int, p.parent.name.split("."))))
-    check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True))
+    preview2 = os.environ.get("DSH_RC2_PREVIEW_2") == "true"
+    if preview2:
+        require(abi in ("arm64", "x86_64") and lock["version"] == "0.3.0-rc.2"
+                and os.environ.get("GITHUB_REF") in ("refs/heads/main", "refs/tags/v0.15.0-preview-2")
+                and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == ""
+                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid preview-2 target")
+    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True), preview2)
+    require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
     node = json.loads(Path(f".deploy-tmp/{'arm64' if abi == 'arm64' else 'x64'}-base/node-candidate.json").read_text())
     require(node["apkSha256"] == digest(apk) and node["version"] == "24.24.0" and node["abi"] == abi,
             "wrong Node proof or APK digest")
