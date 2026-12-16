@@ -1014,6 +1014,31 @@ describe('触点按下前的原生平移策略', () => {
     expect(surface.style.touchAction).toBe('manipulation')
   })
 
+  it('limits long history scans and rechecks only the loaded image row', async () => {
+    const h = setup()
+    h.gestures.detach()
+    h.drawer.innerHTML = '<div data-chat-flow>' + '<p data-chat-flow-key>history</p>'.repeat(1200)
+      + '<div data-chat-flow-key><img></div></div>'
+    const read = vi.spyOn(window, 'getComputedStyle')
+    const now = vi.spyOn(performance, 'now')
+    let clock = 0
+    now.mockImplementation(() => clock += 5)
+    try {
+      h.gestures.attach()
+      expect(read.mock.calls.length).toBeLessThan(100)
+      h.gestures.detach()
+      h.drawer.innerHTML = '<div data-chat-flow-key><img></div><p>outside</p>'
+      h.gestures.attach()
+      read.mockClear()
+      h.drawer.querySelector('img')!.dispatchEvent(new Event('load'))
+      await until(() => read.mock.calls.length > 0, 'image row rechecked')
+      expect(read.mock.calls.map(call => call[0])).toEqual([h.drawer.firstElementChild, h.drawer.querySelector('img')])
+    } finally {
+      now.mockRestore()
+      read.mockRestore()
+    }
+  })
+
   it('首次 attach 就标记已有横向滚动容器，无需等第一次触摸', () => {
     const h = setup()
     h.gestures.detach()

@@ -304,8 +304,10 @@ export class MobileSidebarGestures {
   private readonly horizontalScrollers = new Set<HTMLElement>()
   private readonly pendingSurfaceNodes = new Set<HTMLElement>()
   private surfaceObserver: MutationObserver | null = null
-  private surfaceRefreshQueued = false
+  private surfaceTimer: number | undefined
+  private readonly roots: HTMLElement[] = []
   private surfaceRefreshFull = false
+  private scan: NodeIterator | null = null
   private attached = false
 
   constructor(actions: SidebarGestureActions) { this.actions = actions }
@@ -313,7 +315,8 @@ export class MobileSidebarGestures {
   attach(): void {
     if (this.attached) return
     this.attached = true
-    this.refreshSurfaces()
+    for (const frame of document.querySelectorAll<HTMLElement>('[data-dsh-frame]')) this.queueSurfaceSubtree(frame)
+    this.refreshSurfaceNodes(64)
     this.surfaceObserver = new MutationObserver(records => {
       // Collect candidates only. Dimension and computed-style reads happen later,
       // after the gesture, and only for the changed subtree/element.
@@ -339,7 +342,7 @@ export class MobileSidebarGestures {
     })
     this.surfaceObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style'] })
     window.addEventListener('resize', this.queueFullSurfaceRefresh)
-    document.addEventListener('load', this.queueFullSurfaceRefresh, true)
+    document.addEventListener('load', this.onSurfaceLoad, true)
     document.addEventListener('touchstart', this.onTouchStart, true)
     // Chrome marks document-level touchmove passive by default. Explicitly
     // opt out so a recognized horizontal gesture can stop native panning;
@@ -355,9 +358,14 @@ export class MobileSidebarGestures {
     this.attached = false
     this.surfaceObserver?.disconnect()
     this.surfaceObserver = null
+    window.clearTimeout(this.surfaceTimer)
+    this.surfaceTimer = undefined
+    this.surfaceRefreshFull = false
+    this.scan = null
+    this.roots.length = 0
     this.pendingSurfaceNodes.clear()
     window.removeEventListener('resize', this.queueFullSurfaceRefresh)
-    document.removeEventListener('load', this.queueFullSurfaceRefresh, true)
+    document.removeEventListener('load', this.onSurfaceLoad, true)
     for (const node of this.horizontalScrollers) node.removeAttribute(HORIZONTAL_SCROLL_ATTR)
     this.horizontalScrollers.clear()
     document.removeEventListener('touchstart', this.onTouchStart, true)
@@ -497,7 +505,7 @@ export class MobileSidebarGestures {
   private readonly onTouchEnd = (event: TouchEvent): void => {
     const start = this.start
     this.start = null
-    if (this.pendingSurfaceNodes.size > 0) this.queueSurfaceRefresh(false)
+    if (this.roots.length || this.scan) this.queueSurfaceRefresh(false)
     // 以下每条提前返回都走 abandon()：它先回退提前提交的展开、再撤跟手预览（endDrag 是
     // 预览的唯一复位出口）。漏掉回退就会留下一个自己打开的抽屉，漏掉预览就会停在半开处。
     // Do not interpret one finger lifting as a completed swipe while another
@@ -590,17 +598,16 @@ export class MobileSidebarGestures {
     // 手势被系统取消：回退提前提交的展开并撤预览，抽屉绝不能停在半开处或自己开着。
     this.abandon()
     this.start = null
-    if (this.pendingSurfaceNodes.size > 0) this.queueSurfaceRefresh(false)
+    if (this.roots.length || this.scan) this.queueSurfaceRefresh(false)
   }
 
   private readonly queueSurfaceRefresh = (full = true): void => {
     this.surfaceRefreshFull ||= full
-    if (this.surfaceRefreshQueued) return
-    this.surfaceRefreshQueued = true
+    if (this.surfaceTimer !== undefined) return
     // Let the release paint first. While a gesture remains active, retain the
     // dirty targets and retry after its end instead of scanning on touchmove.
-    window.setTimeout(() => {
-      this.surfaceRefreshQueued = false
+    this.surfaceTimer = window.setTimeout(() => {
+      this.surfaceTimer = undefined
       if (!this.attached) return
       if (this.start !== null) {
         this.queueSurfaceRefresh(false)
@@ -608,9 +615,20 @@ export class MobileSidebarGestures {
       }
       const full = this.surfaceRefreshFull
       this.surfaceRefreshFull = false
-      if (full) this.refreshSurfaces()
-      else this.refreshSurfaceNodes()
-    }, 50)
+      if (full) {
+        this.scan = null
+        this.roots.length = 0
+        this.pendingSurfaceNodes.clear()
+        for (const frame of document.querySelectorAll<HTMLElement>('[data-dsh-frame]')) this.queueSurfaceSubtree(frame)
+      }
+      this.refreshSurfaceNodes()
+    }, this.scan && !this.start ? 8 : 50)
+  }
+
+  private readonly onSurfaceLoad = (event: Event): void => {
+    if (!(event.target instanceof HTMLElement)) return
+    const parent = event.target.closest<HTMLElement>('[data-chat-flow-key], [data-dsh-frame]')
+    if (parent && this.queueSurfaceSubtree(parent)) this.queueSurfaceRefresh(false)
   }
 
   private readonly queueFullSurfaceRefresh = (): void => { this.queueSurfaceRefresh() }
@@ -623,61 +641,52 @@ export class MobileSidebarGestures {
 
   private queueSurfaceSubtree(node: Node): boolean {
     if (!(node instanceof HTMLElement)) return false
-    let changed = false
-    if (node.matches('[data-dsh-frame], [data-dsh-frame] *')) {
-      this.pendingSurfaceNodes.add(node)
-      changed = true
-    }
-    for (const child of node.querySelectorAll<HTMLElement>('[data-dsh-frame], [data-dsh-frame] *')) {
-      this.pendingSurfaceNodes.add(child)
-      changed = true
-    }
-    return changed
+    // Store roots only. Never enumerate a newly mounted transcript in a
+    // mutation microtask (before the browser can paint the gesture).
+    if (!this.pendingSurfaceNodes.has(node)) this.roots.push(node)
+    this.pendingSurfaceNodes.add(node)
+    return true
   }
 
   private forgetSurfaceSubtree(node: Node): void {
     if (!(node instanceof HTMLElement)) return
-    for (const element of [node, ...node.querySelectorAll<HTMLElement>('*')]) {
-      this.pendingSurfaceNodes.delete(element)
-      if (this.horizontalScrollers.delete(element)) element.removeAttribute(HORIZONTAL_SCROLL_ATTR)
+    this.pendingSurfaceNodes.delete(node)
+    for (const element of this.horizontalScrollers) {
+      if (!node.contains(element)) continue
+      this.horizontalScrollers.delete(element)
+      element.removeAttribute(HORIZONTAL_SCROLL_ATTR)
     }
   }
 
-  private refreshSurfaceNodes(): void {
-    const nodes = [...this.pendingSurfaceNodes]
-    this.pendingSurfaceNodes.clear()
-    for (const node of nodes) {
-      if (!node.isConnected || node.closest('[data-dsh-frame]') === null) continue
-      // Read overflow first: most descendants cannot scroll horizontally. Their
-      // scrollWidth/clientWidth would force layout during the release animation.
+  private refreshSurfaceNodes(initialBatch = 16): void {
+    const deadline = performance.now() + 4
+    let count = 0
+    while (this.scan || this.roots.length) {
+      if (++count > initialBatch && count % 16 === 1 && performance.now() >= deadline) {
+        this.queueSurfaceRefresh(false)
+        return
+      }
+      if (!this.scan) {
+        const root = this.roots.pop()!
+        if (!this.pendingSurfaceNodes.has(root)) continue
+        this.pendingSurfaceNodes.delete(root)
+        if (!root.isConnected || !root.closest('[data-dsh-frame]')) continue
+        this.scan = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT)
+      }
+      const node = this.scan.nextNode()
+      if (!node || !this.scan.root.isConnected) {
+        this.scan = null
+        continue
+      }
+      if (!(node instanceof HTMLElement)) continue
+      this.pendingSurfaceNodes.delete(node)
       const scrollable = ['auto', 'scroll', 'overlay'].includes(getComputedStyle(node).overflowX)
         && node.scrollWidth > node.clientWidth + 2
-      if (scrollable) {
-        this.horizontalScrollers.add(node)
-        node.setAttribute(HORIZONTAL_SCROLL_ATTR, '')
-      } else {
-        this.horizontalScrollers.delete(node)
-        node.removeAttribute(HORIZONTAL_SCROLL_ATTR)
-      }
+      if (scrollable === this.horizontalScrollers.has(node)) continue
+      if (scrollable) this.horizontalScrollers.add(node)
+      else this.horizontalScrollers.delete(node)
+      node.toggleAttribute(HORIZONTAL_SCROLL_ATTR, scrollable)
     }
-  }
-
-  /** 在触点按下前扫描，不能在 touchstart 写 touch-action 后声称已影响当前序列。 */
-  private refreshSurfaces(): void {
-    const next = new Set<HTMLElement>()
-    for (const node of document.querySelectorAll<HTMLElement>('[data-dsh-frame], [data-dsh-frame] *')) {
-      const overflowX = getComputedStyle(node).overflowX
-      if (overflowX !== 'auto' && overflowX !== 'scroll' && overflowX !== 'overlay') continue
-      if (node.scrollWidth > node.clientWidth + 2) next.add(node)
-    }
-    for (const node of this.horizontalScrollers) {
-      if (!next.has(node)) node.removeAttribute(HORIZONTAL_SCROLL_ATTR)
-    }
-    for (const node of next) {
-      if (!this.horizontalScrollers.has(node)) node.setAttribute(HORIZONTAL_SCROLL_ATTR, '')
-    }
-    this.horizontalScrollers.clear()
-    for (const node of next) this.horizontalScrollers.add(node)
   }
 
   /** Resolve direction after the swipe threshold; open sidebars consume only their closing direction. */

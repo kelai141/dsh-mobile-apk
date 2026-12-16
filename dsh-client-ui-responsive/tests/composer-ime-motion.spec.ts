@@ -84,6 +84,10 @@ it('tracks native progress and settles on the last inset even when finish is del
   const { animate, layout } = mount()
   sample(300, 0)
   const opening = animate.mock.results[0].value
+  expect(opening.pause).not.toHaveBeenCalled()
+  opening.currentTime = 40
+  sample(300, 60)
+  expect(opening.currentTime).toBe(40)
   sample(300, 100)
   expect(opening.currentTime).toBe(60)
   expect(layout()).toBe(0)
@@ -91,6 +95,7 @@ it('tracks native progress and settles on the last inset even when finish is del
   expect(layout()).toBe(300)
   sample(0, 300)
   const closing = animate.mock.results[1].value
+  expect(closing.pause).not.toHaveBeenCalled()
   sample(0, 75)
   expect(closing.currentTime).toBe(135)
   sample(0, 0)

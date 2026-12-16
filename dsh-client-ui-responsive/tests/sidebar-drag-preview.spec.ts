@@ -13,7 +13,7 @@
 // 注意 sidebar-drag-preview.ts 用模板串拼选择器（`${RIGHT_PANEL_SELECTOR} [data-dockkit-...]`），
 // 所以它的源码里**不存在**拼好的整串 —— 断言必须按「面板选择器常量 + 三个 dockkit 片段」分别核，
 // 不能拿拼好的字符串去 toContain（那会得到一个恒假的断言）。
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MOBILE_FORM_CSS } from '../src/client/mobile/mobile-form.css.ts'
@@ -119,4 +119,25 @@ describe('0.14.9 跟手位移落点行为（jsdom）', () => {
     const drawer = document.querySelector<HTMLElement>('[data-dsh-frame] > .sidebarCol-x')!
     expect(drawer.style.transform).toBe('translateX(-50%)')
   })
+})
+
+it('reuses panel geometry across moves and updates a remounted dock', async () => {
+  document.body.innerHTML = '<section data-sidebar-right-panel="fullscreen"><div data-dockkit-empty></div></section>'
+  const panel = document.body.firstElementChild!
+  const rect = vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 400 } as DOMRect)
+  const queries = vi.spyOn(document, 'querySelectorAll')
+  const preview = new SidebarDragPreview()
+  try {
+    for (let i = 0; i <= 75; i++) preview.previewRight(i / 100)
+    expect(rect).toHaveBeenCalledTimes(1)
+    expect(queries).toHaveBeenCalledTimes(1)
+    panel.innerHTML = '<div data-dockkit-host="dock"></div>'
+    await Promise.resolve()
+    expect((panel.firstElementChild as HTMLElement).style.transform).toBe('translateX(100px)')
+  } finally {
+    preview.endPreview()
+    queries.mockRestore()
+    rect.mockRestore()
+    document.body.replaceChildren()
+  }
 })

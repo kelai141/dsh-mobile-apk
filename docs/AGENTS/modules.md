@@ -372,7 +372,7 @@ LinuxRootfsBlocks.kt reconstructs changed multi-block XZ assets using the privat
 
 ## 长对话与输入框键盘跟随
 
-主页面由 dsh-client-ui-responsive/src/client/composer-ime-motion.ts 消费 MainActivity 的 dsh-page-ime-change 事件。Android 同时提供目标高度和当前遮挡高度时，活动会话按底边定位，使用当前遮挡量推进 transform，只在展开布局或到达目标时提交布局高度。无采样时保留定时动画，缺失结束帧时超时归位。首页居中布局单独计算位移。
+主页面由 dsh-client-ui-responsive/src/client/composer-ime-motion.ts 消费 MainActivity 的 dsh-page-ime-change 事件。Android 同时提供目标高度和当前遮挡高度时，活动会话按底边定位，让 transform 在采样间继续播放，按当前遮挡量校准进度，避免因 16 ms 内的采样延迟回退，只在展开布局或到达目标时提交布局高度。无采样时保留定时动画，缺失结束帧时超时归位。首页居中布局单独计算位移。
 
 shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更新，设置、顶栏、工作区和终端等外围观察器跳过纯消息批次。混合批次、会话整体挂载和外部浮层仍触发同步。表单和图片预览额外识别消息内部的模态框。回归用例见 tests/chat-flow-budget.spec.ts 和 tests/composer-ime-motion.spec.ts。
 
@@ -393,3 +393,6 @@ shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更�
 账号与余额、模型、Agent 预设、通用宿主和官方远程连接归上游。插件订阅、市场与外部插槽由各插件维护。Android 系统授权页由系统维护。以上来源均不添加本表的样式标记。
 
 手机控制沿用原桥读取无障碍绑定、系统允许状态及 Shizuku 授权、绑定和功能探测。功能探测失败或未完成时优先显示探测结果，旧壳无探测字段时保留原绑定口径。页面恢复只刷新状态，不代用户授权。实验开关禁用，不写配置、不装配工具，也不能控制独立测试包。默认配置沿用旧工具。独立 `virtual-rc2` 测试配置的装配入口是 `plugins/dsh-android-phone-control/cua-rc2/stage.mjs` 和同目录的 `index.mjs`。开放开关前须另验注册与热卸载、断连取消且不重放、虚拟屏隔离、双 ABI 干净构建、PNG 递交与预览、点击计时和真机操作。
+
+
+侧栏拖动期间 sidebar-drag-preview.ts 复用滑动节点和右栏宽度，右栏局部观察器在 dock 重挂载时补写当前位移。sidebar-gestures.ts 只在变更回调登记子树根，按约 4 ms 的预算分批检测横向滚动，手势期间暂停。消息图片加载优先复查所属消息行。
