@@ -105,6 +105,23 @@ object VdisplayController {
     else records[alias]?.lastUsedAt = now
   }
 
+  // Capture identity before dispatch. A delayed receipt must not keep a
+  // replacement display alive even if Android reuses the display ID.
+  internal fun nativeUseReceipt(alias: String, displayId: Int): (() -> Unit)? = synchronized(lock) {
+    val record = records[alias] ?: return@synchronized null
+    if (record.display.display?.displayId != displayId) return@synchronized null
+    val allocation = record.allocationId
+    val refresh: () -> Unit = {
+      synchronized(lock) {
+        val current = records[alias]
+        if (current != null && current.allocationId == allocation) {
+          current.lastUsedAt = android.os.SystemClock.elapsedRealtime()
+        }
+      }
+    }
+    refresh
+  }
+
   /**
    * 回收空闲虚拟屏。返回被回收的别名列表（供调用方记日志/回报）。
    *
