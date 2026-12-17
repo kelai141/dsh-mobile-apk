@@ -26,6 +26,10 @@ import os
 import sys
 import tarfile
 
+from android_snapshot_desktop_payload import (
+    HEADER_LIMIT, confirms_desktop_binary, desktop_binary_kind,
+)
+
 # 真实装配 profile（0.13.8-b ST-05 / F-ENV-02）：权威 patch 与注入包必须覆盖这里的每一个，
 # 否则 profile 的 cordis.patch.yml 会永久停在旧值（历史实证：headless 的 bashPath 停在
 # /data/user/0/<pkg>/usr（缺 /files 段）→ 启动 assertBash() 抛错、注入包全不装配，而门禁假绿）。
@@ -223,6 +227,8 @@ def main():
     replaced = 0
     added_files = 0
     pruned = 0
+    desktop_pruned = 0
+    desktop_pruned_bytes = 0
     # 逐 profile 记账：包名可能与某个 profile 已在场、另一个 profile 缺席
     # （历史实证：headless 只有 3 个 @dsh-android 包，web 已有 8 个——旧的全局 seen 集合
     #  让「web 有就等于全树有」，缺席的 profile 永远补不上）。
@@ -278,6 +284,16 @@ def main():
                 pruned += 1
                 continue
             if member.isfile():
+                # Android never uses the stock Darwin/Win32 helper binaries.
+                # Keep JS entrypoints, package manifests, receipts and every
+                # license. A path match alone cannot remove unknown bytes.
+                kind = desktop_binary_kind(name)
+                if kind is not None:
+                    with tin.extractfile(member) as handle:
+                        if confirms_desktop_binary(kind, handle.read(HEADER_LIMIT)):
+                            desktop_pruned += 1
+                            desktop_pruned_bytes += member.size
+                            continue
                 data = None
                 parts = name.removeprefix("./").split("/")
                 if len(parts) == 5 and parts[:3] == ["home", ".dsh", "profiles"] and parts[4] == "package.json":
@@ -401,6 +417,7 @@ def main():
     with lzma.open(dst, "wb", preset=preset) as f:
         f.write(outbuf.getvalue())
     print(f"replaced entries: {replaced} | added files: {added_files} | pruned stale: {pruned} | preset={preset}")
+    print(f"Android-only snapshot: {desktop_pruned} desktop native/symbol files removed ({desktop_pruned_bytes} raw bytes)")
     print("written:", dst, os.path.getsize(dst), "bytes")
 
 
