@@ -8,3 +8,7 @@
 4. 第二次启动核对九个 Android 插件与上游响应式服务实际为 active；从当前 WebView 通过引擎 API 登记测试工作区，真实 ADB 点按、输入随机标记、发送。仅模型输出由本地 Messages 服务生成。要求当前聊天正文和输入框同屏、同一会话可列出，并从 `session/events` 回读按序的用户消息、助手回复和完成事件。标题、草稿、仅 HTTP 成功不算通过。
 
 查看 `rc1-x86_64-avd-*` 的截图、版本、摘要、冷启动 WebView 提供方和首条解析/加载错误摘要。仅完整成功时有 `acceptance.json`；失败时可能只有部分证据。不会上传 APK、测试伴侣、模型请求、原始引擎日志或登录 URL。两个镜像的结果分开看，不替代 arm64、全量设备矩阵或正式发版验收。
+
+### RC2 Android directory picker
+
+The RC2 native picker registers the directory.browser.native factory. The Android host keeps directory-picker-auto disabled to avoid registering a second backend. During RC2 staging, prepare-harness-rc1.mjs wires the responsive client to forward the conversation, sidebar and workspace picker outlets to that native factory while directoryPicker/pick access is available. Older profiles use their original native UI registration. Verify a fresh launch and a ready session separately. Cancel the system picker, retry and confirm the selected path in the workspace.

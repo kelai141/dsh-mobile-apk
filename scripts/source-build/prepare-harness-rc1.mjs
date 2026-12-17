@@ -157,7 +157,11 @@ async function main() {
   const c = candidateContract(read(contractPath))
   const gapsPath = join(scripts, 'contract-pin-gaps.json')
   const gaps = read(gapsPath)
-  if (version === rc2.version) stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins))
+  if (version === rc2.version) {
+    stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins))
+    const client = join(out, 'dsh-client-ui-responsive/src/client/index.ts')
+    writeFileSync(client, withRc2DirectoryFlow(readFileSync(client, 'utf8')))
+  }
   registerBuildPins(gaps.gaps, Object.fromEntries(Object.keys(lock.devPins).map(repo => [repo, read(join(out, repo, 'package.json'))])))
   node('scripts/source-build/check-package-lock-roots.mjs')
   run(out, 'git', 'clone', '--no-local', '--depth=1', '--branch', tag, realpathSync(opt.upstream), upstream)
@@ -246,3 +250,16 @@ async function main() {
   console.log('Inputs only. Plugin builds, full contract, snapshot, APK provenance and device gates still required.')
 }
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) await main()
+
+// RC2 moved the workspace outlets from the native UI to directory-picker-auto.
+// Android owns the native backend, so auto must stay disabled. Wire only the
+// staged Android client, leaving older profiles and the upstream tree intact.
+export function withRc2DirectoryFlow(source) {
+  const inject = "export const inject = ['slots',"
+  const apply = 'export function apply(ctx: ClientContext): void {'
+  for (const anchor of [inject, apply]) assert.equal(source.split(anchor).length, 2, 'responsive entry drift')
+  assert(!source.includes('installAndroidDirectoryFlow'), 'already staged')
+  return source.replace(inject, inject + " 'remoteAccess',")
+    .replace(apply, apply + '\n  installAndroidDirectoryFlow(ctx)')
+    + "\nimport { installAndroidDirectoryFlow } from './rc2-directory-flow.ts'\n"
+}
