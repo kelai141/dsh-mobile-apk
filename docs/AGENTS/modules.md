@@ -372,7 +372,7 @@ LinuxRootfsBlocks.kt reconstructs changed multi-block XZ assets using the privat
 
 ## 长对话与输入框键盘跟随
 
-主页面由 dsh-client-ui-responsive/src/client/composer-ime-motion.ts 消费 MainActivity 的 dsh-page-ime-change 事件。Android 同时提供目标高度和当前遮挡高度时，活动会话按底边定位，让 transform 在采样间继续播放，按当前遮挡量校准进度，避免因 16 ms 内的采样延迟回退，只在展开布局或到达目标时提交布局高度。无采样时保留定时动画，缺失结束帧时超时归位。首页居中布局单独计算位移。
+主页面由 dsh-client-ui-responsive/src/client/composer-ime-motion.ts 消费 MainActivity 的 dsh-page-ime-change 事件。Android 同时提供目标高度和当前遮挡高度时，活动会话按底边定位，让 transform 在采样间继续播放，按当前遮挡量校准进度，落后于已播放画面的采样不回退；方向反转从画面当前位置重新起步，只在展开布局或到达目标时提交布局高度。无采样时保留定时动画，缺失结束帧时超时归位。首页居中布局单独计算位移。
 
 shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更新，设置、顶栏、工作区和终端等外围观察器跳过纯消息批次。混合批次、会话整体挂载和外部浮层仍触发同步。表单和图片预览额外识别消息内部的模态框。回归用例见 tests/chat-flow-budget.spec.ts 和 tests/composer-ime-motion.spec.ts。
 

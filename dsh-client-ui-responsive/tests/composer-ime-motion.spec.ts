@@ -30,7 +30,7 @@ function mount() {
   const layout = () => Number.parseFloat(style.getPropertyValue(LAYOUT))
   let offset = 0
   vi.spyOn(seat, 'getClientRects').mockReturnValue([{ width: 300 }] as unknown as DOMRectList)
-  vi.spyOn(seat, 'getBoundingClientRect').mockImplementation(() => ({ top: 600 - layout() + offset }) as DOMRect)
+  vi.spyOn(seat, 'getBoundingClientRect').mockImplementation(() => ({ top: 600 - layout() + offset, bottom: 700 - layout() + offset }) as DOMRect)
   const animate = vi.fn(() => Object.assign(new EventTarget(), {
     pause: vi.fn(), currentTime: 0,
     cancel() { offset = 0 },
@@ -88,8 +88,13 @@ it('tracks native progress and settles on the last inset even when finish is del
   opening.currentTime = 40
   sample(300, 60)
   expect(opening.currentTime).toBe(40)
+  // Simulate a sample arriving well after the compositor has passed it.
+  opening.currentTime = 90
   sample(300, 100)
-  expect(opening.currentTime).toBe(60)
+  expect(opening.currentTime).toBe(90)
+  // An inset ahead of the compositor can still pull it forward.
+  sample(300, 200)
+  expect(opening.currentTime).toBe(120)
   expect(layout()).toBe(0)
   sample(300, 300)
   expect(layout()).toBe(300)
@@ -133,4 +138,33 @@ it('anchors the first delivered sample to the bottom even when the seat grows on
     [{ transform: 'translate3d(0, -201px, 0)' }, { transform: 'translate3d(0, 0px, 0)' }],
     expect.anything(),
   ])
+})
+
+it('starts a sampled reversal at the painted seat bottom, not the latest native inset', () => {
+  const { animate, layout, setOffset } = mount()
+  sample(300, 0)
+  setOffset(-140)
+  sample(0, 70)
+  expect(animate).toHaveBeenLastCalledWith([
+    { transform: 'translate3d(0, -140px, 0)' }, { transform: 'translate3d(0, 0px, 0)' },
+  ], expect.anything())
+  expect(layout()).toBe(0)
+  sample(0, 0)
+  expect(document.querySelector('[data-dsh-ime-motion]')).toBeNull()
+})
+
+it('returns smoothly if the keyboard reverses before any native progress is delivered', () => {
+  const { animate, layout, setOffset } = mount()
+  sample(300, 0)
+  setOffset(-90)
+  sample(0, 0)
+  expect(animate).toHaveBeenLastCalledWith([
+    { transform: 'translate3d(0, -90px, 0)' }, { transform: 'translate3d(0, 0px, 0)' },
+  ], expect.anything())
+  const returning = animate.mock.results[1].value
+  sample(0, 0)
+  expect(document.querySelector('[data-dsh-ime-motion]')).not.toBeNull()
+  returning.dispatchEvent(new Event('finish'))
+  expect(document.querySelector('[data-dsh-ime-motion]')).toBeNull()
+  expect(layout()).toBe(0)
 })

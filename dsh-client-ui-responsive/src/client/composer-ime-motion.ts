@@ -49,7 +49,7 @@ export class ComposerImeMotion {
     const overlap = Number.parseFloat(style.getPropertyValue(NATIVE_OVERLAP))
     const flight = this.flight
     if (target === this.target) {
-      if (flight && Number.isFinite(overlap)) {
+      if (flight && flight.start !== target && Number.isFinite(overlap)) {
         if (overlap === target) {
           // The WebView may have missed every intermediate frame.
           this.setLayout(target)
@@ -57,10 +57,10 @@ export class ComposerImeMotion {
         } else if (flight.timeout !== undefined) {
           const progress = (overlap - flight.start) / (target - flight.start)
           const expected = flight.duration * Math.max(0, Math.min(1, progress))
-          // Let the compositor bridge delayed samples. Catch up immediately, but
-          // do not rewind for a sample that is only one display frame late.
-          const painted = Number(flight.animation.currentTime)
-          if (painted < expected || painted > expected + 16) flight.animation.currentTime = expected
+          // Bridge delivery can lag by several display frames. A stale sample
+          // must not reverse an already painted motion. The final sample (or
+          // timeout) still commits the exact native inset.
+          if (Number(flight.animation.currentTime) < expected) flight.animation.currentTime = expected
         }
       }
       return
@@ -68,7 +68,7 @@ export class ComposerImeMotion {
     const previous = this.target
     this.target = target
     const duration = Number.parseFloat(style.getPropertyValue(NATIVE_DURATION))
-    if (target === overlap) {
+    if (target === overlap && !flight) {
       this.clearMotion()
       this.setLayout(target)
       return
@@ -88,16 +88,24 @@ export class ComposerImeMotion {
     const hero = clip.getAttribute('data-content-phase') === 'hero'
     const atBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 4
     const layer = hero || atBottom ? scroll : seat
-    const sampled = Number.isFinite(overlap)
+    const nativeOverlap = Number.isFinite(overlap)
+    // A reversal can arrive before any intermediate inset, with the native
+    // overlap already matching the new target. Still ease out the old visual
+    // movement, but do not seek with a zero-length native range.
+    const sampled = nativeOverlap && target !== overlap
     // The active seat is bottom-anchored. Its height can change when a short
     // landscape viewport expands, so a top delta would include that change.
-    const trackBottom = sampled && !hero
-    const measureStart = !trackBottom && (this.flight !== null || target < this.layout)
-    const before = measureStart ? seat.getBoundingClientRect().top : 0
+    const trackBottom = nativeOverlap && !hero
+    const measureStart = this.flight?.clip === clip || (!trackBottom && target < this.layout)
+    const edge = trackBottom ? 'bottom' : 'top'
+    // If the target changes mid-flight, the latest native sample may be
+    // behind the compositor. Start at the visible edge rather than jumping
+    // back to that sample. Only measure on a target change, never per sample.
+    const before = measureStart ? seat.getBoundingClientRect()[edge] : 0
     this.clearMotion()
     if (target < this.layout) this.setLayout(target)
-    const from = trackBottom ? this.layout - overlap
-      : measureStart ? before - seat.getBoundingClientRect().top : 0
+    const from = measureStart ? before - seat.getBoundingClientRect()[edge]
+      : trackBottom ? this.layout - overlap : 0
     const to = (this.layout - target) * (hero ? 0.5 : 1)
     if (Math.abs(to - from) < 1) {
       this.setLayout(target)
