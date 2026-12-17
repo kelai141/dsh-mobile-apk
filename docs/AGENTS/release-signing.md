@@ -6,12 +6,14 @@
 
 | 项目 | 用途 |
 | --- | --- |
-| Secret `APK_RELEASE_KEYSTORE_BASE64` | 新发布 keystore 的 Base64 数据 |
+| Secret `APK_RELEASE_KEYSTORE_BASE64` | 发布 keystore 的 Base64 数据 |
 | Secret `APK_RELEASE_STORE_PASSWORD` | keystore 口令 |
 | Secret `APK_RELEASE_KEY_ALIAS` | 签名别名 |
 | Secret `APK_RELEASE_KEY_PASSWORD` | 私钥口令 |
-| Variable `APK_RELEASE_CERT_SHA256` | 通过独立渠道核实的新证书 SHA-256，小写十六进制 |
+| Variable `APK_RELEASE_CERT_SHA256` | 通过独立渠道核实的发布证书 SHA-256，小写十六进制 |
 
-签名作业复核两种 ABI 的 v1、v2、v3 及证书摘要，再写出最终 APK 的 `MANIFEST.txt`。缺少配置、证书和信任锚不符、或信任锚等于历史证书均会中止。构建输入的历史测试签名只用于构建链校验。待发布产物使用受保护作业生成的签名。
+签名作业复核两种 ABI 的 v1、v2、v3 及证书摘要，再写出最终 APK 的 `MANIFEST.txt`。缺少配置、指纹格式错误或任一 APK 的证书与配置不符时中止。
 
-历史证书的签名材料已公开。管理员应明确选择迁移策略并验证后再开正式发布。测试用证书 lineage 可以验证 Android 的覆盖机制，官方工作流当前只为新证书签名，独立的新证书会被旧安装拒绝。卸载之前应先完成并核验数据导出。现有设置导出只覆盖当前配置，工作区、会话、附件、私有凭据与 Linux guest 数据需要各自可验证的迁移路径。数据迁移范围见 [持久数据与恢复来源](PERSISTENT-DATA.md)。旧安装的数据尚无完整恢复证明时，保留旧安装。
+可沿用历史签名。沿用时将 APK_RELEASE_CERT_SHA256 设为 scripts/fixtures/apk-expected-cert.sha256 中的发布指纹。历史私钥已公开，第三方也能签出相同证书的 APK。请从官方发布页下载，并核对 MANIFEST.txt 中的文件摘要。
+
+若另行换证，独立的新证书会被旧安装拒绝。卸载之前应先完成并核验数据导出。现有设置导出只覆盖当前配置，工作区、会话、附件、私有凭据与 Linux guest 数据需要各自可验证的迁移路径。数据迁移范围见 [持久数据与恢复来源](PERSISTENT-DATA.md)。旧安装的数据尚无完整恢复证明时，保留旧安装。
