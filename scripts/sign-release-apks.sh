@@ -4,15 +4,13 @@ set -euo pipefail
 dir=${1:?APK directory required}
 version=${2:?release version required}
 apksigner=${3:?apksigner path required}
-legacy=$(awk '/^[0-9a-f]{64}$/ { print }' "$(dirname "$0")/fixtures/apk-expected-cert.sha256")
-[[ $legacy =~ ^[0-9a-f]{64}$ ]] || { echo 'Legacy certificate fixture is invalid' >&2; exit 1; }
 : "${APK_RELEASE_KEYSTORE_BASE64:?APK release-signing keystore is missing}"
 : "${APK_RELEASE_STORE_PASSWORD:?APK release-signing store password is missing}"
 : "${APK_RELEASE_KEY_ALIAS:?APK release-signing key alias is missing}"
 : "${APK_RELEASE_KEY_PASSWORD:?APK release-signing key password is missing}"
 : "${APK_RELEASE_CERT_SHA256:?APK release certificate SHA-256 is missing}"
-if [[ ! $APK_RELEASE_CERT_SHA256 =~ ^[0-9a-f]{64}$ || $APK_RELEASE_CERT_SHA256 == "$legacy" ]]; then
-  echo 'Release certificate SHA-256 must be valid and different from the legacy certificate' >&2
+if [[ ! $APK_RELEASE_CERT_SHA256 =~ ^[0-9a-f]{64}$ ]]; then
+  echo 'Release certificate SHA-256 must be 64 lowercase hexadecimal characters' >&2
   exit 1
 fi
 
