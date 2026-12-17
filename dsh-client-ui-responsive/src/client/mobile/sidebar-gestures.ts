@@ -116,6 +116,14 @@ const IME_INSET_VAR = '--dsh-android-ime-bottom'
 const REORDER_ATTR = 'data-dsh-sidebar-reorder'
 /** 预先标记真正横向溢出的滚动容器，供常驻 CSS 保留其原生横向平移。 */
 const HORIZONTAL_SCROLL_ATTR = 'data-dsh-horizontal-scroll'
+// RC2 keeps collapsed content in the DOM for native find/beforematch. Its
+// horizontal scrollers cannot receive touches until revealed, so do not force
+// style/layout on the collapsed contents. Only prune chat-owned hidden nodes.
+const HIDDEN_CHAT_SUBTREE = '[data-chat-flow-key][hidden], [data-chat-flow] [hidden="until-found"]'
+const SURFACE_NODE_FILTER: NodeFilter = {
+  acceptNode: node => node instanceof Element && node.matches(HIDDEN_CHAT_SUBTREE)
+    ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+}
 /**
  * 真正把页面挡在后面的模态面（不得把手势交给抽屉仲裁）。
  *
@@ -307,7 +315,7 @@ export class MobileSidebarGestures {
   private surfaceTimer: number | undefined
   private readonly roots: HTMLElement[] = []
   private surfaceRefreshFull = false
-  private scan: NodeIterator | null = null
+  private scan: TreeWalker | null = null
   private attached = false
 
   constructor(actions: SidebarGestureActions) { this.actions = actions }
@@ -329,7 +337,11 @@ export class MobileSidebarGestures {
           continue
         }
         if (!(record.target instanceof HTMLElement) || record.target.closest('[data-dsh-frame]') === null) continue
-        if (record.attributeName === 'class') {
+        if (record.attributeName === 'hidden') {
+          // A disclosure or native find makes scrollers eligible again. A
+          // fold is already excluded by the walker; it needs no new walk.
+          if (!record.target.hasAttribute('hidden')) changed = this.queueSurfaceSubtree(record.target) || changed
+        } else if (record.attributeName === 'class') {
           if (!this.pendingSurfaceNodes.has(record.target)) {
             changed = this.queueSurfaceSubtree(record.target) || changed
           }
@@ -340,7 +352,7 @@ export class MobileSidebarGestures {
       }
       if (changed && this.start === null) this.queueSurfaceRefresh(false)
     })
-    this.surfaceObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style'] })
+    this.surfaceObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'hidden'] })
     window.addEventListener('resize', this.queueFullSurfaceRefresh)
     document.addEventListener('load', this.onSurfaceLoad, true)
     document.addEventListener('touchstart', this.onTouchStart, true)
@@ -640,7 +652,7 @@ export class MobileSidebarGestures {
   }
 
   private queueSurfaceSubtree(node: Node): boolean {
-    if (!(node instanceof HTMLElement)) return false
+    if (!(node instanceof HTMLElement) || node.closest(HIDDEN_CHAT_SUBTREE) !== null) return false
     // Store roots only. Never enumerate a newly mounted transcript in a
     // mutation microtask (before the browser can paint the gesture).
     if (!this.pendingSurfaceNodes.has(node)) this.roots.push(node)
@@ -660,33 +672,50 @@ export class MobileSidebarGestures {
 
   private refreshSurfaceNodes(initialBatch = 16): void {
     const deadline = performance.now() + 4
+    const writes: [HTMLElement, boolean][] = []
     let count = 0
-    while (this.scan || this.roots.length) {
-      if (++count > initialBatch && count % 16 === 1 && performance.now() >= deadline) {
-        this.queueSurfaceRefresh(false)
-        return
+    if (this.scan) {
+      const { root, currentNode } = this.scan
+      if (!root.isConnected || !root.contains(currentNode)
+        || (currentNode instanceof Element && currentNode.closest(HIDDEN_CHAT_SUBTREE) !== null)) {
+        // A React commit can move the TreeWalker cursor or fold one of its
+        // ancestors between slices. Restart that dirty root, never the frame.
+        this.scan = null
+        if (root.isConnected) this.queueSurfaceSubtree(root)
       }
+    }
+    while (this.scan || this.roots.length) {
+      if (++count > initialBatch && count % 16 === 1 && performance.now() >= deadline) break
+      let node: Node | null
       if (!this.scan) {
         const root = this.roots.pop()!
-        if (!this.pendingSurfaceNodes.has(root)) continue
-        this.pendingSurfaceNodes.delete(root)
-        if (!root.isConnected || !root.closest('[data-dsh-frame]')) continue
-        this.scan = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT)
-      }
-      const node = this.scan.nextNode()
-      if (!node || !this.scan.root.isConnected) {
-        this.scan = null
-        continue
+        if (!this.pendingSurfaceNodes.delete(root) || !root.isConnected
+          || !root.closest('[data-dsh-frame]') || root.closest(HIDDEN_CHAT_SUBTREE) !== null) continue
+        this.scan = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, SURFACE_NODE_FILTER)
+        node = root
+      } else {
+        node = this.scan.nextNode()
+        if (!node) {
+          this.scan = null
+          continue
+        }
       }
       if (!(node instanceof HTMLElement)) continue
       this.pendingSurfaceNodes.delete(node)
-      const scrollable = ['auto', 'scroll', 'overlay'].includes(getComputedStyle(node).overflowX)
+      const overflow = getComputedStyle(node).overflowX
+      const scrollable = (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay')
         && node.scrollWidth > node.clientWidth + 2
-      if (scrollable === this.horizontalScrollers.has(node)) continue
+      if (scrollable !== this.horizontalScrollers.has(node)) writes.push([node, scrollable])
+    }
+    // Mark only after this slice's measurements. The touch-action selector
+    // invalidates styles for descendants, so interleaving reads and writes
+    // can force a new layout for each horizontally overflowing code block.
+    for (const [node, scrollable] of writes) {
       if (scrollable) this.horizontalScrollers.add(node)
       else this.horizontalScrollers.delete(node)
       node.toggleAttribute(HORIZONTAL_SCROLL_ATTR, scrollable)
     }
+    if (this.scan || this.roots.length) this.queueSurfaceRefresh(false)
   }
 
   /** Resolve direction after the swipe threshold; open sidebars consume only their closing direction. */
