@@ -1039,6 +1039,47 @@ describe('触点按下前的原生平移策略', () => {
     }
   })
 
+  it('does not measure hidden chat contents, and measures the same nodes once revealed', async () => {
+    const h = setup()
+    const flow = document.createElement('div')
+    flow.setAttribute('data-chat-flow', '')
+    const row = document.createElement('div')
+    row.setAttribute('data-chat-flow-key', 'same-row')
+    row.setAttribute('hidden', 'until-found')
+    row.innerHTML = '<p>original searchable output</p>'.repeat(1200)
+    const scroller = document.createElement('pre')
+    scroller.style.overflowX = 'auto'
+    Object.defineProperties(scroller, { clientWidth: { value: 100 }, scrollWidth: { value: 500 } })
+    row.appendChild(scroller)
+    flow.appendChild(row)
+    h.drawer.appendChild(flow)
+    const read = vi.spyOn(window, 'getComputedStyle')
+    try {
+      await until(() => read.mock.calls.some(([node]) => node === flow), 'visible flow measured')
+      expect(read.mock.calls.some(([node]) => row.contains(node))).toBe(false)
+      expect(row.lastElementChild).toBe(scroller)
+      expect(row.textContent).toContain('original searchable output')
+
+      // beforematch removes the same hidden attribute as the normal toggle.
+      row.addEventListener('beforematch', () => row.removeAttribute('hidden'))
+      row.dispatchEvent(new Event('beforematch'))
+      await until(() => scroller.hasAttribute('data-dsh-horizontal-scroll'), 'revealed row is swipeable')
+      expect(row.lastElementChild).toBe(scroller)
+      expect(row.getAttribute('data-chat-flow-key')).toBe('same-row')
+
+      row.setAttribute('hidden', 'until-found')
+      read.mockClear()
+      const late = document.createElement('span')
+      late.className = 'late'
+      scroller.appendChild(late)
+      await Promise.resolve()
+      await new Promise<void>(resolve => window.setTimeout(resolve, 80))
+      expect(read.mock.calls.some(([node]) => row.contains(node))).toBe(false)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   it('首次 attach 就标记已有横向滚动容器，无需等第一次触摸', () => {
     const h = setup()
     h.gestures.detach()
