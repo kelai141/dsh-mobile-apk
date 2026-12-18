@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import unittest
 
-from harness_pin import read_harness_identity
+from harness_pin import candidate_lock, framework_packages, read_harness_identity
 
 BASE = {
     "baseline": "9.9.9-rc.9",
@@ -22,6 +22,29 @@ BASE = {
 
 
 class HarnessPinTest(unittest.TestCase):
+    def test_rc4_framework_overrides_preserve_shared_dependencies(self):
+        lock = candidate_lock("0.3.0-rc.4")
+        self.assertEqual(lock["components"]["node-addon-require-builtin"], "0.1.10")
+        self.assertEqual(lock["vendor"]["undici"], "8.12.4")
+        self.assertEqual(framework_packages(lock), {
+            "@deepseek-ai/cordis": "4.2.1", "@deepseek-ai/schemastery": "3.20.1",
+            "@deepseek-ai/cosmokit": "1.10.1", "@deepseek-ai/cordis-plugin-timer": "1.3.1",
+            **{"@deepseek-ai/cordis-plugin-" + name: "1.2.1" for name in ("group", "hmr", "include", "loader")},
+        })
+
+    def test_only_reviewed_candidates_share_the_android_base(self) -> None:
+        default = candidate_lock(None)
+        self.assertEqual(default["version"], "0.3.0-rc.1")
+        rc2 = candidate_lock("0.3.0-rc.2")
+        rc4 = candidate_lock("0.3.0-rc.4")
+        self.assertEqual(rc4["commit"], "22a53e17f6b4c38096bfa655da76c46f2f9887b3")
+        self.assertEqual(rc4["nodeBases"], default["nodeBases"])
+        for abi in ("arm64", "x86_64"):
+            self.assertNotEqual(rc4["assetsSha256"][abi], rc2["assetsSha256"][abi])
+        for version in ("", "latest", "0.3.0-rc.3", "../harness-rc4.json"):
+            with self.assertRaisesRegex(ValueError, "unsupported candidate"):
+                candidate_lock(version)
+
     def write(self, overrides: dict[str, object] | None = None) -> pathlib.Path:
         contract = json.loads(json.dumps(BASE))
         for key, value in (overrides or {}).items():

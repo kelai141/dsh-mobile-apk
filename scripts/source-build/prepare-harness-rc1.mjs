@@ -1,5 +1,5 @@
 // Local, input-only 0.3 rehearsal. No default workflow, release or signing path.
-import { candidateLock, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
+import { candidateFramework, candidateLock, candidateRepo, rc1, stageCandidatePeers } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -17,7 +17,7 @@ const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? rc1.version)
 const { version, commit } = lock
 const tag = 'dsh-v' + version
 const previous = '0.2.2-rc.3'
-const upstreamRepo = version === rc2.version ? '.deploy-tmp/harness-030rc2' : '.deploy-tmp/harness-030rc1'
+const upstreamRepo = candidateRepo(version)
 const koffiBinary = abi => '@koromix/koffi-android-' + (abi === 'arm64' ? 'arm64' : 'x64')
 const pi = '@earendil-works/pi-ai'
 const patch = 'scripts/patches/upstream/pi-ai-1.9.0.patch'
@@ -56,7 +56,7 @@ export function candidateContract(contract) {
   Object.assign(c.upstreamRows, reviewedEntries(c.upstreamRows.entries, 'key', lock.rows, c.upstreamRepo))
   const slots = c.clientSlots.upstreamUniverse
   Object.assign(slots, reviewedEntries(slots.entries, 'slot', lock.slots, c.upstreamRepo))
-  Object.assign(c, { baseline: version, cordis: '4.2.0', schemastery: '3.20.0', upstreamRepo })
+  Object.assign(c, { baseline: version, ...candidateFramework(version), upstreamRepo })
   c.upstream = { tag, describe: tag, commit, rootVersion: version, packageManager: 'pnpm@11.28.5',
     enginesNode: '^24.22.3 || >=26.13.1', adaptationSourceRepo: upstreamRepo }
   return c
@@ -149,7 +149,7 @@ async function main() {
   run(root, 'git', 'clone', '--no-hardlinks', '--no-checkout', root, out)
   run(out, 'git', 'checkout', '--detach', source)
   run(out, 'git', 'remote', 'remove', 'origin')
-  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-candidate.mjs']) {
+  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-rc4.json', 'harness-candidate.mjs']) {
     assert.equal(digest(join(scripts, 'source-build', file)), digest(join(import.meta.dirname, file)))
   }
   assert.equal(digest(join(scripts, 'source-build/prepare-harness-rc1.mjs')), digest(import.meta.filename))
@@ -157,7 +157,7 @@ async function main() {
   const c = candidateContract(read(contractPath))
   const gapsPath = join(scripts, 'contract-pin-gaps.json')
   const gaps = read(gapsPath)
-  if (version === rc2.version) stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins))
+  if (version !== rc1.version) stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins), version)
   registerBuildPins(gaps.gaps, Object.fromEntries(Object.keys(lock.devPins).map(repo => [repo, read(join(out, repo, 'package.json'))])))
   node('scripts/source-build/check-package-lock-roots.mjs')
   run(out, 'git', 'clone', '--no-local', '--depth=1', '--branch', tag, realpathSync(opt.upstream), upstream)

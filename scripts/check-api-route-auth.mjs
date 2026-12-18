@@ -588,9 +588,12 @@ function upstreamVerdictIssues(row, context) {
     const disabledRowIds = existsSync(profilePatchPath) ? profileDisabledRowIds(readFileSync(profilePatchPath, 'utf8')) : null
     if (disabledRowIds === null) skip('上游路由面 not-mounted 的禁用行依据未执行: scripts/profile-web.cordis.patch.yml 不在场')
 
-    if (['.deploy-tmp/harness-030rc1', '.deploy-tmp/harness-030rc2'].includes(upstreamRepo)) {
+    if (upstreamRepo.startsWith('.deploy-tmp/harness-030rc')) {
+      const { candidateRepo, candidates } = await import('./source-build/harness-candidate.mjs')
+      const pin = candidates.find(candidate => candidateRepo(candidate.version) === upstreamRepo)
+      if (!pin) throw new Error('Unsupported candidate checkout: ' + upstreamRepo)
       const { checkRc1Dispatch } = await import('./source-build/rc1-route-policy.mjs')
-      checkRc1Dispatch(upstreamDir, readFileSync(profilePatchPath, 'utf8'), upstreamRepo.endsWith('rc2') ? '0.3.0-rc.2' : '0.3.0-rc.1')
+      checkRc1Dispatch(upstreamDir, readFileSync(profilePatchPath, 'utf8'), pin.version)
     }
     if (upstreamDeclared.length === 0) {
       check('上游路由面: policy.upstreamRoutes 已登记', false,

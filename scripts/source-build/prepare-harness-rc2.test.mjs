@@ -56,7 +56,7 @@ test('staged mobile peer and lock roots agree; no production development depende
     for (const file of ['package.json', 'package-lock.json']) copyFileSync(join(root, repo, file), join(dir, repo, file))
   }
   const gaps = load('scripts/contract-pin-gaps.json').gaps
-  stageCandidatePeers(dir, gaps, repos)
+  stageCandidatePeers(dir, gaps, repos, rc2.version)
   for (const repo of all) {
     const manifest = JSON.parse(readFileSync(join(dir, repo, 'package.json')))
     const lock = JSON.parse(readFileSync(join(dir, repo, 'package-lock.json')))
@@ -64,7 +64,7 @@ test('staged mobile peer and lock roots agree; no production development depende
     assert.deepEqual(manifest.devDependencies, load(repo + '/package.json').devDependencies)
     assert(Object.values(manifest.peerDependencies).includes('0.2.2-rc.3 || 0.3.0-rc.2'))
   }
-  assert.throws(() => stageCandidatePeers(dir, gaps, repos), /unexpected DSH peers/)
+  assert.throws(() => stageCandidatePeers(dir, gaps, repos, rc2.version), /unexpected DSH peers/)
 })
 
 test('RC2 vendor deltas match reviewed bytes; never permit a mixed commit', t => {

@@ -469,6 +469,15 @@ done
 
 ### 隔离的 Harness 0.3 完整测试包（非发布）
 
+**RC4 candidate** — Dispatch on `main` with only `harness_rc4=true` and the test2 settings below.
+For a local build, export `DSH_CANDIDATE_VERSION=0.3.0-rc.4` before preparation and verification.
+Use `dsh-v0.3.0-rc.4` at `22a53e17f6b4c38096bfa655da76c46f2f9887b3` and a fresh output directory.
+The RC4 lock overlays the shared Android inputs with Cordis 4.2.1, Schemastery 3.20.1,
+Cosmokit 1.10.1 and the matching Cordis plugins. Candidate peer changes stay in the staged checkout.
+Verify the chat preset, Bash tool and framework packages in the APK. Exercise a new session, workspace
+selection and a Bash call on Android. Keep the standard phone controls. The optional Android CUA
+driver and preview-2 packaging remain specific to RC2.
+
 **RC2 入口**：从 main 手动选 `harness_rc2=true`，`harness_rc1=false`，其余 ABI、安装号、后缀与下方相同。
 本地调用相同脚本前先 `export DSH_CANDIDATE_VERSION=0.3.0-rc.2`，上游改检出 `dsh-v0.3.0-rc.2`
 （`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。未指定版本时保留 RC1；不要混用两个版本的缓存或报告。
