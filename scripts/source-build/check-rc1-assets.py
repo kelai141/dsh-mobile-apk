@@ -65,6 +65,14 @@ def stage(assets, expected, approved, cache):
 
 def inspect(cache, expected, source, lock):
     packages, roots, evidence = {}, set(), {}
+    if "framework" in lock:
+        from harness_pin import framework_packages
+        inventory_pins = set(expected.values())
+        for name, version in framework_packages(lock).items():
+            directory = name.removeprefix("@deepseek-ai/").removeprefix("cordis-plugin-")
+            upstream = json.loads((source / "vendor" / directory / "package.json").read_bytes())
+            require((upstream["name"], upstream["version"]) == (name, version)
+                    and (name, version) in inventory_pins, f"framework drift: {name}@{version}")
     for file, (name, version) in expected.items():
         with tarfile.open(cache / file) as tar:
             member = next(m for m in tar if m.name.count("/") == 1 and m.name.endswith("/package.json"))
@@ -89,6 +97,16 @@ def inspect(cache, expected, source, lock):
                             "unreviewed CUA bundle patch")
                     require("./cua.patch.yml" in pkg["dsh"]["bundle"]["patch"], "missing CUA patch registration")
                     evidence["cua.patch.yml"] = lock["cuaPatchSha256"]
+                if bundle == "web-app" and lock.get("chatPatchSha256"):
+                    chat = tar.extractfile("package/presets/chat.patch.yml").read()
+                    require(sha256(chat).hexdigest() == lock["chatPatchSha256"]
+                            and chat == (source / "packages/bundle/web-app/presets/chat.patch.yml").read_bytes(),
+                            "unreviewed chat preset")
+                    evidence["presets/chat.patch.yml"] = lock["chatPatchSha256"]
+            if name == DSH + "-tool-bash" and lock.get("bashToolSha256"):
+                bash = tar.extractfile("package/lib/index.js").read()
+                require(sha256(bash).hexdigest() == lock["bashToolSha256"], "unreviewed Bash tool")
+                evidence["tool-bash/lib/index.js"] = lock["bashToolSha256"]
             if name == DSH + "-client-ui-react":
                 for suffix in ["", ".react", ".react-dom", ".react-dom-client", ".react-jsx-runtime",
                                ".react-virtual", ".rolldown-runtime"]:
@@ -124,10 +142,8 @@ def inspect(cache, expected, source, lock):
 
 
 def main():
-    lock = json.loads((ROOT / "scripts/source-build/harness-rc1.json").read_text())
-    if os.environ.get("DSH_CANDIDATE_VERSION") == "0.3.0-rc.2":
-        lock.update(json.loads((ROOT / "scripts/source-build/harness-rc2.json").read_text()))
-    require(os.environ.get("DSH_CANDIDATE_VERSION", lock["version"]) == lock["version"], "unsupported candidate")
+    from harness_pin import candidate_lock
+    lock = candidate_lock(os.environ.get("DSH_CANDIDATE_VERSION"))
     overlay = json.loads((ROOT / "scripts/snapshot-config/engine-overlay.json").read_text())
     require(overlay["engineVersion"] == lock["version"], "isolated candidate only")
     contract = json.loads((ROOT / "scripts/contract.json").read_text())

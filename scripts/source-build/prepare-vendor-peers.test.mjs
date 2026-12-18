@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
+import { candidateFramework, rc4 } from './harness-candidate.mjs'
 
 const source = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -29,11 +30,11 @@ function fixture(t, full = false) {
     return join(root, 'vendor', name, 'package.json')
   })
   write(path, contract)
-  function stage() {
-    Object.assign(contract, { baseline: candidate, cordis: '4.2.0', schemastery: '3.20.0' })
-    Object.assign(contract.upstream, { rootVersion: candidate, tag: 'dsh-v' + candidate, commit: target })
-    delta.targetSourceCommit = target
-    for (const field of delta.fields) field.to = candidate
+  function stage({ version, commit } = { version: candidate, commit: target }) {
+    Object.assign(contract, { baseline: version, ...candidateFramework(version) })
+    Object.assign(contract.upstream, { rootVersion: version, tag: 'dsh-v' + version, commit })
+    delta.targetSourceCommit = commit
+    for (const field of delta.fields) field.to = version
     write(path, contract)
   }
   return { root, path, contract, manifests, stage }
@@ -74,13 +75,15 @@ test('reject target or vendor drift before writing even the first package', t =>
   assert.deepEqual(readFileSync(manifests[0]), first)
 })
 
-for (const [version, env] of [[production, 'DSH_VENDOR_BASE'], [candidate, 'DSH_VENDOR_CANDIDATE']]) {
+for (const [version, env] of [
+  [production, 'DSH_VENDOR_BASE'], [candidate, 'DSH_VENDOR_CANDIDATE'], [rc4.version, 'DSH_VENDOR_RC4'],
+]) {
   test('real DSH host registration and disposal: ' + version, { skip: !process.env[env] }, t => {
     const { root, stage, contract, manifests } = fixture(t, true)
     assert.equal(contract.baseline, production, 'run both host probes from the production tree')
-    if (version === candidate) {
+    if (version !== production) {
       for (const manifest of manifests) cpSync(manifest, manifest + '.before')
-      stage()
+      stage(version === rc4.version ? rc4 : undefined)
       prepareVendorPeers(root)
     }
     symlinkSync(resolve(process.env[env], 'node_modules'), join(root, 'node_modules'), 'junction')

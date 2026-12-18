@@ -43,15 +43,24 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
         "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5", "koffi": "3.2.1", koffi: "3.2.1",
     }.items():
         targets[f"node_modules/{pkg}/package.json"] = (pkg, pin)
-    cua_patch = "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml"
-    if version == "0.3.0-rc.2":
+    pinned_files = {}
+    if version in ("0.3.0-rc.2", "0.3.0-rc.4"):
+        pinned_files["node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml"] = "cua.patch.yml"
         for name in ["web-app", "computer-use", "cua", "agent-loop", "client-ui-session-panel"]:
             key = "@deepseek-ai/dsh-" + name
             targets[f"node_modules/{key}/package.json"] = (key, version)
+    if version == "0.3.0-rc.4":
+        from harness_pin import candidate_lock, framework_packages
+        for key, pin in framework_packages(candidate_lock(version)).items():
+            targets[f"node_modules/{key}/package.json"] = (key, pin)
+        for name in ("tool-bash", "working-directory-context", "tool-registry-native"):
+            key = "@deepseek-ai/dsh-" + name
+            targets[f"node_modules/{key}/package.json"] = (key, version)
+        pinned_files["node_modules/@deepseek-ai/dsh-web-app/presets/chat.patch.yml"] = "presets/chat.patch.yml"
+        pinned_files["node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js"] = "tool-bash/lib/index.js"
     files = {f"node_modules/{koffi}/{native}/koffi.node",
              "node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm"}
-    if version == "0.3.0-rc.2":
-        files.add(cua_patch)
+    files.update(pinned_files)
     for key in assets:
         if key.startswith("package/lib/"):
             files.add("node_modules/@deepseek-ai/dsh-client-ui-react/" + key[len("package/"):])
@@ -132,8 +141,8 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False):
     else:
         require(not any(name.endswith(("/android-cua.mjs", "/virtual.mjs")) for name in seen_cua),
                 "unexpected Android CUA provider files")
-    if version == "0.3.0-rc.2":
-        require(checked[cua_patch] == assets.get("cua.patch.yml"), "wrong embedded CUA patch")
+    for path, key in pinned_files.items():
+        require(checked[path] == assets.get(key), "wrong embedded " + key)
     return checked
 
 
@@ -184,13 +193,11 @@ def check_licenses(archive, root):
 
 
 def main():
+    from harness_pin import candidate_lock
     apk, abi, source, out = sys.argv[1:]
     apk, out = Path(apk), Path(out)
     proof = json.loads(Path(".deploy-tmp/rc1-inputs.json").read_text())
-    lock = json.loads(Path("scripts/source-build/harness-rc1.json").read_text())
-    if os.environ.get("DSH_CANDIDATE_VERSION") == "0.3.0-rc.2":
-        lock.update(json.loads(Path("scripts/source-build/harness-rc2.json").read_text()))
-    require(os.environ.get("DSH_CANDIDATE_VERSION", lock["version"]) == lock["version"], "unsupported candidate")
+    lock = candidate_lock(os.environ.get("DSH_CANDIDATE_VERSION"))
     require((proof["source"], proof["abi"], proof["version"], proof["commit"]) ==
             (source, abi, lock["version"], lock["commit"]), "stale candidate provenance")
     require(proof["overlay"] == digest(Path("scripts/snapshot-config/engine-overlay.json"))
@@ -212,6 +219,9 @@ def main():
     assets = json.loads(Path(".deploy-tmp/rc1-assets.json").read_text())
     if "cuaPatchSha256" in lock:
         require(assets["assets"].get("cua.patch.yml") == lock["cuaPatchSha256"], "unreviewed CUA patch")
+    if lock["version"] == "0.3.0-rc.4":
+        require(assets["assets"].get("presets/chat.patch.yml") == lock["chatPatchSha256"], "unreviewed chat preset")
+        require(assets["assets"].get("tool-bash/lib/index.js") == lock["bashToolSha256"], "unreviewed Bash tool")
     with zipfile.ZipFile(apk) as archive:
         native = check_native(archive, abi, lock["bionilux"])
         licenses = check_licenses(archive, Path.cwd())

@@ -13,6 +13,31 @@ _VERSION = re.compile(r"^\d+\.\d+\.\d+-rc\.\d+$")
 _PACKAGE_MANAGER = re.compile(r"^pnpm@\d+\.\d+\.\d+$")
 
 
+def candidate_lock(version: str | None) -> dict:
+    """Load only reviewed Android candidates, independently of the production pin."""
+    base = json.loads(pathlib.Path(__file__).with_name("harness-rc1.json").read_text(encoding="utf-8"))
+    if version is None or version == base["version"]:
+        return base
+    for filename in ("harness-rc2.json", "harness-rc4.json"):
+        delta = json.loads(pathlib.Path(__file__).with_name(filename).read_text(encoding="utf-8"))
+        if version == delta["version"]:
+            lock = base | delta
+            for group in ("components", "vendor"):
+                lock[group] = base[group] | delta.get(group, {})
+            return lock
+    raise ValueError("unsupported candidate")
+
+
+def framework_packages(lock: dict) -> dict[str, str]:
+    """Runtime packages that must match the same upstream Cordis checkout."""
+    return {
+        **{"@deepseek-ai/" + name: version for name, version in lock["framework"].items()},
+        **{name: version for name, version in lock["components"].items()
+           if name.startswith("@deepseek-ai/cordis-plugin-")},
+        "@deepseek-ai/cosmokit": lock["vendor"]["@deepseek-ai/cosmokit"],
+    }
+
+
 class HarnessIdentity(NamedTuple):
     commit: str
     version: str
