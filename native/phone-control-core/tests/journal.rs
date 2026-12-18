@@ -225,3 +225,42 @@ fn bytes_reserved_for_in_flight_large_receipts_before_dispatch() {
     }
     assert!(calls.record_count() < 9);
 }
+
+#[test]
+fn acknowledged_unknown_records_become_eligible_for_file_retirement_across_restart() {
+    use dsh_phone_control_core::lifecycle::{codes, Admission, Lifecycle, Limits, Phase};
+    let dir = TempDir::new("ack-retire");
+    let open = || {
+        Lifecycle::with_limits(
+            FileJournal::open(dir.path(), 1024 * 1024).unwrap(),
+            Limits::new(2).unwrap(),
+        )
+        .unwrap()
+    };
+    {
+        let mut calls = open();
+        for id in ["u1", "u2"] {
+            let Admission::Dispatch(p) = calls.begin(id, format!("op-{id}").as_bytes()).unwrap() else {
+                panic!()
+            };
+            calls.mark_dispatched(&p).unwrap();
+        }
+        drop(calls);
+    }
+    let mut calls = open();
+    assert_eq!(calls.phase("u1"), Some(Phase::Unknown));
+    assert_eq!(calls.phase("u2"), Some(Phase::Unknown));
+    assert_eq!(calls.begin("u3", b"next").unwrap_err().code(), codes::CAPACITY_EXHAUSTED);
+
+    let cleared = calls.acknowledge_all_unknown(Some("operator inspected restart")).unwrap();
+    assert_eq!(cleared, vec!["u1".to_string(), "u2".to_string()]);
+    assert_eq!(calls.phase("u1"), Some(Phase::Settled));
+    assert_eq!(calls.phase("u2"), Some(Phase::Settled));
+
+    assert!(matches!(calls.begin("u3", b"next"), Ok(Admission::Dispatch(_))));
+    assert!(matches!(calls.begin("u4", b"after"), Ok(Admission::Dispatch(_))));
+    drop(calls);
+
+    let mut reopened = open();
+    assert_eq!(reopened.begin("u1", b"op-u1").unwrap_err().code(), codes::CALL_ID_CONFLICT);
+}

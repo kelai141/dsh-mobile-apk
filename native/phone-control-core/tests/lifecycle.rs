@@ -756,3 +756,64 @@ fn oversized_journal_is_rejected_not_truncated() {
     assert_eq!(error.code(), codes::JOURNAL_TOO_LARGE);
     assert_eq!(lifecycle.phase("call-1"), Some(Phase::Dispatching));
 }
+
+#[test]
+fn unknown_record_can_be_acknowledged_and_unblocks_identical_request() {
+    let journal = MemoryJournal::new();
+    let mut lifecycle = open(&journal);
+    let p1 = permit(lifecycle.begin("call-1", b"tap 10 20").unwrap());
+    lifecycle.mark_dispatched(&p1).unwrap();
+    lifecycle.mark_unknown("call-1", p1.fingerprint(), "timeout").unwrap();
+    assert_eq!(
+        err_code(lifecycle.begin("call-2", b"tap 10 20")),
+        codes::REQUEST_UNKNOWN
+    );
+
+    let receipt = lifecycle
+        .acknowledge_unknown("call-1", Some("operator verified UI state"))
+        .unwrap();
+    assert!(!receipt.ok());
+    assert_eq!(receipt.code(), receipt_codes::ACKNOWLEDGED_UNKNOWN);
+    assert_eq!(receipt.executed(), Executed::Unknown);
+    assert_eq!(receipt.diagnostic(), Some("operator verified UI state"));
+    assert_eq!(lifecycle.phase("call-1"), Some(Phase::Settled));
+
+    assert_eq!(replay(lifecycle.begin("call-1", b"tap 10 20").unwrap()), receipt);
+    let _p2 = permit(lifecycle.begin("call-2", b"tap 10 20").unwrap());
+}
+
+#[test]
+fn acknowledge_unknown_rejects_non_unknown_and_preserves_state_on_write_failure() {
+    let journal = MemoryJournal::new();
+    let mut lifecycle = open(&journal);
+    assert_eq!(
+        err_code(lifecycle.acknowledge_unknown("missing", None)),
+        codes::CALL_NOT_FOUND
+    );
+    let p_prep = permit(lifecycle.begin("prep", b"a").unwrap());
+    assert_eq!(
+        err_code(lifecycle.acknowledge_unknown("prep", None)),
+        codes::INVALID_TRANSITION
+    );
+    lifecycle.mark_dispatched(&p_prep).unwrap();
+    assert_eq!(
+        err_code(lifecycle.acknowledge_unknown("prep", None)),
+        codes::INVALID_TRANSITION
+    );
+    lifecycle
+        .mark_unknown("prep", p_prep.fingerprint(), "timeout")
+        .unwrap();
+
+    assert_eq!(
+        err_code(lifecycle.acknowledge_unknown("prep", Some("bad\0diag"))),
+        codes::INVALID_RECEIPT
+    );
+    assert_eq!(lifecycle.phase("prep"), Some(Phase::Unknown));
+
+    journal.fail_next_store(1);
+    assert_eq!(
+        err_code(lifecycle.acknowledge_unknown("prep", None)),
+        codes::JOURNAL_WRITE_FAILED
+    );
+    assert_eq!(lifecycle.phase("prep"), Some(Phase::Unknown));
+}

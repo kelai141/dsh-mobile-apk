@@ -1594,3 +1594,131 @@ fn app_web_refs_belong_to_the_dom_and_do_not_require_an_android_tree() {
         "operation":"webAction","callId":"bad-ref","args":{"action":"click","ref":"r1"}}));
     assert_eq!(wrong["code"], "invalid-web-action");
 }
+
+#[test]
+fn acknowledge_unknown_clears_operation_lock_across_restart() {
+    let dir = std::env::temp_dir().join(format!(
+        "dsh-ack-unknown-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+
+    let open = |epoch: u64| {
+        let mut core = Controller::open_file(&dir, epoch).unwrap();
+        publish_default(&mut core);
+        core
+    };
+
+    {
+        let mut core = open(901);
+        for (id, x) in [("u-click-1", 10), ("u-click-2", 20)] {
+            let prep = call(
+                &mut core,
+                json!({
+                    "protocolVersion": 1, "kind": "prepare", "epoch": "901",
+                    "operation": "click", "screenId": "virtual-1", "callId": id,
+                    "args": {"x": x, "y": 20}
+                }),
+            );
+            assert_eq!(prep["code"], "prepared", "{prep}");
+            let committed = call(
+                &mut core,
+                json!({"protocolVersion": 1, "kind": "commit", "callId": id}),
+            );
+            assert_eq!(committed["dispatch"], "permitted", "{committed}");
+        }
+        // Cancel after dispatch transitions u-click-1 to Phase::Unknown within the same epoch.
+        let cancelled = call(
+            &mut core,
+            json!({"protocolVersion": 1, "kind": "cancel", "callId": "u-click-1"}),
+        );
+        assert_eq!(cancelled["executed"], "unknown", "{cancelled}");
+
+        let blocked = call(
+            &mut core,
+            json!({
+                "protocolVersion": 1, "kind": "prepare", "epoch": "901",
+                "operation": "click", "screenId": "virtual-1", "callId": "retry-1",
+                "args": {"x": 10, "y": 20}
+            }),
+        );
+        assert_eq!(blocked["code"], "operation-unknown", "{blocked}");
+        assert_eq!(blocked["blockingCall"]["callId"], "u-click-1", "{blocked}");
+        assert_eq!(blocked["ledger"]["byPhase"]["unknown"], 1, "{blocked}");
+
+        let wrong_epoch = call(
+            &mut core,
+            json!({
+                "protocolVersion": 1, "kind": "acknowledgeUnknown", "epoch": "999",
+                "callId": "u-click-1"
+            }),
+        );
+        assert_eq!(wrong_epoch["code"], "epoch-mismatch", "{wrong_epoch}");
+
+        let conflict_args = call(
+            &mut core,
+            json!({
+                "protocolVersion": 1, "kind": "acknowledgeUnknown", "epoch": "901",
+                "callId": "u-click-1", "all": true
+            }),
+        );
+        assert_eq!(conflict_args["code"], "invalid-request", "{conflict_args}");
+
+        let ack_one = call(
+            &mut core,
+            json!({
+                "protocolVersion": 1, "kind": "acknowledgeUnknown", "epoch": "901",
+                "callId": "u-click-1", "diagnostic": "confirmed screen unchanged"
+            }),
+        );
+        assert_eq!(ack_one["code"], "acknowledged-unknown", "{ack_one}");
+        assert_eq!(ack_one["executed"], "unknown", "{ack_one}");
+        assert_eq!(ack_one["ok"], false, "{ack_one}");
+        assert_eq!(ack_one["acknowledged"], true, "{ack_one}");
+        assert!(ack_one["ledger"]["byPhase"].get("unknown").is_none(), "{ack_one}");
+
+        let unblocked = call(
+            &mut core,
+            json!({
+                "protocolVersion": 1, "kind": "prepare", "epoch": "901",
+                "operation": "click", "screenId": "virtual-1", "callId": "retry-1",
+                "args": {"x": 10, "y": 20}
+            }),
+        );
+        assert_eq!(unblocked["code"], "prepared", "{unblocked}");
+        // Leave u-click-2 in Phase::Dispatching so process restart recovers it as Unknown.
+    }
+
+    let mut core = open(902);
+    let status = call(
+        &mut core,
+        json!({"protocolVersion": 1, "kind": "operationStatus", "callId": "u-click-2"}),
+    );
+    assert_eq!(status["phase"], "unknown", "{status}");
+
+    let ack_all = call(
+        &mut core,
+        json!({
+            "protocolVersion": 1, "kind": "acknowledgeUnknown", "epoch": "902",
+            "all": true
+        }),
+    );
+    assert_eq!(ack_all["ok"], true, "{ack_all}");
+    assert_eq!(ack_all["code"], "acknowledged-unknown", "{ack_all}");
+    assert_eq!(ack_all["clearedCount"], 2, "{ack_all}");
+    assert_eq!(ack_all["clearedCallIds"], json!(["u-click-2", "retry-1"]), "{ack_all}");
+    assert!(ack_all["ledger"]["byPhase"].get("unknown").is_none(), "{ack_all}");
+
+    let diag = call(
+        &mut core,
+        json!({"protocolVersion": 1, "kind": "diagnostics"}),
+    );
+    let recent = diag["recent"].as_array().unwrap();
+    assert!(recent.iter().any(|entry| entry["kind"] == "acknowledgeUnknown"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
