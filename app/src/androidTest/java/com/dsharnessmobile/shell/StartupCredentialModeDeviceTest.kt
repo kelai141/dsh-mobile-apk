@@ -37,6 +37,31 @@ class StartupCredentialModeDeviceTest {
     assertEquals(0x100, Os.lstat(file.path).st_mode and 0x1ff)
   }
 
+  @Test fun repairDoesNotEnableOwnerReadOrWriteThatWasMissing() = fixture { root ->
+    val dsh = File(root, "home/.dsh").apply { mkdirs() }
+    val dummy = File(dsh, ".credentials.yaml").apply { writeText("fixture only") }
+    for (mode in listOf(0x124, 0x024)) { // 0444 and 0044
+      Os.chmod(dummy.path, mode)
+      assertEquals(OwnershipRepair.CredentialModeResult.SKIPPED_UNSAFE, OwnershipRepair.restrictStartupCredentialMode(root))
+      assertEquals(mode, Os.lstat(dummy.path).st_mode and 0x1ff)
+    }
+    Os.chmod(dummy.path, 0x1a4) // 0644 already has owner rw.
+    assertEquals(OwnershipRepair.CredentialModeResult.TIGHTENED, OwnershipRepair.restrictStartupCredentialMode(root))
+    assertEquals(0x180, Os.lstat(dummy.path).st_mode and 0x1ff)
+  }
+
+  @Test fun legacyRestorePublishesOwnerOnlyModeOnAndroid() = fixture { root ->
+    val backup = File(root, ".dsh-backup").apply { mkdirs() }
+    val historical = File(backup, ".credentials.yaml").apply { writeText("fixture only") }
+    Os.chmod(historical.path, 0x1ff)
+    val dsh = File(root, "home/.dsh").apply { mkdirs() }
+    val target = File(dsh, ".credentials.yaml")
+    assertEquals(1, SnapshotUserData.restoreLegacyBackup(backup, dsh) {}.copiedEntries)
+    assertEquals(0x180, Os.lstat(target.path).st_mode and 0x1ff)
+    assertEquals(0x1ff, Os.lstat(historical.path).st_mode and 0x1ff)
+    assertEquals("fixture only", target.readText())
+  }
+
   @Test fun symlinkHardlinkAndLinkedParentRemainUntouched() = fixture { root ->
     val dsh = File(root, "home/.dsh").apply { mkdirs() }
     val linked = File(dsh, ".credentials.yaml")

@@ -86,6 +86,11 @@ object OwnershipRepair {
 
   internal enum class CredentialModeResult { ABSENT, PRIVATE, TIGHTENED, SKIPPED_UNSAFE }
 
+  /** Removing group/other bits must never introduce owner read or write access. */
+  internal fun mayTightenCredentialMode(mode: Int): Boolean =
+    mode and 0x3f != 0 && mode and 0x180 == 0x180
+
+
   /**
    * No root transport and no credential reads: tighten only the credential inode under the
    * Android-provided filesDir, while it is pinned and owned by this app's effective UID.
@@ -124,7 +129,8 @@ object OwnershipRepair {
               if (!safe(before)) return CredentialModeResult.SKIPPED_UNSAFE
               if (before.st_mode and 0x3f == 0) return CredentialModeResult.PRIVATE
               val visible = Os.lstat((dsh as AndroidHandle).procPath + "/.credentials.yaml")
-              if (!safe(visible) || visible.st_ino != before.st_ino) return CredentialModeResult.SKIPPED_UNSAFE
+              if (!safe(visible) || visible.st_ino != before.st_ino ||
+                  !mayTightenCredentialMode(visible.st_mode)) return CredentialModeResult.SKIPPED_UNSAFE
               // The actual mutation targets only the already-verified handle; no path chmod.
               Os.fchmod(held.fd, 0x180) // 0600
               val after = Os.fstat(held.fd)
