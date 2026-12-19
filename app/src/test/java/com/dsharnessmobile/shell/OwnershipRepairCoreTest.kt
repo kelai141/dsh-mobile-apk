@@ -453,4 +453,8 @@ class OwnershipRepairCoreTest {
     assertTrue(RootRepairMain.parse(good.copyOf().also { it[4] = "120001" }) == null)
     assertTrue(RootRepairMain.parse(good + "ignored") == null)
   }
+  @Test fun credentialTighteningNeverGrantsOwnerAccess() {
+    listOf(0x1ff, 0x1a4, 0x1b4).forEach { assertTrue(OwnershipRepair.mayTightenCredentialMode(it)) }
+    listOf(0x124, 0x024, 0x100, 0x080, 0x180).forEach { assertFalse(OwnershipRepair.mayTightenCredentialMode(it)) }
+  }
 }
