@@ -278,4 +278,53 @@ class SnapshotUserDataTest {
       SnapshotFs.deletePath(root)
     }
   }
+
+  @Test fun rejectedLegacyCredentialDoesNotBlockLaterUserDataRecovery() {
+    val root = Files.createTempDirectory("credential-restore-partial").toFile()
+    try {
+      val backup = File(root, ".dsh-backup").apply { mkdirs() }
+      val live = File(root, "home/.dsh").apply { mkdirs() }
+      val source = File(backup, ".credentials.yaml")
+      val target = File(live, ".credentials.yaml").apply { writeText("existing fixture") }
+      Files.createSymbolicLink(source.toPath(), java.nio.file.Paths.get("missing"))
+      File(backup, "settings.yaml").writeText("user: true\n")
+      File(backup, "models-store.json").writeText("""{"fixture":true}""")
+      File(backup, "profiles/web").mkdirs()
+      File(backup, "profiles/web/cordis.patch.yml").writeText("fixture: true\n")
+
+      // EngineManager retains the backup on failure and only deletes it on successful return.
+      val failure = runCatching { SnapshotUserData.restoreLegacyBackup(backup, live) {} }.exceptionOrNull()
+
+      assertTrue(failure is java.io.IOException)
+      assertEquals("user: true\n", File(live, "settings.yaml").readText())
+      assertEquals("""{"fixture":true}""", File(live, "models-store.json").readText())
+      assertEquals("fixture: true\n", File(live, "profiles/web/cordis.patch.yml").readText())
+      assertEquals("existing fixture", target.readText())
+      assertTrue(Files.isSymbolicLink(source.toPath()))
+      assertFalse(live.listFiles().orEmpty().any { it.name.startsWith(".credential-restore-") })
+    } finally { SnapshotFs.deletePath(root) }
+  }
+
+  @Test fun failedLegacyCredentialCopyStillAbortsRecovery() {
+    val root = Files.createTempDirectory("credential-restore-io-error").toFile()
+    try {
+      assumeTrue(Files.getFileStore(root.toPath()).supportsFileAttributeView("posix"))
+      val backup = File(root, ".dsh-backup").apply { mkdirs() }
+      val live = File(root, "home/.dsh").apply { mkdirs() }
+      val source = File(backup, ".credentials.yaml").apply { writeText("unreadable fixture") }
+      val target = File(live, ".credentials.yaml").apply { writeText("existing fixture") }
+      Files.setPosixFilePermissions(source.toPath(), emptySet())
+      assumeTrue("This test needs ordinary file access permissions", !Files.isReadable(source.toPath()))
+      File(backup, "settings.yaml").writeText("saved: true\n")
+      File(live, "settings.yaml").writeText("live: true\n")
+
+      val failure = runCatching { SnapshotUserData.restoreLegacyBackup(backup, live) {} }.exceptionOrNull()
+
+      assertTrue(failure is java.nio.file.AccessDeniedException)
+      assertEquals("live: true\n", File(live, "settings.yaml").readText())
+      assertEquals("existing fixture", target.readText())
+      assertTrue(Files.isRegularFile(source.toPath(), NOFOLLOW_LINKS))
+      assertFalse(live.listFiles().orEmpty().any { it.name.startsWith(".credential-restore-") })
+    } finally { SnapshotFs.deletePath(root) }
+  }
 }
