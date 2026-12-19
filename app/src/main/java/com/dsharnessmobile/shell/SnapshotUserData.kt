@@ -4,6 +4,14 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardOpenOption.WRITE
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.PosixFilePermissions
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.io.IOException
 
 /**
  * Preserves and transfers the user configuration in DSH_HOME, and recovers legacy backups.
@@ -220,7 +228,9 @@ internal object SnapshotUserData {
       val source = File(backupRoot, name)
       if (!SnapshotFs.exists(source)) continue
       val destination = File(destinationRoot, name)
-      val result = if (name in replacedSingletons) {
+      val result = if (name == ".credentials.yaml") {
+        restorePrivateCredentials(source, destination)
+      } else if (name in replacedSingletons) {
         replaceEntry(source, destination, onBrokenLink)
       } else {
         mergeMissing(source, destination, onBrokenLink, restoreTruncated = name != "profiles" && name != "settings.yaml.imported")
@@ -230,6 +240,37 @@ internal object SnapshotUserData {
       broken += result.skippedBrokenLinks
     }
     return CopyResult(copied, skipped, broken)
+  }
+
+  /** A legacy copy must not inherit its source mode. Publish a private, complete temporary
+   * file atomically; if anything fails the caller retains the backup for recovery. */
+  private fun restorePrivateCredentials(source: File, target: File): CopyResult {
+    val from = source.toPath()
+    val to = target.toPath()
+    val liveDir = to.parent
+    if (!Files.isDirectory(from.parent, NOFOLLOW_LINKS) || !Files.isDirectory(liveDir, NOFOLLOW_LINKS) ||
+        Files.isSymbolicLink(liveDir.parent))
+      throw IOException("legacy credential restore requires ordinary private directories")
+    val liveOwner = Files.getOwner(liveDir, NOFOLLOW_LINKS)
+    if (Files.getOwner(from.parent, NOFOLLOW_LINKS) != liveOwner)
+      throw IOException("legacy credential restore refused: incompatible backup directory owner")
+    fun ordinaryOwnedFile(path: java.nio.file.Path): Boolean =
+      Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.getOwner(path, NOFOLLOW_LINKS) == liveOwner &&
+        (Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) as Number).toLong() == 1L
+    if (!ordinaryOwnedFile(from) || (Files.exists(to, NOFOLLOW_LINKS) && !ordinaryOwnedFile(to)))
+      throw IOException("legacy credential restore refused: unsupported file or ownership")
+    val temporary = Files.createTempFile(liveDir, ".credential-restore-", ".tmp",
+      PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+    try {
+      FileChannel.open(temporary, WRITE, NOFOLLOW_LINKS).use { output ->
+        Files.newInputStream(from, NOFOLLOW_LINKS).use { input -> input.copyTo(Channels.newOutputStream(output)) }
+        output.force(true)
+      }
+      Files.move(temporary, to, ATOMIC_MOVE, REPLACE_EXISTING)
+      return CopyResult(1, 0, 0)
+    } finally {
+      Files.deleteIfExists(temporary)
+    }
   }
 
   private fun replaceEntry(source: File, destination: File, onBrokenLink: (File) -> Unit): CopyResult {

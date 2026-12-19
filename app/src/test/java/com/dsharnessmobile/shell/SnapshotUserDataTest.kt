@@ -69,6 +69,51 @@ class SnapshotUserDataTest {
     }
   }
 
+  @Test fun legacyCredentialRestoreDoesNotPropagateItsBackupMode() {
+    val root = Files.createTempDirectory("credential-restore-mode").toFile()
+    try {
+      assumeTrue(Files.getFileStore(root.toPath()).supportsFileAttributeView("posix"))
+      val backup = File(root, ".dsh-backup").apply { mkdirs() }
+      val live = File(root, "home/.dsh").apply { mkdirs() }
+      val fixture = "version: 1\nrefs: { DUMMY: fixture-only }\nrecords: {}\n"
+      val saved = File(backup, ".credentials.yaml").apply { writeText(fixture) }
+      val target = File(live, ".credentials.yaml").apply { writeText("old fixture") }
+      val wide = java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx")
+      val ownerOnly = java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")
+      Files.setPosixFilePermissions(saved.toPath(), wide)
+      assertEquals(1, SnapshotUserData.restoreLegacyBackup(backup, live) {}.copiedEntries)
+      assertEquals(ownerOnly, Files.getPosixFilePermissions(target.toPath()))
+      assertEquals(fixture, target.readText())
+      assertEquals(wide, Files.getPosixFilePermissions(saved.toPath()))
+      assertFalse(live.listFiles().orEmpty().any { it.name.startsWith(".credential-restore-") })
+    } finally { SnapshotFs.deletePath(root) }
+  }
+
+  @Test fun legacyCredentialRestoreDoesNotFollowAliasesOrPublishOverThem() {
+    val root = Files.createTempDirectory("credential-restore-alias").toFile()
+    try {
+      assumeTrue(Files.getFileStore(root.toPath()).supportsFileAttributeView("posix"))
+      val backup = File(root, ".dsh-backup").apply { mkdirs() }
+      val live = File(root, "home/.dsh").apply { mkdirs() }
+      val unrelated = File(root, "dummy").apply { writeText("untouched") }
+      val source = File(backup, ".credentials.yaml")
+      val target = File(live, ".credentials.yaml")
+      Files.createSymbolicLink(source.toPath(), unrelated.toPath())
+      assertTrue(runCatching { SnapshotUserData.restoreLegacyBackup(backup, live) {} }.exceptionOrNull() is java.io.IOException)
+      assertFalse(Files.exists(target.toPath(), NOFOLLOW_LINKS))
+      Files.delete(source.toPath())
+      Files.createLink(source.toPath(), unrelated.toPath())
+      assertTrue(runCatching { SnapshotUserData.restoreLegacyBackup(backup, live) {} }.exceptionOrNull() is java.io.IOException)
+      assertFalse(Files.exists(target.toPath(), NOFOLLOW_LINKS))
+      Files.delete(source.toPath())
+      source.writeText("different dummy")
+      Files.createSymbolicLink(target.toPath(), unrelated.toPath())
+      assertTrue(runCatching { SnapshotUserData.restoreLegacyBackup(backup, live) {} }.exceptionOrNull() is java.io.IOException)
+      assertTrue(Files.isSymbolicLink(target.toPath()))
+      assertEquals("untouched", unrelated.readText())
+    } finally { SnapshotFs.deletePath(root) }
+  }
+
   @Test
   fun recreatesMissingLinksAndSkipsBrokenLinksWithoutMutatingTheLiveTree() {
     val root = Files.createTempDirectory("snapshot-user-data-links-test").toFile()

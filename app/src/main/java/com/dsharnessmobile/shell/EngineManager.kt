@@ -1816,6 +1816,20 @@ class EngineManager(private val context: Context, private val pickToken: String?
         lastStartRefusal = "启动已取消：用户正在关闭引擎"
         return refuse(null, lastStartRefusal ?: "引擎启动被拒绝")
       }
+      val bootEnv = shellEnv()
+      if (android.os.Build.VERSION.SDK_INT >= 30) {
+        when (OwnershipRepair.restrictStartupCredentialMode(context.filesDir)) {
+          OwnershipRepair.CredentialModeResult.TIGHTENED ->
+            LogCollector.log(TAG, "restored owner-only permissions for the local credentials file")
+          OwnershipRepair.CredentialModeResult.SKIPPED_UNSAFE ->
+            LogCollector.log(TAG, "local credentials file permissions not changed: file ownership or safe access not proven")
+          else -> Unit
+        }
+      }
+      if (EngineService.userShutdown || !watchdogMayRestart()) {
+        return if (EngineService.userShutdown) refuse(null, "启动已取消：用户正在关闭引擎")
+          else EngineStartOutcome.DEFERRED_WATCHDOG
+      }
       EngineEndpoint.beginBinding()
       // Per-generation ownership mark: only processes carrying this exact token may be
       // reaped. It is set before spawn so a crash in between leaves no anonymous domain.
@@ -1838,7 +1852,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       // 落点重定向走 shellEnv() 的 PIP_USER / PYTHONUSERBASE（见 PythonPackages.environment），
       // 全仓只有这一份路径口径，不存在"两套同时生效"。
       val compileCacheDir = activeCompileCacheDir().apply { mkdirs() }.absolutePath
-      val started = startWithArgs(args, shellEnv() + mapOf(
+      val started = startWithArgs(args, bootEnv + mapOf(
         "DSH_MOBILE_MANAGED_ENGINE" to "1", "DSH_ENGINE_PORT" to bindPort.toString(),
         "NODE_COMPILE_CACHE" to compileCacheDir,
         OwnedEngineStop.ENV_INSTANCE to instanceToken,
