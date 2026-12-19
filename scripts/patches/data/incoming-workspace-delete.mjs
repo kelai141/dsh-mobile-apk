@@ -4,12 +4,26 @@ const root = 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/'
 const hostMarker = 'dsh-mobile incoming workspace host'
 const menuMarker = 'dsh-mobile incoming workspace menu'
 
-// Workspace paths in the registry are canonical. The shell supplies the canonical
-// path of its own FileIncoming directory at launch, not a translated display title.
+// The shell supplies its FileIncoming path without touching disk. Older registry
+// entries can use a different private prefix (e.g. /data/user/0 vs /data/data)
+// while retaining the fixed FileIncoming suffix and their original sessions.
 const changes = [
   ['function workspaceView(workspace) {', `/* ${hostMarker} */
+import { realpathSync as dshMobileRealpathSync } from "node:fs";
 function dshMobileIsIncomingWorkspace(path) {
-	return typeof path === "string" && path !== "" && path === process.env.DSH_MOBILE_INCOMING_WORKSPACE;
+	const protectedPath = process.env.DSH_MOBILE_INCOMING_WORKSPACE;
+	if (typeof protectedPath !== "string" || !protectedPath.startsWith("/") || typeof path !== "string") return false;
+	if (path === protectedPath) return true;
+	// Check the legacy layout before doing I/O. The suffix alone is never proof.
+	const suffix = "/home/.dsh/workspaces/incoming";
+	if (!path.startsWith("/") || !path.endsWith(suffix) || !protectedPath.endsWith(suffix)) return false;
+	try {
+		return dshMobileRealpathSync.native(path) === dshMobileRealpathSync.native(protectedPath);
+	} catch {
+		// A missing or unreadable path is not evidence of an alias. The exact
+		// shell-owned spelling is still protected above, without filesystem I/O.
+		return false;
+	}
 }
 function workspaceView(workspace) {`],
   ...['workspace', 'record'].map(name => {
