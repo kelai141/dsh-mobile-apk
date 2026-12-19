@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-CN
+reviews:
+  profile: chill
+  auto_approvals:
+    enabled: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # The default branch (main) is implicit. Do not add other targets.
+    base_branches: []
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
