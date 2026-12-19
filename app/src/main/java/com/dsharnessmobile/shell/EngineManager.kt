@@ -1829,6 +1829,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
       val compileCacheDir = activeCompileCacheDir().apply { mkdirs() }.absolutePath
       val started = startWithArgs(args, shellEnv() + mapOf(
         "DSH_MOBILE_MANAGED_ENGINE" to "1", "DSH_ENGINE_PORT" to bindPort.toString(),
+        // Folder identity, not the editable title; Android can spell the same path /data/user/0 or /data/data.
+        "DSH_MOBILE_INCOMING_WORKSPACE" to FileIncoming.tmpWorkspace(context).canonicalPath,
         "NODE_COMPILE_CACHE" to compileCacheDir,
         OwnedEngineStop.ENV_INSTANCE to instanceToken,
       ))

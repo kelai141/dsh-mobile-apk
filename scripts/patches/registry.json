@@ -735,6 +735,24 @@
       "provenance": "#2107 A renamed session log can fail workspace indexing before the asynchronous deletion sweep completes.",
       "marker": "dsh-mobile session delete staging",
       "test": "scripts/patches/tests/session-delete-staging.test.mjs"
+    },
+    {
+      "id": "incoming-workspace-delete-host",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/index.js",
+      "scope": "engine",
+      "summary": "临时工作区按壳侧规范路径标记，拒绝用户注销；不拦截内部清理和普通目录。",
+      "provenance": "Issue #2101",
+      "marker": "dsh-mobile incoming workspace host",
+      "test": "scripts/patches/tests/incoming-workspace-delete.test.mjs"
+    },
+    {
+      "id": "incoming-workspace-delete-menu",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js",
+      "scope": "engine",
+      "summary": "官方工作区菜单保留其他操作，仅不展示受保护工作区的删除项。",
+      "provenance": "Issue #2101",
+      "marker": "dsh-mobile incoming workspace menu",
+      "test": "scripts/patches/tests/incoming-workspace-delete.test.mjs"
     }
   ],
   "retired": [
