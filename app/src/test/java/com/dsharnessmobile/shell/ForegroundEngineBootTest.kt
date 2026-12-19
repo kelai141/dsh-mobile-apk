@@ -14,11 +14,11 @@ class ForegroundEngineBootTest {
   private class Boot {
     var ms = 0L
     var current = true
-    var live = true
+    var liveToken: String? = "first"
     var mayContinue = true
     val slowMessages = mutableListOf<Long>()
     fun run(probe: () -> Boolean) = awaitForegroundEngineBoot(90_000, 500, { ms }, { ms += it },
-      { current }, { mayContinue }, { live }, probe, { elapsed, late -> if (late) slowMessages += elapsed })
+      { current }, { mayContinue }, { liveToken }, probe, { elapsed, late -> if (late) slowMessages += elapsed })
   }
 
   @Test fun lateOwnedLoopbackHttpIsRequiredBeforeReady() {
@@ -61,15 +61,46 @@ class ForegroundEngineBootTest {
     assertEquals(listOf(90_000L), b.slowMessages)
   }
   @Test fun anotherOrUnknownChildHasNoGrace() {
-    val b = Boot(); b.live = false
+    val b = Boot(); b.liveToken = null
     assertEquals(ForegroundBootResult.TIMEOUT, b.run { false })
     assertEquals(90_000L, b.ms)
     assertTrue(b.slowMessages.isEmpty())
   }
   @Test fun replacedChildCannotInheritGrace() {
     val b = Boot()
-    assertEquals(ForegroundBootResult.TIMEOUT, b.run { if (b.ms == 91_000L) b.live = false; false })
+    assertEquals(ForegroundBootResult.TIMEOUT, b.run { if (b.ms == 91_000L) b.liveToken = "replacement"; false })
     assertEquals(91_500L, b.ms)
+  }
+  @Test fun serviceOwnedChildCanPublishAfterThePollStarts() {
+    val b = Boot(); b.liveToken = null
+    assertEquals(ForegroundBootResult.READY, b.run {
+      if (b.ms == 87_500L) b.liveToken = "service-child"
+      b.ms == 95_500L
+    })
+    assertEquals(95_500L, b.ms)
+    assertEquals(listOf(90_000L), b.slowMessages)
+  }
+  @Test fun childPublishedInTheFinalStandardPollCanUseGrace() {
+    val b = Boot(); b.liveToken = null
+    assertEquals(ForegroundBootResult.READY, b.run {
+      if (b.ms == 89_500L) b.liveToken = "service-child"
+      b.ms == 95_500L
+    })
+    assertEquals(95_500L, b.ms)
+  }
+  @Test fun deadOrReplacedChildCannotCompleteAnInFlightGraceProbe() {
+    for (after in listOf(null, "replacement")) {
+      val b = Boot()
+      assertEquals(ForegroundBootResult.TIMEOUT, b.run {
+        if (b.ms < 95_500L) false else { b.liveToken = after; true }
+      })
+      assertEquals(95_500L, b.ms)
+    }
+  }
+  @Test fun noOwnedChildAtTheGraceBoundaryMeansTimeout() {
+    val b = Boot(); b.liveToken = null
+    assertEquals(ForegroundBootResult.TIMEOUT, b.run { b.ms > 90_000L })
+    assertEquals(90_000L, b.ms)
   }
   @Test fun deathDoesNotSpendTheBudgetAndStaleFlowCannotPublish() {
     val b = Boot(); b.mayContinue = false
@@ -95,5 +126,37 @@ class ForegroundEngineBootTest {
     var at = -1
     ordered.forEach { key -> val next = common.indexOf(key, at + 1); assertTrue("Missing or out of order: " + key, next > at); at = next }
     assertTrue(src.contains("!activity.engineManager.trackedChildAlive() && CompileCachePolicy.shouldPurgeOnRetry"))
+  }
+
+  @Test fun readinessPostsNavigationBeforeAsynchronouslyFlushingFiles() {
+    val flow = shellSource("EngineStartFlow.kt")
+    val probe = flow.substringAfter("probeReady = probeReady@{").substringBefore("progress = {")
+    assertFalse(probe.contains("FileIncoming"))
+    val ready = flow.substringAfter("if (booted) {").substringBefore("} else {")
+    val show = ready.indexOf("activity.showWeb()")
+    assertTrue(show >= 0 && ready.indexOf("FileIncoming.flushAfterEngineReady(", show) > show)
+    val files = shellSource("FileIncoming.kt")
+    val submit = files.substringAfter("internal fun flushAfterEngineReady(").substringBefore("private val deliveryRetryBudgetMs")
+    assertTrue(submit.indexOf("deliveryRetryExecutor.execute") in 0 until submit.indexOf("flushPending("))
+    val flush = files.substringAfter("fun flushPending(").substringBefore("fun processIncomingIntent(")
+    val lock = flush.indexOf("synchronized(pendingLock)")
+    val generationGuard = flush.indexOf("EngineEndpoint.confirmedGeneration != expectedGeneration")
+    assertTrue(lock in 0 until generationGuard)
+    assertTrue(generationGuard < flush.indexOf("deliverOnce("))
+  }
+
+  @Test fun graceReadsOnlyTheCurrentLiveSharedHandleAndToken() {
+    val flow = shellSource("EngineStartFlow.kt")
+    assertTrue(flow.contains("liveChildToken = { EngineManager.liveOwnedBootToken() }"))
+    val manager = shellSource("EngineManager.kt")
+    val helper = manager.substringAfter("internal fun liveOwnedBootToken()").substringBefore("private const val STOP_LEDGER_NAME")
+    assertTrue(helper.contains("val child = sharedEngineProcess ?: return null"))
+    assertTrue(helper.contains("child.isAlive && child === sharedEngineProcess && token == sharedEngineInstanceToken"))
+    assertFalse(helper.contains("portReachable"))
+  }
+
+  private fun shellSource(name: String): String {
+    val path = "src/main/java/com/dsharnessmobile/shell/$name"
+    return listOf(File("app", path), File(path)).first { it.isFile }.readText()
   }
 }

@@ -15,21 +15,30 @@ internal fun awaitForegroundEngineBoot(
   sleep: (Long) -> Unit,
   current: () -> Boolean,
   mayContinue: () -> Boolean,
-  sameLiveChild: () -> Boolean,
+  liveChildToken: () -> String?,
   probeReady: () -> Boolean,
   progress: (elapsed: Long, late: Boolean) -> Unit,
 ): ForegroundBootResult {
   val started = now()
+  var observedToken: String? = null
   var reportedLate = false
   while (current()) {
     val elapsed = now() - started
     val late = elapsed >= budgetMs
-    if (late && (elapsed >= budgetMs + SLOW_ENGINE_OBSERVATION_MS || !sameLiveChild())) {
+    val liveToken = liveChildToken()
+    // A concurrent service start can publish its handle after this loop began.
+    // Pin the first actually live instance, never give that instance's grace to a replacement.
+    if (observedToken == null) observedToken = liveToken
+    if (late && (elapsed >= budgetMs + SLOW_ENGINE_OBSERVATION_MS ||
+        observedToken == null || liveToken != observedToken)) {
       return ForegroundBootResult.TIMEOUT
     }
     val ready = probeReady()
     if (!current()) return ForegroundBootResult.OBSOLETE
-    if (ready) return ForegroundBootResult.READY
+    if (ready) {
+      if (late && liveChildToken() != observedToken) return ForegroundBootResult.TIMEOUT
+      return ForegroundBootResult.READY
+    }
     if (!mayContinue()) return ForegroundBootResult.DEAD
     if (!late || !reportedLate) progress(elapsed, late)
     if (late) reportedLate = true

@@ -3344,6 +3344,16 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
     private const val STOP_START_WAIT_MS = 2_000L
     private const val STOP_START_STEP_MS = 100L
 
+    /** Only an actual, currently live, shared Process handle and its unchanged token count.
+     * A persisted token, pending spawn, reachable port or PID alone is not ownership. */
+    internal fun liveOwnedBootToken(): String? {
+      val token = sharedEngineInstanceToken ?: return null
+      val child = sharedEngineProcess ?: return null
+      return token.takeIf {
+        child.isAlive && child === sharedEngineProcess && token == sharedEngineInstanceToken
+      }
+    }
+
     /** Generation/member ledger for guest-domain ownership across app-process deaths. */
     private const val STOP_LEDGER_NAME = ".engine-stop-ledger"
 

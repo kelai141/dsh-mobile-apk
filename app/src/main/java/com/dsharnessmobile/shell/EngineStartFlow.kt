@@ -1105,7 +1105,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       // 90s 却把文案硬编码成 60 - s，首帧即显示「已等待 -30s」；本处不再出现任何字面量秒数。
       val pollBudgetMs = ENGINE_BOOT_BUDGET_MS
       val pollStepMs = ENGINE_BOOT_POLL_STEP_MS
-      val childToken = EngineManager.sharedEngineInstanceToken
+      var readyEndpointGeneration = 0L
       val pollStartedAt = SystemClock.elapsedRealtime()
       val poll = awaitForegroundEngineBoot(
         budgetMs = pollBudgetMs,
@@ -1114,8 +1114,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         sleep = Thread::sleep,
         current = { isCurrentEngineFlow(generation) },
         mayContinue = activity.engineManager::engineBootMayContinue,
-        sameLiveChild = { childToken != null && childToken == EngineManager.sharedEngineInstanceToken &&
-          activity.engineManager.trackedChildAlive() },
+        liveChildToken = { EngineManager.liveOwnedBootToken() },
         probeReady = probeReady@{
           // M.1（#272）缺陷 b：先看 401 —— 它意味着「引擎在，但当前 cookie 不被接受」，
           // 必须触发重新认证，**不能**当成「已就绪」放行（旧实现正是这样把用户留在 401 页面且无出口），
@@ -1150,10 +1149,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             // 要的「首个 HTTP 响应」而不是 TCP LISTEN。与 t_listen 分开记，使「LISTEN 快、首个响应慢」
             // 这条已验证的假绿路径可被门禁在同一行上同时断言（详档 §5.1 C1）。幂等。
             LogCollector.markFirstHttp(activity)
-            // 0.13.8 #174：引擎就绪钩子——补投冷启动期间待发的来件通知（拷贝完成时
-            // 引擎尚未 listen 的竞态路径；fail-soft，失败留在待发清单等下一轮）。
-            requireCurrentEngineFlow(generation)
-            try { FileIncoming.flushPending(activity) } catch (_: Throwable) {}
+            readyEndpointGeneration = before
             true
           } else false
         },
@@ -1224,6 +1220,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         startEngineService()
         applyShizukuKeepAlive(generation)
         activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb() }
+        // Inbox delivery is independent of readiness; its lock and HTTP can block.
+        FileIncoming.flushAfterEngineReady(activity, readyEndpointGeneration)
       } else {
         // 进程还活着或另一路仍在准备，但本轮等待结束仍未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
         // 引擎仍在启动，3s engineMonitorRunnable 会兜底切界面。

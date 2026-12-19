@@ -659,8 +659,9 @@ object FileIncoming {
    * 调用点：来件后台流（短促重试）与引擎就绪钩子（EngineStartFlow boot 探活成功点，
    * 冷启动竞态的确定性补投路径）。
    */
-  fun flushPending(context: Context): Boolean {
+  fun flushPending(context: Context, expectedGeneration: Long? = null): Boolean {
     synchronized(pendingLock) {
+      if (expectedGeneration != null && EngineEndpoint.confirmedGeneration != expectedGeneration) return false
       val f = pendingFile(context)
       val lines = readPending(f) ?: return false
       if (lines.isEmpty()) { try { f.delete() } catch (_: Exception) {} ; return true }
@@ -821,6 +822,19 @@ object FileIncoming {
     java.util.concurrent.Executors.newCachedThreadPool { r ->
       Thread(r, "dsh-file-deliver").apply { isDaemon = true }
     }
+
+  /** A successful boot only queues a one-shot catch-up; it does not wait for file delivery.
+   * Regular retries and this hook share flushPending's lock and acknowledgement handling. */
+  internal fun flushAfterEngineReady(context: Context, generation: Long) {
+    if (generation <= 0L) return
+    val appContext = context.applicationContext ?: context
+    runCatching {
+      deliveryRetryExecutor.execute {
+        runCatching { flushPending(appContext, expectedGeneration = generation) }
+          .onFailure { android.util.Log.w("dsh-file-open", "could not flush pending incoming after engine start", it) }
+      }
+    }
+  }
 
   /** 投递重试的总预算与间隔（issue #1006；与 0.13.8 起的 20s / 4s 口径完全一致）。 */
   private val deliveryRetryBudgetMs = 20_000L
