@@ -657,7 +657,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             requireNativeRepair()
             return@Thread
           }
-          if (CompileCachePolicy.shouldPurgeOnRetry(attempt, compileCachePurgedForGeneration)) {
+          if (!activity.engineManager.trackedChildAlive() && CompileCachePolicy.shouldPurgeOnRetry(attempt, compileCachePurgedForGeneration)) {
             compileCachePurgedForGeneration = true
             activity.engineManager.purgeActiveCompileCache("boot-retry-" + attempt)
           }
@@ -832,65 +832,57 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       //
       // 修法取向（issue 建议方案 A）：探活结果**不再是早退的充分条件**，只是「是否需要先停旧引擎」的
       // 一个输入。判据仍然是既有的 snapshotFresh()，不新造口径、不改它的语义。
+      var observeExisting = false
       if (engineAlreadyRunning) {
-        // P-AC-04：这条路径不经过 spawn 观察线程，补一次 listen 标记（幂等；本进程没记过
-        // t_boot_start 时按「未知」记 -1 落盘，而不是让三字段整行缺失）。
-        LogCollector.markListen(activity)
-        // C1：探活已经拿到 HTTP 应答（engineAlreadyRunning 覆盖 running 或 401=可认证，见 probeRunning）；
-        // 所以首个响应时刻同样可判——否则「进程内接手已在跑的引擎」这一路径永远没有 C1 读数。
-        LogCollector.markFirstHttp(activity)
         when (alreadyRunningSnapshotDecision(activity.engineManager.snapshotFresh())) {
-          // 快照与本安装包的指纹一致 ⇒ 在跑的就是这一版的运行时，早退照旧。
-          // 这是**反方向**的护栏：新鲜时不得为了「保险」多杀一次引擎（8-12 分钟重抽取 + 前台中断）。
-          AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH -> {
-            activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb() }
-            return@Thread
+          // A live child is ownership, not HTTP readiness. Observe it in the same poll
+          // as a fresh spawn; don't launch another child, mark HTTP or navigate yet.
+          AlreadyRunningSnapshotDecision.OBSERVE_FRESH -> observeExisting = true
+          AlreadyRunningSnapshotDecision.STOP_THEN_REFRESH -> {
+            // 快照陈旧 ⇒ 现在跑着的**不是这一版**的运行时，覆盖安装后必须换掉它。
+            // 刷新要 swap usr/ 树，带着活动引擎直接解压会把新树写进正被使用的路径，所以先停。
+            // 复用既有克制语义（stopOwnedEngine 只停本壳持有句柄的子进程，绝不按名字杀未归属监听器），
+            // 下面照旧落到同一条刷新 → 重启链，不新造任何流程。
+            requireCurrentEngineFlow(generation)
+            LogCollector.log("dsh-engine-start",
+              "engine already running but the runtime snapshot is stale: stopping the owned engine to refresh")
+            val stopped = try { activity.engineManager.stopOwnedEngine() } catch (t: Throwable) {
+              Log.w("dsh-engine-start", "stopping the stale owned engine failed: " + t.javaClass.simpleName)
+              false
+            }
+            requireCurrentEngineFlow(generation)
+            // 停干净是刷新的前置：失败时不进 refreshSnapshot（带活动引擎解压会破坏正在使用的 usr 树），
+            // 而是如实停在可读错误页。文案说明**本次刷新未执行**与出口，不宣称已安排刷新。
+            if (!stopped) {
+              LogCollector.writeBootFail(
+                activity, "snapshot-refresh-blocked-engine-running",
+                "快照与本安装包指纹不一致（覆盖安装后仍跑旧 runtime），但旧引擎未归属到本壳或停止失败："
+                  + "本次**未执行**快照刷新（带活动引擎解压会破坏正在使用的 usr 树），运行时仍是旧版本。"
+                  + "可点「重试」，或重启应用后再试。",
+              )
+              activity.runOnUiThread {
+                if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+                activity.applyGuidePhase(
+                  GuidePhase.Error,
+                  UiText.t(activity, "运行时更新未完成", "The runtime update did not finish"),
+                  UiText.t(activity,
+                    "安装包的运行时与本机不一致，但旧引擎未能停止，本次未执行刷新；可点「重试」或重启应用。",
+                    "The bundled runtime differs from this device, but the old engine could not be stopped; " +
+                      "the refresh was not attempted. Retry, or restart the app."),
+                )
+                activity.showGuide()
+              }
+              return@Thread
+            }
           }
-          AlreadyRunningSnapshotDecision.STOP_THEN_REFRESH -> Unit
         }
-        // 快照陈旧 ⇒ 现在跑着的**不是这一版**的运行时，覆盖安装后必须换掉它。
-        // 刷新要 swap usr/ 树，带着活动引擎直接解压会把新树写进正被使用的路径，所以先停。
-        // 复用既有克制语义（stopOwnedEngine 只停本壳持有句柄的子进程，绝不按名字杀未归属监听器），
-        // 下面照旧落到同一条刷新 → 重启链，不新造任何流程。
-        requireCurrentEngineFlow(generation)
-        LogCollector.log("dsh-engine-start",
-          "engine already running but the runtime snapshot is stale: stopping the owned engine to refresh")
-        val stopped = try { activity.engineManager.stopOwnedEngine() } catch (t: Throwable) {
-          Log.w("dsh-engine-start", "stopping the stale owned engine failed: " + t.javaClass.simpleName)
-          false
-        }
-        requireCurrentEngineFlow(generation)
-        // 停干净是刷新的前置：失败时不进 refreshSnapshot（带活动引擎解压会破坏正在使用的 usr 树），
-        // 而是如实停在可读错误页。文案说明**本次刷新未执行**与出口，不宣称已安排刷新。
-        if (!stopped) {
-          LogCollector.writeBootFail(
-            activity, "snapshot-refresh-blocked-engine-running",
-            "快照与本安装包指纹不一致（覆盖安装后仍跑旧 runtime），但旧引擎未归属到本壳或停止失败："
-              + "本次**未执行**快照刷新（带活动引擎解压会破坏正在使用的 usr 树），运行时仍是旧版本。"
-              + "可点「重试」，或重启应用后再试。",
-          )
-          activity.runOnUiThread {
-            if (!isCurrentEngineFlow(generation)) return@runOnUiThread
-            activity.applyGuidePhase(
-              GuidePhase.Error,
-              UiText.t(activity, "运行时更新未完成", "The runtime update did not finish"),
-              UiText.t(activity,
-                "安装包的运行时与本机不一致，但旧引擎未能停止，本次未执行刷新；可点「重试」或重启应用。",
-                "The bundled runtime differs from this device, but the old engine could not be stopped; " +
-                  "the refresh was not attempted. Retry, or restart the app."),
-            )
-            activity.showGuide()
-          }
-          return@Thread
-        }
-        // 停成功：**不早退**，继续往下走既有的新鲜度判定（此刻必为 false）→ 刷新 → 重启链。
       }
       if (!isCurrentEngineFlow(generation)) return@Thread
       // 相位已由本函数入口切到 Starting（启动即有反馈），这里不再重复切换——
       // 重复切会把中途「等待属主维护」等相位又顶回「正在启动引擎…」。
       // 中断事务已由启动前置（startupRecoverThenProbe）恢复——此处只做新鲜度判定。
       if (!isCurrentEngineFlow(generation)) return@Thread
-      if (!activity.engineManager.snapshotFresh()) {
+      if (!observeExisting && !activity.engineManager.snapshotFresh()) {
         if (!isCurrentEngineFlow(generation)) return@Thread
         // 0.14.1 D2（issue #240 建议 2）：**降级闸门**。同一份快照上刷新已连续失败达阈、
         // 且 live 运行时完整时，不再自动重跑那一次注定失败的刷新——以可用态启动，并显式留档。
@@ -1026,7 +1018,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       // issue #684：让行与失败必须分开 ——「刷新中让行」没有进程，不能进存活判据、不能计重试预算。
       // 旧实现把它当 true（已发起），于是存活判据当拍为假，一次正常的 8-12 分钟刷新被误判成
       // 「进程在预算内死亡」，两次重试后落持久修复门。
-      val startOutcome = activity.engineManager.startEngine()
+      val startOutcome = if (observeExisting) EngineStartOutcome.STARTED else activity.engineManager.startEngine()
       if (startOutcome == EngineStartOutcome.DEFERRED_REFRESHING) {
         LogCollector.writeBootFail(
           activity, "engine-start-deferred-refresh",
@@ -1113,63 +1105,76 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       // 90s 却把文案硬编码成 60 - s，首帧即显示「已等待 -30s」；本处不再出现任何字面量秒数。
       val pollBudgetMs = ENGINE_BOOT_BUDGET_MS
       val pollStepMs = ENGINE_BOOT_POLL_STEP_MS
-      val budgetEnd = System.currentTimeMillis() + pollBudgetMs
-      var booted = false
-      while (System.currentTimeMillis() < budgetEnd) {
-        if (!isCurrentEngineFlow(generation)) return@Thread
-        // M.1（#272）缺陷 b：先看 401 —— 它意味着「引擎在，但当前 cookie 不被接受」，
-        // 必须触发重新认证，**不能**当成「已就绪」放行（旧实现正是这样把用户留在 401 页面且无出口），
-        // 也**不能**当成「引擎死亡」（`running` 仍含 401 ⇒ engineProcessAlive 路径不变，D3/W2 不受影响）。
-        val probe = EngineProbe.check()
-        requireCurrentEngineFlow(generation)
-        if (probe.optString("auth") == "required") {
-          // A startup probe is not ownership evidence by itself: an unrelated local
-          // listener can also answer 401. Reuse the same exact-origin/main-frame
-          // policy before clearing or refreshing any cookie state.
-          val availability = activity.engineManager.probeAvailability()
+      val childToken = EngineManager.sharedEngineInstanceToken
+      val pollStartedAt = SystemClock.elapsedRealtime()
+      val poll = awaitForegroundEngineBoot(
+        budgetMs = pollBudgetMs,
+        stepMs = pollStepMs,
+        now = SystemClock::elapsedRealtime,
+        sleep = Thread::sleep,
+        current = { isCurrentEngineFlow(generation) },
+        mayContinue = activity.engineManager::engineBootMayContinue,
+        sameLiveChild = { childToken != null && childToken == EngineManager.sharedEngineInstanceToken &&
+          activity.engineManager.trackedChildAlive() },
+        probeReady = probeReady@{
+          // M.1（#272）缺陷 b：先看 401 —— 它意味着「引擎在，但当前 cookie 不被接受」，
+          // 必须触发重新认证，**不能**当成「已就绪」放行（旧实现正是这样把用户留在 401 页面且无出口），
+          // 也**不能**当成「引擎死亡」（`running` 仍含 401 ⇒ engineProcessAlive 路径不变，D3/W2 不受影响）。
+          val before = EngineEndpoint.confirmedGeneration
+          val probe = EngineProbe.check()
           requireCurrentEngineFlow(generation)
-          if (EngineProbe.shouldAutoRecoverAuth(401, true, EngineProbe.ENGINE_URL, availability)) {
-            LogCollector.log("dsh-engine-start", "owned engine answered 401 during boot: re-authenticating (cookie rejected)")
-            runCatching { EngineAuth.handleUnauthorized(activity) }
+          // check() may publish a previously unbound endpoint. In that case accept only
+          // the next sample; never promote a response from an old/unconfirmed generation.
+          if (before == 0L || before != EngineEndpoint.confirmedGeneration) return@probeReady false
+          if (probe.optString("auth") == "required") {
+            // A startup probe is not ownership evidence by itself: an unrelated local
+            // listener can also answer 401. Reuse the same exact-origin/main-frame
+            // policy before clearing or refreshing any cookie state.
+            val availability = activity.engineManager.probeAvailability()
+            requireCurrentEngineFlow(generation)
+            if (EngineProbe.shouldAutoRecoverAuth(401, true, EngineProbe.ENGINE_URL, availability)) {
+              LogCollector.log("dsh-engine-start", "owned engine answered 401 during boot: re-authenticating (cookie rejected)")
+              runCatching { EngineAuth.handleUnauthorized(activity) }
+            } else {
+              LogCollector.log("dsh-engine-start", "401 startup recovery refused: engine ownership not proven")
+            }
+            // 认证刷新后本拍不算就绪：继续轮询，下一拍 200 才是真的就绪。
+            return@probeReady false
+          }
+          if (isReadyEngineHttp(probe.optInt("code", -1))) {
+            // P-AC-04：主路径的 listen 标记（watchEngineListen 线程为主，这里兜底；幂等）。
+            LogCollector.markListen(activity)
+            // C1（0.14.1 块F）：**首个 HTTP 响应**。上面这次 EngineProbe.check() 真正拿到了 HTTP 应答
+            // （running=true 只在 200/401/303 时成立，见 EngineProbe.check 的判据），这正是 C1 要的读数。
+            // M.1（#272）新增的是正交的 auth 字段，running 口径未动。
+            // 要的「首个 HTTP 响应」而不是 TCP LISTEN。与 t_listen 分开记，使「LISTEN 快、首个响应慢」
+            // 这条已验证的假绿路径可被门禁在同一行上同时断言（详档 §5.1 C1）。幂等。
+            LogCollector.markFirstHttp(activity)
+            // 0.13.8 #174：引擎就绪钩子——补投冷启动期间待发的来件通知（拷贝完成时
+            // 引擎尚未 listen 的竞态路径；fail-soft，失败留在待发清单等下一轮）。
+            requireCurrentEngineFlow(generation)
+            try { FileIncoming.flushPending(activity) } catch (_: Throwable) {}
+            true
+          } else false
+        },
+        progress = { elapsed, late ->
+          if (late) {
+            activity.runOnUiThread {
+              if (isCurrentEngineFlow(generation)) activity.applyGuidePhase(GuidePhase.Starting,
+                UiText.t(activity, "引擎进程仍在启动，正在等待服务响应…", "The engine is still starting; waiting for its web service…"))
+            }
           } else {
-            LogCollector.log("dsh-engine-start", "401 startup recovery refused: engine ownership not proven")
+            val clock = engineBootClock(elapsed)
+            if (engineBootShouldReport(clock.waitedSeconds)) activity.runOnUiThread {
+              if (isCurrentEngineFlow(generation)) activity.applyGuidePhase(GuidePhase.Starting, engineBootProgressText(clock, UiText.isEnglish(activity)))
+            }
           }
-          // 认证刷新后本拍不算就绪：继续轮询，下一拍 200 才是真的就绪。
-          Thread.sleep(pollStepMs)
-          continue
-        }
-        if (probe.optBoolean("running", false)) {
-          booted = true
-          // P-AC-04：主路径的 listen 标记（watchEngineListen 线程为主，这里兜底；幂等）。
-          LogCollector.markListen(activity)
-          // C1（0.14.1 块F）：**首个 HTTP 响应**。上面这次 EngineProbe.check() 真正拿到了 HTTP 应答
-          // （running=true 只在 200/401/303 时成立，见 EngineProbe.check 的判据），这正是 C1 要的读数。
-          // M.1（#272）新增的是正交的 auth 字段，running 口径未动。
-          // 要的「首个 HTTP 响应」而不是 TCP LISTEN。与 t_listen 分开记，使「LISTEN 快、首个响应慢」
-          // 这条已验证的假绿路径可被门禁在同一行上同时断言（详档 §5.1 C1）。幂等。
-          LogCollector.markFirstHttp(activity)
-          // 0.13.8 #174：引擎就绪钩子——补投冷启动期间待发的来件通知（拷贝完成时
-          // 引擎尚未 listen 的竞态路径；fail-soft，失败留在待发清单等下一轮）。
-          requireCurrentEngineFlow(generation)
-          try { FileIncoming.flushPending(activity) } catch (_: Throwable) {}
-          break
-        }
-        if (!activity.engineManager.engineBootMayContinue()) {
-          // 没有存活进程且没有其它 manager 的启动准备请求：此时才确认死亡。
-          // 引擎进程已死：宣判失败（自动回退路径），不再空等。
-          break
-        }
-        val clock = engineBootClock(pollBudgetMs - (budgetEnd - System.currentTimeMillis()))
-        if (engineBootShouldReport(clock.waitedSeconds)) {
-          activity.runOnUiThread {
-            if (!isCurrentEngineFlow(generation)) return@runOnUiThread
-            activity.applyGuidePhase(GuidePhase.Starting, engineBootProgressText(clock, UiText.isEnglish(activity)))
-          }
-        }
-        Thread.sleep(pollStepMs)
-      }
+        },
+      )
+      if (poll == ForegroundBootResult.OBSOLETE) return@Thread
+      val booted = poll == ForegroundBootResult.READY
       if (!isCurrentEngineFlow(generation)) return@Thread
-      if (!booted && !activity.engineManager.engineBootMayContinue()) {
+      if (!booted && (poll == ForegroundBootResult.DEAD || !activity.engineManager.engineBootMayContinue())) {
         // 任务 19：失败终态落盘。这条路径是设备实测里最密集的失败形态（44 次 t_listen=-1 中
         // 多数是引擎进程死亡），必须留下「当时配置指纹 + 引擎日志状态 + 退出码」。
         //
@@ -1220,7 +1225,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         applyShizukuKeepAlive(generation)
         activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb() }
       } else {
-        // 进程还活着或另一路仍在准备，但 90s 内未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
+        // 进程还活着或另一路仍在准备，但本轮等待结束仍未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
         // 引擎仍在启动，3s engineMonitorRunnable 会兜底切界面。
         // 0.13.8 #175：终点不再「只提示」——安排一次自动重试（DEGRADED_HTTP 阶梯随后
         // 兜底：若 HTTP 持续失败而端口可连，看门狗会受控重启，不再永久停留灰字）。
@@ -1228,9 +1233,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // 它此前**只写一行 log 且不落盘**（log 只在调试采集器开启时才写），必须进失败终态。
         LogCollector.writeBootFail(
           activity, "boot-budget-exceeded",
-          "引擎进程存活或启动请求仍在准备，但 " + ENGINE_BOOT_BUDGET_MS / 1000 + "s 预算内 Web 端口未就绪（t_listen=-1 形态）",
+          "引擎进程存活或启动请求仍在准备，已等待 " + (SystemClock.elapsedRealtime() - pollStartedAt) / 1000 + "s，仍未确认 Web 服务已就绪",
         )
-        LogCollector.log("dsh-shell", "engine boot window exceeded 90s; scheduling retry (half-dead ladder will take over if HTTP stays failing)")
+        LogCollector.log("dsh-shell", "engine boot and applicable observation window expired; scheduling retry (half-dead ladder will take over if HTTP stays failing)")
         scheduleEngineRetry(generation)
         activity.runOnUiThread {
           if (!isCurrentEngineFlow(generation)) return@runOnUiThread
@@ -2065,8 +2070,8 @@ internal fun flowOwnershipProbeSink(message: String) {
  * @param snapshotFresh 当前 live 运行时是否就是本安装包内嵌的快照（= [EngineManager.snapshotFresh]）
  */
 internal enum class AlreadyRunningSnapshotDecision {
-  /** 快照就绪：在跑的就是这一版的运行时，维持既有早退（绝不多杀一次引擎）。 */
-  EARLY_EXIT_FRESH,
+  /** 快照就绪：保留已有引擎，不停、不刷、不重复启动；仍须实际 HTTP 就绪。 */
+  OBSERVE_FRESH,
 
   /** 快照陈旧：先停本壳托管的旧引擎，再落到既有的刷新 → 重启链。 */
   STOP_THEN_REFRESH,
@@ -2080,7 +2085,7 @@ internal enum class AlreadyRunningSnapshotDecision {
  */
 internal fun alreadyRunningSnapshotDecision(snapshotFresh: Boolean): AlreadyRunningSnapshotDecision =
   if (snapshotFresh) {
-    AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH
+    AlreadyRunningSnapshotDecision.OBSERVE_FRESH
   } else {
     AlreadyRunningSnapshotDecision.STOP_THEN_REFRESH
   }
