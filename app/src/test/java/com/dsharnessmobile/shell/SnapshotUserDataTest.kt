@@ -327,4 +327,25 @@ class SnapshotUserDataTest {
       assertFalse(live.listFiles().orEmpty().any { it.name.startsWith(".credential-restore-") })
     } finally { SnapshotFs.deletePath(root) }
   }
+
+  @Test fun invalidLegacyDirectoryDoesNotResumeLaterCopies() {
+    val root = Files.createTempDirectory("credential-restore-directory").toFile()
+    try {
+      val live = File(root, "home/.dsh").apply { mkdirs() }
+      val saved = File(root, "saved-fixture").apply { mkdirs() }
+      val backup = File(root, ".dsh-backup")
+      Files.createSymbolicLink(backup.toPath(), saved.toPath())
+      File(saved, ".credentials.yaml").writeText("saved fixture")
+      File(saved, "settings.yaml").writeText("saved: true\n")
+      File(live, ".credentials.yaml").writeText("existing fixture")
+      File(live, "settings.yaml").writeText("live: true\n")
+
+      val failure = runCatching { SnapshotUserData.restoreLegacyBackup(backup, live) {} }.exceptionOrNull()
+
+      assertTrue(failure is java.io.IOException)
+      assertEquals("live: true\n", File(live, "settings.yaml").readText())
+      assertEquals("existing fixture", File(live, ".credentials.yaml").readText())
+      assertTrue(Files.isSymbolicLink(backup.toPath()))
+    } finally { SnapshotFs.deletePath(root) }
+  }
 }

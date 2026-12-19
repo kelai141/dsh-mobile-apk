@@ -210,7 +210,7 @@ internal object SnapshotUserData {
     val skippedBrokenLinks: Int,
   )
 
-  private class LegacyCredentialRefused(message: String) : IOException(message)
+  private class LegacyCredentialFileRefused(message: String) : IOException(message)
 
   fun restoreLegacyBackup(
     backupRoot: File,
@@ -222,7 +222,7 @@ internal object SnapshotUserData {
     var copied = 0
     var skipped = 0
     var broken = 0
-    var credentialRefused: LegacyCredentialRefused? = null
+    var credentialRefused: LegacyCredentialFileRefused? = null
     val migratedSettings = SnapshotFs.exists(File(destinationRoot, "settings.yaml.imported")) ||
       SnapshotFs.exists(File(backupRoot, "settings.yaml.imported"))
     for (name in preservedNames + "profiles") {
@@ -234,9 +234,9 @@ internal object SnapshotUserData {
       val result = if (name == ".credentials.yaml") {
         try {
           restorePrivateCredentials(source, destination)
-        } catch (e: LegacyCredentialRefused) {
+        } catch (e: LegacyCredentialFileRefused) {
           // Keep recovering unrelated entries; report incomplete recovery so the backup is retained.
-          // An actual copy I/O failure still aborts immediately rather than continuing on a broken filesystem.
+          // A bad parent directory or an actual filesystem failure still aborts immediately.
           credentialRefused = e
           continue
         }
@@ -261,15 +261,15 @@ internal object SnapshotUserData {
     val liveDir = to.parent
     if (!Files.isDirectory(from.parent, NOFOLLOW_LINKS) || !Files.isDirectory(liveDir, NOFOLLOW_LINKS) ||
         Files.isSymbolicLink(liveDir.parent))
-      throw LegacyCredentialRefused("legacy credential restore requires ordinary private directories")
+      throw IOException("legacy credential restore requires ordinary private directories")
     val liveOwner = Files.getOwner(liveDir, NOFOLLOW_LINKS)
     if (Files.getOwner(from.parent, NOFOLLOW_LINKS) != liveOwner)
-      throw LegacyCredentialRefused("legacy credential restore refused: incompatible backup directory owner")
+      throw IOException("legacy credential restore refused: incompatible backup directory owner")
     fun ordinaryOwnedFile(path: java.nio.file.Path): Boolean =
       Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.getOwner(path, NOFOLLOW_LINKS) == liveOwner &&
         (Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) as Number).toLong() == 1L
     if (!ordinaryOwnedFile(from) || (Files.exists(to, NOFOLLOW_LINKS) && !ordinaryOwnedFile(to)))
-      throw LegacyCredentialRefused("legacy credential restore refused: unsupported file or ownership")
+      throw LegacyCredentialFileRefused("legacy credential restore refused: unsupported file or ownership")
     val temporary = Files.createTempFile(liveDir, ".credential-restore-", ".tmp",
       PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     try {
