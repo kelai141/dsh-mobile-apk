@@ -190,7 +190,7 @@ class WakeActivityLeaseTest {
     // 重启窗口：noteWakeActivity 必须先于 startEngine。
     val restartBranch = service.substringAfter("WatchdogV2.TickAction.RESTART -> {")
     assertTrue("重启窗口必须先记活动再拉起引擎",
-      restartBranch.indexOf("noteWakeActivity()") in 0 until restartBranch.indexOf("startEngine(force = plan.force)"))
+      restartBranch.indexOf("noteWakeActivity()") in 0 until restartBranch.indexOf("startEngine(force = plan.force, watchdogMayRestart = mayRestart)"))
     // turn 在跑 / 启动冷却：每拍观测。
     assertTrue("每拍必须观测 live 流与启动冷却窗", service.contains("noteWakeActivityForTick(epoch)"))
     assertTrue("live 流观测只做一次 length", watchdog.contains("internal fun liveFeedLength(context: Context)"))

@@ -17,6 +17,7 @@ internal object EngineEndpoint {
   val port: Int get() = state.let { if (it.binding || it.generation <= 0) 0 else it.preferred }
   val preferredPort: Int get() = state.preferred
   val awaitingBind: Boolean get() = state.binding
+  val confirmedGeneration: Long get() = state.let { if (it.binding) 0L else it.generation }
   val confirmed: Boolean get() = state.let { !it.binding && it.generation > 0 }
   val authority: String get() = HOST + ":" + port
   val url: String get() = "http://" + authority

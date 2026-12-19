@@ -425,7 +425,7 @@ internal enum class RestartDisposition { PROCEED, DEFERRED, FAILED }
 
 internal fun restartDisposition(outcome: EngineStartOutcome): RestartDisposition = when (outcome) {
   EngineStartOutcome.STARTED -> RestartDisposition.PROCEED
-  EngineStartOutcome.DEFERRED_REFRESHING -> RestartDisposition.DEFERRED
+  EngineStartOutcome.DEFERRED_REFRESHING, EngineStartOutcome.DEFERRED_WATCHDOG -> RestartDisposition.DEFERRED
   EngineStartOutcome.REFUSED -> RestartDisposition.FAILED
 }
 

@@ -251,7 +251,7 @@ class Issue309StartRecoveryTest {
     val flow = code("EngineStartFlow.kt")
     assertTrue(
       "start() 必须以 snapshotFresh() 为刷新判据（删指纹才能把它推入刷新分支）",
-      flow.contains("if (!activity.engineManager.snapshotFresh()) {"),
+      flow.contains("if (!observeExisting && !activity.engineManager.snapshotFresh()) {"),
     )
     val fn = between(flow, "internal fun maybeRecoverFromIncompleteLiveRuntime(", "private fun clearRuntimeTreeDamageMarker(")
     assertTrue("恢复函数必须调具名删指纹 API", fn.contains("invalidateSnapshotFreshness()"))

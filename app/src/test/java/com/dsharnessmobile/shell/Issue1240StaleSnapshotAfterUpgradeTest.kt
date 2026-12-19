@@ -19,7 +19,7 @@ import org.junit.Test
  * ## 本类钉住什么
  * 本 issue 的修法有两个**方向相反**的必须同时成立，且各自都能单独变红，缺一条都不是修好了：
  *   - 正控 A（陈旧 ⇒ 必须刷新）：引擎在跑 + 快照陈旧时**不得早退**，必须先停旧引擎再走刷新链；
- *   - 负控 B（新鲜 ⇒ 必须早退）：引擎在跑 + 快照新鲜时**必须早退**，不得为「保险」无故杀掉
+ *   - 负控 B（新鲜 ⇒ 必须跳过重启）：引擎在跑 + 快照新鲜时必须跳过重启，不得为「保险」无故杀掉
  *     一个正在服务的引擎（一次多余的重抽取 = 8-12 分钟前台中断 + 用户会话被打断）。
  * 只做 A 不做 B 的「修法」等于把每次启动都变成一次无谓刷新，比不修更坏。
  *
@@ -55,7 +55,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
   /**
    * 核心正控（本 issue 的缺陷本身）：快照陈旧时，探活分支**不得**给出「早退」结论。
    *
-   * 反证形态：把 `alreadyRunningSnapshotDecision` 改成无条件返回 EARLY_EXIT_FRESH
+   * 反证形态：把 `alreadyRunningSnapshotDecision` 改成无条件返回 OBSERVE_FRESH
    * （即恢复旧行为），本用例立即变红。
    */
   @Test
@@ -68,7 +68,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
     assertFalse(
       "陈旧时不得早退——早退正是本 issue 的根因",
       alreadyRunningSnapshotDecision(snapshotFresh = false) ==
-        AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH,
+        AlreadyRunningSnapshotDecision.OBSERVE_FRESH,
     )
   }
 
@@ -90,7 +90,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
       "探活分支必须以 snapshotFresh() 为依据分流",
       branch.contains("when (alreadyRunningSnapshotDecision(activity.engineManager.snapshotFresh()))"),
     )
-    assertTrue("新鲜方向必须保留早退", branch.contains("AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH ->"))
+    assertTrue("新鲜方向必须保留早退", branch.contains("AlreadyRunningSnapshotDecision.OBSERVE_FRESH ->"))
     // ② 陈旧方向必须真去停旧引擎，而不是只打日志/只加提示。
     assertTrue("陈旧方向必须调用 stopOwnedEngine()", branch.contains("activity.engineManager.stopOwnedEngine()"))
     val stopAt = branch.indexOf("activity.engineManager.stopOwnedEngine()")
@@ -119,15 +119,15 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
    * 「看起来加了判据」）。用分支体内的相对位置钉住。
    */
   @Test
-  fun theFreshnessDecisionPrecedesTheEarlyReturn() {
+  fun theFreshnessDecisionPrecedesObservationOrRefresh() {
     val flow = code("EngineStartFlow.kt")
     val branch = between(flow, "if (engineAlreadyRunning) {", "if (!isCurrentEngineFlow(generation)) return@Thread")
     val freshAt = branch.indexOf("snapshotFresh()")
-    val earlyExitAt = branch.indexOf("AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH ->")
+    val earlyExitAt = branch.indexOf("AlreadyRunningSnapshotDecision.OBSERVE_FRESH ->")
     val showWebAt = branch.indexOf("activity.showWeb()")
     assertTrue("分支里必须出现新鲜度判定", freshAt >= 0)
     assertTrue("新鲜度判定必须先于早退结论", freshAt < earlyExitAt)
-    assertTrue("showWeb() 只能出现在「新鲜」这一条早退分支里", showWebAt > earlyExitAt)
+    assertEquals("只有后续真实 HTTP 探活才能打开 WebView", -1, showWebAt)
     // 反证「只是把判定写在 return 之后」：陈旧方向之后不得还有 showWeb。
     val staleAt = branch.indexOf("AlreadyRunningSnapshotDecision.STOP_THEN_REFRESH")
     assertTrue("陈旧方向必须在 when 里显式列出", staleAt > earlyExitAt)
@@ -149,7 +149,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
   fun freshSnapshotWithARunningEngineMustStillEarlyExit() {
     assertEquals(
       "快照新鲜时在跑的就是这一版的运行时：必须保持早退，不得无故杀引擎重抽",
-      AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH,
+      AlreadyRunningSnapshotDecision.OBSERVE_FRESH,
       alreadyRunningSnapshotDecision(snapshotFresh = true),
     )
     assertFalse(
@@ -160,24 +160,26 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
   }
 
   /**
-   * 接线负控 B：新鲜方向的早退必须是**干净**的——照旧只补 listen/C1 标记然后 showWeb()，
+   * 接线负控 B：新鲜方向必须无损接手，不能假报 listen/C1 或跳过探活，
    * 不得在此之前出现任何停止/刷新动作。
    *
    * 这条防的是「为了修 #1240 顺手把停止动作提到分流之前」：那样新鲜时也会杀引擎，
    * 本 issue 的修复就变成一个新的回归。
    */
   @Test
-  fun theFreshDirectionKeepsTheOriginalEarlyExitClean() {
+  fun theFreshDirectionObservesWithoutRestartingOrPretendingReady() {
     val flow = code("EngineStartFlow.kt")
     val branch = between(flow, "if (engineAlreadyRunning) {", "if (!isCurrentEngineFlow(generation)) return@Thread")
-    val freshAt = branch.indexOf("AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH ->")
+    val freshAt = branch.indexOf("AlreadyRunningSnapshotDecision.OBSERVE_FRESH ->")
     val beforeFresh = branch.substring(0, freshAt)
     assertFalse("新鲜方向之前不得有任何停止动作", beforeFresh.contains("stopOwnedEngine()"))
     assertFalse("新鲜方向之前不得进入刷新", beforeFresh.contains("refreshSnapshot("))
-    // 早退分支体内只做两件事：标记 + showWeb + return。
+    // 新鲜分支只观察，不伪造 listen/HTTP，也不提前打开 WebView。
     val freshBlock = branch.substring(freshAt, branch.indexOf("AlreadyRunningSnapshotDecision.STOP_THEN_REFRESH"))
-    assertTrue("新鲜方向必须 showWeb()", freshBlock.contains("activity.showWeb()"))
-    assertTrue("新鲜方向必须 return@Thread（保持早退）", freshBlock.contains("return@Thread"))
+    assertTrue("新鲜方向必须观察现有引擎", freshBlock.contains("observeExisting = true"))
+    assertFalse(freshBlock.contains("markFirstHttp"))
+    assertFalse(freshBlock.contains("markListen"))
+    assertFalse("新鲜方向不能跳过 HTTP 观察", freshBlock.contains("return@Thread"))
     assertFalse("新鲜方向不得停止引擎", freshBlock.contains("stopOwnedEngine()"))
     assertFalse("新鲜方向不得刷新快照", freshBlock.contains("refreshSnapshot("))
     assertFalse("新鲜方向不得写失败记录（它就是正常路径）", freshBlock.contains("writeBootFail("))
@@ -194,7 +196,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
     val flow = code("EngineStartFlow.kt")
     val branch = between(flow, "if (engineAlreadyRunning) {", "if (!isCurrentEngineFlow(generation)) return@Thread")
     val freshBlock = branch.substring(
-      branch.indexOf("AlreadyRunningSnapshotDecision.EARLY_EXIT_FRESH ->"),
+      branch.indexOf("AlreadyRunningSnapshotDecision.OBSERVE_FRESH ->"),
       branch.indexOf("AlreadyRunningSnapshotDecision.STOP_THEN_REFRESH"),
     )
     assertFalse(
@@ -214,7 +216,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
     val flow = code("EngineStartFlow.kt")
     assertTrue(
       "刷新判据必须仍是 if (!snapshotFresh())（#309 的删指纹恢复路径依赖它）",
-      flow.contains("if (!activity.engineManager.snapshotFresh()) {"),
+      flow.contains("if (!observeExisting && !activity.engineManager.snapshotFresh()) {"),
     )
     val manager = source("EngineManager.kt")
     assertTrue("snapshotFresh 的口径未变", manager.contains("fun snapshotFresh(): Boolean {"))
