@@ -1105,7 +1105,6 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       // 90s 却把文案硬编码成 60 - s，首帧即显示「已等待 -30s」；本处不再出现任何字面量秒数。
       val pollBudgetMs = ENGINE_BOOT_BUDGET_MS
       val pollStepMs = ENGINE_BOOT_POLL_STEP_MS
-      var readyEndpointGeneration = 0L
       val pollStartedAt = SystemClock.elapsedRealtime()
       val poll = awaitForegroundEngineBoot(
         budgetMs = pollBudgetMs,
@@ -1140,18 +1139,12 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             // 认证刷新后本拍不算就绪：继续轮询，下一拍 200 才是真的就绪。
             return@probeReady false
           }
-          if (isReadyEngineHttp(probe.optInt("code", -1))) {
-            // P-AC-04：主路径的 listen 标记（watchEngineListen 线程为主，这里兜底；幂等）。
-            LogCollector.markListen(activity)
-            // C1（0.14.1 块F）：**首个 HTTP 响应**。上面这次 EngineProbe.check() 真正拿到了 HTTP 应答
-            // （running=true 只在 200/401/303 时成立，见 EngineProbe.check 的判据），这正是 C1 要的读数。
-            // M.1（#272）新增的是正交的 auth 字段，running 口径未动。
-            // 要的「首个 HTTP 响应」而不是 TCP LISTEN。与 t_listen 分开记，使「LISTEN 快、首个响应慢」
-            // 这条已验证的假绿路径可被门禁在同一行上同时断言（详档 §5.1 C1）。幂等。
-            LogCollector.markFirstHttp(activity)
-            readyEndpointGeneration = before
-            true
-          } else false
+          isReadyEngineHttp(probe.optInt("code", -1))
+        },
+        onObserveChild = { child, deadline ->
+          EngineManager.observeForegroundBoot(token, child, deadline) {
+            isCurrentEngineFlow(generation) && activity.pageUiActive
+          }
         },
         progress = { elapsed, late ->
           if (late) {
@@ -1214,14 +1207,21 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         return@Thread
       }
       if (booted) {
+        // The observer accepted a real response inside the deadline, not mere process/TCP liveness.
+        LogCollector.markListen(activity)
+        LogCollector.markFirstHttp(activity)
+        // Preserve the original delivery owner and timing on the cold start path only.
+        // Reattaching a fresh process never starts a second delivery or takes its queue lock.
+        if (!observeExisting) {
+          requireCurrentEngineFlow(generation)
+          try { FileIncoming.flushPending(activity) } catch (_: Throwable) {}
+        }
         // task-79：启动成功 ⇒ 清掉「运行时树损坏」标记（若不成功，标记留着供诊断与后续决策）。
         clearRuntimeTreeDamageMarker(activity) { isCurrentEngineFlow(generation) }
         requireCurrentEngineFlow(generation)
         startEngineService()
         applyShizukuKeepAlive(generation)
         activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb() }
-        // Inbox delivery is independent of readiness; its lock and HTTP can block.
-        FileIncoming.flushAfterEngineReady(activity, readyEndpointGeneration)
       } else {
         // 进程还活着或另一路仍在准备，但本轮等待结束仍未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
         // 引擎仍在启动，3s engineMonitorRunnable 会兜底切界面。
@@ -1262,6 +1262,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
           activity.showGuide()
         }
       } finally {
+        EngineManager.closeForegroundBoot(token)
         token.detach(Thread.currentThread())
         flowOwnership.finish(token)
         RepairState.startupInProgress = false

@@ -60,6 +60,13 @@ class ForegroundEngineBootTest {
     assertEquals(120_000L, b.ms)
     assertEquals(listOf(90_000L), b.slowMessages)
   }
+  @Test fun anHttpReplyAfterTheHardDeadlineDoesNotAuthorizeReadiness() {
+    val b = Boot()
+    assertEquals(ForegroundBootResult.TIMEOUT, b.run {
+      if (b.ms < 119_500L) false else { b.ms += 800L; true }
+    })
+    assertEquals(120_300L, b.ms)
+  }
   @Test fun anotherOrUnknownChildHasNoGrace() {
     val b = Boot(); b.liveToken = null
     assertEquals(ForegroundBootResult.TIMEOUT, b.run { false })
@@ -121,28 +128,29 @@ class ForegroundEngineBootTest {
     assertTrue(attach.contains("OBSERVE_FRESH -> observeExisting = true"))
     val common = src.substringAfter("val startOutcome = if (observeExisting) EngineStartOutcome.STARTED else activity.engineManager.startEngine()")
     val ordered = listOf("awaitForegroundEngineBoot(", "val before = EngineEndpoint.confirmedGeneration",
-      "EngineProbe.check()", "before != EngineEndpoint.confirmedGeneration", "isReadyEngineHttp(", "markFirstHttp(",
-      "poll == ForegroundBootResult.READY", "if (booted)", "activity.showWeb()")
+      "EngineProbe.check()", "before != EngineEndpoint.confirmedGeneration", "isReadyEngineHttp(",
+      "poll == ForegroundBootResult.READY", "if (booted)", "markFirstHttp(", "activity.showWeb()")
     var at = -1
     ordered.forEach { key -> val next = common.indexOf(key, at + 1); assertTrue("Missing or out of order: " + key, next > at); at = next }
     assertTrue(src.contains("!activity.engineManager.trackedChildAlive() && CompileCachePolicy.shouldPurgeOnRetry"))
   }
 
-  @Test fun readinessPostsNavigationBeforeAsynchronouslyFlushingFiles() {
+  @Test fun onlyAColdStartFlushesFilesAfterReadinessWithoutChangingTheExistingQueue() {
     val flow = shellSource("EngineStartFlow.kt")
     val probe = flow.substringAfter("probeReady = probeReady@{").substringBefore("progress = {")
     assertFalse(probe.contains("FileIncoming"))
     val ready = flow.substringAfter("if (booted) {").substringBefore("} else {")
-    val show = ready.indexOf("activity.showWeb()")
-    assertTrue(show >= 0 && ready.indexOf("FileIncoming.flushAfterEngineReady(", show) > show)
+    val flush = ready.indexOf("FileIncoming.flushPending(activity)")
+    val cold = ready.indexOf("if (!observeExisting) {")
+    assertTrue(ready.indexOf("markFirstHttp(") in 0 until cold)
+    assertTrue(cold in 0 until flush)
+    assertTrue(ready.substring(cold, flush).contains("requireCurrentEngineFlow(generation)"))
+    assertTrue(flush in 0 until ready.indexOf("activity.showWeb()"))
+    assertFalse(flow.contains("flushAfterEngineReady"))
     val files = shellSource("FileIncoming.kt")
-    val submit = files.substringAfter("internal fun flushAfterEngineReady(").substringBefore("private val deliveryRetryBudgetMs")
-    assertTrue(submit.indexOf("deliveryRetryExecutor.execute") in 0 until submit.indexOf("flushPending("))
-    val flush = files.substringAfter("fun flushPending(").substringBefore("fun processIncomingIntent(")
-    val lock = flush.indexOf("synchronized(pendingLock)")
-    val generationGuard = flush.indexOf("EngineEndpoint.confirmedGeneration != expectedGeneration")
-    assertTrue(lock in 0 until generationGuard)
-    assertTrue(generationGuard < flush.indexOf("deliverOnce("))
+    val queue = files.substringAfter("fun flushPending(context: Context): Boolean").substringBefore("fun processIncomingIntent(")
+    assertTrue(queue.indexOf("synchronized(pendingLock)") in 0 until queue.indexOf("deliverOnce("))
+    assertFalse(files.contains("flushAfterEngineReady"))
   }
 
   @Test fun graceReadsOnlyTheCurrentLiveSharedHandleAndToken() {
@@ -153,6 +161,77 @@ class ForegroundEngineBootTest {
     assertTrue(helper.contains("val child = sharedEngineProcess ?: return null"))
     assertTrue(helper.contains("child.isAlive && child === sharedEngineProcess && token == sharedEngineInstanceToken"))
     assertFalse(helper.contains("portReachable"))
+  }
+
+  @Test fun oldWatchdogCanForceAtNinetySecondsButOnlyActiveSameChildIsProtected() {
+    WatchdogV2.reset()
+    try {
+      fun tick(age: Long, live: Boolean = true, observed: () -> Boolean = { false }) = WatchdogV2.planTick(
+        state = WatchdogV2.ProbeState.DEAD, now = age, nextRestartAllowedAt = 0L,
+        engineReady = true, engineProcessAlive = live, bootAgeMs = age, restartDeadConfirmations = 2,
+        portOwnedByApp = live, slowProbe = false, feedProbe = {}, consumeMarkers = {}, refreshWake = {},
+        undoReady = { false }, logSignature = null, logTail = "", observedBoot = observed,
+      )
+      // engineReady in this caller means only that the runtime's node exists.
+      assertEquals(WatchdogV2.TickAction.HOLD, tick(85_000L).action)
+      val atOldLimit = tick(90_000L)
+      assertEquals(WatchdogV2.TickAction.RESTART, atOldLimit.action)
+      assertTrue(atOldLimit.force)
+      val window = ForegroundBootWatchdogWindow()
+      val owner = Any()
+      var current = true
+      assertFalse(window.holds("child", 90_000L))
+      window.observe(owner, "child", 240_000L, 120_000L) { current }
+      assertTrue(window.holds("child", 90_000L))
+      // Do not silently exhaust the circuit while an eligible restart is being deferred.
+      val priorCount = WatchdogV2.effectiveFailureCount()
+      for (at in 95_000L..119_999L step 5_000L) {
+        assertEquals(WatchdogV2.TickAction.HOLD, tick(at, observed = { window.holds("child", at) }).action)
+        assertEquals(priorCount, WatchdogV2.effectiveFailureCount())
+      }
+      assertEquals(WatchdogV2.TickAction.RESTART, tick(120_000L, observed = { window.holds("child", 120_000L) }).action)
+      assertTrue(window.holds("child", 119_999L))
+      assertFalse(window.holds("child", 120_000L))
+      assertFalse(window.holds("replacement", 95_000L))
+      assertFalse(window.holds(null, 95_000L))
+      val deathPlan = tick(95_000L, live = false)
+      assertEquals(WatchdogV2.TickAction.RESTART, deathPlan.action)
+      assertFalse(deathPlan.force)
+      current = false
+      assertFalse(window.holds("child", 95_000L))
+      window.observe(owner, "child", 96_000L, 120_000L) { true }
+      assertFalse(window.holds("child", 96_000L))
+      val nextOwner = Any()
+      window.observe(nextOwner, "child", 110_000L, 120_000L) { true }
+      window.close(owner)
+      assertTrue(window.holds("child", 97_000L))
+      window.close(nextOwner)
+      assertFalse(window.holds("child", 97_000L))
+    } finally { WatchdogV2.reset() }
+  }
+
+  @Test fun actualWatchdogChecksProtectionBeforeDiagnosticsAndAgainAtReplacement() {
+    val service = shellSource("EngineService.kt")
+    val restart = service.substringAfter("WatchdogV2.TickAction.RESTART -> {")
+    assertTrue(restart.contains("isEpochCurrent(epoch) && !EngineManager.watchdogBootObserved()"))
+    val guard = restart.indexOf("if (!mayRestart()) return")
+    assertTrue(guard in 0 until restart.indexOf("mirrorDiagnosticsToShared("))
+    assertTrue(restart.contains("watchdogMayRestart = mayRestart"))
+    val manager = shellSource("EngineManager.kt")
+    val spawn = manager.substringAfter("fun startEngine(")
+    assertTrue(spawn.substringBefore("AppLanguage.syncDshLocale").contains("!watchdogMayRestart()"))
+    val replacing = spawn.substringAfter("if (!reapOlderGenerations(ownedLiveToken))").substringBefore("!killExistingEngine()")
+    assertTrue(replacing.contains("!watchdogMayRestart()"))
+    assertTrue(manager.contains("spawnedAt + START_COOLDOWN_MS + SLOW_ENGINE_OBSERVATION_MS"))
+    assertTrue(manager.contains("foregroundBootWatchdog.holds(liveOwnedBootToken()"))
+    val probe = manager.substringAfter("fun onEngineProbe(").substringBefore("private fun rollbackToOld()")
+    assertTrue(probe.indexOf("!watchdogBootObserved()") in 0 until probe.indexOf("if (rollbackToOld())"))
+    val stop = manager.substringAfter("internal fun stopEngineBlocking(").substringBefore("private fun acquireStartGuardForStop")
+    assertFalse(stop.contains("watchdogBootObserved"))
+    val flow = shellSource("EngineStartFlow.kt")
+    assertTrue(flow.contains("EngineManager.observeForegroundBoot(token, child, deadline)"))
+    assertTrue(flow.contains("isCurrentEngineFlow(generation) && activity.pageUiActive"))
+    assertTrue(flow.contains("EngineManager.closeForegroundBoot(token)"))
   }
 
   private fun shellSource(name: String): String {

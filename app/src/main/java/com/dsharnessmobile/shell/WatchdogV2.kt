@@ -361,16 +361,22 @@ object WatchdogV2 {
      * 不传即 1（= 经典 5 秒拍），既有用例语义不变。
      */
     units: Int = 1,
+    observedBoot: () -> Boolean = { false },
   ): TickPlan {
     if (!callerCurrent()) return TickPlan(TickAction.HOLD)
     // ── 前置副作用（#210.3/#210.4）：与状态分类无关，先于一切早退 ──
     feedProbe(state == ProbeState.HEALTHY)
     if (!callerCurrent()) return TickPlan(TickAction.HOLD)
-    recordProbe(state, logSignature, units)
+    // Keep notifications and health bookkeeping; do not open the restart circuit
+    // from a live child still being observed by foreground startup.
+    val protectedBoot = state != ProbeState.HEALTHY && observedBoot()
+    if (!protectedBoot) recordProbe(state, logSignature, units)
     consumeMarkers()
     if (!callerCurrent()) return TickPlan(TickAction.HOLD)
     refreshWake()
     if (!callerCurrent()) return TickPlan(TickAction.HOLD)
+
+    if (protectedBoot && observedBoot()) return TickPlan(TickAction.HOLD)
 
     val logs = ArrayList<String>(2)
     val degradedLadderTripped = state == ProbeState.DEGRADED_HTTP && degradedHttpTripped()

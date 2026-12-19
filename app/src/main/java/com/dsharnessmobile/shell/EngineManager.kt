@@ -28,6 +28,9 @@ enum class EngineStartOutcome {
   /** 快照刷新进行中，本次刻意不 spawn：**让行，不是失败，不计重试预算**。 */
   DEFERRED_REFRESHING,
 
+  /** Automatic watchdog recovery yielded to a live boot or a retired service. */
+  DEFERRED_WATCHDOG,
+
   /** 被闸门拒绝（`lastStartRefusal` / `lastStartRefusalCode` 带原因）：失败。 */
   REFUSED,
 }
@@ -1544,7 +1547,12 @@ class EngineManager(private val context: Context, private val pickToken: String?
 
   /** Starts the embedded engine. [force] is reserved for a confirmed hung boot
    * after its full cold-start deadline; routine probes must never force-restart. */
-  fun startEngine(port: Int = EngineEndpoint.preferredPort, force: Boolean = false): EngineStartOutcome {
+  fun startEngine(
+    port: Int = EngineEndpoint.preferredPort,
+    force: Boolean = false,
+    watchdogMayRestart: () -> Boolean = { true },
+  ): EngineStartOutcome {
+    if (!watchdogMayRestart()) return EngineStartOutcome.DEFERRED_WATCHDOG
     // 独立评审 6(a)：每次进入先**清掉上一次的拒启结论**，让「有码」严格等价于「本次就是被
     // 闸门 A 拒的」。旧实现只在**通过**闸门 A 时清码，于是闸门 A 之前的那几条 return false
     // （打包指纹不可用 / termux-exec 预载库缺失）会把**上一次**的 live-runtime 码与确诊项留下
@@ -1705,6 +1713,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       LogCollector.log(TAG, "engine start retrying after the tracked child exited during cooldown")
     }
     return try {
+      if (!watchdogMayRestart()) return EngineStartOutcome.DEFERRED_WATCHDOG
       // Force-path leftovers from a previous generation are settled before this spawn.
       // The current token is excluded so a live engine (e.g. after an app restart) is
       // never killed; anything that cannot be proven clean blocks the spawn.
@@ -1716,6 +1725,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
         STARTING.set(false)
         return refuse(null, lastStartRefusal ?: "引擎启动被拒绝")
       }
+      // Ownership reaping can block. Recheck the automatic caller before replacing the child.
+      if (!watchdogMayRestart()) return EngineStartOutcome.DEFERRED_WATCHDOG
       // 只停止持有句柄的本壳子进程；未归属监听器绝不通过名称匹配清理。
       if (managedProcessAlive && !killExistingEngine()) {
         if (engineProcess?.isAlive == true) {
@@ -1832,6 +1843,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         "NODE_COMPILE_CACHE" to compileCacheDir,
         OwnedEngineStop.ENV_INSTANCE to instanceToken,
       ))
+      sharedEngineSpawnedAt = android.os.SystemClock.elapsedRealtime()
       engineProcess = started
       // A managed Node server retries EADDRINUSE only once, using the OS-assigned ephemeral port.
       // Nothing sends requests until its current-generation token URL publishes the bound port.
@@ -2955,7 +2967,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     } else {
       updateHealthTicks = 0
       val at = File(context.filesDir, ".update-pending-at").takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull()
-      if (at != null && System.currentTimeMillis() - at > UPDATE_ROLLBACK_MS) {
+      if (at != null && System.currentTimeMillis() - at > UPDATE_ROLLBACK_MS && !watchdogBootObserved()) {
         if (rollbackToOld()) {
           pending.delete()
           File(context.filesDir, ".update-pending-at").delete()
@@ -3353,6 +3365,22 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
         child.isAlive && child === sharedEngineProcess && token == sharedEngineInstanceToken
       }
     }
+
+    @Volatile private var sharedEngineSpawnedAt = -1L
+    private val foregroundBootWatchdog = ForegroundBootWatchdogWindow()
+
+    internal fun observeForegroundBoot(owner: Any, child: String, untilMs: Long, current: () -> Boolean) {
+      val spawnedAt = sharedEngineSpawnedAt
+      if (spawnedAt < 0L || liveOwnedBootToken() != child) return
+      foregroundBootWatchdog.observe(
+        owner, child, untilMs, spawnedAt + START_COOLDOWN_MS + SLOW_ENGINE_OBSERVATION_MS, current,
+      )
+    }
+
+    internal fun closeForegroundBoot(owner: Any) = foregroundBootWatchdog.close(owner)
+
+    internal fun watchdogBootObserved(): Boolean =
+      foregroundBootWatchdog.holds(liveOwnedBootToken(), android.os.SystemClock.elapsedRealtime())
 
     /** Generation/member ledger for guest-domain ownership across app-process deaths. */
     private const val STOP_LEDGER_NAME = ".engine-stop-ledger"
