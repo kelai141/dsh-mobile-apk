@@ -1,7 +1,7 @@
 // Only prepare-harness-rc1's detached candidate should materialize this delta.
 // The HTTP/WS gate moved out of individual handlers; registration markers alone
 // cannot establish that the shared dispatchers still reject before dispatch.
-import { candidateLock, rc1, rc2 } from './harness-candidate.mjs'
+import { candidateLock, rc1 } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -39,11 +39,13 @@ export function checkRc1Dispatch(upstreamDir, profileText, version = rc1.version
   // approval, the operation enum, and the two authoritative bundle manifests.
   const lock = candidateLock(version)
   const evidence = { ...reviewed }
-  if (version === rc2.version) {
-    // RC2 only changed the subagent comment in base and added a separate
-    // desktop-only CUA patch. No change to the reviewed transport dispatchers.
+  if (lock.cuaPatchSha256) {
+    // RC2 and RC4 ship the same base and desktop-only CUA patch.
     evidence['packages/bundle/base/cordis.patch.yml'] = lock.basePatchSha256
     evidence['packages/bundle/web-app/cua.patch.yml'] = lock.cuaPatchSha256
+  }
+  if (lock.chatPatchSha256) {
+    evidence['packages/bundle/web-app/presets/chat.patch.yml'] = lock.chatPatchSha256
   }
   for (const [file, digest] of Object.entries(evidence)) {
     assert.equal(hash(readFileSync(join(upstreamDir, file))), digest, 'Candidate route evidence changed: ' + file)

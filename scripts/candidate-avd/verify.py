@@ -14,7 +14,8 @@ ARTIFACT = 'dsh-mobile-apk-x86_64-preview-test2'
 VERSION = '0.15.0-preview-test2'
 COMMIT = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
 RC2 = json.loads((Path(__file__).resolve().parents[1] / 'source-build/harness-rc2.json').read_text())
-CANDIDATES = {'0.3.0-rc.1': COMMIT, RC2['version']: RC2['commit']}
+RC4 = json.loads((Path(__file__).resolve().parents[1] / 'source-build/harness-rc4.json').read_text())
+CANDIDATES = {'0.3.0-rc.1': COMMIT, RC2['version']: RC2['commit'], RC4['version']: RC4['commit']}
 PKG = 'com.dsharnessmobile.shell'
 LOCK = Path(__file__).resolve().parents[1] / 'source-build/android-node-candidate.json'
 

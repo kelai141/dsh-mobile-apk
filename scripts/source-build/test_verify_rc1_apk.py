@@ -132,14 +132,21 @@ class NativeInventoryTest(unittest.TestCase):
 
 
 class CuaInventoryTest(unittest.TestCase):
-    def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False, bad_exports=False, bad_impl=False):
+    def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False,
+              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale=""):
         base = "usr/lib/node_modules/@deepseek-ai/dsh/"
         home = "home/.dsh/profiles/"
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
                          "dsh-web-app", "dsh-computer-use", "dsh-cua", "dsh-agent-loop",
                          "dsh-client-ui-session-panel"]
-        version = "0.3.0-rc.2"
+        if version == "0.3.0-rc.4":
+            package_names.extend(["dsh-tool-bash", "dsh-working-directory-context", "dsh-tool-registry-native"])
         pkgs = {f"@deepseek-ai/{p}": version for p in package_names}
+        if version == "0.3.0-rc.4":
+            pkgs.update({"@deepseek-ai/cordis": "4.2.1", "@deepseek-ai/schemastery": "3.20.1",
+                         "@deepseek-ai/cosmokit": "1.10.1", "@deepseek-ai/cordis-plugin-timer": "1.3.1"})
+            for plugin in ("group", "hmr", "include", "loader"):
+                pkgs["@deepseek-ai/cordis-plugin-" + plugin] = "1.2.1"
         pkgs |= {"@earendil-works/pi-ai": "1.9.0", "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5",
                  "koffi": "3.2.1", "@koromix/koffi-android-arm64": "3.2.1"}
         def manifest(name, v):
@@ -158,10 +165,16 @@ class CuaInventoryTest(unittest.TestCase):
         with tarfile.open(fileobj=bytes_, mode="w") as tar:
             add(tar, base + "package.json", manifest("@deepseek-ai/dsh", version))
             for pkg, v in pkgs.items():
-                add(tar, f"{base}node_modules/{pkg}/package.json", manifest(pkg, v))
+                add(tar, f"{base}node_modules/{pkg}/package.json", manifest(pkg, "0.3.0-rc.2" if stale == pkg else v))
             for path in files:
                 add(tar, f"{base}node_modules/{path}", b"fixture")
             add(tar, base + "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml", b"upstream")
+            if version == "0.3.0-rc.4":
+                for package, path, key in [("web-app", "presets/chat.patch.yml", "presets/chat.patch.yml"),
+                                           ("tool-bash", "lib/index.js", "tool-bash/lib/index.js")]:
+                    assets[key] = sha256(b"reviewed").hexdigest()
+                    add(tar, base + "node_modules/@deepseek-ai/dsh-" + package + "/" + path,
+                        b"stale" if key == stale else b"reviewed")
             for profile in ("web", "headless"):
                 config = "- id: android-phone-control\n"
                 plugin = f"{home}{profile}/node_modules/@dsh-android/dsh-android-phone-control/"
@@ -195,6 +208,21 @@ class CuaInventoryTest(unittest.TestCase):
         bytes_.seek(0)
         with tarfile.open(fileobj=bytes_, mode="r|") as tar:
             return check_engine(tar, "arm64", version, assets, target, timings)
+
+    def test_rc4_requires_bash_and_chat_assets_with_standard_phone_control(self):
+        args = dict(version="0.3.0-rc.4", target="", packaged="", timings=False)
+        self.assertNotIn("androidCua", self.check(**args))
+        for key in ("presets/chat.patch.yml", "tool-bash/lib/index.js"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong embedded"):
+                self.check(**args, stale=key)
+        for key in ("cordis", "schemastery", "cosmokit", "cordis-plugin-loader", "cordis-plugin-timer"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong package"):
+                self.check(**args, stale="@deepseek-ai/" + key)
+        for key in ("tool-bash", "tool-registry-native", "working-directory-context", "cua"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong package"):
+                self.check(**args, stale="@deepseek-ai/dsh-" + key)
+        with self.assertRaisesRegex(ValueError, "invalid Android CUA candidate"):
+            self.check(version="0.3.0-rc.4")
 
     def test_explicit_cua_keeps_both_profile_proofs(self):
         proof = self.check()["androidCua"]

@@ -103,6 +103,16 @@ class Origin(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_proof(proof | change, sha, digest)
 
+    def test_rc4_rejects_an_rc2_proof_or_a_preview_release(self):
+        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.4',
+                     commit='22a53e17f6b4c38096bfa655da76c46f2f9887b3',
+                     nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
+        verify_proof(proof, sha, digest)
+        for change in [dict(version='0.3.0-rc.2'), dict(commit='3c8592f5417a5cb74e52832ac656260f3a3b58ee'),
+                       dict(versionCode=90), dict(versionName='0.15.0-preview-2')]:
+            with self.assertRaises(ValueError):
+                verify_proof(proof | change, sha, digest)
+
     def test_old_embedded_engine_rejected_even_with_correct_proof(self):
         with tempfile.TemporaryDirectory() as tmp:
             apk = Path(tmp) / 'sample.zip'
