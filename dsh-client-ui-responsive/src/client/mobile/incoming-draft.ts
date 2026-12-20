@@ -174,7 +174,7 @@ export function isTerminalRefreshFailure(error: unknown): boolean {
 
 /** Drives one process-local external attachment flow. */
 export class IncomingDraftConsumer {
-  private busy = false
+  private listing = false
   private readonly admittedEntries = new Set<string>()
   private readonly pendingAcks = new Map<string, 'draft-ready' | 'removed'>()
   private readonly hydrating = new Set<string>()
@@ -202,7 +202,7 @@ export class IncomingDraftConsumer {
   private static readonly MAX_SCOPE_DEFERRALS = 30
   /** camera 来件回落新建会话的次数上限（当前会话被删掉时的收敛点）。 */
   private static readonly MAX_SCOPE_FALLBACKS = 2
-  /** issue #1413：一批条目的并发上限。一条慢/失败不得阻塞同批其它条目。 */
+  /** issue #1413：所有批次共用的附件并发上限。 */
   private static readonly POLL_CONCURRENCY = 4
 
   /** @param fetchImpl authenticated same-origin fetch. @param runtime session/conversation bridge. */
@@ -213,8 +213,9 @@ export class IncomingDraftConsumer {
 
   /** Fetch eligible queue metadata and hydrate each blank-session attachment once. */
   async poll(): Promise<void> {
-    if (this.busy) return
-    this.busy = true
+    if (this.listing) return
+    this.listing = true
+    let items: IncomingDraftItem[]
     document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'fetching')
     try {
       await runBounded([...this.pendingAcks], IncomingDraftConsumer.POLL_CONCURRENCY, ([ticket, outcome]) => this.finish(ticket, outcome))
@@ -224,15 +225,19 @@ export class IncomingDraftConsumer {
       }) as { items?: unknown[] } | null
       if (!Array.isArray(payload?.items)) return
       document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'items:' + String(payload.items.length))
-      // issue #1413：有界并发，别让一条慢条目把整个队列串住。
-      const items = payload.items.map(itemOf).filter((i): i is IncomingDraftItem => i !== undefined)
+      items = payload.items.map(itemOf).filter((i): i is IncomingDraftItem => i !== undefined)
         .filter(i => document.visibilityState === 'visible' || i.targetSessionId !== undefined)
-      await runBounded(items, IncomingDraftConsumer.POLL_CONCURRENCY, (item) => this.hydrate(item))
     } catch (error) {
       console.warn('[dsh-mobile] incoming draft queue retry deferred:', String(error))
+      return
     } finally {
-      this.busy = false
+      this.listing = false
     }
+
+    // A claim consumes its queue record before the reply. Keep waiting for it by entryId,
+    // but let subsequent polls discover other files and use the remaining slots.
+    const slots = IncomingDraftConsumer.POLL_CONCURRENCY - this.hydrating.size
+    if (slots > 0) await runBounded(items, slots, item => this.hydrate(item))
   }
 
   /**
@@ -365,6 +370,8 @@ export class IncomingDraftConsumer {
   }
 
   private async hydrate(item: IncomingDraftItem): Promise<void> {
+    // A worker from another batch may have taken the last slot since the list was read.
+    if (this.hydrating.size >= IncomingDraftConsumer.POLL_CONCURRENCY) return
     if (this.hydrating.has(item.entryId) || this.admittedEntries.has(item.entryId)) return
     // issue #1570：**不得**在这里无条件计一次失败。hydrate 有三条非失败出口
     //（session-refresh-deferred / scope-deferred / createSession 暂不可用），
@@ -516,21 +523,23 @@ export class IncomingDraftConsumer {
         this.exhaustedFor(item)
       }
     } finally {
-      release?.()
       this.hydrating.delete(item.entryId)
+      release?.()
     }
   }
 
   private async finish(ticket: string, outcome: 'draft-ready' | 'removed'): Promise<void> {
-    this.pendingAcks.set(ticket, outcome)
+    // Only failed acknowledgements are eligible for retry. A newer list can overlap this POST.
+    this.pendingAcks.delete(ticket)
     try {
       const response = await incomingDeadline(signal => this.fetchImpl('/api/android/file-incoming/complete', {
         method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, signal,
         body: JSON.stringify({ ticket, outcome }),
       }))
-      if (response.ok || response.status === 404 || response.status === 410) this.pendingAcks.delete(ticket)
+      if (response.ok || response.status === 404 || response.status === 410) return
     } catch {
       // The draft is browser-owned; an acknowledgement failure cannot recreate or send it.
     }
+    this.pendingAcks.set(ticket, outcome)
   }
 }

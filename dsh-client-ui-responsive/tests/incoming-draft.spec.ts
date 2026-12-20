@@ -106,6 +106,76 @@ describe('incoming request deadlines', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each(['fetch', 'json'] as const)('admits a later batch while an earlier claim %s is pending, without replay', async stage => {
+    const slow = deferred<void>()
+    const later = { ...item, entryId: 'later', requestId: 'request-later', targetSessionId: 'session-bbbbbbbb-2' }
+    const claims: string[] = [], completions: string[] = []
+    let items = [item]
+    const { consumer, attach, release } = harness(async (path, init) => {
+      if (path.endsWith('/claim')) {
+        const { entryId } = JSON.parse(String(init?.body))
+        claims.push(entryId)
+        const body = { ok: true, ticket: entryId, name: entryId + '.txt' }
+        if (entryId === item.entryId) {
+          if (stage === 'json') return { ...json({}), json: async () => { await slow.promise; return body } }
+          await slow.promise
+        }
+        return json(body)
+      }
+      if (path.endsWith('/complete')) completions.push(JSON.parse(String(init?.body)).ticket)
+      return path.endsWith('/file-incoming') ? json({ items }) : json({})
+    })
+    const first = consumer.poll()
+    await vi.advanceTimersByTimeAsync(4000)
+    items = [item, later]
+    await consumer.poll()
+    expect(claims).toEqual([item.entryId, later.entryId])
+    expect(completions).toEqual([later.entryId])
+    expect(attach).toHaveBeenCalledWith(later.targetSessionId, expect.any(File))
+    expect(release).toHaveBeenCalledOnce()
+
+    slow.resolve()
+    await first
+    await consumer.poll()
+    expect(claims).toHaveLength(2)
+    expect(completions).toEqual([later.entryId, item.entryId])
+    expect(attach).toHaveBeenCalledTimes(2)
+    expect(release).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares the four hydration slots across polls and never overlaps a completion for the same ticket', async () => {
+    const gate = deferred<void>()
+    const claims: string[] = [], completions: string[] = []
+    let count = 1
+    const { consumer, attach } = harness(async (path, init) => {
+      if (path.endsWith('/file-incoming')) {
+        return json({ items: Array.from({ length: count }, (_, i) => ({ ...item, entryId: 'id-' + i, requestId: 'request-' + i })) })
+      }
+      if (path.endsWith('/claim')) {
+        const { entryId } = JSON.parse(String(init?.body))
+        claims.push(entryId)
+        return json({ ok: true, ticket: entryId, name: 'a.txt' })
+      }
+      if (path.endsWith('/complete')) {
+        completions.push(JSON.parse(String(init?.body)).ticket)
+        await gate.promise
+      }
+      return json({})
+    })
+    const first = consumer.poll()
+    await vi.advanceTimersByTimeAsync(0)
+    count = 6
+    const second = consumer.poll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(claims).toEqual(['id-0', 'id-1', 'id-2', 'id-3'])
+    expect(completions).toEqual(claims)
+    gate.resolve()
+    await Promise.all([first, second])
+    expect(attach).toHaveBeenCalledTimes(6)
+    expect(new Set(claims).size).toBe(6)
+    expect(completions).toHaveLength(6)
+  })
+
   it('retains the same completion ticket across timeouts, including the prior-ack drain before list', async () => {
     const late = deferred<ReturnType<typeof json>>()
     let completions = 0
