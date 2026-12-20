@@ -270,16 +270,16 @@ export function apply(ctx: ClientContext): void {
     return () => { guard.detach() }
   }, 'ui-responsive: composer popup geometry guard')
 
-  // 输入行「+」改为底部 sheet：三块瓦片（拍照 / 照片 / 本地文件）在上，上游「+」菜单里的
-  // 全部项自动映射成行在下（不加白名单，第三方插件往「+」里加的东西自动出现）。
-  // 只拦截「+」的点击，权限 / 模型 / 发送一律不动。键盘行为见 composer-sheet.ts 文件头。
+  // 输入行「+」改为底部 sheet，保留上游全部菜单项，权限 / 模型 / 发送一律不动。
+  // 拍照回执与附件队列分开到达，两边共用本次插件装配的会话记录。
+  const cameraTargets = new CameraDraftTargets()
   ctx.effect(() => injectStyle('composer-sheet', COMPOSER_SHEET_CSS), 'ui-responsive: composer sheet styles')
   ctx.inject(['locale'], (scope) => {
     const namespace = 'androidComposerSheet'
     const t = scope.locale.bind(namespace)
     scope.effect(() => scope.locale.register(namespace, { zh: sheetZh, en: sheetEn }), 'ui-responsive: composer sheet copy')
     scope.effect(() => {
-      const sheet = new ComposerSheet()
+      const sheet = new ComposerSheet(null, cameraTargets)
       sheet.attach()
       // locale/change 后换绑：sheet 每次打开都读最新的 t。
       const unbind = scope.on('locale/change', () => { sheet.setTranslate(t) })
@@ -1122,6 +1122,7 @@ export function apply(ctx: ClientContext): void {
     const consumer = new IncomingDraftConsumer(
       (path, init) => fetch(path, init),
       runtime,
+      cameraTargets,
     )
     const poll = (): void => { void consumer.poll() }
     const onVisible = (): void => { if (document.visibilityState === 'visible') poll() }
@@ -1208,6 +1209,7 @@ export function apply(ctx: ClientContext): void {
 // check-code-map 判 bad-anchor-content）。
 import { CustomProviderHint, CUSTOM_PROVIDER_NS, LOCALE_NS as providerHintNS, zh as providerHintZh, en as providerHintEn } from './models/provider-hint.tsx'
 import { sessionCwd } from './mobile/session-cwd.ts'
+import { CameraDraftTargets } from './mobile/camera-draft-targets.ts'
 import { SidebarFileActionMenu, resolveFileTabPath } from './mobile/sidebar-file-actions.ts'
 import { SIDEBAR_FILE_ACTIONS_CSS } from './mobile/sidebar-file-actions.css.ts'
 import { zh as fileActionsZh, en as fileActionsEn } from './mobile/sidebar-file-actions.locales.ts'

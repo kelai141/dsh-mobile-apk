@@ -12,6 +12,9 @@
 //   ⑤ 「照片」「本地文件」两块仍走 file input（回归：别把另外两条路也一起改了）。
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { ComposerSheet } from '../src/client/mobile/composer-sheet.ts'
+import { CameraDraftTargets } from '../src/client/mobile/camera-draft-targets.ts'
+import { IncomingDraftConsumer } from '../src/client/mobile/incoming-draft.ts'
+import { SESSION_ID_ATTRIBUTE } from '../src/client/mobile/session-marker.ts'
 import { zh } from '../src/client/mobile/composer-sheet.locales.ts'
 
 const TILE = '[data-dsh-composer-sheet-tile]'
@@ -92,6 +95,7 @@ beforeEach(() => {
 
 afterEach(() => {
   sheet.detach()
+  document.documentElement.removeAttribute(SESSION_ID_ATTRIBUTE)
   vi.restoreAllMocks()
   document.body.innerHTML = ''
   delete (window as unknown as { androidBridge?: unknown }).androidBridge
@@ -147,6 +151,43 @@ describe('「拍照」走原生相机（#1288 第 4 条）', () => {
       // 每报一次码都不许伴随一次 file input 点击
       expect(inputClicks).toEqual([])
     }
+  })
+
+  it.each(['receipt-first', 'queue-first'])('拍照后立即切会话，回执和队列无论谁先到都归原会话 (%s)', async order => {
+    const targets = new CameraDraftTargets()
+    sheet = new ComposerSheet(null, targets)
+    const host = installPickerBridge()
+    installBridge(['{"ok":true,"accepted":true}'])
+    buildCard()
+    const source = 'session-aaaa1111-origin'
+    document.documentElement.setAttribute(SESSION_ID_ATTRIBUTE, source)
+    await openSheet()
+    await clickCamera()
+    document.documentElement.setAttribute(SESSION_ID_ATTRIBUTE, 'session-bbbb2222-next')
+    const item = { entryId: 'entry-1', state: 'received', origin: 'camera', name: 'photo (1).jpg', bytes: 3 }
+    const attach = vi.fn(() => true), open = vi.fn(), create = vi.fn()
+    const claims: string[] = []
+    const consumer = new IncomingDraftConsumer(async (path, init) => {
+      if (path.endsWith('/claim')) claims.push(JSON.parse(String(init?.body)).sessionId)
+      return {
+        ok: true, status: 200, blob: async () => new Blob(['abc']),
+        json: async () => path.endsWith('/file-incoming') ? { items: [item] } : { ok: true, name: item.name, ticket: 'ticket-1' },
+      }
+    }, {
+      refreshSessions: async () => {}, openSession: open, createSession: create,
+      sessionScope: () => ({}), attachGenericFile: attach, notify: vi.fn(),
+    }, targets)
+    if (order === 'queue-first') {
+      await consumer.poll()
+      expect(claims).toEqual([])
+    }
+    const receive = host['onPhotoCaptured'] as (payload: unknown) => void
+    receive({ ok: true, path: '/incoming/' + item.name, bytes: item.bytes, mime: 'image/jpeg' })
+    await consumer.poll()
+    expect(claims).toEqual([source])
+    expect(attach).toHaveBeenCalledWith(source, expect.any(File))
+    expect(open).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
   })
 
   it('拍照成功收起加号面板，拍摄期间只受理一次', async () => {

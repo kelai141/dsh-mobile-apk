@@ -96,6 +96,40 @@ describe('camera 来件：并入当前会话（缺陷 1 的修复判据）', () 
     // 所以不在此断言它——真正的判据是上面三条调用记录。
   })
 
+  it.each(['offline', '503'])('首次领取失败（%s）后切换会话，重试仍归原草稿且不抢导航', async failure => {
+    const first = 'session-aaaa1111-current', second = 'session-bbbb2222-next'
+    document.documentElement.setAttribute(SESSION_ID_ATTRIBUTE, first)
+    const release = vi.fn()
+    const retainSession = vi.fn(async () => release)
+    const { runtime, calls } = makeRuntime({ retainSession })
+    const claims: string[] = []
+    const fetchImpl: IncomingDraftFetch = async (path, init) => {
+      if (path.endsWith('/claim')) {
+        claims.push(JSON.parse(String(init?.body)).sessionId)
+        if (claims.length === 1) {
+          if (failure === 'offline') throw new TypeError('offline')
+          return json({}, 503)
+        }
+        return json({ ok: true, ticket: 'photo-ticket', name: 'photo.jpg' })
+      }
+      if (path.endsWith('/file-incoming')) {
+        return json({ items: [{ entryId: 'photo', state: 'received', origin: 'camera', name: 'photo.jpg', bytes: 3 }] })
+      }
+      return json({})
+    }
+    const consumer = new IncomingDraftConsumer(fetchImpl, runtime)
+    await consumer.poll()
+    document.documentElement.setAttribute(SESSION_ID_ATTRIBUTE, second)
+    await consumer.poll()
+    await consumer.poll()
+    expect(claims).toEqual([first, first])
+    expect(calls.attach.map(([id]) => id)).toEqual([first])
+    expect(calls.create).toEqual([])
+    expect(calls.open).toEqual([])
+    expect(retainSession).toHaveBeenLastCalledWith(first)
+    expect(release.mock.calls.length).toBe(retainSession.mock.calls.length)
+  })
+
   it('当前没有会话时落回原行为（新建会话），不静默丢件', async () => {
     const { runtime, calls } = makeRuntime()
     const fetchImpl = queueFetch([

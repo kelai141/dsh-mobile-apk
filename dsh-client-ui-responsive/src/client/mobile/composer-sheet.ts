@@ -9,7 +9,7 @@ import {
   withUpstreamMenu,
   isComposerMenuReplay,
 } from './composer-commands.ts'
-
+import type { CameraDraftTargets } from './camera-draft-targets.ts'
 /**
  * 输入行「+」的底部 sheet（替换上游那个小弹层）。
  *
@@ -266,7 +266,7 @@ export class ComposerSheet {
   /** 由外界注入的翻译函数；缺省用本地字典。 */
   private translate: ComposerSheetTranslate | null
 
-  constructor(translate: ComposerSheetTranslate | null = null) {
+  constructor(translate: ComposerSheetTranslate | null = null, private readonly cameraTargets?: CameraDraftTargets) {
     this.translate = translate
   }
 
@@ -997,6 +997,7 @@ export class ComposerSheet {
       return
     }
     if (parsed.ok === true && parsed.accepted === true) {
+      this.cameraTargets?.begin()
       this.setStatus(t('photoStarting'))
       return
     }
@@ -1026,9 +1027,12 @@ export class ComposerSheet {
   private onPhotoReceipt(payload: unknown): void {
     const generation = this.photoGeneration
     this.photoGeneration = null
-    if (generation === null || generation !== this.generation) return
-    const t = this.text()
+    if (generation === null) return
     const parsed = parseBridgeReply(payload)
+    // 面板可能已关闭或换代，拍照时的会话仍然属于这张照片。
+    this.cameraTargets?.finish(parsed)
+    if (generation !== this.generation) return
+    const t = this.text()
     if (parsed === null) {
       this.setStatus(t('photoUnknown'))
       return

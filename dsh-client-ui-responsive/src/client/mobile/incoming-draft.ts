@@ -9,7 +9,7 @@
 
 import { reportUserFacingResult } from '../export-result.ts'
 import { SESSION_ID_ATTRIBUTE } from './session-marker.ts'
-
+import { CameraDraftTargets } from './camera-draft-targets.ts'
 /**
  * 来件来源（与引擎侧 `IncomingOrigin` 同一闭集）。
  *
@@ -205,10 +205,10 @@ export class IncomingDraftConsumer {
   /** issue #1413：一批条目的并发上限。一条慢/失败不得阻塞同批其它条目。 */
   private static readonly POLL_CONCURRENCY = 4
 
-  /** @param fetchImpl authenticated same-origin fetch. @param runtime session/conversation bridge. */
   constructor(
     private readonly fetchImpl: IncomingDraftFetch,
     private readonly runtime: IncomingDraftRuntime,
+    private readonly cameraTargets = new CameraDraftTargets(),
   ) {}
 
   /** Fetch eligible queue metadata and hydrate each blank-session attachment once. */
@@ -297,6 +297,7 @@ export class IncomingDraftConsumer {
         reportUserFacingResult({ ok: false, title: '分享进来的文件没能放进编辑框', detail: text })
       }
     }
+    this.cameraTargets.forget(item.entryId)
     return true
   }
 
@@ -305,7 +306,6 @@ export class IncomingDraftConsumer {
    *
    * 为什么会拿不到：壳侧的临时工作区尚未建立（首启/引擎重启中），或壳侧未装配该 bridge 方法。
    * 旧实现直接 return —— 用户的分享就此消失，既没有提示也没有下一步。
-   * @param item - 被卡住的来件条目。
    */
   private notifyWorkspaceUnavailable(item: IncomingDraftItem): void {
     if (this.workspaceWarned.has(item.entryId)) return
@@ -378,19 +378,29 @@ export class IncomingDraftConsumer {
     document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'hydrate:' + item.state)
     let release: (() => void) | undefined
     try {
-      if (item.targetSessionId !== undefined) {
+      const targeted = item.targetSessionId !== undefined
+      const locallyCreated = this.createdSessions.get(item.entryId)
+      let cameraTarget: string | undefined
+      if (item.origin === 'camera' && !targeted && item.sessionId === undefined && locallyCreated === undefined) {
+        const target = this.cameraTargets.resolve(item, this.currentSessionId())
+        if (!target) return
+        cameraTarget = target.sessionId
+      }
+      // A user may navigate away during claim or content download. Keep the original
+      // session alive until its draft takes ownership, without navigating back to it.
+      const retain = item.targetSessionId ?? cameraTarget
+      if (retain !== undefined) {
         try {
-          release = await this.runtime.retainSession?.(item.targetSessionId)
-        } catch {
-          this.scopeDeferralExhausted(item)
-          return
+          release = await this.runtime.retainSession?.(retain)
+        } catch (error) {
+          // Keep the fixed overlay target strict. A deleted camera session can use
+          // the existing bounded fallback below, but a transient retain failure cannot.
+          if (targeted || !isTerminalStatus(statusOf(error))) {
+            this.scopeDeferralExhausted(item)
+            return
+          }
         }
       }
-      const locallyCreated = this.createdSessions.get(item.entryId)
-      // camera 来件的目标 = **页面当前会话**（缺陷 1 的落点）：不建新会话、也不做可见导航。
-      // 只在这里取一次；拿不到就落回原行为（下面 createSession 分支），不会静默丢件。
-      const cameraTarget = item.origin === 'camera' ? this.currentSessionId() : undefined
-      const targeted = item.targetSessionId !== undefined
       let sessionId = item.targetSessionId ?? item.sessionId ?? locallyCreated ?? cameraTarget
       if (sessionId !== undefined) {
         document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'session-refresh')
@@ -415,8 +425,7 @@ export class IncomingDraftConsumer {
           }
         }
         if (sessionId !== undefined) {
-          // camera 来件已经在用户眼前那个会话里：**不得导航**。openSession 是可见导航，
-          // 哪怕 id 相同也会把用户从当前视图甩走一次（拍照返回后画面跳走 = 缺陷本身）。
+          // 固定目标的照片只更新原草稿，不把用户从后来打开的会话切走。
           if (!targeted && sessionId !== cameraTarget) {
             try { this.runtime.openSession(sessionId) } catch { /* navigation may lag an addressable Session */ }
           }
@@ -443,7 +452,7 @@ export class IncomingDraftConsumer {
       // 条目留在队列里，下一轮 poll 再来即可。
       let scope = this.runtime.sessionScope(sessionId)
       if (scope === undefined) {
-        // camera 来件指向**页面当前会话**，而那个会话可能已经被删掉/失效（用户删了会话但
+        // camera 来件指向拍照时的会话，而那个会话可能已经被删掉/失效（用户删了会话但
         // 页面还没刷新）。此时「留在队列等下一轮」是**死循环**：会话真的没了，scope 永远
         // undefined，条目永远不消失、每轮 poll 都白跑一次。
         //
@@ -486,6 +495,7 @@ export class IncomingDraftConsumer {
           return
         }
         ticket = claim.ticket as string
+        this.cameraTargets.forget(item.entryId)
         // A slow same-ticket content read is not an explicit removal; retain its original attempt.
         const readContent = () => incomingDeadline(async signal => {
           const content = await this.fetchImpl('/api/android/file-incoming/content?ticket=' + encodeURIComponent(ticket), {
