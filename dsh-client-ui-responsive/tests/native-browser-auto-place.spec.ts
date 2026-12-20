@@ -41,6 +41,7 @@ interface Harness {
   readonly calls: string[]
   readonly tabsReads: () => number
   readonly dispose: () => void
+  setMounted(session: string | undefined): void
   setNative(session: string, tabs: { tabId: string, uiTabId?: string }[]): void
 }
 
@@ -77,6 +78,7 @@ function harness(options: { mounted?: string, tabs?: SidebarRightOpenTab[] } = {
     calls,
     tabsReads: () => reads,
     dispose: placement.attach(),
+    setMounted: session => { mounted = session; placement.wake() },
     setNative: (session, list) => { native.set(session, list) },
   }
 }
@@ -100,6 +102,29 @@ describe('审计 §7.2：只轮询有事的会话、后台停拍、一拍一次�
     try {
       vi.advanceTimersByTime(5000)
       expect(h.calls, '空工作区每秒跨桥一次是纯开销').toEqual([])
+    } finally { h.dispose() }
+  })
+
+  it('切过的空会话不再被轮询，离开最后一个会话后停拍，再上屏可恢复', () => {
+    const h = harness({ mounted: 'session-0' })
+    try {
+      for (let i = 1; i < 20; i++) {
+        h.setMounted('session-' + i)
+        vi.advanceTimersByTime(1000)
+      }
+      h.calls.length = 0
+      vi.advanceTimersByTime(1000)
+      expect(h.calls).toEqual(['tabs:session-19'])
+
+      h.setMounted(undefined)
+      h.calls.length = 0
+      vi.advanceTimersByTime(5000)
+      expect(h.calls).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+
+      h.setMounted('session-0')
+      vi.advanceTimersByTime(1000)
+      expect(h.calls).toEqual(['tabs:session-0'])
     } finally { h.dispose() }
   })
 
