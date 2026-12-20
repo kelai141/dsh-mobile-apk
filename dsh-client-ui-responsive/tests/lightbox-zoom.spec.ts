@@ -125,6 +125,37 @@ describe('LightboxZoom', () => {
     expect(zoom.currentZoom()).toBe(1)
   })
 
+  it.each([[400, 600], [600, 400]])('keeps an off-centre point under the fingers on a second pinch (%i × %i)', (width, height) => {
+    const { img } = mountPreview()
+    const left = 20, top = 40
+    const cx = left + width / 2, cy = top + height / 2
+    box(img, left, top, width, height)
+    for (const id of [1, 2]) {
+      pointer('pointerdown', img, id, cx, cy)
+      pointer('pointerup', img, id, cx, cy)
+    }
+    // The browser now reports the transformed rectangle. Pinch away from the double tap.
+    const start = zoom.currentZoom()
+    expect(start).toBe(2.5)
+    box(img, cx - width * start / 2, cy - height * start / 2, width * start, height * start)
+    const x = cx - 100, y = cy + 100
+    pointer('pointerdown', img, 3, x - 60, y)
+    pointer('pointerdown', img, 4, x + 60, y)
+    pointer('pointermove', img, 4, x + 61, y)
+
+    // Project the same point of the source image through the new CSS transform.
+    const scale = Number(img.style.transform.match(/scale\((.+)\)/)?.[1])
+    const [ox, oy] = img.style.transformOrigin.split(' ').map(value => parseFloat(value) / 100)
+    expect(scale).toBeCloseTo(start * 121 / 120, 3)
+    const movedX = left + ox * width * (1 - scale) + (width / 2 - 100 / start) * scale
+    const movedY = top + oy * height * (1 - scale) + (height / 2 + 100 / start) * scale
+    expect(Math.abs(movedX - (x + 0.5))).toBeLessThan(0.2)
+    expect(Math.abs(movedY - y)).toBeLessThan(0.2)
+    pointer('pointermove', img, 4, x - 50, y)
+    expect(zoom.currentZoom()).toBe(1)
+    expect(img.style.transform).toBe('')
+  })
+
   it('does not treat a drag as a double tap', () => {
     const { img } = mountPreview()
     box(img, 0, 0, 300, 200)
