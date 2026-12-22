@@ -178,6 +178,9 @@ export class IncomingDraftConsumer {
   private readonly admittedEntries = new Set<string>()
   private readonly pendingAcks = new Map<string, 'draft-ready' | 'removed'>()
   private readonly confirming = new Set<string>()
+  private readonly cameraHoldWarned = new Set<string>()
+  private cameraHoldOverflowWarned = false
+  private static readonly MAX_CAMERA_HOLD_WARNINGS = 1024
   private readonly hydrating = new Set<string>()
   private readonly createdSessions = new Map<string, string>()
   /** review C10：逐条目的**真实失败**尝试计数与终止标记——补建/领取必须有限次。 */
@@ -219,8 +222,9 @@ export class IncomingDraftConsumer {
       const payload = await incomingDeadline(async signal => {
         const response = await this.fetchImpl('/api/android/file-incoming', { credentials: 'same-origin', cache: 'no-store', signal })
         return response.ok ? response.json().catch(() => null) : null
-      }) as { items?: unknown[] } | null
+      }) as { items?: unknown[]; cameraHolds?: unknown[] } | null
       if (!Array.isArray(payload?.items)) return
+      if (document.visibilityState === 'visible') this.notifyCameraHolds(payload.cameraHolds)
       document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'items:' + String(payload.items.length))
       items = payload.items.map(itemOf).filter((i): i is IncomingDraftItem => i !== undefined)
         .filter(i => document.visibilityState === 'visible' || i.targetSessionId !== undefined)
@@ -235,6 +239,46 @@ export class IncomingDraftConsumer {
     // but let subsequent polls discover other files and use the remaining slots.
     const slots = IncomingDraftConsumer.POLL_CONCURRENCY - this.hydrating.size
     if (slots > 0) await runBounded(items, slots, item => this.hydrate(item))
+  }
+
+  /**
+   * A restarted engine can know the source survived without knowing whether the old page
+   * admitted its draft. Holds are informational only: never claim them or change sessions.
+   */
+  private notifyCameraHolds(value: unknown): void {
+    if (!Array.isArray(value)) return
+    const names: string[] = []
+    let count = 0
+    let overflow = false
+    for (const entry of value) {
+      if (entry === null || typeof entry !== 'object') continue
+      const { requestId, name, targetSessionId } = entry as Record<string, unknown>
+      if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(requestId)
+        || typeof name !== 'string' || !name || name.length > 255 || name === '.' || name === '..'
+        || /[\/\\\u0000-\u001f\u007f]/.test(name)
+        || (targetSessionId !== undefined && (typeof targetSessionId !== 'string' || !/^session-[0-9a-f]{8}-/.test(targetSessionId)))
+        || this.cameraHoldWarned.has(requestId)) continue
+      if (this.cameraHoldWarned.size >= IncomingDraftConsumer.MAX_CAMERA_HOLD_WARNINGS) {
+        if (!this.cameraHoldOverflowWarned) {
+          this.cameraHoldOverflowWarned = true
+          overflow = true
+        }
+        continue
+      }
+      this.cameraHoldWarned.add(requestId)
+      count++
+      if (names.length < 6) names.push(name)
+    }
+    if (count === 0 && !overflow) return
+    const zh = (document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('zh')
+    const listed = names.length ? names.join(zh ? '、' : ', ') + (count > names.length || overflow ? (zh ? ' 等。' : ', and others. ') : (zh ? '。' : '. ')) : ''
+    reportUserFacingResult({
+      ok: false,
+      title: zh ? '请核对未确认的拍照附件' : 'Check unconfirmed camera attachments',
+      detail: listed + (zh
+        ? '引擎恢复后无法确定照片是否已加入草稿，未自动重投或发送。请先核对拍照时的会话草稿；如仍缺少照片，可在临时工作区的 .camera-v2 中查找原图（若仍存在），手动添加到正确会话。'
+        : 'After the engine restarted, camera draft admission could not be confirmed. No automatic retry or send was performed. First check the intended conversation draft. If the photo is missing, look for the original in .camera-v2 in the temporary workspace (if still present), and attach it to the correct conversation manually.'),
+    })
   }
 
   /**
@@ -434,7 +478,9 @@ export class IncomingDraftConsumer {
       // 是串行的 ⇒ 队列里其余文件在这 10s 内一个都不处理。会话作用域在冷启动后很快绑定，
       // 条目留在队列里，下一轮 poll 再来即可。
       // A missing/deleted pinned target must never fall back to the displayed conversation.
-      if (!targeted && item.origin === 'camera' && sessionId !== this.currentSessionId()) {
+      // Even a currently displayed camera Session can be retired by another batch
+      // while its claim is outstanding. Retain the exact chosen Session before claiming.
+      if (!targeted && item.origin === 'camera') {
         try { release = await this.runtime.retainSession?.(sessionId) }
         catch { this.scopeDeferralExhausted(item); return }
       }
@@ -504,10 +550,9 @@ export class IncomingDraftConsumer {
     // A transport may ignore AbortSignal. Release the UI deadline, but keep this ticket locked
     // until its actual POST settles; a late success must not enqueue a redundant confirmation.
     if (this.confirming.has(ticket)) return
-    if (this.confirming.size >= IncomingDraftConsumer.POLL_CONCURRENCY) {
-      this.pendingAcks.set(ticket, outcome)
-      return
-    }
+    // Hydration and each retry batch remain bounded. Do not count detached, timed-out
+    // confirmations against shared capacity: only this same ticket must wait for its own
+    // transport to settle, otherwise four stuck requests starve unrelated live tickets.
     this.pendingAcks.delete(ticket)
     this.confirming.add(ticket)
     try {

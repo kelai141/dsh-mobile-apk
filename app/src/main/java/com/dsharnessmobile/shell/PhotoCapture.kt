@@ -107,6 +107,10 @@ internal object PhotoCapture {
   /** 原图目录（cacheDir/attachments/raw）。 */
   fun rawDir(activity: Activity): File = File(outputDir(activity), RAW_DIR_NAME).apply { mkdirs() }
 
+  /** Routed files live under the same narrow FileProvider root but outside old sweep lists. */
+  internal fun routedOutputDir(cacheDir: File): File = File(File(cacheDir, DIR_NAME), "routed-v2").apply { mkdirs() }
+  internal fun routedRawDir(cacheDir: File): File = File(routedOutputDir(cacheDir), RAW_DIR_NAME).apply { mkdirs() }
+
   /**
    * 造一对「原图 + 成品」文件名（同一时间戳）。
    *
@@ -517,6 +521,7 @@ internal object PhotoCapture {
    * 的那条路径。能跨进程的只有文件。
    */
   internal const val PENDING_FILE = "photo-pending.json"
+  internal const val ROUTED_PENDING_FILE = ".photo-pending-v2.json"
 
   /** 在途状态的最长信任期：超过它说明那次拍照再也不会回来了，按丢失收尾而不是永远占住单槽。 */
   internal const val PENDING_STALE_MS = 15 * 60 * 1000L
@@ -534,13 +539,31 @@ internal object PhotoCapture {
 
   /** 在途状态文件的位置（纯函数，单测直接断言，不碰 Context）。 */
   internal fun pendingStateFile(cacheDir: File): File = File(cacheDir, PENDING_FILE)
+  internal fun routedPendingStateFile(filesDir: File): File = File(filesDir, ROUTED_PENDING_FILE)
+
+  /** Recover identity for a failure receipt even when the target field is malformed. Never obtain a target this way. */
+  internal fun pendingRequestId(text: String?): String? = runCatching {
+    val json = JSONObject(text ?: return null)
+    val candidate = json.optString("requestId").ifEmpty {
+      json.optString("cameraRoute").removePrefix(CameraCaptureRoute.PREFIX).substringBefore(':')
+    }
+    CameraCaptureRoute(candidate, null).requestId
+  }.getOrNull()
+
+  /** Preserve the identifiable raw bytes when a recorded route cannot be trusted. */
+  internal fun preserveMalformedRaw(text: String?, rawDir: File): File? = runCatching {
+    val raw = File(JSONObject(text ?: return null).optString("raw"))
+    if (raw.canonicalFile.parentFile != rawDir.canonicalFile || !raw.isFile ||
+      !raw.name.startsWith(RAW_PREFIX)) return null
+    keepRaw(raw)
+  }.getOrNull()
 
   /** 序列化一条在途记录（受理拍照时写，任何终局路径都删）。 */
   internal fun encodePending(raw: File, target: File, startedAt: Long, route: CameraCaptureRoute? = null): String = JSONObject()
     .put("raw", raw.absolutePath)
     .put("target", target.absolutePath)
     .put("startedAt", startedAt)
-    .apply { if (route != null) put("cameraRoute", route.code) }
+    .apply { if (route != null) put("cameraRoute", route.code).put("requestId", route.requestId) }
     .toString()
 
   /** 解析在途记录；任何解析失败/字段缺失都返回 null（等价于「没有在途」）。 */
@@ -551,6 +574,7 @@ internal object PhotoCapture {
     val startedAt = json.optLong("startedAt", 0L)
     if (raw.isBlank() || target.isBlank() || startedAt <= 0L) return null
     val route = if (json.has("cameraRoute")) CameraCaptureRoute.parse(json.optString("cameraRoute")) ?: return null else null
+    if (json.has("requestId") && route?.requestId != json.optString("requestId")) return null
     return PendingRecord(raw, target, startedAt, route)
   }
 

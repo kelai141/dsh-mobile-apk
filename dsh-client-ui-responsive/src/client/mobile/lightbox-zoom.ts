@@ -96,8 +96,17 @@ export class LightboxZoom {
   /** Live contacts, keyed by pointerId. */
   private readonly contacts = new Map<number, Contact>()
   /** Pinch baseline, captured when the second finger lands. */
-  private pinchStartDistance = 0
-  private pinchStartZoom = 1
+  private pinch?: {
+    distance: number, zoom: number
+    left: number, top: number, width: number, height: number
+    anchorX: number, anchorY: number
+    remeasure?: boolean
+  }
+  /** Active only while two contacts are down; CSS transforms do not resize the content box. */
+  private fitObserver?: ResizeObserver
+  private readonly onViewResize = (): void => {
+    if (this.pinch) this.pinch.remeasure = true
+  }
   /** Last tap, for the double-tap toggle. */
   private lastTapAt = 0
   private lastTapX = 0
@@ -110,6 +119,7 @@ export class LightboxZoom {
   attach(): void {
     if (this.attached) return
     this.attached = true
+    window.addEventListener('resize', this.onViewResize)
     document.addEventListener('pointerdown', this.onPointerDown, { capture: true, passive: false })
     document.addEventListener('pointermove', this.onPointerMove, { capture: true, passive: false })
     document.addEventListener('pointerup', this.onPointerUp, { capture: true })
@@ -123,6 +133,7 @@ export class LightboxZoom {
   detach(): void {
     if (!this.attached) return
     this.attached = false
+    window.removeEventListener('resize', this.onViewResize)
     document.removeEventListener('pointerdown', this.onPointerDown, true)
     document.removeEventListener('pointermove', this.onPointerMove, true)
     document.removeEventListener('pointerup', this.onPointerUp, true)
@@ -139,8 +150,8 @@ export class LightboxZoom {
    */
   reset(): void {
     this.contacts.clear()
-    this.pinchStartDistance = 0
-    this.pinchStartZoom = 1
+    this.fitObserver?.disconnect()
+    this.pinch = undefined
     this.moved = false
     this.lastTapAt = 0
     this.zoom = 1
@@ -182,25 +193,21 @@ export class LightboxZoom {
     return image
   }
 
-  /** Euclidean distance between the two live contacts. */
-  private spread(): number {
+  /** Record the point under the fingers in image coordinates, even on an already zoomed image. */
+  private beginPinch(image: HTMLElement): void {
     const [a, b] = [...this.contacts.values()]
-    if (a === undefined || b === undefined) return 0
-    return Math.hypot(a.lastX - b.lastX, a.lastY - b.lastY)
-  }
-
-  /** Re-centre the zoom on the point midway between the two fingers. */
-  private pinchOrigin(): void {
-    const image = this.target
-    if (image === null) return
-    const [a, b] = [...this.contacts.values()]
-    if (a === undefined || b === undefined) return
     const box = image.getBoundingClientRect()
-    if (box.width === 0 || box.height === 0) return
-    const x = (a.lastX + b.lastX) / 2
-    const y = (a.lastY + b.lastY) / 2
-    this.originX = Math.min(1, Math.max(0, (x - box.left) / box.width))
-    this.originY = Math.min(1, Math.max(0, (y - box.top) / box.height))
+    const distance = Math.hypot(a.lastX - b.lastX, a.lastY - b.lastY)
+    if (!distance || !box.width || !box.height) return
+    // getBoundingClientRect includes the previous scale about the previous origin.
+    const width = box.width / this.zoom, height = box.height / this.zoom
+    this.pinch = {
+      distance, zoom: this.zoom, width, height,
+      left: box.left + this.originX * (box.width - width),
+      top: box.top + this.originY * (box.height - height),
+      anchorX: ((a.lastX + b.lastX) / 2 - box.left) / box.width,
+      anchorY: ((a.lastY + b.lastY) / 2 - box.top) / box.height,
+    }
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
@@ -212,9 +219,17 @@ export class LightboxZoom {
       startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY,
     })
     if (this.contacts.size === 2) {
-      this.pinchStartDistance = this.spread()
-      this.pinchStartZoom = this.zoom
-      this.pinchOrigin()
+      this.beginPinch(image)
+      if (typeof ResizeObserver !== 'undefined') {
+        this.fitObserver ??= new ResizeObserver(entries => {
+          const entry = entries.find(e => e.target === this.target)
+          const old = this.pinch
+          // Ignore the initial notification and rounding of the CSS transform.
+          if (entry && old && (Math.abs(entry.contentRect.width - old.width) > 0.5 ||
+              Math.abs(entry.contentRect.height - old.height) > 0.5)) this.onViewResize()
+        })
+        this.fitObserver.observe(image)
+      }
       this.moved = true
       this.lastTapAt = 0
     } else if (this.contacts.size === 1) {
@@ -225,18 +240,31 @@ export class LightboxZoom {
   private readonly onPointerMove = (event: PointerEvent): void => {
     const contact = this.contacts.get(event.pointerId)
     if (contact === undefined) return
+    if (this.pinch?.remeasure && this.target) {
+      // Capture the new fitted box and the previous midpoint BEFORE advancing this finger.
+      // Otherwise the first move after rotation already contains a stale delta.
+      this.pinch = undefined
+      this.beginPinch(this.target)
+    }
     contact.lastX = event.clientX
     contact.lastY = event.clientY
     if (Math.hypot(event.clientX - contact.startX, event.clientY - contact.startY) > MOVE_SLOP) this.moved = true
 
     if (this.contacts.size >= 2) {
       event.preventDefault()
-      const start = this.pinchStartDistance
-      if (start <= 0) return
-      const ratio = this.spread() / start
-      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.pinchStartZoom * ratio))
-      this.zoom = next
-      this.pinchOrigin()
+      const start = this.pinch
+      if (!start) return
+      const [a, b] = [...this.contacts.values()]
+      const ratio = Math.hypot(a.lastX - b.lastX, a.lastY - b.lastY) / start.distance
+      this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, start.zoom * ratio))
+      if (this.zoom > 1) {
+        // Solve midpoint = origin + zoom * (anchor - origin) in the fitted box.
+        // Clamping to its edges keeps the image over the stage when pinching back in.
+        const x = ((a.lastX + b.lastX) / 2 - start.left) / start.width
+        const y = ((a.lastY + b.lastY) / 2 - start.top) / start.height
+        this.originX = Math.min(1, Math.max(0, (this.zoom * start.anchorX - x) / (this.zoom - 1)))
+        this.originY = Math.min(1, Math.max(0, (this.zoom * start.anchorY - y) / (this.zoom - 1)))
+      }
       this.paint()
     }
   }
@@ -247,7 +275,8 @@ export class LightboxZoom {
     this.contacts.delete(event.pointerId)
     if (this.contacts.size > 0) {
       // Lifting one finger ends the pinch; the survivor must not keep dragging the scale.
-      this.pinchStartDistance = 0
+      this.pinch = undefined
+      this.fitObserver?.disconnect()
       return
     }
     // Last finger up: a tap with no movement is a double-tap candidate.

@@ -176,6 +176,102 @@ describe('incoming request deadlines', () => {
     expect(completions).toHaveLength(6)
   })
 
+  it('settles an unrelated fifth ticket after four old confirmations time out even if their transports ignore abort', async () => {
+    const old = deferred<void>()
+    const claims: string[] = [], completions: string[] = [], settled: string[] = []
+    let count = 4
+    const { consumer, attach } = harness(async (path, init) => {
+      if (path.endsWith('/file-incoming')) return json({
+        items: Array.from({ length: count }, (_, i) => ({ ...item, entryId: 'ack-' + i, requestId: 'request-' + i })),
+      })
+      if (path.endsWith('/claim')) {
+        const { entryId } = JSON.parse(String(init?.body))
+        claims.push(entryId)
+        return json({ ok: true, ticket: entryId, name: 'a.txt' })
+      }
+      if (path.endsWith('/complete')) {
+        const { ticket } = JSON.parse(String(init?.body))
+        completions.push(ticket)
+        if (ticket !== 'ack-4') await old.promise
+        settled.push(ticket)
+      }
+      return json({})
+    })
+    try {
+      const initial = consumer.poll()
+      await vi.advanceTimersByTimeAsync(4000)
+      await initial
+      expect(completions).toEqual(['ack-0', 'ack-1', 'ack-2', 'ack-3'])
+      expect(settled).toEqual([])
+      count = 5
+      await consumer.poll()
+      expect(attach).toHaveBeenCalledTimes(5)
+      expect(settled).toEqual(['ack-4'])
+      await consumer.poll()
+      expect(claims).toHaveLength(5)
+      expect(completions).toEqual(claims)
+    } finally {
+      old.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+  })
+
+  it('retains a legacy camera session before claim and through a competing share that retires the old main scope', async () => {
+    const claimBarrier = deferred<void>()
+    const A = 'session-aaaaaaaa-1', B = 'session-bbbbbbbb-2'
+    const camera = { entryId: 'legacy-photo', sessionId: A, origin: 'camera', state: 'session-created', name: 'photo.jpg', bytes: 4 }
+    const external = { entryId: 'external-share', origin: 'external', state: 'received', name: 'other.txt', bytes: 1 }
+    let main = A, share = false, retainedA = 0
+    const attached: string[][] = [], finishes: string[][] = [], open: string[] = [], release = vi.fn()
+    const scope = (id: string) => id === main || (id === A && retainedA > 0) ? {} : undefined
+    const consumer = new IncomingDraftConsumer(async (path, init) => {
+      if (path.endsWith('/file-incoming')) return json({ items: share ? [camera, external] : [camera] })
+      if (path.endsWith('/claim')) {
+        const { sessionId, entryId } = JSON.parse(String(init?.body))
+        expect(sessionId).toBe(entryId === camera.entryId ? A : B)
+        if (entryId === camera.entryId) await claimBarrier.promise
+        return json({ ok: true, ticket: entryId, name: entryId })
+      }
+      if (path.endsWith('/complete')) {
+        const { ticket, outcome } = JSON.parse(String(init?.body))
+        finishes.push([ticket, outcome])
+      }
+      return json({})
+    }, {
+      refreshSessions: async () => {},
+      retainSession: async (id) => {
+        expect(id).toBe(A)
+        retainedA++
+        return () => { retainedA--; release() }
+      },
+      createSession: async () => B,
+      openSession: id => { main = id; open.push(id); document.documentElement.setAttribute('data-dsh-session-id', id) },
+      sessionScope: scope,
+      attachGenericFile: (id, file) => { if (!scope(id)) return false; attached.push([id, file.name]); return true },
+      notify: vi.fn(),
+    })
+    document.documentElement.setAttribute('data-dsh-session-id', A)
+    ;(window as any).androidBridge = { incomingWorkspacePath: () => '/temp' }
+    try {
+      const first = consumer.poll()
+      await vi.advanceTimersByTimeAsync(0)
+      share = true
+      await consumer.poll()
+      expect(open).toEqual([B])
+      expect(attached).toEqual([[B, external.entryId]])
+      claimBarrier.resolve()
+      await first
+      expect(attached).toEqual([[B, external.entryId], [A, camera.entryId]])
+      expect(finishes).toEqual([[external.entryId, 'draft-ready'], [camera.entryId, 'draft-ready']])
+      expect(release).toHaveBeenCalledOnce()
+      expect(retainedA).toBe(0)
+    } finally {
+      claimBarrier.resolve()
+      document.documentElement.removeAttribute('data-dsh-session-id')
+      delete (window as any).androidBridge
+    }
+  })
+
   it.each(['abort-aware', 'ignores-abort'])('does not overlap a slow completion (%s)', async transport => {
     const late = deferred<ReturnType<typeof json>>()
     let confirmations = 0
@@ -277,6 +373,52 @@ describe('IncomingDraftConsumer', () => {
       expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body)).sessionId).toBe('session-aaaaaaaa-1')
       expect(open).not.toHaveBeenCalled(); expect(create).not.toHaveBeenCalled(); expect(release).toHaveBeenCalledOnce()
     } finally { Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }) }
+  })
+
+  it('notifies visible users once about valid uncertain camera holds, never claims or navigates for them', async () => {
+    const valid = { requestId: 'camera-held-001', name: 'original.jpg', targetSessionId: 'session-aaaaaaaa-1' }
+    const noTarget = { requestId: 'camera-held-002', name: 'welcome.jpg' }
+    let holds: unknown[] = [
+      valid, valid, null, { requestId: 'short', name: 'other.jpg' }, { ...valid, requestId: 'camera-held-invalid', name: '/private/secret.jpg' },
+      { ...valid, requestId: 'camera-held-invalid-id', targetSessionId: 1 },
+    ]
+    const fetchImpl = vi.fn<IncomingDraftFetch>(async () => json({ items: [], cameraHolds: holds }))
+    const create = vi.fn(), open = vi.fn(), attach = vi.fn(), retain = vi.fn()
+    const events: CustomEvent[] = []
+    const listener = (event: Event) => events.push(event as CustomEvent)
+    const language = document.documentElement.lang
+    document.documentElement.lang = 'zh-CN'
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    window.addEventListener('dsh:export-result', listener)
+    try {
+      const consumer = new IncomingDraftConsumer(fetchImpl, { refreshSessions: async () => {}, createSession: create, openSession: open,
+        retainSession: retain, sessionScope: () => ({}), attachGenericFile: attach, notify: vi.fn() })
+      await consumer.poll()
+      expect(events).toHaveLength(0)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      await consumer.poll()
+      await consumer.poll()
+      expect(events).toHaveLength(1)
+      expect(events[0].detail).toMatchObject({ ok: false })
+      expect(events[0].detail.detail).toContain('original.jpg')
+      expect(events[0].detail.detail).toContain('.camera-v2')
+      expect(events[0].detail.detail).not.toContain('secret.jpg')
+      expect(events[0].detail.detail).not.toContain(valid.targetSessionId)
+      holds = [valid, noTarget]
+      document.documentElement.lang = 'en'
+      await consumer.poll()
+      expect(events).toHaveLength(2)
+      expect(events[1].detail.detail).toContain('welcome.jpg')
+      expect(events[1].detail.detail).not.toContain('original.jpg')
+      expect(events[1].detail.detail).toContain('check')
+      expect(create).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled()
+      expect(attach).not.toHaveBeenCalled(); expect(retain).not.toHaveBeenCalled()
+      expect(fetchImpl.mock.calls.every(([path]) => path === '/api/android/file-incoming')).toBe(true)
+    } finally {
+      window.removeEventListener('dsh:export-result', listener)
+      document.documentElement.lang = language
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    }
   })
 
   it('missing fixed target never falls back to current or new session', async () => {

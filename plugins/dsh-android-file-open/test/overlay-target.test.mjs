@@ -14,7 +14,7 @@
 //  ④ **向后兼容**：本次改动之前落盘的老记录（无 origin 字段）必须按 external 处理。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -134,4 +134,83 @@ test('partial target metadata fails closed; retry cannot rebind a request to ano
   assert.equal(JSON.parse((await call(ctx, LIST, { headers: legit(), body: { ...body, targetSessionId: 'session-bbbbbbbb-2' } })).body).ok, false)
   const list = JSON.parse((await call(ctx, LIST, { method: 'GET', headers: legit() })).body)
   assert.equal(list.items.length, 1)
+})
+
+test('ordinary camera survives host restart before claim; same payload is receipted once, never redirected', async () => {
+  const ws = freshWorkspace(), dir = join(ws,'.camera-v2'); mkdirSync(dir)
+  const path = join(dir,'photo.jpg'); writeFileSync(path,'not user data')
+  const target = 'session-aaaaaaaa-1111', requestId = 'ordinary-camera-1234'
+  const body = { requestId, cameraHandoffV2:{path,targetSessionId:target} }
+  const first = makeCtx().ctx; apply(first)
+  const post = (context, data=body) => call(context, LIST,{headers:legit(),body:data}).then(r=>JSON.parse(r.body))
+  const list = context => call(context, LIST,{headers:legit(),method:'GET'}).then(r=>JSON.parse(r.body))
+  const original = await post(first)
+  assert.deepEqual(original.cameraReceipt,{requestId,state:'queued'})
+  // Native did not see that reply. Reimport to throw away process state, same on-disk DSH_HOME.
+  const restart = async () => { const ctx=makeCtx().ctx; (await import('../lib/index.js?boot='+Math.random())).apply(ctx); return {ctx} }
+  const receiptPath = join(ws,'.sessions','capture-'+requestId+'.camera-pending-v2')
+  const delayed = JSON.parse(readFileSync(receiptPath,'utf8')); delayed.ts = new Date(Date.now()-11*60_000).toISOString()
+  writeFileSync(receiptPath,JSON.stringify(delayed)) // beyond the previous ten-minute cleanup
+  const {ctx:next} = await restart()
+  const restored = await post(next)
+  assert.equal(restored.entryId,original.entryId)
+  assert.deepEqual(restored.cameraReceipt,{requestId,state:'queued'})
+  const replayed = await list(next)
+  assert.deepEqual(replayed.items.map(i=>[i.entryId,i.targetSessionId]),[[original.entryId,target]])
+  assert.equal(replayed.items[0].name,'photo.jpg'); assert.ok(!JSON.stringify(replayed).includes(path))
+  assert.equal((await post(next,{requestId,cameraHandoffV2:{path,targetSessionId:null}})).ok,false)
+  const wrong=await call(next,LIST+'/claim',{headers:legit(),body:{entryId:original.entryId,sessionId:'session-bbbbbbbb-1111'}})
+  assert.equal(wrong.code,409)
+  const take=await call(next,LIST+'/claim',{headers:legit(),body:{entryId:original.entryId,sessionId:target}})
+  assert.equal(JSON.parse(take.body).ok,true)
+  assert.deepEqual((await list(next)).cameraHolds ?? [],[])
+  const {ctx:ambiguous}=await restart() // Native or composer may already have received bytes; never try again.
+  assert.deepEqual((await list(ambiguous)).items,[])
+  assert.deepEqual((await list(ambiguous)).cameraHolds,[{requestId,targetSessionId:target,name:'photo.jpg'}])
+  const unknown=await post(ambiguous)
+  assert.equal(unknown.ok,false); assert.equal(unknown.cameraReceipt.state,'claimed')
+  assert.equal((await call(ambiguous,LIST+'/claim',{headers:legit(),body:{entryId:original.entryId,sessionId:target}})).code,404)
+})
+test('ordinary welcome capture has one independent draft and a durable completion (never a later selected conversation)', async () => {
+  const ws=freshWorkspace(),dir=join(ws,'.camera-v2'); mkdirSync(dir)
+  const path=join(dir,'welcome.jpg'), requestId='ordinary-welcome-1234'; writeFileSync(path,'fixture')
+  const body={requestId,cameraHandoffV2:{path,targetSessionId:null}}, ctx=makeCtx().ctx; apply(ctx)
+  const post=async c=>JSON.parse((await call(c,LIST,{headers:legit(),body})).body)
+  const accepted=await post(ctx); assert.equal(accepted.cameraReceipt.state,'queued')
+  assert.ok(!readdirSync(join(ws,'.sessions')).some(n=>n.endsWith('.json')), 'old readers cannot see ordinary camera')
+  const sessionId='session-cccccccc-welcome'
+  const claimed=JSON.parse((await call(ctx,LIST+'/claim',{headers:legit(),body:{entryId:accepted.entryId,sessionId}})).body)
+  // The browser mints this fresh session; subsequent attempts must never claim the same image.
+  assert.equal(claimed.ok,true)
+  assert.equal(JSON.parse((await call(ctx,LIST+'/complete',{headers:legit(),body:{ticket:claimed.ticket,outcome:'draft-ready'}})).body).state,'draft-ready')
+  const reboot=makeCtx().ctx; (await import('../lib/index.js?successful-restart')).apply(reboot)
+  const again=await post(reboot); assert.deepEqual(again.cameraReceipt,{requestId,state:'draft-ready'})
+  const listing=JSON.parse((await call(reboot,LIST,{method:'GET',headers:legit()})).body)
+  assert.deepEqual(listing.items,[]); assert.deepEqual(listing.cameraHolds??[],[])
+})
+test('ordinary-camera envelope cannot claim legacy shared inputs, rebind paths or overwrite a damaged receipt', async () => {
+  const ws=freshWorkspace(),dir=join(ws,'.camera-v2'); mkdirSync(dir)
+  const path=join(dir,'photo.jpg'), other=join(dir,'other.jpg'), legacy=join(ws,'share.jpg'), requestId='ordinary-mismatch-1234'
+  for (const p of [path,other,legacy]) writeFileSync(p,'fixture')
+  const ctx=makeCtx().ctx; apply(ctx)
+  const body=p=>({requestId,cameraHandoffV2:{path:p,targetSessionId:null}})
+  const post=async p=>JSON.parse((await call(ctx,LIST,{headers:legit(),body:body(p)})).body)
+  assert.equal((await post(legacy)).ok,false); assert.equal((await post(path)).ok,true); assert.equal((await post(other)).ok,false)
+  const file=join(ws,'.sessions','capture-'+requestId+'.camera-pending-v2'); writeFileSync(file,'broken fixture')
+  assert.equal((await post(path)).ok,false); assert.equal(readFileSync(file,'utf8'),'broken fixture')
+})
+
+
+test('missing camera bytes before a native retry do not earn a positive receipt or resurrect a replaced file', async () => {
+  const ws=freshWorkspace(), dir=join(ws,'.camera-v2'); mkdirSync(dir)
+  const path=join(dir,'vanished.jpg'), requestId='removed-source-123'
+  writeFileSync(path,'original')
+  const body={requestId,cameraHandoffV2:{path,targetSessionId:'session-aaaaaaaa-original'}}, ctx=makeCtx().ctx;apply(ctx)
+  const post=async()=>JSON.parse((await call(ctx,LIST,{headers:legit(),body})).body)
+  assert.equal((await post()).cameraReceipt.state,'queued'); unlinkSync(path)
+  const gone=await post(); assert.equal(gone.ok,false);assert.equal(gone.cameraReceipt.state,'claimed')
+  writeFileSync(path,'different fixture')
+  assert.equal((await post()).ok,false)
+  const listing=JSON.parse((await call(ctx,LIST,{method:'GET',headers:legit()})).body)
+  assert.deepEqual(listing.items,[]);assert.equal(listing.cameraHolds[0].requestId,requestId)
 })
