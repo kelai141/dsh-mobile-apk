@@ -32,7 +32,7 @@ export interface PhoneControlBridge {
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
-    expected?: { epoch: string; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
+    expected?: { epoch: string; revision?: string; invalidateOnPreflightLoss?: () => void; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
   ): Promise<NativeControlReply>
 }
 
@@ -171,8 +171,14 @@ export function createPhoneControlBridge(
       if (!allowed(session)) return reject('session-permission-denied')
 
       const preflightStart = performance.now()
-      const facts = await client.capabilities({ signal }).finally(() => trace?.('bridge-preflight', preflightStart))
+      // An unavailable capability read is a lost binding, not an ordinary action refusal.
+      // The callback is local to this CUA channel and is never serialized to native IPC.
+      const facts = await client.capabilities({ signal }).catch((error: unknown) => {
+        if (!signal?.aborted) expected?.invalidateOnPreflightLoss?.()
+        throw error
+      }).finally(() => trace?.('bridge-preflight', preflightStart))
       if (!facts.ok || !facts.response?.ok) {
+        if (!signal?.aborted) expected?.invalidateOnPreflightLoss?.()
         return reject(facts.response?.code ?? facts.error?.code ?? 'native-facts-unavailable')
       }
       // A previous step or an unscoped lookup is not authorization. Recheck
@@ -196,6 +202,7 @@ export function createPhoneControlBridge(
       if (expected) {
         const current = screen as Record<string, unknown> | undefined
         if (facts.response.scope !== 'virtual-only' || !current || epoch !== expected.epoch ||
+            (expected.revision !== undefined && facts.response.revision !== expected.revision) ||
             current.generation !== expected.generation || current.displayId !== expected.displayId ||
             current.width !== expected.width || current.height !== expected.height ||
             current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation)) {
@@ -211,7 +218,8 @@ export function createPhoneControlBridge(
       const callId = randomUUID()
       const dispatchStart = performance.now()
       const result = await client.execute({
-        callId, operation, epoch, ...(!shared ? { screenId } : {}),
+        callId, operation, epoch, ...(expected?.revision === undefined ? {} : { expectedRevision: expected.revision }),
+        ...(!shared ? { screenId } : {}),
         ...(!newVirtual && !shared && screen ? { generation: screen.generation as string } : {}), args: payload,
         ...(shell ? { timeoutMs: 25_000 } : {}),
       }, { signal, ...(shell ? { timeoutMs: 27_000 } : {}) })

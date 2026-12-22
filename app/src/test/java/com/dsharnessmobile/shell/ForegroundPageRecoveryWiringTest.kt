@@ -81,7 +81,7 @@ class ForegroundPageRecoveryWiringTest {
 
   @Test fun activityRecreationRebindsEveryMainPageOwnerWithoutRestartingTheEngine() {
     val activity = source("MainActivity.kt")
-    val recovery = between(activity, "private fun recoverPageIfPending()", "override fun onCreate(")
+    val recovery = between(activity, "private fun recoverPageIfPending(", "override fun onCreate(")
     assertTrue(recovery.contains("pageRecovery.takeRecovery()"))
     assertTrue(recovery.contains("recreate()"))
     assertFalse(recovery.contains("stopEngine("))
@@ -125,7 +125,7 @@ class ForegroundPageRecoveryWiringTest {
     // 判据走纯决策函数（不是退回内联布尔串——那正是本 issue 的成因），且带上启动世代。
     assertTrue(flowBeforeMonitor.contains("EnginePageRetryPolicy.decide(activity.enginePageFailed"))
     assertTrue(flowBeforeMonitor.contains("EnginePageRetryPolicy.Decision.RETRY"))
-    assertTrue(flowBeforeMonitor.contains("activity.retryFailedEnginePage(currentStartGeneration)"))
+    assertTrue(flowBeforeMonitor.contains("activity.retryFailedEnginePage(currentStartGeneration, probedEngine)"))
     // 预算必须按世代查（而不是无参的旧调用）。
     assertTrue(flowBeforeMonitor.contains("activity.pageRecovery.retryBudgetSpent(currentStartGeneration)"))
     val gone = between(activity, "override fun onRenderProcessGone(", "override fun onPageStarted(")

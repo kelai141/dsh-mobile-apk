@@ -443,13 +443,17 @@ class MainActivity : ComponentActivity() {
   private var appliedUiLanguage: String = AppLanguage.MODE_SYSTEM
 
   private val engineDocument = EngineDocumentGeneration()
+  private var pendingPresentationEngine = 0L
+  private var notifyManualReload = false
 
   /** Normal focus, reconnects and settings changes alone never discard the document. */
   internal fun documentFromPreviousEngine(confirmed: Long): Boolean =
     engineDocument.needsRefresh(confirmed)
 
   /** 恢复 WebUI（委托 GuidePageRenderer）。 */
-  internal fun showWeb() {
+  internal fun showWeb() = showWeb(pendingPresentationEngine)
+
+  internal fun showWeb(confirmed: Long) {
     if (userClosedEngine || EngineService.userShutdown || isFinishing || isDestroyed || !webViewReady) return
     if (engineManager.snapshotFingerprintProblem() != null) return
     // 插件装配失败 latch（CONTRACT §4）：latch 期内**不得**把坏页面推回前台。
@@ -460,9 +464,12 @@ class MainActivity : ComponentActivity() {
     // 用户显式动作（重试/安全模式）会先 clear latch，出口仍然存在。
     // 位置：放在既有早退之后、展示之前——不改变任何既有早退的判据。
     if (engineFlow.clientPluginTreeFailedLatch) return
-    if (!pageUiActive) { pendingWebPresentation = true; return }
+    if (!engineDocument.matches(confirmed, EngineEndpoint.confirmedGeneration)) return
+    if (!pageUiActive) { pendingPresentationEngine = confirmed; pendingWebPresentation = true; return }
     pendingWebPresentation = false
-    if (enginePageFailed) {
+    if (pageRecovery.reloadPending) {
+      recoverPageIfPending(confirmed)
+    } else if (enginePageFailed) {
       if (!pageRecovery.claimLoadErrorRetry()) {
         applyGuidePhase(
           GuidePhase.Error,
@@ -471,17 +478,18 @@ class MainActivity : ComponentActivity() {
         )
         return
       }
-      reloadEnginePage()
-    }
-    val current = runCatching { webView.url }.getOrNull()
-    val confirmed = EngineEndpoint.confirmedGeneration
-    if (current.isNullOrBlank() || current == "about:blank" || !EngineProbe.isEngineOrigin(current)) {
-      loadConfirmedEnginePage()
-    } else if (!enginePageFailed && engineDocument.needsRefresh(confirmed)) {
-      // A new owned engine on the same port has a new client plugin tree. Reload the
-      // current route once; keep the active session, cookies, storage and HTTP cache.
-      webView.reload()
-      engineDocument.navigated(confirmed)
+      pageRecovery.requestReload()
+      recoverPageIfPending(confirmed)
+    } else {
+      val current = runCatching { webView.url }.getOrNull()
+      if (current.isNullOrBlank() || current == "about:blank" || !EngineProbe.isEngineOrigin(current)) {
+        loadConfirmedEnginePage(confirmed)
+      } else if (engineDocument.needsRefresh(confirmed) &&
+        engineDocument.matches(confirmed, EngineEndpoint.confirmedGeneration)) {
+        // Never stamp a newer endpoint that was not the subject of this HTTP observation.
+        webView.reload()
+        engineDocument.navigated(confirmed)
+      }
     }
     guideRenderer.showWeb()
     engineFlow.startFreezeWatchdog()
@@ -518,88 +526,92 @@ class MainActivity : ComponentActivity() {
   /** Automatic page refreshes coalesce while paused and never issue background navigation. */
   internal fun reloadEnginePage() {
     if (userClosedEngine || isFinishing || isDestroyed) return
-    if (!EngineEndpoint.confirmed || EngineEndpoint.port <= 0) return
     pageRecovery.requestReload()
-    val current = runCatching { webView.url }.getOrNull()
-    if (current.isNullOrBlank() || current == "about:blank" || !EngineProbe.isEngineOrigin(current)) {
-      loadConfirmedEnginePage()
-      return
-    }
     recoverPageIfPending()
   }
 
-  /** Navigate only after this process's engine generation has published a real port. */
-  private fun loadConfirmedEnginePage() {
-    if (!EngineEndpoint.confirmed || EngineEndpoint.port <= 0 || !webViewReady) return
-    // #686 第二层：在此注册守卫——此刻 EngineEndpoint 端口已确定，守卫里可以用**精确**
-    // origin（EngineProbe.ENGINE_URL）。早注册 + 通配会让本机其它端口的页面拿到桥，
-    // 早注册 + 精确值又可能拿到未确定的端口，所以选「晚注册 + 精确值」。
-    // document-start 脚本对**其后**创建的文档生效，所以必须早于下面的 loadUrl。
-    installBridgeOriginGuard()
-    applyEngineWebViewCachePolicy()
-    val generation = EngineEndpoint.confirmedGeneration
-    if (generation <= 0) return
-    val authCookie = EngineAuth.cookie(this)
-    if (authCookie != null) {
-      // issue #1914：同步写入会阻塞主线程（焦点/触摸分发超时的根因），改为工作线程写入、
-      // 回主线程再导航；失败仍照常导航，交给引擎 401/令牌回退路径自愈（与旧行为一致）。
-      engineCookieInjection.injectThen(authCookie) { failure ->
-        if (failure != null) {
-          Log.w("dsh-engine-auth", "CookieManager injection failed: " + failure.message)
-        }
-        if (!webViewReady || userClosedEngine || isFinishing || isDestroyed ||
-          EngineEndpoint.confirmedGeneration != generation) return@injectThen
-        webView.loadUrl(EngineProbe.ENGINE_URL)
+  /** Authenticated bootstrap and explicit recovery share a dispatch-time engine identity. */
+  private fun loadConfirmedEnginePage(
+    generation: Long = EngineEndpoint.confirmedGeneration,
+    ticket: ForegroundPageRecoveryPolicy.ReloadTicket? = null,
+  ) {
+    fun finish(dispatched: Boolean) {
+      if (ticket != null) pageRecovery.finishReload(ticket, dispatched)
+    }
+    if (!webViewReady || !engineDocument.matches(generation, EngineEndpoint.confirmedGeneration)) {
+      finish(false)
+      return
+    }
+    if (ticket == null && pageRecovery.reloadPending) { recoverPageIfPending(generation); return }
+    val target = EngineProbe.ENGINE_URL
+    val reloadCurrent = ticket != null && EngineProbe.isEngineOrigin(webView.url.orEmpty())
+    if (!reloadCurrent) {
+      installBridgeOriginGuard()
+      applyEngineWebViewCachePolicy()
+    }
+    val pendingCookie = if (ticket == null) null else pendingEngineCookie
+    val cookie = pendingCookie ?: if (!reloadCurrent) EngineAuth.cookie(this) else null
+    val initialUrl = if (cookie == null && !reloadCurrent) {
+      EngineAuth.tokenFromLog(this)?.let { target + "/?token=" + it } ?: target
+    } else target
+    fun navigate() {
+      var issued = false
+      try {
+        if (!webViewReady || userClosedEngine || EngineService.userShutdown || pageRecovery.rendererGone || isFinishing || isDestroyed ||
+          !engineDocument.matches(generation, EngineEndpoint.confirmedGeneration)) return
+        if (ticket != null && (!pageRecovery.mayDispatch(ticket, generation) ||
+          pendingCookie != pendingEngineCookie || reloadCurrent != EngineProbe.isEngineOrigin(webView.url.orEmpty()))) return
+        if (ticket == null && pageRecovery.reloadPending) return
+        if (reloadCurrent) {
+          // This is the existing explicit/error recovery cache policy, not a generation-only refresh.
+          clearEngineWebViewCache("page-recovery-reload")
+          webView.reload()
+        } else webView.loadUrl(initialUrl)
+        issued = true
         engineDocument.navigated(generation)
+        if (ticket != null) {
+          pendingEngineCookie = null
+          enginePageFailed = false
+          if (notifyManualReload) {
+            notifyManualReload = false
+            showTestNotification(UiText.t(this, "已发起界面刷新", "Refreshing Web UI"),
+              UiText.t(this, "已向 WebView 发送重新加载请求", "A reload request was sent to the WebView"))
+          }
+        }
+        if (!reloadCurrent && cookie == null) {
+          initialAuthRecoveryPending = true
+          webView.post { startInitialEngineAuthRecovery() }
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "engine page navigation failed", e)
+      } finally { finish(issued) }
+    }
+    if (cookie != null) {
+      engineCookieInjection.injectThen(cookie) { failure ->
+        if (failure != null) Log.w(TAG, "engine cookie injection failed", failure)
+        navigate()
       }
-    } else {
-      val token = EngineAuth.tokenFromLog(this)
-      webView.loadUrl(if (token != null) EngineProbe.ENGINE_URL + "/?token=" + token else EngineProbe.ENGINE_URL)
-      engineDocument.navigated(generation)
-      initialAuthRecoveryPending = true
-      webView.post { startInitialEngineAuthRecovery() }
+    } else navigate()
+  }
+
+  internal fun retryFailedEnginePage(epoch: Long, probedEngine: Long) {
+    if (!engineDocument.matches(probedEngine, EngineEndpoint.confirmedGeneration)) return
+    if (enginePageFailed && pageRecovery.claimLoadErrorRetry(epoch)) {
+      pageRecovery.requestReload()
+      recoverPageIfPending(probedEngine)
     }
   }
 
-  internal fun retryFailedEnginePage(epoch: Long = 0L) {
-    if (enginePageFailed && pageRecovery.claimLoadErrorRetry(epoch)) reloadEnginePage()
-  }
-
-  private fun recoverPageIfPending(): Boolean {
+  private fun recoverPageIfPending(expected: Long = EngineEndpoint.confirmedGeneration): Boolean {
     if (isFinishing || isDestroyed) return false
-    return when (pageRecovery.takeRecovery()) {
-      ForegroundPageRecoveryPolicy.Recovery.NONE -> false
-      ForegroundPageRecoveryPolicy.Recovery.RELOAD -> {
-        if (!userClosedEngine && webViewReady) {
-          val cookie = pendingEngineCookie
-          pendingEngineCookie = null
-          val reload = {
-            if (!userClosedEngine && webViewReady && !isFinishing && !isDestroyed) {
-              enginePageFailed = false
-              clearEngineWebViewCache("page-recovery-reload")
-              val generation = EngineEndpoint.confirmedGeneration
-              if (generation > 0) try {
-                if (EngineProbe.isEngineOrigin(webView.url.orEmpty())) {
-                  webView.reload()
-                  engineDocument.navigated(generation)
-                } else {
-                  loadConfirmedEnginePage()
-                }
-              } catch (e: Exception) { Log.w(TAG, "foreground page recovery reload failed", e) }
-            }
-          }
-          if (cookie != null) {
-            // issue #1914：同样不得在主线程同步写 cookie；写完再回主线程 reload。
-            engineCookieInjection.injectThen(cookie) { failure ->
-              if (failure != null) Log.w(TAG, "deferred auth cookie injection failed", failure)
-              reload()
-            }
-          } else {
-            reload()
-          }
-        }
-        false
+    if (pageRecovery.reloadPending) {
+      if (!userClosedEngine && webViewReady) {
+        pageRecovery.prepareReload(expected)?.let { loadConfirmedEnginePage(expected, it) }
       }
+      return false
+    }
+    return when (pageRecovery.takeRecovery()) {
+      ForegroundPageRecoveryPolicy.Recovery.NONE, ForegroundPageRecoveryPolicy.Recovery.RELOAD -> false
       ForegroundPageRecoveryPolicy.Recovery.NATIVE_ERROR -> {
         showGuide()
         applyGuidePhase(
@@ -1588,10 +1600,14 @@ class MainActivity : ComponentActivity() {
         }
         // 只允许引擎同源页面留在 WebView（特权桥 + 下载能力仅对引擎可信）；
         // 外部链接交给系统浏览器，防止不可信页面获得桥能力（社工/通知轰炸/任意下载）。
+        val targetEngine = EngineEndpoint.confirmedGeneration
         if (isEngineSource(url)) {
-          // #686：主线程镜像顶层帧 URL——现场放行同源导航时同步一次，避免门禁读到上一文档。
-          if (view === webView) trustedTopFrameUrl = url
+          if (!request.isForMainFrame || view !== webView) return false
+          if (engineDocument.isFragmentNavigation(view.url, url)) return false
+          if (!engineDocument.matches(targetEngine, EngineEndpoint.confirmedGeneration)) return true
+          trustedTopFrameUrl = url
           view.loadUrl(url)
+          engineDocument.navigated(targetEngine)
           return true
         }
         downloadSaver.openInExternalBrowser(request.url)
@@ -1924,9 +1940,9 @@ class MainActivity : ComponentActivity() {
         onShutdownToGuide = { engineFlow.shutdownToGuide() },
         onReloadWebUI = {
           runOnUiThread {
+            notifyManualReload = !pageRecovery.rendererGone
             pageRecovery.userReloadRequested()
             recoverPageIfPending()
-            if (pageUiActive) showTestNotification("界面已刷新", "Web UI 已重新加载")
           }
         },
         onOpenConsole = { startActivity(Intent(this, ConsoleActivity::class.java)) },

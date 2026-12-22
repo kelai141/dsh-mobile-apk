@@ -136,15 +136,16 @@
 | `custom-first-model-row-960` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js` |
 | `model-catalog-section-labels-960` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js` |
 | `mobile-preview-notice` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js` |
+| `android-quote-placement` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `chat-tail-metrics` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `session-delete-staging` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js` |
 | `incoming-workspace-delete-host` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/index.js` |
 | `incoming-workspace-delete-menu` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js` |
 
-内置来件工作区：Android 壳启动时只传入固定目录的绝对路径。工作区控制器在列表投影和删除命令处先匹配原路径，再匹配该目录当前解析到的规范路径（即使目录自身是链接）；旧版私有别名仍须解析为同一目标。仅凭同名、后缀或客户端标记不会阻止普通工作区删除。
-
 已退役登记：`market-A`、`market-C`、`atomic-stale-lock-F4`、`sidebar-keep-wide-B2`、`client-registry-scan-C4`。历史章节保留退役前语义；活动状态以本表和 registry 为准。
 <!-- generated:active-registry:end -->
+
+内置来件工作区：Android 壳启动时只传入固定目录的绝对路径。工作区控制器在列表投影和删除命令处先匹配原路径，再匹配该目录当前解析到的规范路径（即使目录自身是链接）；旧版私有别名仍须解析为同一目标。仅凭同名、后缀或客户端标记不会阻止普通工作区删除。
 
 `custom-first-model-row-960` 同时覆盖首行初值、ModelListEditor 候选采纳的空行/编辑状态回收及提交防御。只在提交时过滤无效：空行会先令 ready=false，用户根本无法提交。旧版两段完整补丁可精确升级；半补丁与上游采纳锚点漂移拒绝写回。完整 DOM 流程与旧行为负控见 `dsh-client-ui-responsive/tests/custom-provider-form-960.spec.tsx`，由 PR Gate 运行。
 

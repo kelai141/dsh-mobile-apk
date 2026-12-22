@@ -52,6 +52,7 @@ export interface NativeExecuteRequest {
   screenId?: string
   /** opaque unsigned u64 字符串，原样序列化。 */
   generation?: string
+  expectedRevision?: string
   timeoutMs?: number
   args?: Record<string, unknown>
 }
@@ -140,6 +141,7 @@ export interface NativeExecuteInput {
   operation: string
   screenId?: string
   generation?: string
+  expectedRevision?: string
   timeoutMs?: number
   args?: Record<string, unknown>
 }
@@ -221,6 +223,10 @@ function executeRequest(
     (typeof request.generation !== 'string' || !isUnsignedU64(request.generation))) {
     return { error: requestFailure('generation must be an opaque unsigned u64 string') }
   }
+  if (request.expectedRevision !== undefined &&
+    (typeof request.expectedRevision !== 'string' || !isUnsignedU64(request.expectedRevision))) {
+    return { error: requestFailure('expectedRevision must be an opaque unsigned u64 string') }
+  }
   if (request.timeoutMs !== undefined &&
     (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > 30_000)) {
     return { error: requestFailure('timeoutMs must be an integer from 1 to 30000') }
@@ -238,6 +244,7 @@ function executeRequest(
       operation: request.operation,
       ...(request.screenId === undefined ? {} : { screenId: request.screenId }),
       ...(request.generation === undefined ? {} : { generation: request.generation }),
+      ...(request.expectedRevision === undefined ? {} : { expectedRevision: request.expectedRevision }),
       ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
       ...(args === undefined ? {} : { args }),
     },

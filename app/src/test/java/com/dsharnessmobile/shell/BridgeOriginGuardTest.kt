@@ -130,7 +130,7 @@ class BridgeOriginGuardTest {
   fun registrationHappensAfterPortIsConfirmed() {
     // 晚注册：installBridgeOriginGuard 必须在 loadConfirmedEnginePage 内、loadUrl 之前调用。
     val src = readMainActivity()
-    val loadFn = src.indexOf("private fun loadConfirmedEnginePage()")
+    val loadFn = src.indexOf("private fun loadConfirmedEnginePage(")
     assertTrue("找不到 loadConfirmedEnginePage", loadFn > 0)
     val guardCall = src.indexOf("installBridgeOriginGuard()", loadFn)
     val loadUrl = src.indexOf("webView.loadUrl(", loadFn)

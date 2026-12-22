@@ -92,6 +92,28 @@ internal class ForegroundPageRecoveryPolicy {
     rendererRecreationAttempted = true
   }
 
+  val reloadPending: Boolean get() = pending == Recovery.RELOAD
+  data class ReloadTicket(val foregroundEpoch: Long, val engineGeneration: Long)
+  private var preparing: ReloadTicket? = null
+
+  /** Leave RELOAD queued until the WebView really receives a navigation. Repeated monitor ticks coalesce. */
+  fun prepareReload(engineGeneration: Long): ReloadTicket? {
+    if (!foreground || rendererGone || !reloadPending || engineGeneration <= 0) return null
+    val ticket = ReloadTicket(generation, engineGeneration)
+    if (preparing == ticket) return null
+    preparing = ticket
+    return ticket
+  }
+
+  fun mayDispatch(ticket: ReloadTicket, currentEngine: Long): Boolean =
+    preparing === ticket && reloadPending && accepts(ticket.foregroundEpoch) && ticket.engineGeneration == currentEngine
+
+  fun finishReload(ticket: ReloadTicket, dispatched: Boolean) {
+    if (preparing !== ticket) return
+    preparing = null
+    if (dispatched && reloadPending) pending = Recovery.NONE
+  }
+
   /** Multiple background failures coalesce; renderer recreation supersedes a stale reload. */
   fun takeRecovery(): Recovery {
     if (!foreground) return Recovery.NONE

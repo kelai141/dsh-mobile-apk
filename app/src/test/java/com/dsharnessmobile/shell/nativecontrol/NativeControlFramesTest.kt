@@ -24,6 +24,19 @@ class NativeControlFramesTest {
     assertEquals("18446744073709551615", value.getString("generation"))
   }
 
+  @Test fun expectedRevisionBindsOnlyExecuteAndRejectsInvalidWireTypes() {
+    val value = NativeControlFrames.readRequest(ByteArrayInputStream(frame(request(",\"expectedRevision\":\"18446744073709551615\"").toByteArray())))
+    assertEquals("18446744073709551615", value.getString("expectedRevision"))
+    for (bad in listOf("null", "1", "\"-1\"", "\"18446744073709551616\"")) {
+      assertThrows(NativeControlFrames.WireException::class.java) {
+        NativeControlFrames.readRequest(ByteArrayInputStream(frame(request(",\"expectedRevision\":$bad").toByteArray())))
+      }
+    }
+    assertThrows(NativeControlFrames.WireException::class.java) {
+      NativeControlFrames.validate(JSONObject().put("protocolVersion", 1).put("method", "capabilities").put("expectedRevision", "1"))
+    }
+  }
+
   @Test fun internalStateAndChannelFieldsCannotEnterPublicProtocol() {
     for (extra in listOf(",\"kind\":\"publishFacts\"", ",\"backend\":\"root\"", ",\"facts\":{}", ",\"appUid\":0")) {
       assertEquals("unknown-request-field", assertThrows(NativeControlFrames.WireException::class.java) {

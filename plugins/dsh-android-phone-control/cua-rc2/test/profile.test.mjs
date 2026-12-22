@@ -95,9 +95,9 @@ test('explicit RC2 stage compiles and starts only the official virtual provider,
       const ops = ['snapshot', 'click', 'setText']
       const response = Buffer.from(JSON.stringify({
         ok: true, protocolVersion: 1, executed: 'no', screenId: null, code: good ? 'capabilities' : 'wrong-backend',
-        scope: 'virtual-only', epoch: '1', operations: ops,
+        scope: 'virtual-only', epoch: '1', revision: '7', operations: ops,
         screens: [{ screenId: 'virtual-1', displayId: 8, width: 400, height: 800, rotation: 0, generation: '1' }],
-        channels: { a11y: { enabled: 'yes', online: 'yes', displaySupport: { state: 'known', values: { 8: true } },
+        channels: { a11y: { enabled: 'yes', online: 'yes', supportedOps: { state: 'known', ops }, displaySupport: { state: 'known', values: { 8: true } },
           displayOperations: { 8: ops } } },
       }))
       const header = Buffer.alloc(4)

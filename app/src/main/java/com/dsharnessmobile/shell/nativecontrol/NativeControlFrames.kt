@@ -18,7 +18,7 @@ internal object NativeControlFrames {
 
   private val fields = mapOf(
     "capabilities" to setOf("protocolVersion", "method"),
-    "execute" to setOf("protocolVersion", "method", "callId", "epoch", "operation", "screenId", "generation", "timeoutMs", "args"),
+    "execute" to setOf("protocolVersion", "method", "callId", "epoch", "operation", "screenId", "generation", "expectedRevision", "timeoutMs", "args"),
     "cancel" to setOf("protocolVersion", "method", "callId"),
     "status" to setOf("protocolVersion", "method", "callId"),
   )
@@ -69,6 +69,10 @@ internal object NativeControlFrames {
       if (!operation.matches(Regex("[A-Za-z][A-Za-z0-9]{0,63}"))) throw WireException("invalid-operation")
       if (request.has("args") && request.opt("args") !is JSONObject) throw WireException("invalid-args")
       if (request.has("screenId") && request.opt("screenId") !is String) throw WireException("invalid-screen-id")
+      if (request.has("expectedRevision")) {
+        val revision = request.opt("expectedRevision") as? String ?: throw WireException("invalid-expectedRevision")
+        unsignedToken(revision, "expectedRevision")
+      }
       if (request.has("generation")) {
         val generation = request.opt("generation") as? String ?: throw WireException("invalid-generation")
         unsignedToken(generation, "generation")

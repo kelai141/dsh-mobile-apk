@@ -89,8 +89,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                 LogCollector.markFirstHttp(activity)
                 val replaced = probedEngine > 0 && probedEngine == EngineEndpoint.confirmedGeneration &&
                   !activity.enginePageFailed && activity.documentFromPreviousEngine(probedEngine)
-                if (activity.guideView.visibility == View.VISIBLE || replaced) {
-                  activity.showWeb()
+                if (activity.guideView.visibility == View.VISIBLE || replaced || activity.pageRecovery.reloadPending) {
+                  activity.showWeb(probedEngine)
                 } else if (activity.enginePageFailed &&
                   System.currentTimeMillis() - lastEnginePageReloadAt > ENGINE_PAGE_RELOAD_INTERVAL_MS && EnginePageRetryPolicy.decide(activity.enginePageFailed, true, activity.pageRecovery.foreground, activity.pageRecovery.rendererGone, activity.userClosedEngine, activity.pageRecovery.retryBudgetSpent(currentStartGeneration), 0L, 0L) == EnginePageRetryPolicy.Decision.RETRY
                 ) {
@@ -102,7 +102,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                   // ERR_CONNECTION_REFUSED 上，而现场没有任何一行说明「我们试过重载但没成功」。
                   // 吞掉无害清理可以，吞掉用户正在等的那个恢复动作不行。
                   try {
-                    activity.retryFailedEnginePage(currentStartGeneration)
+                    activity.retryFailedEnginePage(currentStartGeneration, probedEngine)
                   } catch (e: Exception) {
                     Log.w("dsh-shell", "engine page reload failed", e)
                   }
@@ -1109,6 +1109,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       val pollBudgetMs = ENGINE_BOOT_BUDGET_MS
       val pollStepMs = ENGINE_BOOT_POLL_STEP_MS
       val pollStartedAt = SystemClock.elapsedRealtime()
+      var readyEngine = 0L
       val poll = awaitForegroundEngineBoot(
         budgetMs = pollBudgetMs,
         stepMs = pollStepMs,
@@ -1142,7 +1143,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             // 认证刷新后本拍不算就绪：继续轮询，下一拍 200 才是真的就绪。
             return@probeReady false
           }
-          isReadyEngineHttp(probe.optInt("code", -1))
+          isReadyEngineHttp(probe.optInt("code", -1)).also { if (it) readyEngine = before }
         },
         onObserveChild = { child, deadline ->
           EngineManager.observeForegroundBoot(token, child, deadline) {
@@ -1224,7 +1225,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         requireCurrentEngineFlow(generation)
         startEngineService()
         applyShizukuKeepAlive(generation)
-        activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb() }
+        activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb(readyEngine) }
       } else {
         // 进程还活着或另一路仍在准备，但本轮等待结束仍未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
         // 引擎仍在启动，3s engineMonitorRunnable 会兜底切界面。
