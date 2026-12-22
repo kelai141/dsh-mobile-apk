@@ -525,7 +525,7 @@ object FileIncoming {
         val current = readPending(f)
         if (current == null) LogCollector.log("dsh-file-open", "pending ledger enqueue skipped (unreadable)")
         else if (current.any { it.second == path }) return
-        else writePending(f, current + (normalizeOrigin(origin) to path))
+        else writePending(f, current + (origin to path))
       } catch (_: Exception) {
         LogCollector.log("dsh-file-open", "pending ledger enqueue failed")
       }
@@ -665,7 +665,16 @@ object FileIncoming {
       val lines = readPending(f) ?: return false
       if (lines.isEmpty()) { try { f.delete() } catch (_: Exception) {} ; return true }
       val accepted = HashSet<Pair<String, String>>()
-      for (entry in lines) if (deliverOnce(context, entry.second, entry.first)) accepted += entry
+      for (entry in lines) {
+        val route = CameraCaptureRoute.parse(entry.first)
+        val ok = when {
+          route?.sessionId != null -> deliverOnce(context, entry.second, ORIGIN_CAMERA, route.sessionId, route.requestId, "image/jpeg")
+          route != null -> deliverOnce(context, entry.second, ORIGIN_CAMERA)
+          entry.first.startsWith(CameraCaptureRoute.PREFIX) -> false // damaged pinned target: retain, never retarget
+          else -> deliverOnce(context, entry.second, entry.first)
+        }
+        if (ok) accepted += entry
+      }
       try {
         val current = readPending(f) ?: return false
         val remaining = current.filter { it !in accepted }
@@ -747,11 +756,12 @@ object FileIncoming {
    * @param origin 来件来源，缺省 [ORIGIN_EXTERNAL]（强制新会话）。壳侧自产拍照传
    *   [ORIGIN_CAMERA]，页面侧据此把成品并入**当前会话**而不是新建一个。
    */
-  fun processIncomingPath(
+  internal fun processIncomingPath(
     context: Context,
     copied: File,
     notify: (title: String, text: String) -> Unit,
     origin: String = ORIGIN_EXTERNAL,
+    cameraRoute: CameraCaptureRoute? = null,
   ) {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
     val normalized = normalizeOrigin(origin)
@@ -763,7 +773,7 @@ object FileIncoming {
             "dsh-file-open",
             "incoming processed (shell-produced, origin=" + normalized + "): " + copied.absolutePath,
           )
-          enqueuePending(context, copied.absolutePath, normalized)
+          enqueuePending(context, copied.absolutePath, cameraRoute?.code ?: normalized)
         }
         // issue #1006：重试**不在这条单线程上**——否则后一个来件要排队等满 20s。
         // 拷贝与入队已经完成，这里只把「等待受理」交给独立的重试线程。
@@ -934,7 +944,7 @@ object FileIncoming {
    * 「强制新会话」——缺陷换个时机复活。
    */
   internal fun encodePendingLine(origin: String, path: String): String =
-    normalizeOrigin(origin) + PENDING_SEPARATOR + path
+    (if (origin.startsWith(CameraCaptureRoute.PREFIX)) origin else normalizeOrigin(origin)) + PENDING_SEPARATOR + path
 
   /**
    * 待发清单行解码。
@@ -953,7 +963,8 @@ object FileIncoming {
     val cut = text.indexOf(PENDING_SEPARATOR)
     // cut <= 0：没有分隔符（旧格式，按 external）或分隔符在最前（畸形行，同样 fail-closed）。
     if (cut <= 0) return ORIGIN_EXTERNAL to text.trim()
-    val origin = normalizeOrigin(text.substring(0, cut).trim())
+    val key = text.substring(0, cut).trim()
+    val origin = if (key.startsWith(CameraCaptureRoute.PREFIX)) key else normalizeOrigin(key)
     val path = text.substring(cut + PENDING_SEPARATOR.length).trim()
     return if (path.isEmpty()) null else origin to path
   }

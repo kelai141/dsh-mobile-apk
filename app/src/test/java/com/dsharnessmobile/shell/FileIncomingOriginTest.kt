@@ -31,6 +31,19 @@ import java.nio.file.Files
 class FileIncomingOriginTest {
 
   @Test
+  fun pinnedCameraSurvivesBothActivityAndLedgerRecovery() {
+    val path = File("/tmp/photo.jpg")
+    val route = CameraCaptureRoute("request-1234", "session-aaaa1111-original")
+    val state = PhotoCapture.encodePending(path, path, 100L, route)
+    assertEquals(route, PhotoCapture.decodePending(state)?.route)
+    val line = FileIncoming.encodePendingLine(route.code, path.path)
+    assertEquals(route, CameraCaptureRoute.parse(FileIncoming.decodePendingLine(line)!!.first))
+    assertNull(CameraCaptureRoute.parse("camera-route:request-1234:broken"))
+    val malformed = JSONObject(state).put("cameraRoute", "camera-route:invalid")
+    assertNull(PhotoCapture.decodePending(malformed.toString()))
+  }
+
+  @Test
   fun overlayDeliveryCarriesImmutableTargetAndRequestIdentity() {
     val json = JSONObject(FileIncoming.targetedRequestBody("/tmp/picked", "camera", "session-a", "request-1234", "image/png"))
     assertEquals("session-a", json.getString("targetSessionId"))

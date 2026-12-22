@@ -522,13 +522,13 @@ internal object PhotoCapture {
   internal const val PENDING_STALE_MS = 15 * 60 * 1000L
 
   /** 落盘的在途记录（路径用绝对路径字符串：跨进程只有字节，没有 File 对象）。 */
-  internal data class PendingRecord(val raw: String, val target: String, val startedAt: Long)
+  internal data class PendingRecord(val raw: String, val target: String, val startedAt: Long, val route: CameraCaptureRoute? = null)
 
   /** 恢复判定结果：没有 / 可以续上 / 已丢失（必须给一条回执，不能静默）。 */
   internal sealed class PendingRecovery {
     object None : PendingRecovery()
     /** [startedAt] 必须带出来：恢复后的在途记录要靠它判过期（issue #1389）。 */
-    data class Resume(val raw: File, val target: File, val startedAt: Long) : PendingRecovery()
+    data class Resume(val raw: File, val target: File, val startedAt: Long, val route: CameraCaptureRoute? = null) : PendingRecovery()
     data class Lost(val reason: String) : PendingRecovery()
   }
 
@@ -536,10 +536,11 @@ internal object PhotoCapture {
   internal fun pendingStateFile(cacheDir: File): File = File(cacheDir, PENDING_FILE)
 
   /** 序列化一条在途记录（受理拍照时写，任何终局路径都删）。 */
-  internal fun encodePending(raw: File, target: File, startedAt: Long): String = JSONObject()
+  internal fun encodePending(raw: File, target: File, startedAt: Long, route: CameraCaptureRoute? = null): String = JSONObject()
     .put("raw", raw.absolutePath)
     .put("target", target.absolutePath)
     .put("startedAt", startedAt)
+    .apply { if (route != null) put("cameraRoute", route.code) }
     .toString()
 
   /** 解析在途记录；任何解析失败/字段缺失都返回 null（等价于「没有在途」）。 */
@@ -549,7 +550,8 @@ internal object PhotoCapture {
     val target = json.optString("target", "")
     val startedAt = json.optLong("startedAt", 0L)
     if (raw.isBlank() || target.isBlank() || startedAt <= 0L) return null
-    return PendingRecord(raw, target, startedAt)
+    val route = if (json.has("cameraRoute")) CameraCaptureRoute.parse(json.optString("cameraRoute")) ?: return null else null
+    return PendingRecord(raw, target, startedAt, route)
   }
 
   /**
@@ -573,7 +575,7 @@ internal object PhotoCapture {
     if (now - record.startedAt > staleAfterMs) return PendingRecovery.Lost("stale")
     if (!raw.isFile) return PendingRecovery.Lost("raw-missing")
     if (raw.length() <= 0L) return PendingRecovery.Lost("raw-empty")
-    return PendingRecovery.Resume(raw, target, record.startedAt)
+    return PendingRecovery.Resume(raw, target, record.startedAt, record.route)
   }
 
   /**

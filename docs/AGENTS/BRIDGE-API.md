@@ -328,3 +328,7 @@ MediaStore.Downloads 行，写完关闭并发布后才确认；Android 8/9 要�
 ### Android 截图性能取证（仅 Debug 构建）
 
 截图链路可采集原始抓帧、Rust 编码和原生分发总耗时三个时间段。跟踪不记录屏幕数据、会话或请求标识，也不新增桥方法；发行构建不启用采样。复跑见 [Android CUA 截图测试](../../scripts/android-cua-screenshot-bench/README.md)。
+
+### 普通相机的草稿目标
+
+受信任的合成器调用 capturePhoto：有会话时传带 action=capture、targetSessionId 的 JSON 字符串；欢迎页传 capture。同步受理返回 requestId；最终 onPhotoCaptured 使用同一 requestId。回执仅用于状态显示，先后顺序、文件名及大小不是投递授权。

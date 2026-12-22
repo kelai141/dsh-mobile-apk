@@ -41,6 +41,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     val target: File,
     /** 受理时刻（毫秒）。恢复回来的记录带的是落盘时的值——过期判据要用它（issue #1389）。 */
     val startedAt: Long = System.currentTimeMillis(),
+    val route: CameraCaptureRoute?,
     val reply: (String) -> Unit,
   )
 
@@ -88,7 +89,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     try {
       AtomicFileReplace.writeText(
         pendingStateFile(),
-        PhotoCapture.encodePending(job.raw, job.target, System.currentTimeMillis()),
+        PhotoCapture.encodePending(job.raw, job.target, job.startedAt, job.route),
       )
     } catch (t: Throwable) {
       LogCollector.log("dsh-photo", "pending state persist failed: " + (t.message ?: t.javaClass.simpleName))
@@ -127,19 +128,19 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
         // issue #1390：回执必须走 queueReceipt（等页面注入桥），不能裸 pushToPage——
         // 冷启后相机很快返回时 evaluateJavascript 会打到尚未注入的 window.__dshBridge，
         // 回执消失、页面永远停在等待态。Lost 分支一直是这么做的，这里与之对齐。
-        pending = Pending(raw = recovery.raw, target = recovery.target, reply = { payload -> queueReceipt(payload) })
         pending = Pending(
           raw = recovery.raw,
           target = recovery.target,
           startedAt = recovery.startedAt,
-          reply = { payload -> queueReceipt(payload) },
+          route = recovery.route,
+          reply = { payload -> queueReceipt(tagReceipt(payload, recovery.route)) },
         )
         LogCollector.log("dsh-photo", "pending capture restored: " + recovery.raw.name)
       }
       is PhotoCapture.PendingRecovery.Lost -> {
         clearPendingState()
         queueReceipt(
-          PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, "pending-lost:" + recovery.reason),
+          tagReceipt(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, "pending-lost:" + recovery.reason), record?.route),
         )
       }
     }
@@ -215,16 +216,23 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
    * @returns 受理结果 JSON。ok 只表示**这次调用被受理**，不表示拍到了——拍的成败由回执定。
    */
   fun handleBridgeAction(action: String): String {
-    if (action != "capture") {
-      return PhotoCapture.errorPayload(english, PhotoCapture.CODE_NOT_WIRED, "unsupported action: " + action)
-    }
-    // JavascriptInterface 在 WebView 桥线程调用；ActivityResult 与 pending 归主线程。
-    activity.runOnUiThread { capture { payload -> pushToPage(payload) } }
-    return JSONObject().put("ok", true).put("accepted", true).toString()
+    val route = runCatching {
+      val session = if (action == "capture") null else {
+        val spec = JSONObject(action)
+        require(spec.getString("action") == "capture")
+        spec.getString("targetSessionId")
+      }
+      CameraCaptureRoute(java.util.UUID.randomUUID().toString(), session)
+    }.getOrElse { return PhotoCapture.errorPayload(english, PhotoCapture.CODE_NOT_WIRED, "invalid capture action or target") }
+    activity.runOnUiThread { capture(route) { payload -> pushToPage(tagReceipt(payload, route)) } }
+    return JSONObject().put("ok", true).put("accepted", true).put("requestId", route.requestId).toString()
   }
 
   /** 发起一次拍照。最终结果走 [reply]（主线程回调）。 */
-  private fun capture(reply: (String) -> Unit) {
+  private fun tagReceipt(payload: String, route: CameraCaptureRoute?): String =
+    if (route == null) payload else JSONObject(payload).put("requestId", route.requestId).toString()
+
+  private fun capture(route: CameraCaptureRoute, reply: (String) -> Unit) {
     if (activity.isFinishing || activity.isDestroyed) return
     val inFlight = pending
     if (inFlight != null) {
@@ -246,7 +254,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     val names = PhotoCapture.namesFor(System.currentTimeMillis())
     val raw = File(PhotoCapture.rawDir(activity), names.first)
     val target = File(PhotoCapture.outputDir(activity), names.second)
-    val job = Pending(raw = raw, target = target, reply = reply)
+    val job = Pending(raw = raw, target = target, route = route, reply = reply)
     pending = job
     cameraIo.execute {
       // 相机启动前仍需持久化（#1007）；磁盘写不再阻塞 WebView 或主线程。
@@ -372,7 +380,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     // 处理，成品就进了新会话（缺陷 1）。
     FileIncoming.processIncomingPath(activity, copied, { title, text ->
       toast(title + "：" + text)
-    }, FileIncoming.ORIGIN_CAMERA)
+    }, FileIncoming.ORIGIN_CAMERA, job.route)
     val longEdge = try {
       val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
       android.graphics.BitmapFactory.decodeFile(job.target.absolutePath, opts)
