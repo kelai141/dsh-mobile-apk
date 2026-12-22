@@ -33,11 +33,29 @@ succeed through the registered tool before selecting a target. The handshake is 
 operation or grant prompt. Backend mismatch refuses tool use. Full upstream
 bundle composition, boot diagnostics UI and on-device assembly remain untested.
 
-Only virtual-only policy and an accessible display advertising all three native
-operations qualify. The approval names the entire virtual display, not a
+Only virtual-only policy and an actual tree reader on the selected display
+qualify. An online A11y tree can expose only the node actions it supports;
+the returned element flags, not the RC2 protocol method list, say whether
+invoke and setValue are usable. With A11y explicitly offline/disabled,
+Shizuku can **read the tree only** when it reports installed, running,
+granted, bound, functional, shell uid 2000, and snapshot capability for
+this specific display as well as globally. Coordinates, focused-editor
+input, other displays' capabilities and generic action names are not proof
+of semantic node actions. Shell-only screenshots/actions are not exposed.
+If both readers are absent or their facts are unknown, the handshake fails
+before approval or execution. This isolated profile still registers the
+official RC2 tool globally: that is **not** dynamic unload. A trusted host
+lifecycle signal with reliable registration disposal is still needed before
+considering default integration; do not bypass the trusted-session check to
+poll capabilities. The approval names the entire virtual display, not a
 particular application. No persisted grant is requested. The host's trusted
 session and full-access checks, OS grants and Rust policy remain authoritative.
-A selection is bound to the display epoch, generation, geometry and rotation.
+A selection is bound to the display epoch, generation, geometry, rotation,
+reader and native policy revision. Observed loss drops the selection; after
+reconnection re-handshake and select a fresh handle via official RC2. A
+changed policy revision may conservatively require reselection even if the
+display itself did not change. Native preflight checks the same revision
+again before sending an operation. No operation is replayed.
 getState reads complete compact native trees; invoke and string setValue use
 one-shot native references. No raw coordinate input, keyboard injection,
 shell, process launch, real-screen access, or retry on uncertainty.

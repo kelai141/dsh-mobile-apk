@@ -17,13 +17,15 @@ function app(t, answer = 'Allow for this session', traceTimings = false) {
   const session = { id: 'sample' }, agent = { id: session.id, session, ctx }
   const screen = { screenId, generation: '21', width: 360, height: 800, displayId: 2, rotation: 0 }
   const state = { ops: [], approved: 0, mode: 'danger-full-access', scope: 'virtual-only', reads: 0, text: '',
-    available: ['snapshot', 'click', 'setText'] }
+    revision: '7', a11yOnline: 'yes', available: ['snapshot', 'click', 'setText'] }
   const client = {
     async capabilities() {
       if (++state.reads === state.rotateAt) screen.generation = '22'
+      if (state.reads === state.bumpAt) state.revision = '8'
       return { ok: true, response: {
-        ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', scope: state.scope, screens: [{ ...screen }], operations: ['snapshot', 'click', 'setText', 'screenshot'],
-        channels: { a11y: { enabled: 'yes', online: 'yes', displaySupport: { state: 'known', values: { 2: true } },
+        ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', revision: state.revision, scope: state.scope, screens: [{ ...screen }], operations: ['snapshot', 'click', 'setText', 'screenshot'],
+        channels: { shizuku: state.shizuku, a11y: { enabled: 'yes', online: state.a11yOnline,
+          supportedOps: { state: 'known', ops: state.available }, displaySupport: { state: 'known', values: { 2: true } },
           displayOperations: { 2: state.available } } },
       } }
     },
@@ -179,10 +181,84 @@ test('startup refuses another provider, physical targets, missing handshake and 
   assert.throws(() => installVirtualProvider(ctx, 'real', bridge), /explicit virtual/)
   assert.throws(() => installVirtualProvider(ctx, screenId, bridge), /Conflicting/)
   await assert.rejects(send({ method: 'getApp', params: { selector: screenId } }), /HANDSHAKE_REQUIRED/)
-  state.available = ['snapshot']
+  state.available = ['click', 'setText']
   await assert.rejects(api.getCapabilities(), /ACCESSIBILITY_UNAVAILABLE/)
   assert.equal(state.ops.length, 0)
   assert.equal(state.approved, 0)
+})
+
+function shellTree() {
+  const ops = ['snapshot', 'click', 'setText', 'screenshot']
+  return { installed: 'yes', running: 'yes', granted: 'yes', bound: 'yes', functionalReady: 'yes',
+    serverUid: { kind: 'shell2000' }, supportedOps: { state: 'known', ops },
+    displaySupport: { state: 'known', values: { 2: true } }, displayOperations: { 2: ops } }
+}
+
+test('A11y can expose a partially actionable tree rather than require all three operations', async t => {
+  const { state, select } = app(t)
+  state.available = ['snapshot', 'setText']
+  const win = await select()
+  const [row] = JSON.parse(await win.getAccessibilityTree())
+  assert.equal(row.invoke, false)
+  assert.equal(row.setValue, true)
+  await assert.rejects(win.invoke(ref), /STALE_SNAPSHOT/)
+  await win.setValue(ref, 'only text')
+  assert.deepEqual(state.ops.map(row => row.operation), ['snapshot', 'setText'])
+})
+
+test('verified virtual Shizuku tree works read-only, with normal RC2 session approval', async t => {
+  const { state, select, api } = app(t)
+  state.a11yOnline = 'no'
+  state.shizuku = shellTree()
+  assert.equal((await api.getCapabilities()).permissions.screenRecording, false)
+  const win = await select()
+  assert.equal(state.approved, 1)
+  const [row] = JSON.parse(await win.getAccessibilityTree())
+  assert.equal(row.elementId, ref)
+  assert.equal(row.invoke, false)
+  assert.equal(row.setValue, false)
+  await assert.rejects(win.invoke(ref), /STALE_SNAPSHOT/)
+  await assert.rejects(win.setValue(ref, 'no'), /STALE_SNAPSHOT/)
+  assert.deepEqual(state.ops.map(row => row.operation), ['snapshot'])
+})
+
+test('neither grants, global/other-display support, uid 0 nor unknown A11y admit a shell tree', async t => {
+  const { state, api } = app(t)
+  state.a11yOnline = 'no'
+  for (const patch of [null, { functionalReady: 'unknown' }, { granted: 'no' }, { serverUid: { kind: 'root0' } },
+    { supportedOps: { state: 'unknown' } }, { displaySupport: { state: 'unknown' } },
+    { displayOperations: { 2: ['click', 'screenshot'], 3: ['snapshot'] } }]) {
+    state.shizuku = patch && { ...shellTree(), ...patch }
+    await assert.rejects(api.getCapabilities(), /ACCESSIBILITY_UNAVAILABLE/)
+  }
+  state.a11yOnline = 'unknown'; state.shizuku = shellTree()
+  await assert.rejects(api.getCapabilities(), /ACCESSIBILITY_UNAVAILABLE/)
+  assert.equal(state.approved, 0)
+  assert.equal(state.ops.length, 0)
+})
+
+test('observed loss invalidates a handle; reconnect requires a fresh handshake and selection', async t => {
+  const { state, select, api } = app(t)
+  const win = await select()
+  await win.getAccessibilityTree()
+  state.a11yOnline = 'no'
+  await assert.rejects(win.invoke(ref), /ACCESSIBILITY_UNAVAILABLE/)
+  state.a11yOnline = 'yes'
+  await api.getCapabilities()
+  await assert.rejects(win.invoke(ref), /STALE_TARGET/)
+  assert.deepEqual(state.ops.map(row => row.operation), ['snapshot'])
+  const replacement = await select()
+  await replacement.getAccessibilityTree()
+})
+
+test('a changed policy revision between capability samples refuses before the native dispatch', async t => {
+  const { state, select } = app(t)
+  const win = await select()
+  await win.getAccessibilityTree()
+  state.bumpAt = state.reads + 2
+  await assert.rejects(win.invoke(ref), /ANDROID_REFUSED/)
+  await assert.rejects(win.invoke(ref), /STALE_TARGET/)
+  assert.deepEqual(state.ops.map(row => row.operation), ['snapshot'])
 })
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')

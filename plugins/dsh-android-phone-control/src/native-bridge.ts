@@ -32,7 +32,7 @@ export interface PhoneControlBridge {
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
-    expected?: { epoch: string; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
+    expected?: { epoch: string; revision?: string; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
   ): Promise<NativeControlReply>
 }
 
@@ -196,6 +196,7 @@ export function createPhoneControlBridge(
       if (expected) {
         const current = screen as Record<string, unknown> | undefined
         if (facts.response.scope !== 'virtual-only' || !current || epoch !== expected.epoch ||
+            (expected.revision !== undefined && facts.response.revision !== expected.revision) ||
             current.generation !== expected.generation || current.displayId !== expected.displayId ||
             current.width !== expected.width || current.height !== expected.height ||
             current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation)) {

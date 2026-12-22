@@ -20,20 +20,32 @@ function target(facts, screenId) {
   requireFact(facts.ok !== true || (facts.protocolVersion === 1 && facts.code === 'capabilities'),
     'ANDROID_BACKEND_MISMATCH')
   const rows = facts.screens?.filter(row => row?.screenId === screenId)
-  const required = ['snapshot', 'click', 'setText']
   requireFact(facts.ok === true && facts.scope === 'virtual-only' && rows?.length === 1 &&
-    token(facts.epoch) && Array.isArray(facts.operations) &&
-    required.every(op => facts.operations.includes(op)), 'ANDROID_SCOPE_UNAVAILABLE')
+    token(facts.epoch) && token(facts.revision) && Array.isArray(facts.operations) &&
+    facts.operations.includes('snapshot'), 'ANDROID_SCOPE_UNAVAILABLE')
   const { displayId, width, height, generation, rotation } = rows[0]
   requireFact(positive(displayId) && positive(width) && positive(height) && token(generation) &&
     Number.isInteger(rotation) && rotation >= 0 && rotation <= 3, 'ANDROID_TARGET_UNAVAILABLE')
   const a11y = facts.channels?.a11y
-  const ops = a11y?.displayOperations?.[displayId]
-  requireFact(a11y?.enabled === 'yes' && a11y.online === 'yes' && a11y.displaySupport?.state === 'known' &&
-    a11y.displaySupport.values?.[displayId] === true && Array.isArray(ops) &&
-    required.every(op => ops.includes(op)), 'ACCESSIBILITY_UNAVAILABLE')
-  return { epoch: facts.epoch, generation, displayId, width, height, rotation,
-    recording: facts.operations.includes('screenshot') && ops.includes('screenshot') }
+  // A global operation can originate from another display. Require the exact
+  // channel's measured operation on this allocation, in addition to the union.
+  const measured = (ch, op) => ch?.displaySupport?.state === 'known' &&
+    ch.displaySupport.values?.[displayId] === true &&
+    ch.supportedOps?.state === 'known' && Array.isArray(ch.supportedOps.ops) && ch.supportedOps.ops.includes(op) &&
+    Array.isArray(ch.displayOperations?.[displayId]) && ch.displayOperations[displayId].includes(op) &&
+    facts.operations.includes(op)
+  const accessibility = a11y?.enabled === 'yes' && a11y.online === 'yes' && measured(a11y, 'snapshot')
+  const shell = facts.channels?.shizuku
+  // Only a known-offline A11y may yield to this read-only Shizuku path.
+  // Its click/setText flags also cover coordinate or focused-editor input;
+  // neither proves a CUA node action. A uid 0 service is never a substitute.
+  const shellTree = (a11y?.enabled === 'no' || a11y?.online === 'no') &&
+    ['installed', 'running', 'granted', 'bound', 'functionalReady'].every(key => shell?.[key] === 'yes') &&
+    shell?.serverUid?.kind === 'shell2000' && measured(shell, 'snapshot')
+  requireFact(accessibility || shellTree, 'ACCESSIBILITY_UNAVAILABLE')
+  return { epoch: facts.epoch, revision: facts.revision, generation, displayId, width, height, rotation,
+    reader: accessibility ? 'a11y' : 'shizuku', invoke: accessibility && measured(a11y, 'click'),
+    setValue: accessibility && measured(a11y, 'setText'), recording: accessibility && measured(a11y, 'screenshot') }
 }
 
 // Android produces RGB8, non-interlaced, with the PNG encoder in the
@@ -81,11 +93,16 @@ function screenshot(result, current, screenId, windowId, bounds) {
 
 function sessionDispatcher(screenId, bridge, owner) {
   let handle, lease, snapshot, nodes, ready = false
+  const invalidate = () => { ready = false; handle = lease = snapshot = nodes = undefined }
+  const readTarget = async (session, signal) => {
+    try { return target(await bridge.nativeControlCapabilities(session, signal), screenId) }
+    catch (error) { invalidate(); throw error }
+  }
   return async ({ method, params }, { session, trace }, signal) => {
     requireFact(startup.methods.includes(method))
     const capabilityStart = performance.now()
     let current
-    try { current = target(await bridge.nativeControlCapabilities(session, signal), screenId) }
+    try { current = await readTarget(session, signal) }
     finally { if (method === 'invoke') trace?.('first-capabilities', capabilityStart) }
     signal.throwIfAborted()
     if (method === 'getCapabilities') {
@@ -123,7 +140,7 @@ function sessionDispatcher(screenId, bridge, owner) {
       requireFact(current.recording, 'SCREENSHOT_UNAVAILABLE')
       const result = await execute('screenshot', { format: 'png' })
       signal.throwIfAborted()
-      const after = target(await bridge.nativeControlCapabilities(session, signal), screenId)
+      const after = await readTarget(session, signal)
       signal.throwIfAborted()
       requireFact(owner().session === session && lease === JSON.stringify([screenId, after]), 'STALE_TARGET')
       return screenshot(result, current, screenId, handle, windows[0].bounds)
@@ -144,7 +161,8 @@ function sessionDispatcher(screenId, bridge, owner) {
       const rows = visible.map(n => {
         requireFact(typeof n.ref === 'string' && n.ref.startsWith('e' + current.epoch + ':g' + current.generation +
           ':s' + tree.snapshotId + ':n') && !refs.has(n.ref), 'STALE_SNAPSHOT')
-        refs.set(n.ref, { invoke: n.clickable === true, setValue: n.editable === true && n.readOnly === false })
+        refs.set(n.ref, { invoke: current.invoke && n.clickable === true,
+          setValue: current.setValue && n.editable === true && n.readOnly === false })
         return { elementId: n.ref, role: n.role, text: n.text, description: n.description, ...refs.get(n.ref) }
       })
       snapshot = tree.snapshotId
@@ -183,7 +201,7 @@ export function channel(screenId, bridge, owner) {
       return dispatch({ method, params }, call, AbortSignal.any([call.signal, stopped.signal]))
     }).then(result => reply({ result }), error => reply({ error: {
       code: error instanceof Refusal ? error.message : 'OUTCOME_UNKNOWN',
-      message: 'Android CUA requires the RC2 provider, private v1 bridge, authorized virtual display and accessibility. Refresh state; never replay actions.',
+      message: 'Android CUA requires the RC2 provider, private v1 bridge, authorized virtual display and a verified tree channel. Refresh state; never replay actions.',
     } }))
   } })
   return { stdin, stdout, done: done.promise, waitForClose: () => done.promise,
