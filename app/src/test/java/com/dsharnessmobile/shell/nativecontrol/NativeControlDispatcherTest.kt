@@ -16,6 +16,7 @@ class NativeControlDispatcherTest {
     var bodyCode = "browser-result"
     var durable: JSONObject? = null
     var denySettlement = false
+    var dispatchRevision: String? = null
     var valid = true
     var supported = true
     var sdkCalls = 0
@@ -43,6 +44,7 @@ class NativeControlDispatcherTest {
         // ok=false is intentional: only valid+dispatch carry execution authority.
         "validateDispatch" -> JSONObject().put("ok", false).put("valid", valid)
           .put("dispatch", if (valid) "permitted" else "forbidden")
+          .put("plan", JSONObject().also { if (dispatchRevision != null) it.put("revision", dispatchRevision) })
           .also { if (!valid) it.put("settleHint", JSONObject("""{"ok":false,"code":"scope-generation-mismatch","executed":"no","screenId":"real"}""")) }
         "settle" -> {
           val receipt = req.getJSONObject("receipt")
@@ -72,7 +74,40 @@ class NativeControlDispatcherTest {
       }
     }
     val dispatcher = NativeControlDispatcher(core, { JSONObject() }, platform)
-    fun run() = dispatcher.handle(request(), NativeControlSocketServer.Cancellation())
+    fun run(r: JSONObject = request()) = dispatcher.handle(r, NativeControlSocketServer.Cancellation())
+  }
+
+  @Test fun revisionBoundCallsCheckTheRustPlanAtPreparationAndTheActualGate() {
+    val r = request().put("expectedRevision", "8")
+    val early = Fixture().apply { plan.put("revision", "9") }
+    assertEquals("stale-target", early.run(r).getString("code"))
+    assertFalse("commit" in early.calls)
+    assertEquals(0, early.sdkCalls)
+
+    for (finalRevision in listOf(null, "9", "8")) {
+      val f = Fixture().apply { plan.put("revision", "8"); dispatchRevision = finalRevision }
+      val result = f.run(r)
+      assertTrue("validateDispatch" in f.calls)
+      if (finalRevision == "8") assertEquals(1, f.sdkCalls) else {
+        assertEquals(0, f.sdkCalls)
+        assertEquals("stale-target", result.getString("code"))
+        assertEquals("no", f.durable!!.getString("executed"))
+      }
+    }
+  }
+
+  @Test fun pinnedRequestsCannotSwitchAdaptersOrDeliverAReplayedSnapshot() {
+    val r = request().put("expectedRevision", "8")
+    for (unsupported in listOf(false, true)) {
+      val f = Fixture().apply { plan.put("revision", "8"); supported = !unsupported
+        failA11yBeforeGate = true; fallbackAvailable = true }
+      assertEquals("no", f.run(r).getString("executed"))
+      assertEquals(0, f.sdkCalls)
+      assertFalse("fallbackUnavailableA11y" in f.calls)
+    }
+    val replay = Fixture().apply { this.replay = true }
+    assertEquals("bound-result-not-current", replay.run(r).getString("code"))
+    assertEquals(0, replay.sdkCalls)
   }
 
   @Test fun rendererTimeoutBeforeDomSubmissionSettlesAsNotExecuted() {

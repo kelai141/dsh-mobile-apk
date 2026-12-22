@@ -80,6 +80,10 @@ internal class NativeControlDispatcher(
     }
     val prepared = core.exchange(prepare)
     // 完成回执只回读；在途、未知和拒绝均没有第二次派发入口。
+    if (prepared.optBoolean("replayed") && request.has("expectedRevision")) {
+      // A pinned caller never accepts a replay as a newly observed result.
+      return error("bound-result-not-current", prepared.optString("executed", "unknown")).put("callId", callId)
+    }
     if (prepared.optBoolean("replayed") || prepared.optString("code") != "prepared" || !prepared.optBoolean("ok")) return prepared
     return try {
       dispatchOwned(callId, request, prepared, cancellation)
@@ -92,17 +96,20 @@ internal class NativeControlDispatcher(
   private fun dispatchOwned(callId: String, request: JSONObject, prepared: JSONObject,
     cancellation: NativeControlSocketServer.Cancellation): JSONObject {
     var plan = prepared.optJSONObject("plan") ?: return withdraw(callId, "missing-native-plan")
+    val expectedRevision = request.opt("expectedRevision") as? String
+    if (expectedRevision != null && plan.opt("revision") != expectedRevision) return withdraw(callId, "stale-target")
     if (cancellation.isCancelled()) return exchange("cancel", callId)
     val latest = refresh()
     if (!latest.optBoolean("ok")) return withdraw(callId, "facts-refresh-failed")
     if (cancellation.isCancelled()) return exchange("cancel", callId)
     if (!platform.implements(plan)) {
+      if (expectedRevision != null) return withdraw(callId, "platform-adapter-unavailable")
       plan = fallback(callId, plan, cancellation)?.optJSONObject("plan")
         ?: return withdraw(callId, "platform-adapter-unavailable")
     }
     if (cancellation.isCancelled()) return exchange("cancel", callId)
     var committed = exchange("commit", callId)
-    if (committed.optString("code") == "authorization-changed" && fallback(callId, plan, cancellation) != null) {
+    if (expectedRevision == null && committed.optString("code") == "authorization-changed" && fallback(callId, plan, cancellation) != null) {
       if (cancellation.isCancelled()) return exchange("cancel", callId)
       committed = exchange("commit", callId)
     }
@@ -112,7 +119,7 @@ internal class NativeControlDispatcher(
       return committed
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.optLong("timeoutMs", 15_000L))
-    return dispatchCommitted(callId, committed, cancellation, deadline)
+    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision)
   }
 
   private fun fallback(callId: String, original: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject? {
@@ -123,7 +130,7 @@ internal class NativeControlDispatcher(
   }
 
   private fun dispatchCommitted(callId: String, committed: JSONObject,
-    cancellation: NativeControlSocketServer.Cancellation, deadline: Long): JSONObject {
+    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?): JSONObject {
     val committedPlan = committed.optJSONObject("plan") ?: return settle(callId, error("missing-dispatch-plan", "unknown"))
     val nativeArgs = committedPlan.optJSONObject("args")
       ?: return settle(callId, error("missing-native-arguments", "no")
@@ -138,8 +145,12 @@ internal class NativeControlDispatcher(
         val latestFacts = core.fastExchange(envelope("publishFacts").put("facts", facts.capture()))
         val check = if (latestFacts.optBoolean("ok")) core.fastExchange(envelope("validateDispatch", callId))
           else JSONObject().put("valid", false).put("settleHint", error("facts-current-unavailable", "no"))
-        val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted"
-        if (!valid) denied = check.optJSONObject("settleHint")
+        // validateDispatch reports the current Rust policy revision in plan. Compare at
+        // the adapter's one-shot side-effect gate, not just at an earlier snapshot.
+        val currentPlan = check.optJSONObject("plan")
+        val matchesBinding = expectedRevision == null || currentPlan?.opt("revision") == expectedRevision
+        val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" && matchesBinding
+        if (!valid) denied = check.optJSONObject("settleHint") ?: if (!matchesBinding) error("stale-target", "no") else null
         valid
       }
       if (allowed) gateGranted.set(true)
@@ -165,11 +176,11 @@ internal class NativeControlDispatcher(
     // Permanently close this adapter's gate before attempting a different adapter. Only a
     // returned definite no may switch, and Rust independently checks current A11y facts.
     synchronized(gateLock) { gateConsumed.set(true) }
-    if (!gateGranted.get() && receipt.optString("executed") == "no" && !cancellation.isCancelled() &&
+    if (expectedRevision == null && !gateGranted.get() && receipt.optString("executed") == "no" && !cancellation.isCancelled() &&
       System.nanoTime() < deadline && committedPlan.optString("backend") == "a11y" &&
       refresh().optBoolean("ok")) {
       val alternate = fallback(callId, committedPlan, cancellation)
-      if (alternate?.optString("dispatch") == "permitted") return dispatchCommitted(callId, alternate, cancellation, deadline)
+      if (alternate?.optString("dispatch") == "permitted") return dispatchCommitted(callId, alternate, cancellation, deadline, null)
     }
     var result = denied ?: if (receipt.optString("executed") == "yes" && !gateGranted.get()) {
       error("platform-authorization-unconfirmed", "unknown")

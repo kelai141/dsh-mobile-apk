@@ -139,6 +139,7 @@ test('execute preserves Unicode and u64 boundary strings without Number conversi
     callId: 'call-1',
     epoch: '18446744073709551615',
     generation: '18446744073709551615',
+    expectedRevision: '18446744073709551615',
     operation: 'click',
     screenId: 'virtual-1',
     timeoutMs: 30000,
@@ -147,10 +148,11 @@ test('execute preserves Unicode and u64 boundary strings without Number conversi
   const request = sentRequest(socket)
   assert.equal(request.epoch, '18446744073709551615')
   assert.equal(request.generation, '18446744073709551615')
+  assert.equal(request.expectedRevision, '18446744073709551615')
   assert.equal(typeof request.epoch, 'string')
   assert.equal(request.args.label, '设置 · 深色模式 😀')
   assert.deepEqual(Object.keys(request).sort(), [
-    'args', 'callId', 'epoch', 'generation', 'method', 'operation',
+    'args', 'callId', 'epoch', 'expectedRevision', 'generation', 'method', 'operation',
     'protocolVersion', 'screenId', 'timeoutMs',
   ])
   assert.equal(result.ok, true)
@@ -167,6 +169,7 @@ test('execute does not mutate input and exposes only the four public methods', a
   const snapshot = structuredClone(request)
   await client.execute(request)
   assert.deepEqual(request, snapshot)
+  assert.equal('expectedRevision' in sentRequest(socket), false)
   assert.deepEqual(Object.keys(client).sort(), ['cancel', 'capabilities', 'execute', 'status'])
 })
 
@@ -208,6 +211,8 @@ test('invalid execute fields and oversize requests fail before connecting', asyn
     { callId: 'call-1', epoch: '18446744073709551616', operation: 'click' },
     { callId: 'call-1', epoch: '1', operation: 'bad-op!' },
     { callId: 'call-1', epoch: '1', operation: 'click', generation: 7 },
+    { callId: 'call-1', epoch: '1', operation: 'click', expectedRevision: 7 },
+    { callId: 'call-1', epoch: '1', operation: 'click', expectedRevision: '18446744073709551616' },
     { callId: 'call-1', epoch: '1', operation: 'click', timeoutMs: 0 },
     { callId: 'call-1', epoch: '1', operation: 'click', timeoutMs: 30001 },
     { callId: 'call-1', epoch: '1', operation: 'click', args: [] },
