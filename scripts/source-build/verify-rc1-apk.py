@@ -22,8 +22,19 @@ def digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def check_manifest(text, preview2=False):
+def check_cua91_source(abi, version, source, env):
+    require(abi == "arm64" and version == "0.3.0-rc.2" and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "push")
+            and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA91_EXPECTED_SHA")
+            and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
+            "invalid official CUA91 provenance or configuration")
+
+
+def check_manifest(text, preview2=False, cua91=False):
+    require(not (preview2 and cua91), "mixed candidate identity")
     code, name = (90, "0.15.0-preview-2") if preview2 else (87, "0.15.0-preview-test2")
+    if cua91:
+        code, name = 91, "0.15.0-preview-cua-test91"
     package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
     for field in ("name='com.dsharnessmobile.shell'", f"versionCode='{code}'", f"versionName='{name}'"):
         require(field in package.split(), "wrong APK identity: " + field)
@@ -211,7 +222,10 @@ def main():
                 and os.environ.get("GITHUB_REF") in ("refs/heads/main", "refs/tags/v0.15.0-preview-2")
                 and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == ""
                 and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid preview-2 target")
-    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True), preview2)
+    cua91 = os.environ.get("DSH_RC2_CUA91") == "true"
+    if cua91:
+        check_cua91_source(abi, lock["version"], source, os.environ)
+    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True), preview2, cua91)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
     node = json.loads(Path(f".deploy-tmp/{'arm64' if abi == 'arm64' else 'x64'}-base/node-candidate.json").read_text())
     require(node["apkSha256"] == digest(apk) and node["version"] == "24.24.0" and node["abi"] == abi,
@@ -241,6 +255,8 @@ def main():
     out.mkdir()
     shutil.copyfile(apk, out / apk.name)
     require(digest(out / apk.name) == proof["apkSha256"], "copy changed")
+    if cua91:
+        (out / "SHA256SUMS").write_text(f'{proof["apkSha256"]}  {apk.name}\n')
     (out / "rc1-proof.json").write_text(json.dumps(proof, indent=2) + "\n")
 
 

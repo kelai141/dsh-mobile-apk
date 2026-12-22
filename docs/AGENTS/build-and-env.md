@@ -478,6 +478,8 @@ Verify the chat preset, Bash tool and framework packages in the APK. Exercise a 
 selection and a Bash call on Android. Keep the standard phone controls. The optional Android CUA
 driver and preview-2 packaging remain specific to RC2.
 
+**官方 CUA 定向测试包（91）**：仅 `main`，ARM64、`0.15.0-preview-cua-test91`、固定自有虚拟屏 `virtual-1`；不授权真实屏幕、不改变日用配置、不创建 Release。专用 Actions “RC2 ARM64 官方 CUA 测试包 (91)” 在一次性请求文件首次合入时运行，核对实际检出的完整主干 SHA；如需手动重跑，填当前主干的 40 位 SHA。产物 `dsh-mobile-apk-arm64-cua-v91` 内有 APK、最终字节校验 `SHA256SUMS` 和含 CUA profile 校验值的 `rc1-proof.json`。包名、证书与日用包相同，**不要覆盖日用安装**；Android 多用户/工作资料也共享 APK 代码，请用没有安装日用包的备用设备或独立模拟器。测试包不证明真机行为已通过。
+
 **RC2 入口**：从 main 手动选 `harness_rc2=true`，`harness_rc1=false`，其余 ABI、安装号、后缀与下方相同。
 本地调用相同脚本前先 `export DSH_CANDIDATE_VERSION=0.3.0-rc.2`，上游改检出 `dsh-v0.3.0-rc.2`
 （`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。未指定版本时保留 RC1；不要混用两个版本的缓存或报告。

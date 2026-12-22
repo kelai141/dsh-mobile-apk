@@ -238,8 +238,12 @@ async function main() {
   writeFileSync(gradle, config.replace(/^    minSdk = 26$/m, '    minSdk = 28'))
   const preview2 = process.env.DSH_RC2_PREVIEW_2 === 'true'
   if (preview2) assert(version === '0.3.0-rc.2' && ['arm64', 'x86_64'].includes(opt.abi), 'invalid preview-2 target')
-  const summary = { stage: 'inputs-only', versionCode: preview2 ? 90 : 87,
-    versionName: preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2', source, version, commit, overlay: digest(overlay),
+  const cua91 = process.env.DSH_RC2_CUA91 === 'true'
+  if (cua91) assert(!preview2 && version === '0.3.0-rc.2' && opt.abi === 'arm64' &&
+    source === process.env.DSH_CUA91_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid official CUA91 target')
+  const summary = { stage: 'inputs-only', versionCode: cua91 ? 91 : preview2 ? 90 : 87,
+    versionName: cua91 ? '0.15.0-preview-cua-test91' : preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2',
+    source, version, commit, overlay: digest(overlay),
     contract: digest(contractPath), lock: lock.lockSha256, bases: lock.nodeBases, assets: lock.assetsSha256[opt.abi], abi: opt.abi }
   write(join(out, '.deploy-tmp/rc1-inputs.json'), summary)
   console.log(summary)

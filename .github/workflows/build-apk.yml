@@ -15,6 +15,7 @@ name: build-apk
 on:
   workflow_call:
     inputs:
+      cua91_expected_sha: {type: string, default: ''}
       node_candidate: {type: boolean, default: false}
       harness_rc1: {type: boolean, default: false}
       source_audit: {type: boolean, default: false}
@@ -96,6 +97,8 @@ jobs:
     env:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
+      DSH_RC2_CUA91: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua91_expected_sha != '' && inputs.cua91_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test91' && inputs.version_code == '91' && inputs.android_cua_screen == 'virtual-1' && !inputs.android_cua_timings }}
+      DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
       DSH_RC2_PREVIEW_2: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v0.15.0-preview-2') && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '-2' && inputs.version_code == '90' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc4 && '0.3.0-rc.4' || inputs.harness_rc2 && '0.3.0-rc.2' || '0.3.0-rc.1' }}
     steps:
@@ -105,8 +108,11 @@ jobs:
       - name: 禁止其他引擎、来源或 CUA 使用 preview-2
         if: ${{ (inputs.suffix == '-2' || github.ref == 'refs/tags/v0.15.0-preview-2') && env.DSH_RC2_PREVIEW_2 != 'true' }}
         run: exit 1
+      - name: 拒绝不匹配的 CUA91 专用参数
+        if: ${{ (inputs.cua91_expected_sha != '' || inputs.suffix == '-cua-test91') && env.DSH_RC2_CUA91 != 'true' }}
+        run: exit 1
       - name: 限定 RC2 来源及版本，禁止混用候选
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
       - name: Validate the isolated RC4 test target
         if: ${{ inputs.harness_rc4 && (github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.harness_rc2 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87' || inputs.android_cua_screen != '' || inputs.android_cua_timings) }}
@@ -125,6 +131,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           lfs: false
+      - name: 核对主干实际 SHA 及一次性候选请求（LFS 前）
+        if: env.DSH_RC2_CUA91 == 'true'
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/source-build/check-cua91-request.sh
       - name: 缓存底座归档（命中则跳过 LFS 拉取）
         id: lfs-base
         if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 }}
@@ -456,10 +468,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4) }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4) }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}
+          path: rc1-upload/
+          if-no-files-found: error
+          retention-days: 14
+      - name: 上传 ARM64 官方 CUA 91 APK、来源凭据及 SHA256SUMS
+        if: env.DSH_RC2_CUA91 == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-mobile-apk-arm64-cua-v91
           path: rc1-upload/
           if-no-files-found: error
           retention-days: 14
