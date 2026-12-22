@@ -55,7 +55,14 @@ reader and native policy revision. Observed loss drops the selection; after
 reconnection re-handshake and select a fresh handle via official RC2. A
 changed policy revision may conservatively require reselection even if the
 display itself did not change. Native preflight checks the same revision
-again before sending an operation. No operation is replayed.
+again before sending an operation. An optional expectedRevision in the
+private Android frame further restricts this call: the shell compares the
+revision in the prepared Rust plan and in the final Rust validateDispatch
+result immediately before the adapter's Android operation. A missing/mismatched
+revision, replay or fallback cannot supply a bound result. Legacy calls omit
+the field and retain their previous behavior. Cancelling one call is not evidence
+that a reader disconnected. This gate checks the host's observed state, not
+an atomic transaction with subsequent Android OS changes. No operation is replayed.
 getState reads complete compact native trees; invoke and string setValue use
 one-shot native references. No raw coordinate input, keyboard injection,
 shell, process launch, real-screen access, or retry on uncertainty.

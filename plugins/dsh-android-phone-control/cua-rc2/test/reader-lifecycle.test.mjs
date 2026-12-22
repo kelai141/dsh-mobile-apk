@@ -19,12 +19,14 @@ function isolated(t) {
   const client = {
     async capabilities() {
       state.reads++
+      if (state.abortAt === state.reads) state.turn.abort()
       if (state.reads === state.once) return { ok: false, error: { code: 'timeout' } }
       return { ok: true, response: current() }
     },
     async execute(req) {
       assert.equal(req.screenId, 'virtual-1')
       assert.equal(req.operation, 'snapshot')
+      assert.equal(req.expectedRevision, '8')
       state.ops.push(req.operation)
       if (state.refusal) return { response: { ok: false, executed: 'no', code: 'tree-too-large' } }
       return { response: { ok: true, executed: 'yes', screenId: req.screenId, tree: {
@@ -36,8 +38,8 @@ function isolated(t) {
   const session = { id: 'fixture' }, agent = { session }
   const bridge = createPhoneControlBridge({ get() {} }, { client, sessions: new Map([[session.id, session]]),
     sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) } })
-  const signal = new AbortController().signal
-  const backend = channel('virtual-1', bridge, () => ({ session, agent, signal }))
+  state.turn = new AbortController()
+  const backend = channel('virtual-1', bridge, () => ({ session, agent, signal: state.turn.signal }))
   t.after(() => backend.close())
   let i = 0
   const call = async (method, params = {}) => {
@@ -92,4 +94,18 @@ test('ordinary native rejection after dispatch does not pretend preflight was lo
   state.refusal = false
   await read(current)
   assert.deepEqual(state.ops, ['snapshot', 'snapshot'])
+})
+
+test('cancelled capability reads preserve the selection, but never dispatch the cancelled operation', async t => {
+  for (const sample of [1, 2]) {
+    const { state, call, select, read } = isolated(t)
+    await call('getCapabilities')
+    const handle = (await select()).appHandle
+    state.abortAt = state.reads + sample
+    await assert.rejects(read(handle))
+    assert.deepEqual(state.ops, [])
+    state.turn = new AbortController()
+    await read(handle)
+    assert.deepEqual(state.ops, ['snapshot'])
+  }
 })

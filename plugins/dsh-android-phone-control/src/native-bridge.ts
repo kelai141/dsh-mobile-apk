@@ -218,7 +218,8 @@ export function createPhoneControlBridge(
       const callId = randomUUID()
       const dispatchStart = performance.now()
       const result = await client.execute({
-        callId, operation, epoch, ...(!shared ? { screenId } : {}),
+        callId, operation, epoch, ...(expected?.revision === undefined ? {} : { expectedRevision: expected.revision }),
+        ...(!shared ? { screenId } : {}),
         ...(!newVirtual && !shared && screen ? { generation: screen.generation as string } : {}), args: payload,
         ...(shell ? { timeoutMs: 25_000 } : {}),
       }, { signal, ...(shell ? { timeoutMs: 27_000 } : {}) })

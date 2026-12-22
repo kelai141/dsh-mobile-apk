@@ -100,7 +100,7 @@ function sessionDispatcher(screenId, bridge, owner) {
       if (ready && ready !== next.reader) invalidate()
       return next
     }
-    catch (error) { invalidate(); throw error }
+    catch (error) { if (!signal.aborted) invalidate(); throw error }
   }
   return async ({ method, params }, { session, trace }, signal) => {
     requireFact(startup.methods.includes(method))
