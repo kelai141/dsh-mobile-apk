@@ -1854,6 +1854,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
       val compileCacheDir = activeCompileCacheDir().apply { mkdirs() }.absolutePath
       val started = startWithArgs(args, bootEnv + mapOf(
         "DSH_MOBILE_MANAGED_ENGINE" to "1", "DSH_ENGINE_PORT" to bindPort.toString(),
+        // FileIncoming owns this path. Do not resolve or create it merely to start the engine.
+        "DSH_MOBILE_INCOMING_WORKSPACE" to FileIncoming.tmpWorkspacePath(context).absolutePath,
         "NODE_COMPILE_CACHE" to compileCacheDir,
         OwnedEngineStop.ENV_INSTANCE to instanceToken,
       ))

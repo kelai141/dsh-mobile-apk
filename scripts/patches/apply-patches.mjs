@@ -57,6 +57,7 @@ import { hasAccountFeedbackEntry, patchAccountFeedbackEntry } from './data/setti
 /* issue #1582：移除类补丁的**肯定式**判据（marker 在场 = 真的删过），见该模块头注释。 */
 import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
 import { chatTailMetrics } from './data/chat-tail-metrics.mjs'
+import { incomingWorkspaceHost, incomingWorkspaceMenu } from './data/incoming-workspace-delete.mjs'
 import { sessionDeleteStaging } from './data/session-delete-staging.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const registry = JSON.parse(readFileSync(join(HERE, 'registry.json'), 'utf8'))
@@ -262,6 +263,8 @@ function hasVersionedReadDigests(source) {
 
 const IMPLS = {
   'chat-tail-metrics': chatTailMetrics,
+  'incoming-workspace-delete-host': incomingWorkspaceHost,
+  'incoming-workspace-delete-menu': incomingWorkspaceMenu,
   'session-delete-staging': { ...sessionDeleteStaging },
   'managed-port-bind-EP1': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js',
