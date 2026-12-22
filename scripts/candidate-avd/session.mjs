@@ -83,7 +83,11 @@ export function rpc(evaluate, method, args) {
 }
 
 // Serialized into the WebView by run.mjs. Do not capture module state here.
-export function point(target) {
+export function point(request) {
+  // One synchronous CDP read binds the final send hit to its session and composer.
+  const guard = request?.target === 'send' ? request : null
+  const target = guard ? 'send' : request
+  if (guard && document.documentElement.getAttribute('data-dsh-session-id') !== guard.sid) return null
   const chip = 'button[aria-haspopup=menu][aria-label="Choose workspace"],button[aria-haspopup=menu][aria-label="选择工作区"]'
   const model = '[data-provider-id="deepseek-official"][data-model-id="deepseek-flash"]'
   const selectors = {
@@ -101,6 +105,11 @@ export function point(target) {
     const label = (el.getAttribute('aria-label') || el.innerText || '').trim()
     if (!selectors[target] && label !== target) continue
     if (target === 'send' && !['Send message','发送消息'].includes(label)) continue
+    if (guard) {
+      const card = el.closest('[data-composer-card]')
+      const editors = card?.querySelectorAll('[contenteditable=true], textarea')
+      if (!editors || ![...editors].some(e => (e.value ?? e.innerText ?? '').trim() === guard.marker)) continue
+    }
     if ((target === 'selected' || target === 'MobileSmoke') && el.innerText.trim() !== 'MobileSmoke') continue
     if ((target === 'selected' || target === 'workspace') && el.getAttribute('aria-expanded') !== 'false') continue
     if (target === 'flash' && !el.querySelector(model)) continue
@@ -189,14 +198,8 @@ export async function sendDraft({shell, pkg, evaluate, hierarchy}, sid) {
   // target after it and never retry a dispatched tap.
   const xml = await hierarchy()
   if (await keyboardShown(shell,pkg)) throw Error('Keyboard reopened before send')
-  const ready = await evaluate(({sid,marker}) => {
-    const editors = document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')
-    return document.documentElement.getAttribute('data-dsh-session-id') === sid &&
-      [...editors].some(el => (el.value || el.innerText || '').trim() === marker)
-  }, {sid,marker})
-  if (!ready) throw Error('Session or draft changed before send')
-  const button = await evaluate(point,'send')
-  if (!button) throw Error('Send button no longer visible')
+  const button = await evaluate(point,{target:'send',sid,marker})
+  if (!button) throw Error('Session or draft changed, or send button no longer visible')
   await tapWebView(shell,xml,button)
 }
 

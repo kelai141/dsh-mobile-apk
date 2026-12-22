@@ -118,10 +118,13 @@ function composer({ime=['false','false'], focus, sid='session-a', draft=marker, 
     getBoundingClientRect:() => ({x:300,y:measured ? 580 : 300,width:40,height:40}),
     contains:node => node === button
   }
+  const editor = {innerText:draft}
+  const card = {querySelectorAll:() => [editor]}
+  button.closest = selector => selector === '[data-composer-card]' ? card : null
   const document = {
     activeElement,
     documentElement:{getAttribute:() => sid},
-    querySelectorAll:selector => selector.endsWith('button') ? [button] : [{innerText:draft}],
+    querySelectorAll:selector => selector.endsWith('button') ? [button] : [editor],
     elementFromPoint:() => button
   }
   const evaluate = async (fn,arg) => runInNewContext('(' + fn.toString() + ')(arg)', {
@@ -129,7 +132,7 @@ function composer({ime=['false','false'], focus, sid='session-a', draft=marker, 
     window:{visualViewport:{offsetLeft:0,offsetTop:0,width:360,height}}
   })
   const device = {shell,pkg,hierarchy,evaluate}
-  return {events,device,send:() => sendDraft(device,'session-a')}
+  return {events,device,editor,document,button,send:() => sendDraft(device,'session-a')}
 }
 
 function mockPoint(device, probe) {
@@ -276,4 +279,29 @@ test('a changed draft, changed session or covered send position prevents the fin
     await assert.rejects(send(), /draft changed|no longer visible|Keyboard reopened/)
     assert.deepEqual(events,[])
   }
+})
+
+test('the last DOM hit cannot reuse a draft or session checked in an earlier CDP call',async () => {
+  for (const change of ['draft','session']) {
+    const {device,events,editor,document,send} = composer()
+    let sendHits = 0
+    const evaluate = device.evaluate
+    device.evaluate = async (fn,arg) => {
+      if (fn === point && (arg === 'send' || arg?.target === 'send') && ++sendHits === 2) {
+        if (change === 'draft') editor.innerText = 'another draft'
+        else document.documentElement.getAttribute = () => 'session-b'
+      }
+      return evaluate(fn,arg)
+    }
+    await assert.rejects(send(), /draft changed|no longer visible/)
+    assert.equal(sendHits,2)
+    assert.deepEqual(events,[])
+  }
+})
+
+test('a matching draft in another composer does not authorize this send button',async () => {
+  const {button,events,send} = composer()
+  button.closest = () => ({querySelectorAll:() => [{innerText:'different draft'}]})
+  await assert.rejects(send(), /draft changed|no longer visible/)
+  assert.deepEqual(events,[])
 })

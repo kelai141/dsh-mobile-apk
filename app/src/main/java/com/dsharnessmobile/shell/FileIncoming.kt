@@ -30,7 +30,7 @@ object FileIncoming {
 
   /** 临时工作区目录（引擎侧以共享目录机制接入的固定路径）。 */
   fun tmpWorkspace(context: Context): File =
-    File(context.filesDir, "home/.dsh/workspaces/incoming").apply { mkdirs() }
+    tmpWorkspacePath(context).apply { mkdirs() }
 
   /**
    * 外部来件（VIEW/SEND）白名单——**只放行外部世界的真实路径**（issue #1353）。
@@ -1050,5 +1050,8 @@ object FileIncoming {
     else android.util.Log.w("dsh-image", "openNativePath rejected: $path -> $result")
     return ok
   }
+  /** Path to protect during engine launch; does not create the directory or resolve links. */
+  internal fun tmpWorkspacePath(context: Context): File =
+    File(context.filesDir, "home/.dsh/workspaces/incoming")
 
 }
