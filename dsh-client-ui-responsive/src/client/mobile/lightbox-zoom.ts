@@ -100,6 +100,12 @@ export class LightboxZoom {
     distance: number, zoom: number
     left: number, top: number, width: number, height: number
     anchorX: number, anchorY: number
+    remeasure?: boolean
+  }
+  /** Active only while two contacts are down; CSS transforms do not resize the content box. */
+  private fitObserver?: ResizeObserver
+  private readonly onViewResize = (): void => {
+    if (this.pinch) this.pinch.remeasure = true
   }
   /** Last tap, for the double-tap toggle. */
   private lastTapAt = 0
@@ -113,6 +119,7 @@ export class LightboxZoom {
   attach(): void {
     if (this.attached) return
     this.attached = true
+    window.addEventListener('resize', this.onViewResize)
     document.addEventListener('pointerdown', this.onPointerDown, { capture: true, passive: false })
     document.addEventListener('pointermove', this.onPointerMove, { capture: true, passive: false })
     document.addEventListener('pointerup', this.onPointerUp, { capture: true })
@@ -126,6 +133,7 @@ export class LightboxZoom {
   detach(): void {
     if (!this.attached) return
     this.attached = false
+    window.removeEventListener('resize', this.onViewResize)
     document.removeEventListener('pointerdown', this.onPointerDown, true)
     document.removeEventListener('pointermove', this.onPointerMove, true)
     document.removeEventListener('pointerup', this.onPointerUp, true)
@@ -142,6 +150,7 @@ export class LightboxZoom {
    */
   reset(): void {
     this.contacts.clear()
+    this.fitObserver?.disconnect()
     this.pinch = undefined
     this.moved = false
     this.lastTapAt = 0
@@ -211,6 +220,16 @@ export class LightboxZoom {
     })
     if (this.contacts.size === 2) {
       this.beginPinch(image)
+      if (typeof ResizeObserver !== 'undefined') {
+        this.fitObserver ??= new ResizeObserver(entries => {
+          const entry = entries.find(e => e.target === this.target)
+          const old = this.pinch
+          // Ignore the initial notification and rounding of the CSS transform.
+          if (entry && old && (Math.abs(entry.contentRect.width - old.width) > 0.5 ||
+              Math.abs(entry.contentRect.height - old.height) > 0.5)) this.onViewResize()
+        })
+        this.fitObserver.observe(image)
+      }
       this.moved = true
       this.lastTapAt = 0
     } else if (this.contacts.size === 1) {
@@ -221,6 +240,12 @@ export class LightboxZoom {
   private readonly onPointerMove = (event: PointerEvent): void => {
     const contact = this.contacts.get(event.pointerId)
     if (contact === undefined) return
+    if (this.pinch?.remeasure && this.target) {
+      // Capture the new fitted box and the previous midpoint BEFORE advancing this finger.
+      // Otherwise the first move after rotation already contains a stale delta.
+      this.pinch = undefined
+      this.beginPinch(this.target)
+    }
     contact.lastX = event.clientX
     contact.lastY = event.clientY
     if (Math.hypot(event.clientX - contact.startX, event.clientY - contact.startY) > MOVE_SLOP) this.moved = true
@@ -251,6 +276,7 @@ export class LightboxZoom {
     if (this.contacts.size > 0) {
       // Lifting one finger ends the pinch; the survivor must not keep dragging the scale.
       this.pinch = undefined
+      this.fitObserver?.disconnect()
       return
     }
     // Last finger up: a tap with no movement is a double-tap candidate.

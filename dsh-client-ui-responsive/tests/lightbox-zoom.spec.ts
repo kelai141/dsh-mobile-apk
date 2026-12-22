@@ -11,7 +11,7 @@
 //
 // jsdom ships no layout, so getBoundingClientRect is stubbed per image: the module only uses
 // it to turn a pointer position into a transform-origin fraction.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { LightboxZoom, lightboxImage, ZOOM_TARGET_ATTR } from '../src/client/mobile/lightbox-zoom.ts'
 
 /** Build one preview dialog shaped like the upstream lightbox: backdrop > stage > mask + img. */
@@ -154,6 +154,46 @@ describe('LightboxZoom', () => {
     pointer('pointermove', img, 4, x - 50, y)
     expect(zoom.currentZoom()).toBe(1)
     expect(img.style.transform).toBe('')
+  })
+
+
+  it.each(['viewport', 'fit box'])('reanchors a live pinch when the %s resizes', source => {
+    const { img } = mountPreview()
+    let onFit: ((entries: unknown[]) => void) | undefined
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (entries: unknown[]) => void) { onFit = cb }
+      observe() {}
+      disconnect = disconnect
+    })
+    try {
+      box(img, 40, 250, 320, 160)
+      for (const id of [1, 2]) {
+        pointer('pointerdown', img, id, 200, 330)
+        pointer('pointerup', img, id, 200, 330)
+      }
+      expect(zoom.currentZoom()).toBe(2.5)
+      box(img, -200, 130, 800, 400)
+      pointer('pointerdown', img, 3, 200, 265)
+      pointer('pointerdown', img, 4, 280, 265)
+
+      // Fit changes from 320x160 to 620x310. Both original fingers stay down.
+      const w = 620, h = 310, l = 40, t = 45, z = 2.5
+      const x0 = l + w * (1 - z) / 2, y0 = t + h * (1 - z) / 2
+      box(img, x0, y0, w * z, h * z)
+      if (source === 'viewport') window.dispatchEvent(new Event('resize'))
+      else onFit?.([{target: img, contentRect: {width: w, height: h}}])
+
+      pointer('pointermove', img, 3, 232, 273)
+      pointer('pointermove', img, 4, 312, 273)
+      // The content at (240,265) immediately after layout should track the 32x8 move.
+      const [ox, oy] = img.style.transformOrigin.split(' ').map(v => parseFloat(v) / 100)
+      expect(zoom.currentZoom()).toBe(2.5)
+      expect(Math.abs(l + ox * w * (1 - z) + (240 - x0) - 272)).toBeLessThan(0.2)
+      expect(Math.abs(t + oy * h * (1 - z) + (265 - y0) - 273)).toBeLessThan(0.2)
+      pointer('pointerup', img, 3, 232, 273)
+      expect(disconnect).toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('does not treat a drag as a double tap', () => {
