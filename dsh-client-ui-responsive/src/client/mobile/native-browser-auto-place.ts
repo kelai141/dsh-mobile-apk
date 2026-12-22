@@ -238,6 +238,9 @@ export class NativeBrowserPlacement {
       } catch (_sidebarOperationRefused) {
         workspace.reportFailure('browser-sidebar-operation-refused')
         if (session === mounted) mountedPending = true
+      } finally {
+        // polled() 和 needsPolling() 都用外层键判断是否还有待绑定的 Tab。
+        if (this.pending.get(session)?.size === 0) this.pending.delete(session)
       }
     }
     if (mountedPending) document.documentElement.setAttribute(BROWSER_PENDING_ATTR, 'true')
