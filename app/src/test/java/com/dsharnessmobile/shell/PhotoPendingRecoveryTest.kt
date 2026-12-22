@@ -92,6 +92,22 @@ class PhotoPendingRecoveryTest {
   }
 
   @Test
+  fun delayedActivityResultCannotReplaceTheOriginalRecoveryReceiptWhileWebViewStarts() {
+    val queue = DeferredPhotoReceipts()
+    val sent = mutableListOf<String>()
+    val original = """{"requestId":"request-1234","detail":"pending-route-invalid: kept-raw.jpg"}"""
+    val late = """{"detail":"capture-result-without-pending"}"""
+    queue.offer(original)
+    queue.flush(false) { sent.add(it) }
+    queue.offer(late)
+    queue.flush(false) { sent.add(it) }
+    assertTrue(sent.isEmpty())
+    queue.flush(true) { sent.add(it) }
+    queue.flush(true) { sent.add(it) }
+    assertEquals(listOf(original, late), sent)
+  }
+
+  @Test
   fun malformedPendingRecordDecodesToAbsent() {
     assertNull(PhotoCapture.decodePending("not json"))
     assertNull(PhotoCapture.decodePending("{}"))

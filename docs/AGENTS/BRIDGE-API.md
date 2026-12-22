@@ -334,3 +334,5 @@ MediaStore.Downloads 行，写完关闭并发布后才确认；Android 8/9 要�
 受信任的合成器调用 capturePhoto：有会话时传带 action=capture、targetSessionId 的 JSON 字符串；欢迎页传 capture。同步受理返回 requestId；最终 onPhotoCaptured 使用同一 requestId。回执仅用于状态显示，先后顺序、文件名及大小不是投递授权。
 
 普通相机附加文件通过现有 file-incoming POST 的独立 v2 请求体交接：`{requestId, cameraHandoffV2:{path,targetSessionId}}`（无目标时显式 null）。旧引擎因顶层目标不完整而拒收，不会走外部分享路径。壳只接受与请求 ID 匹配的持久 queued/draft-ready 回执；旧格式裸 ok、目标不符、已认领但结果未知均不作为完成证明。外部分享与浮窗的旧协议保持不变。
+
+若恢复记录的拍照目标损坏，能识别的原图保留，不猜测会话。原请求失败回执与迟到的系统回调按顺序等待 WebView 就绪；即使恢复后的页面已不认旧请求，原生提示仍指明应用的 `cache/attachments/` 恢复目录，不依赖日志开关；具体文件路径保留在对应的失败回执中。

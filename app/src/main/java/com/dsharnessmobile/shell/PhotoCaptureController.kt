@@ -52,7 +52,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
   // ── 在途状态的落盘 / 恢复（issue #1007）──────────────────────────────────────
 
   /** 进程死亡后重放的回执：页面未就绪时留到 onPageFinished 再送（与 deliverNotifyRoute 同款）。 */
-  private var deferredReceipt: String? = null
+  private val deferredReceipts = DeferredPhotoReceipts()
 
   /**
    * **构造里不得读 `activity.cacheDir`**（P0 冷启崩溃）。
@@ -127,17 +127,23 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     if (record == null || (routed && record.route == null) || (!routed && record.route != null) || (routed && legacyFile.isFile)) {
       // An old APK may have created a separate pending capture while a routed one survived.
       // Neither Activity result may be assigned to the other; retain identifiable original bytes.
-      val kept = PhotoCapture.preserveMalformedRaw(text, rawDir(routed))
+      val kept = mutableListOf<File>()
+      PhotoCapture.preserveMalformedRaw(text, rawDir(routed))?.let(kept::add)
       if (routed && legacyFile.isFile) {
-        PhotoCapture.preserveMalformedRaw(runCatching { legacyFile.readText() }.getOrNull(), rawDir(false))
+        PhotoCapture.preserveMalformedRaw(runCatching { legacyFile.readText() }.getOrNull(), rawDir(false))?.let(kept::add)
         legacyFile.renameTo(File(legacyFile.parentFile, legacyFile.name + ".invalid-" + System.currentTimeMillis()))
       }
       file.renameTo(File(file.parentFile, file.name + ".invalid-" + System.currentTimeMillis()))
-      val payload = JSONObject(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED,
-        "pending-route-invalid" + (kept?.absolutePath?.let { ": $it" } ?: "")))
+      val detail = (listOf("pending-route-invalid") + kept.map { it.absolutePath }).joinToString(": ")
+      val payload = JSONObject(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, detail))
       PhotoCapture.pendingRequestId(text)?.let { payload.put("requestId", it) }
       queueReceipt(payload.toString())
-      toast(if (english) "Camera recovery could not verify the capture target; photo was not attached." else "拍照恢复无法确认原会话，未附加照片。")
+      toast(if (kept.isNotEmpty()) {
+        // 新页面不认旧请求。原生提示独立给出恢复目录，不依赖可选的日志采集。
+        if (english) "Not attached. Look for the original under the app’s cache/attachments/ folder." else "未附加照片。可在应用的 cache/attachments/ 下找回原图。"
+      } else {
+        if (english) "Camera recovery could not verify the target; photo not attached." else "拍照恢复无法确认原会话，未附加照片。"
+      })
       return
     }
     val recovery = PhotoCapture.classifyPending(record, rawDir(routed), outputDir(routed), System.currentTimeMillis())
@@ -178,16 +184,13 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
 
   /** 排队一条回执；页面未就绪就等 onPageFinished（[flushDeferredReceipt]）。 */
   private fun queueReceipt(payload: String) {
-    deferredReceipt = payload
+    deferredReceipts.offer(payload)
     flushDeferredReceipt()
   }
 
   /** 页面就绪时把排队中的回执送出去（MainActivity.onPageFinished 调用；不依赖页面先发起任何动作）。 */
   internal fun flushDeferredReceipt() {
-    val payload = deferredReceipt ?: return
-    if (!activity.webViewReady) return
-    deferredReceipt = null
-    pushToPage(payload)
+    deferredReceipts.flush(activity.webViewReady, ::pushToPage)
   }
 
   /** 相机返回。非 RESULT_OK 或没有产物 = 用户取消（CODE_CANCELLED）。 */
@@ -451,5 +454,15 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
         // 没有可展示的宿主：回执仍走 pushToPage。
       }
     }
+  }
+}
+
+/** Main-thread only: Android may deliver a second Activity result before the cold WebView is ready. */
+internal class DeferredPhotoReceipts {
+  private val pending = java.util.ArrayDeque<String>()
+  fun offer(payload: String) { pending.addLast(payload) }
+  fun flush(ready: Boolean, send: (String) -> Unit) {
+    if (!ready) return
+    while (pending.isNotEmpty()) send(pending.removeFirst())
   }
 }
