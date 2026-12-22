@@ -30,6 +30,8 @@ import {
   type IncomingRes,
 } from './route-auth.js'
 
+import { admitCamera, cameraFingerprintFile, listedCameraFiles, moveCamera, cameraSourceIsRegular, reapDoneCameras } from './camera-handoff.js'
+
 export const name = 'dsh-android-file-open'
 export const inject = ['tools', 'webServer', 'sessions', 'workspaceRegistry'] as const
 
@@ -180,7 +182,7 @@ function queueFingerprint(): string | null {
     const dir = queueDir()
     const names: string[] = []
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+      if (!entry.isFile() || !(entry.name.endsWith('.json') || cameraFingerprintFile(entry.name))) continue
       // mtime 取整到毫秒：同名重写（补建会话写回）必须被识别成「变了」。
       const st = statSync(join(dir, entry.name))
       names.push(entry.name + ':' + String(st.mtimeMs | 0) + ':' + String(st.size))
@@ -408,6 +410,7 @@ export function normalizeOrigin(value: unknown): IncomingOrigin {
 
 /** Persistent shell-to-engine queue record. `path` remains host-only and never reaches the Web UI. */
 interface IncomingItem {
+  cameraHandoffV2?: true
   targetSessionId?: string
   requestId?: string
   mediaType?: string
@@ -440,6 +443,7 @@ interface PublicIncomingItem {
 
 /** One short-lived, process-local stream ticket after the UI has navigated to its blank session. */
 interface DraftLease {
+  cameraHandoffV2?: true
   requestId?: string
   entryId: string
   sessionId: string
@@ -493,7 +497,8 @@ function readItems(): IncomingItem[] {
 /** 单次读盘（不做自愈；ENOENT 由 readItems 清键后重试）。 */
 function readItemsFromDisk(): IncomingItem[] {
   const dir = queueDir()
-  return readdirSync(dir).filter((f) => f.endsWith('.json')).map<IncomingItem | null>((f) => {
+  const files = readdirSync(dir)
+  const legacy = files.filter((f) => f.endsWith('.json')).map<IncomingItem | null>((f) => {
     try {
       const value = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Partial<IncomingItem>
       if (typeof value.path !== 'string' || value.path === '') return null
@@ -520,6 +525,7 @@ function readItemsFromDisk(): IncomingItem[] {
       return null
     }
   }).filter((x): x is IncomingItem => x !== null)
+  return legacy.concat(listedCameraFiles(dir, tmpWorkspace(), 'queued', files))
 }
 
 /**
@@ -539,7 +545,7 @@ function purgeStaleUnclaimed(mode: 'boot' | 'ttl'): number {
   const now = Date.now()
   let purged = 0
   for (const item of readItems()) {
-    if (!needsSession(item) || item.file === undefined) continue
+    if (item.cameraHandoffV2 || !needsSession(item) || item.file === undefined) continue
     const ts = Date.parse(item.ts)
     if (Number.isNaN(ts)) continue
     const stale = mode === 'boot' ? ts < PROCESS_START_MS : ts < now - UNCLAIMED_TTL_MS
@@ -844,7 +850,7 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
   const workspaceRegistry = (ctx as unknown as { workspaceRegistry?: HostWorkspaceRegistry }).workspaceRegistry
   ctxServices = { sessions, workspaceRegistry }
   // review C10：装配即清理上个进程的未认领残骸（否则浏览器下次轮询会重复补建临时会话）。
-  try { purgeStaleUnclaimed('boot') } catch { /* 清理失败不阻断装配 */ }
+  try { purgeStaleUnclaimed('boot'); reapDoneCameras(queueDir(), tmpWorkspace()) } catch { /* 清理失败不阻断装配 */ }
   // Claim tickets are intentionally process-local. A browser/app restart drops them, which prevents
   // a previously unsent composer attachment from being reconstructed after restart.
   const draftLeases = new Map<string, DraftLease>()
@@ -933,7 +939,17 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
           })
           listState = answer.state
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-          res.end(JSON.stringify(answer.body))
+          // Never retry an uncertain camera admission. Active same-process tickets do not need
+          // a warning; after restart/expiry their fixed target is still available for recovery.
+          const active = new Set<string>()
+          for (const ticket of draftLeases.keys()) {
+            const lease = leaseFor(ticket)
+            if (lease?.cameraHandoffV2 && lease.requestId) active.add(lease.requestId)
+          }
+          const cameraHolds = answer.state.fingerprint !== null && !answer.state.fingerprint.includes('.camera-held-v2:') ? [] : listedCameraFiles(queueDir(), tmpWorkspace(), 'claimed')
+            .filter(item => !active.has(item.requestId))
+            .map(({requestId,targetSessionId,name}) => ({requestId,targetSessionId,name}))
+          res.end(JSON.stringify(cameraHolds.length ? { ...answer.body, cameraHolds } : answer.body))
           return
         }
         if (req.method !== 'POST') {
@@ -973,7 +989,14 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
           settled = true
           clearTimeout(timeout)
           try {
-            const parsed = JSON.parse(body) as { path?: string; origin?: unknown; targetSessionId?: string; requestId?: string; mediaType?: string }
+            const parsed = JSON.parse(body) as { cameraHandoffV2?: unknown; path?: string; origin?: unknown; targetSessionId?: string; requestId?: string; mediaType?: string }
+            if (Object.hasOwn(parsed, 'cameraHandoffV2')) {
+              if (parsed.path !== undefined || parsed.targetSessionId !== undefined || parsed.origin !== undefined) throw Error('mixed camera handoff envelope')
+              const receipt = admitCamera(queueDir(), tmpWorkspace(), parsed.requestId, parsed.cameraHandoffV2, recordOwnedTemp)
+              res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify(receipt))
+              return
+            }
             const path = parsed.path ?? ''
             // 来源随投递一起到达（壳侧 FileIncoming 负责在重试清单里保住它）。
             // 缺省/未知一律 external：漏传不得升级成「并入既有会话」。
@@ -1059,14 +1082,15 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
               res.end(JSON.stringify({ ok: false, error: 'incoming session is not ready' }))
               return
             }
-            const path = safeResolveInside(resolve(tmpWorkspace()), item.path)
+            const path = item.cameraHandoffV2 && !cameraSourceIsRegular(tmpWorkspace(), item.path) ? null : safeResolveInside(resolve(tmpWorkspace()), item.path)
             // 源已经不在（被清理、被搬走、被换成目录）时，**记录必须跟着清掉**：否则这条队列项
             // 永远留着，每次 claim 都 410，而浏览器侧对 claim 的失败是静默 return —— 每轮重载都会
             // 先建一张空会话再死在这条 410 上（review C10 同族：僵尸草稿 + 空会话堆积）。
             // 记录的语义是「还有可交付的字节」，字节没了记录就没有意义（与 content 的 410 立刻杀
             // lease 是同一口径，三处处置必须一致）。
             if (path === null || !existsSync(path)) {
-              rmSync(join(queueDir(), item.file), { force: true })
+              if (item.cameraHandoffV2 && item.requestId) moveCamera(queueDir(), item.requestId, 'queued', 'claimed')
+              else rmSync(join(queueDir(), item.file), { force: true })
               if (item.requestId !== undefined) {
                 targetedOutcomes.set(item.requestId, { targetSessionId: sessionId, state: 'removed' })
               }
@@ -1076,16 +1100,19 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
             }
             const current = statSync(path)
             if (!current.isFile()) {
-              rmSync(join(queueDir(), item.file), { force: true })
+              if (item.cameraHandoffV2 && item.requestId) moveCamera(queueDir(), item.requestId, 'queued', 'claimed')
+              else rmSync(join(queueDir(), item.file), { force: true })
               res.writeHead(410, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
               res.end(JSON.stringify({ ok: false, error: 'incoming source is not a file' }))
               return
             }
             // Claim happens only after the browser successfully opened the target session. Deleting
             // the record before bytes are fetched intentionally prevents restart-time draft recovery.
-            rmSync(join(queueDir(), item.file))
+            if (item.cameraHandoffV2 && item.requestId) moveCamera(queueDir(), item.requestId, 'queued', 'claimed')
+            else rmSync(join(queueDir(), item.file))
             const ticket = randomBytes(24).toString('base64url')
             draftLeases.set(ticket, {
+              cameraHandoffV2: item.cameraHandoffV2,
               entryId: item.id,
               sessionId,
               path,
@@ -1127,7 +1154,7 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
           res.end(JSON.stringify({ ok: false, error: 'draft ticket expired' }))
           return
         }
-        const path = safeResolveInside(resolve(tmpWorkspace()), lease.path)
+        const path = lease.cameraHandoffV2 && !cameraSourceIsRegular(tmpWorkspace(), lease.path) ? null : safeResolveInside(resolve(tmpWorkspace()), lease.path)
         if (path === null || !existsSync(path)) {
           draftLeases.delete(ticket)
           res.writeHead(410, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
@@ -1230,6 +1257,7 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
               return
             }
             const state = payload.outcome === 'draft-ready' ? 'draft-ready' : 'removed'
+            if (lease.cameraHandoffV2 && lease.requestId && state === 'draft-ready') moveCamera(queueDir(), lease.requestId, 'claimed', 'draft-ready')
             draftLeases.delete(ticket)
             completedDraftTickets.set(ticket, { entryId: lease.entryId, state })
             if (completedDraftTickets.size > 256) completedDraftTickets.delete(completedDraftTickets.keys().next().value!)

@@ -31,6 +31,81 @@ import java.nio.file.Files
 class FileIncomingOriginTest {
 
   @Test
+  fun pinnedCameraSurvivesBothActivityAndLedgerRecovery() {
+    val path = File("/tmp/photo.jpg")
+    val route = CameraCaptureRoute("request-1234", "session-aaaa1111-original")
+    val state = PhotoCapture.encodePending(path, path, 100L, route)
+    assertEquals(route, PhotoCapture.decodePending(state)?.route)
+    val line = FileIncoming.encodePendingLine(route.code, path.path)
+    assertEquals(route, CameraCaptureRoute.parse(FileIncoming.decodePendingLine(line)!!.first))
+    assertNull(CameraCaptureRoute.parse("camera-route:request-1234:broken"))
+    val malformed = JSONObject(state).put("cameraRoute", "camera-route:invalid")
+    assertNull(PhotoCapture.decodePending(malformed.toString()))
+  }
+
+  @Test
+  fun routedCameraLedgerAndBytesRemainOpaqueToOldWorkspaceCleanup() {
+    val root = Files.createTempDirectory("camera-downgrade").toFile()
+    try {
+      val workspace = File(root, "home/.dsh/workspaces/incoming").apply { mkdirs() }
+      val legacyLedger = File(workspace, ".pending-notify.ndjson")
+      val routeLedger = FileIncoming.cameraPendingFile(root)
+      val route = CameraCaptureRoute("request-1234", "session-aaaa1111-original")
+      val routedDir = requireNotNull(FileIncoming.cameraFilesDir(workspace))
+      val pending = File(routedDir, "pending.jpg").apply { writeText("image") }
+      val held = File(routedDir, "held.jpg").apply { writeText("image2") }
+      val done = File(routedDir, "done.jpg").apply { writeText("image3") }
+      val old = File(workspace, "share.pdf").apply { writeText("share") }
+      FileIncoming.writePending(routeLedger, listOf(route.code to pending.absolutePath))
+      val oldEntry = listOf(FileIncoming.ORIGIN_EXTERNAL to old.absolutePath)
+      FileIncoming.writePending(legacyLedger, oldEntry)
+      assertEquals(oldEntry, FileIncoming.readPending(legacyLedger))
+      // Old cleanup never descends: it tries to delete each direct child with File.delete().
+      for (name in FileIncoming.cleanupDeletions(workspace.list()!!.toList(), listOf(old.absolutePath))) {
+        File(workspace, name).delete()
+      }
+      assertEquals(listOf(route.code to pending.absolutePath), FileIncoming.readPending(routeLedger, routesOnly = true))
+      assertTrue(pending.isFile && held.isFile && done.isFile)
+      val queue = File(workspace, ".sessions").apply { mkdirs() }
+      File(queue, "capture-request-1234.camera-held-v2").writeText(JSONObject().put("path", held.absolutePath).toString())
+      File(queue, "capture-request-4321.camera-done-v2").writeText(JSONObject().put("path", done.absolutePath).toString())
+      val refs = FileIncoming.readQueuedSessionPaths(queue)
+      assertEquals(listOf(held.absolutePath), refs)
+      val now = System.currentTimeMillis()
+      for (f in listOf(pending, held, done)) assertTrue(f.setLastModified(now - 10_000))
+      FileIncoming.sweepWorkspace(workspace, listOf(pending.absolutePath), refs, now, 5_000)
+      assertTrue(pending.isFile && held.isFile)
+      assertFalse(done.exists())
+      routeLedger.writeText("unknown\t" + pending.absolutePath + "\n")
+      assertNull(FileIncoming.readPending(routeLedger, routesOnly = true))
+      assertTrue(pending.isFile)
+    } finally { root.deleteRecursively() }
+  }
+
+  @Test
+  fun cameraV2RequiresMatchingDurableReceiptAndNeverSendsLegacyEnvelope() {
+    val route = CameraCaptureRoute("request-1234", "session-aaaa1111-original")
+    val welcome = CameraCaptureRoute("request-5678", null)
+    for (entry in listOf(route, welcome)) {
+      val body = JSONObject(FileIncoming.cameraHandoffBody("/ws/.camera-v2/photo.jpg", entry))
+      assertFalse(body.has("path"))
+      assertFalse(body.has("targetSessionId"))
+      assertEquals(entry.requestId, body.getString("requestId"))
+      val nested = body.getJSONObject("cameraHandoffV2")
+      assertEquals("/ws/.camera-v2/photo.jpg", nested.getString("path"))
+      if (entry.sessionId != null) assertEquals(entry.sessionId, nested.getString("targetSessionId"))
+      else assertTrue(nested.isNull("targetSessionId"))
+      for (state in listOf("queued", "draft-ready", "held", "removed", "unknown")) {
+        val receipt = JSONObject().put("ok", true).put("cameraReceipt", JSONObject()
+          .put("requestId", entry.requestId).put("state", state)).toString()
+        assertEquals(state in setOf("queued", "draft-ready"), FileIncoming.cameraHandoffAccepted(receipt, entry))
+        assertFalse(FileIncoming.cameraHandoffAccepted(receipt, CameraCaptureRoute("different-id", null)))
+      }
+      assertFalse(FileIncoming.cameraHandoffAccepted("{\"ok\":true}", entry))
+    }
+  }
+
+  @Test
   fun overlayDeliveryCarriesImmutableTargetAndRequestIdentity() {
     val json = JSONObject(FileIncoming.targetedRequestBody("/tmp/picked", "camera", "session-a", "request-1234", "image/png"))
     assertEquals("session-a", json.getString("targetSessionId"))

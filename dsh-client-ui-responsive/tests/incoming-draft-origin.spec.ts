@@ -79,7 +79,7 @@ describe('camera 来件：并入当前会话（缺陷 1 的修复判据）', () 
     document.documentElement.setAttribute(SESSION_ID_ATTRIBUTE, 'session-aaaa1111-current')
     const { runtime, calls } = makeRuntime()
     const fetchImpl = queueFetch([
-      { entryId: 'photo-entry', origin: 'camera', state: 'received', name: 'photo-1.jpg', bytes: 7 },
+      { entryId: 'photo-entry', targetSessionId: 'session-aaaa1111-current', requestId: 'camera-identity', origin: 'camera', state: 'received', name: 'photo-1.jpg', bytes: 7 },
     ])
     await new IncomingDraftConsumer(fetchImpl, runtime).poll()
 
@@ -171,6 +171,7 @@ describe('camera 的当前会话已失效：回落新建且有界（不得死循
     expect(calls.create, '当前会话真的没了时必须回落新建，而不是让条目永远 deferred').toEqual(['/incoming'])
     expect(calls.attach).toHaveLength(1)
     expect(calls.attach[0]?.[0]).toBe('session-fallback-0001')
+    expect(calls.open).toEqual([]) // a legacy unbound photo must not take over the current screen
   })
 
   it('回落是**有界**的：scope 永远不可用时不会无限新建会话', async () => {
@@ -240,7 +241,7 @@ describe('camera JPEG draft admission without an overlay mediaType', () => {
       }
       if (path.endsWith('/complete')) return json({ ok: true })
       const entryId = queue.shift()
-      return json({ items: entryId ? [{ entryId, origin: 'camera', state: 'received', name: entryId + '.jpg', bytes: 3 }] : [] })
+      return json({ items: entryId ? [{ entryId, requestId: entryId + '-identity', targetSessionId: session, origin: 'camera', state: 'received', name: entryId + '.jpg', bytes: 3 }] : [] })
     }
     const consumer = new IncomingDraftConsumer(fetchImpl, runtime)
     for (let i = 0; i < 4; i++) await consumer.poll()

@@ -532,7 +532,7 @@ class PhotoCaptureTest {
     val controller = codeOnly(source("PhotoCaptureController.kt"))
     val resume = controller.substringAfter("is PhotoCapture.PendingRecovery.Resume ->")
       .substringBefore("is PhotoCapture.PendingRecovery.Lost ->")
-    assertTrue("Resume 的回执必须走 queueReceipt", resume.contains("reply = { payload -> queueReceipt(payload) }"))
+    assertTrue("Resume 的回执必须走 queueReceipt", resume.contains("reply = { payload -> queueReceipt(tagReceipt(payload, recovery.route)) }"))
     assertFalse("Resume 不得再用裸 pushToPage", resume.contains("pushToPage(payload)"))
     assertTrue("Lost 分支仍走 queueReceipt（对照）",
       controller.substringAfter("is PhotoCapture.PendingRecovery.Lost ->").contains("queueReceipt("))
@@ -559,11 +559,11 @@ class PhotoCaptureTest {
     val code = codeOnly(source("PhotoCapture.kt"))
     assertTrue(
       "Resume 必须携带 startedAt",
-      code.contains("data class Resume(val raw: File, val target: File, val startedAt: Long)"),
+      code.contains("data class Resume(val raw: File, val target: File, val startedAt: Long,"),
     )
     assertTrue(
       "classifyPending 必须透传 record.startedAt",
-      code.contains("PendingRecovery.Resume(raw, target, record.startedAt)"),
+      code.contains("PendingRecovery.Resume(raw, target, record.startedAt, record.route)"),
     )
   }
 

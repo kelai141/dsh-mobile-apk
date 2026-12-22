@@ -1,3 +1,4 @@
+import { SESSION_ID_ATTRIBUTE } from './session-marker.ts'
 import { COMPOSER_BACK_EVENT } from './back-stack.ts'
 import { zh, en, type ComposerSheetKey } from './composer-sheet.locales.ts'
 import { visibleViewport } from '../composer-popup-guard.ts'
@@ -982,7 +983,8 @@ export class ComposerSheet {
     this.photoGeneration = this.generation
     let reply: unknown
     try {
-      reply = bridge('capture')
+      const targetSessionId = document.documentElement.getAttribute(SESSION_ID_ATTRIBUTE)?.trim()
+      reply = bridge(targetSessionId ? JSON.stringify({ action: 'capture', targetSessionId }) : 'capture')
     } catch (error) {
       this.photoGeneration = null
       // 桥调用抛错（ROM 拦截 / WebView 正在销毁）：如实报错，不吞。
@@ -997,6 +999,7 @@ export class ComposerSheet {
       return
     }
     if (parsed.ok === true && parsed.accepted === true) {
+      this.photoRequestId = typeof parsed.requestId === 'string' ? parsed.requestId : undefined
       this.setStatus(t('photoStarting'))
       return
     }
@@ -1021,14 +1024,17 @@ export class ComposerSheet {
   }
 
   private photoGeneration: number | null = null
+  private photoRequestId?: string
 
   /** 成功时收起发起拍照的面板；迟到的回执不得关闭后来打开的面板。 */
   private onPhotoReceipt(payload: unknown): void {
+    const parsed = parseBridgeReply(payload)
+    if (parsed?.requestId !== this.photoRequestId) return // an earlier Activity/WebView capture cannot settle this one
     const generation = this.photoGeneration
+    this.photoRequestId = undefined
     this.photoGeneration = null
     if (generation === null || generation !== this.generation) return
     const t = this.text()
-    const parsed = parseBridgeReply(payload)
     if (parsed === null) {
       this.setStatus(t('photoUnknown'))
       return

@@ -174,9 +174,13 @@ export function isTerminalRefreshFailure(error: unknown): boolean {
 
 /** Drives one process-local external attachment flow. */
 export class IncomingDraftConsumer {
-  private busy = false
+  private listing = false
   private readonly admittedEntries = new Set<string>()
   private readonly pendingAcks = new Map<string, 'draft-ready' | 'removed'>()
+  private readonly confirming = new Set<string>()
+  private readonly cameraHoldWarned = new Set<string>()
+  private cameraHoldOverflowWarned = false
+  private static readonly MAX_CAMERA_HOLD_WARNINGS = 1024
   private readonly hydrating = new Set<string>()
   private readonly createdSessions = new Map<string, string>()
   /** review C10：逐条目的**真实失败**尝试计数与终止标记——补建/领取必须有限次。 */
@@ -186,8 +190,6 @@ export class IncomingDraftConsumer {
   private readonly exhausted = new Set<string>()
   /** 已经提示过「临时工作区不可用」的条目（S3-21：同一 entryId 只提示一次）。 */
   private readonly workspaceWarned = new Set<string>()
-  /** camera 来件「当前会话已失效 → 回落新建」的次数（有界，防无限空会话）。 */
-  private readonly scopeFallbacks = new Map<string, number>()
   private static readonly MAX_HYDRATE_ATTEMPTS = 5
   /**
    * issue #1570：作用域连续未就绪的**独立**上限（不占失败预算）。
@@ -200,9 +202,7 @@ export class IncomingDraftConsumer {
    * 30 拍（poll 间隔 4s，约 2 分钟）远大于实测冷启动绑定时间，同时给用户一个收敛点。
    */
   private static readonly MAX_SCOPE_DEFERRALS = 30
-  /** camera 来件回落新建会话的次数上限（当前会话被删掉时的收敛点）。 */
-  private static readonly MAX_SCOPE_FALLBACKS = 2
-  /** issue #1413：一批条目的并发上限。一条慢/失败不得阻塞同批其它条目。 */
+  /** issue #1413：所有批次共用的附件并发上限。 */
   private static readonly POLL_CONCURRENCY = 4
 
   /** @param fetchImpl authenticated same-origin fetch. @param runtime session/conversation bridge. */
@@ -213,26 +213,72 @@ export class IncomingDraftConsumer {
 
   /** Fetch eligible queue metadata and hydrate each blank-session attachment once. */
   async poll(): Promise<void> {
-    if (this.busy) return
-    this.busy = true
+    if (this.listing) return
+    this.listing = true
+    let items: IncomingDraftItem[]
     document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'fetching')
     try {
       await runBounded([...this.pendingAcks], IncomingDraftConsumer.POLL_CONCURRENCY, ([ticket, outcome]) => this.finish(ticket, outcome))
       const payload = await incomingDeadline(async signal => {
         const response = await this.fetchImpl('/api/android/file-incoming', { credentials: 'same-origin', cache: 'no-store', signal })
         return response.ok ? response.json().catch(() => null) : null
-      }) as { items?: unknown[] } | null
+      }) as { items?: unknown[]; cameraHolds?: unknown[] } | null
       if (!Array.isArray(payload?.items)) return
+      if (document.visibilityState === 'visible') this.notifyCameraHolds(payload.cameraHolds)
       document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'items:' + String(payload.items.length))
-      // issue #1413：有界并发，别让一条慢条目把整个队列串住。
-      const items = payload.items.map(itemOf).filter((i): i is IncomingDraftItem => i !== undefined)
+      items = payload.items.map(itemOf).filter((i): i is IncomingDraftItem => i !== undefined)
         .filter(i => document.visibilityState === 'visible' || i.targetSessionId !== undefined)
-      await runBounded(items, IncomingDraftConsumer.POLL_CONCURRENCY, (item) => this.hydrate(item))
     } catch (error) {
       console.warn('[dsh-mobile] incoming draft queue retry deferred:', String(error))
+      return
     } finally {
-      this.busy = false
+      this.listing = false
     }
+
+    // A claim consumes its queue record before the reply. Keep waiting for it by entryId,
+    // but let subsequent polls discover other files and use the remaining slots.
+    const slots = IncomingDraftConsumer.POLL_CONCURRENCY - this.hydrating.size
+    if (slots > 0) await runBounded(items, slots, item => this.hydrate(item))
+  }
+
+  /**
+   * A restarted engine can know the source survived without knowing whether the old page
+   * admitted its draft. Holds are informational only: never claim them or change sessions.
+   */
+  private notifyCameraHolds(value: unknown): void {
+    if (!Array.isArray(value)) return
+    const names: string[] = []
+    let count = 0
+    let overflow = false
+    for (const entry of value) {
+      if (entry === null || typeof entry !== 'object') continue
+      const { requestId, name, targetSessionId } = entry as Record<string, unknown>
+      if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,100}$/.test(requestId)
+        || typeof name !== 'string' || !name || name.length > 255 || name === '.' || name === '..'
+        || /[\/\\\u0000-\u001f\u007f]/.test(name)
+        || (targetSessionId !== undefined && (typeof targetSessionId !== 'string' || !/^session-[0-9a-f]{8}-/.test(targetSessionId)))
+        || this.cameraHoldWarned.has(requestId)) continue
+      if (this.cameraHoldWarned.size >= IncomingDraftConsumer.MAX_CAMERA_HOLD_WARNINGS) {
+        if (!this.cameraHoldOverflowWarned) {
+          this.cameraHoldOverflowWarned = true
+          overflow = true
+        }
+        continue
+      }
+      this.cameraHoldWarned.add(requestId)
+      count++
+      if (names.length < 6) names.push(name)
+    }
+    if (count === 0 && !overflow) return
+    const zh = (document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('zh')
+    const listed = names.length ? names.join(zh ? '、' : ', ') + (count > names.length || overflow ? (zh ? ' 等。' : ', and others. ') : (zh ? '。' : '. ')) : ''
+    reportUserFacingResult({
+      ok: false,
+      title: zh ? '请核对未确认的拍照附件' : 'Check unconfirmed camera attachments',
+      detail: listed + (zh
+        ? '引擎恢复后无法确定照片是否已加入草稿，未自动重投或发送。请先核对拍照时的会话草稿；如仍缺少照片，可在临时工作区的 .camera-v2 中查找原图（若仍存在），手动添加到正确会话。'
+        : 'After the engine restarted, camera draft admission could not be confirmed. No automatic retry or send was performed. First check the intended conversation draft. If the photo is missing, look for the original in .camera-v2 in the temporary workspace (if still present), and attach it to the correct conversation manually.'),
+    })
   }
 
   /**
@@ -288,7 +334,8 @@ export class IncomingDraftConsumer {
       console.warn('[dsh-mobile] incoming draft hydration exhausted; a fresh share is required:', item.name)
       const sessionId = item.targetSessionId ?? item.sessionId ?? this.createdSessions.get(item.entryId)
       const scope = sessionId === undefined ? undefined : this.runtime.sessionScope(sessionId)
-      const text = '外部附件草稿多次载入失败，已停止自动重试；请重新使用系统打开方式分享文件。'
+      const text = item.origin === 'camera' ? '无法打开拍照时的会话。照片没有发出；请在目标会话中从临时工作区手动添加。'
+        : '外部附件草稿多次载入失败，已停止自动重试；请重新使用系统打开方式分享文件。'
       if (scope !== undefined) {
         this.runtime.notify(scope, text)
       } else {
@@ -322,21 +369,6 @@ export class IncomingDraftConsumer {
   }
 
   /**
-   * camera 回落新建会话的**有界**判据。
-   *
-   * 为什么必须有界：回落路径会 createSession，而 createSession 在异常情况下每轮 poll 都可能
-   * 成功一次 ⇒ 无限空会话。这里用一张按 entryId 计数的表把回落次数封在
-   * [MAX_SCOPE_FALLBACKS]，超出即放弃本条（并让既有的 exhausted 提示接手）。
-   *
-   * @returns true = 还允许回落一次（并已记账）。
-   */
-  private fallbackFor(item: IncomingDraftItem): boolean {
-    const used = (this.scopeFallbacks.get(item.entryId) ?? 0) + 1
-    this.scopeFallbacks.set(item.entryId, used)
-    return used <= IncomingDraftConsumer.MAX_SCOPE_FALLBACKS
-  }
-
-  /**
    * 为一条来件新建空白会话（页面侧是唯一建会话的地方；见文件头注）。
    *
    * @returns 新会话 id；拿不到临时工作区或创建失败时 undefined（调用方直接 return，
@@ -355,7 +387,10 @@ export class IncomingDraftConsumer {
       document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'session-create-call')
       const sessionId = await this.runtime.createSession(cwd)
       this.createdSessions.set(item.entryId, sessionId)
-      try { this.runtime.openSession(sessionId) } catch { /* attachment handoff is Session-addressed */ }
+      // A photo captured at the welcome screen may complete after another tab/share opened B.
+      if (item.origin !== 'camera' || this.currentSessionId() === undefined) {
+        try { this.runtime.openSession(sessionId) } catch { /* attachment handoff is Session-addressed */ }
+      }
       document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'session-opened')
       return sessionId
     } catch (error) {
@@ -365,6 +400,8 @@ export class IncomingDraftConsumer {
   }
 
   private async hydrate(item: IncomingDraftItem): Promise<void> {
+    // A worker from another batch may have taken the last slot since the list was read.
+    if (this.hydrating.size >= IncomingDraftConsumer.POLL_CONCURRENCY) return
     if (this.hydrating.has(item.entryId) || this.admittedEntries.has(item.entryId)) return
     // issue #1570：**不得**在这里无条件计一次失败。hydrate 有三条非失败出口
     //（session-refresh-deferred / scope-deferred / createSession 暂不可用），
@@ -387,18 +424,17 @@ export class IncomingDraftConsumer {
         }
       }
       const locallyCreated = this.createdSessions.get(item.entryId)
-      // camera 来件的目标 = **页面当前会话**（缺陷 1 的落点）：不建新会话、也不做可见导航。
-      // 只在这里取一次；拿不到就落回原行为（下面 createSession 分支），不会静默丢件。
-      const cameraTarget = item.origin === 'camera' ? this.currentSessionId() : undefined
+      // Ordinary camera and overlay now share a real native target. Old/unbound captures use a
+      // separate blank draft: currentSessionId at polling time is not evidence of ownership.
       const targeted = item.targetSessionId !== undefined
-      let sessionId = item.targetSessionId ?? item.sessionId ?? locallyCreated ?? cameraTarget
+      let sessionId = item.targetSessionId ?? item.sessionId ?? locallyCreated
       if (sessionId !== undefined) {
         document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'session-refresh')
         try {
           // Only a server-created legacy id needs catalog refresh. A Session returned by the
           // standard client creator is already local; refreshing it can stall behind an unrelated
           // list request before its attachment handoff.
-          if (item.sessionId !== undefined) await this.runtime.refreshSessions()
+          if (!targeted && item.sessionId !== undefined) await this.runtime.refreshSessions()
         } catch (error) {
           // issue #1412：刷新失败**不得**丢掉条目自带的 sessionId。
           //
@@ -417,12 +453,12 @@ export class IncomingDraftConsumer {
         if (sessionId !== undefined) {
           // camera 来件已经在用户眼前那个会话里：**不得导航**。openSession 是可见导航，
           // 哪怕 id 相同也会把用户从当前视图甩走一次（拍照返回后画面跳走 = 缺陷本身）。
-          if (!targeted && sessionId !== cameraTarget) {
+          if (!targeted && item.origin !== 'camera') {
             try { this.runtime.openSession(sessionId) } catch { /* navigation may lag an addressable Session */ }
           }
           document.documentElement.setAttribute(
             'data-dsh-incoming-draft-poll',
-            sessionId === cameraTarget ? 'session-target-current' : 'session-opened',
+            targeted ? 'session-target-pinned' : 'session-opened',
           )
         }
       }
@@ -441,29 +477,18 @@ export class IncomingDraftConsumer {
       // issue #1413：**不原地自旋**。旧实现最多 100 × 100ms = 10s 卡在这一条上，而 poll 当时
       // 是串行的 ⇒ 队列里其余文件在这 10s 内一个都不处理。会话作用域在冷启动后很快绑定，
       // 条目留在队列里，下一轮 poll 再来即可。
-      let scope = this.runtime.sessionScope(sessionId)
+      // A missing/deleted pinned target must never fall back to the displayed conversation.
+      // Even a currently displayed camera Session can be retired by another batch
+      // while its claim is outstanding. Retain the exact chosen Session before claiming.
+      if (!targeted && item.origin === 'camera') {
+        try { release = await this.runtime.retainSession?.(sessionId) }
+        catch { this.scopeDeferralExhausted(item); return }
+      }
+      const scope = this.runtime.sessionScope(sessionId)
       if (scope === undefined) {
-        // camera 来件指向**页面当前会话**，而那个会话可能已经被删掉/失效（用户删了会话但
-        // 页面还没刷新）。此时「留在队列等下一轮」是**死循环**：会话真的没了，scope 永远
-        // undefined，条目永远不消失、每轮 poll 都白跑一次。
-        //
-        // 处置：camera 且当前会话 scope 不可用 ⇒ **回落新建会话**（用户意图是「把照片加进来」，
-        // 加不进当前会话就新建一个，总比丢失好），并且**有界**——回落次数计入既有的
-        // MAX_HYDRATE_ATTEMPTS 预算，不会无限新建。external 的既有行为不变（它本来就是新建）。
-        if (!targeted && item.origin === 'camera' && sessionId === cameraTarget && this.fallbackFor(item)) {
-          document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'scope-fallback-create')
-          this.createdSessions.delete(item.entryId)
-          const created = await this.createBlankSessionFor(item)
-          if (created === undefined) return
-          sessionId = created
-          scope = this.runtime.sessionScope(sessionId)
-        }
-        if (scope === undefined) {
-          // issue #1570：作用域未就绪 = 再等一拍，**不消耗失败预算**（它有自己的上限）。
-          document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'scope-deferred')
-          this.scopeDeferralExhausted(item)
-          return
-        }
+        document.documentElement.setAttribute('data-dsh-incoming-draft-poll', 'scope-deferred')
+        this.scopeDeferralExhausted(item)
+        return
       }
       let ticket = ''
       try {
@@ -499,7 +524,7 @@ export class IncomingDraftConsumer {
         // The camera ledger predates mediaType. DSH categorizes drafts by File.type, not filename.
         // Check only the JPEG signature of shell camera captures; never reclassify external shares.
         let type = item.mediaType ?? 'application/octet-stream'
-        if (!targeted && item.origin === 'camera' && item.mediaType === undefined && typeof blob.arrayBuffer === 'function') {
+        if (item.origin === 'camera' && item.mediaType === undefined && typeof blob.arrayBuffer === 'function') {
           const prefix = new Uint8Array(await blob.slice(0, 3).arrayBuffer())
           if (prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) type = 'image/jpeg'
         }
@@ -516,21 +541,34 @@ export class IncomingDraftConsumer {
         this.exhaustedFor(item)
       }
     } finally {
-      release?.()
       this.hydrating.delete(item.entryId)
+      release?.()
     }
   }
 
   private async finish(ticket: string, outcome: 'draft-ready' | 'removed'): Promise<void> {
-    this.pendingAcks.set(ticket, outcome)
+    // A transport may ignore AbortSignal. Release the UI deadline, but keep this ticket locked
+    // until its actual POST settles; a late success must not enqueue a redundant confirmation.
+    if (this.confirming.has(ticket)) return
+    // Hydration and each retry batch remain bounded. Do not count detached, timed-out
+    // confirmations against shared capacity: only this same ticket must wait for its own
+    // transport to settle, otherwise four stuck requests starve unrelated live tickets.
+    this.pendingAcks.delete(ticket)
+    this.confirming.add(ticket)
     try {
-      const response = await incomingDeadline(signal => this.fetchImpl('/api/android/file-incoming/complete', {
-        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, signal,
-        body: JSON.stringify({ ticket, outcome }),
-      }))
-      if (response.ok || response.status === 404 || response.status === 410) this.pendingAcks.delete(ticket)
-    } catch {
-      // The draft is browser-owned; an acknowledgement failure cannot recreate or send it.
-    }
+      await incomingDeadline(async signal => {
+        try {
+          const response = await this.fetchImpl('/api/android/file-incoming/complete', {
+            method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, signal,
+            body: JSON.stringify({ ticket, outcome }),
+          })
+          if (!response.ok && response.status !== 404 && response.status !== 410) this.pendingAcks.set(ticket, outcome)
+        } catch {
+          this.pendingAcks.set(ticket, outcome)
+        } finally {
+          this.confirming.delete(ticket)
+        }
+      })
+    } catch { /* wait for the in-flight POST; do not replay it on a timer */ }
   }
 }

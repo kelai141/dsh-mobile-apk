@@ -61,6 +61,53 @@ class PhotoPendingRecoveryTest {
   }
 
   @Test
+  fun routedCaptureStorageSurvivesOldReaderAndSweeperAndRecoversMalformedRouteIdentity() {
+    val root = tempDir()
+    try {
+      val cache = File(root, "cache").apply { mkdirs() }
+      val files = File(root, "files").apply { mkdirs() }
+      val oldOut = File(cache, "attachments")
+      val oldRaw = File(oldOut, "raw").apply { mkdirs() }
+      val routedOut = PhotoCapture.routedOutputDir(cache)
+      val routedRaw = PhotoCapture.routedRawDir(cache)
+      val raw = File(routedRaw, "raw-20261222-000000-000.jpg").apply { writeText("image") }
+      val target = File(routedOut, "photo-20261222-000000-000.jpg").apply { writeText("photo") }
+      val route = CameraCaptureRoute("request-1234", "session-aaaa1111-original")
+      val state = PhotoCapture.routedPendingStateFile(files)
+      state.writeText(PhotoCapture.encodePending(raw, target, 100L, route))
+      assertFalse(PhotoCapture.pendingStateFile(cache).exists())
+      PhotoCapture.sweepOld(oldOut, oldRaw, keep = 0)
+      assertTrue(raw.isFile && target.isFile)
+      assertEquals(route, PhotoCapture.decodePending(state.readText())?.route)
+      val damaged = JSONObject(state.readText()).put("cameraRoute", "camera-route:request-1234:bad").toString()
+      assertNull(PhotoCapture.decodePending(damaged))
+      assertEquals(route.requestId, PhotoCapture.pendingRequestId(damaged))
+      val kept = PhotoCapture.preserveMalformedRaw(damaged, routedRaw)
+      assertNotNull(kept)
+      assertEquals("image", kept!!.readText())
+      assertTrue(PhotoCapture.isKeptRawName(kept.name))
+      assertNull(PhotoCapture.preserveMalformedRaw(JSONObject(damaged).put("raw", target.absolutePath).toString(), routedRaw))
+      assertTrue(target.isFile)
+    } finally { root.deleteRecursively() }
+  }
+
+  @Test
+  fun delayedActivityResultCannotReplaceTheOriginalRecoveryReceiptWhileWebViewStarts() {
+    val queue = DeferredPhotoReceipts()
+    val sent = mutableListOf<String>()
+    val original = """{"requestId":"request-1234","detail":"pending-route-invalid: kept-raw.jpg"}"""
+    val late = """{"detail":"capture-result-without-pending"}"""
+    queue.offer(original)
+    queue.flush(false) { sent.add(it) }
+    queue.offer(late)
+    queue.flush(false) { sent.add(it) }
+    assertTrue(sent.isEmpty())
+    queue.flush(true) { sent.add(it) }
+    queue.flush(true) { sent.add(it) }
+    assertEquals(listOf(original, late), sent)
+  }
+
+  @Test
   fun malformedPendingRecordDecodesToAbsent() {
     assertNull(PhotoCapture.decodePending("not json"))
     assertNull(PhotoCapture.decodePending("{}"))
