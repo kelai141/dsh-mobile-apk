@@ -56,6 +56,7 @@ import { hasModelCatalogSectionLabels, patchModelCatalogSectionLabels } from './
 import { hasAccountFeedbackEntry, patchAccountFeedbackEntry } from './data/settings-account-feedback-entry.mjs'
 /* issue #1582：移除类补丁的**肯定式**判据（marker 在场 = 真的删过），见该模块头注释。 */
 import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
+import { androidQuotePlacement } from './data/android-quote-placement.mjs'
 import { chatTailMetrics } from './data/chat-tail-metrics.mjs'
 import { sessionDeleteStaging } from './data/session-delete-staging.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -261,6 +262,7 @@ function hasVersionedReadDigests(source) {
 }
 
 const IMPLS = {
+  'android-quote-placement': androidQuotePlacement,
   'chat-tail-metrics': chatTailMetrics,
   'session-delete-staging': { ...sessionDeleteStaging },
   'managed-port-bind-EP1': {
