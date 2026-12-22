@@ -124,7 +124,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
     val branch = between(flow, "if (engineAlreadyRunning) {", "if (!isCurrentEngineFlow(generation)) return@Thread")
     val freshAt = branch.indexOf("snapshotFresh()")
     val earlyExitAt = branch.indexOf("AlreadyRunningSnapshotDecision.OBSERVE_FRESH ->")
-    val showWebAt = branch.indexOf("activity.showWeb()")
+    val showWebAt = branch.indexOf("activity.showWeb(")
     assertTrue("分支里必须出现新鲜度判定", freshAt >= 0)
     assertTrue("新鲜度判定必须先于早退结论", freshAt < earlyExitAt)
     assertEquals("只有后续真实 HTTP 探活才能打开 WebView", -1, showWebAt)
@@ -133,7 +133,7 @@ class Issue1240StaleSnapshotAfterUpgradeTest {
     assertTrue("陈旧方向必须在 when 里显式列出", staleAt > earlyExitAt)
     assertFalse(
       "陈旧方向之后不得再无条件 showWeb（那等于把陈旧当就绪）",
-      branch.substring(staleAt).contains("activity.showWeb()"),
+      branch.substring(staleAt).contains("activity.showWeb("),
     )
   }
 

@@ -85,7 +85,7 @@ class CallSiteContractTest {
   fun configureWebViewDoesNotRefreshTheCookieOnTheMainThread() {
     val configure = memberBody(codeOnly(source("MainActivity.kt")), "private fun configureWebView()")
     assertTrue("FX-210.5：初始化必须交给确认端点后的导航入口", configure.contains("loadConfirmedEnginePage()"))
-    val load = memberBody(codeOnly(source("MainActivity.kt")), "private fun loadConfirmedEnginePage()")
+    val load = memberBody(codeOnly(source("MainActivity.kt")), "private fun loadConfirmedEnginePage(")
     assertTrue("FX-210.5：导航入口只允许零网络的本地 cookie", load.contains("EngineAuth.cookie(this)"))
     val beforeRefresh = configure.substringBefore("EngineAuth.refresh(this)")
     assertTrue("FX-210.5：refresh 只允许出现在后台线程块内", beforeRefresh.contains("Thread {"))
@@ -101,7 +101,7 @@ class CallSiteContractTest {
   @Test
   fun enginePageNavigationNeverInjectsCookieSynchronously() {
     val code = codeOnly(source("MainActivity.kt"))
-    val load = memberBody(code, "private fun loadConfirmedEnginePage()")
+    val load = memberBody(code, "private fun loadConfirmedEnginePage(")
     assertFalse(
       "issue #1914：导航入口不得同步调用 CookieManager.setCookie",
       load.contains("CookieManager.getInstance().setCookie"),
@@ -110,14 +110,14 @@ class CallSiteContractTest {
       "issue #1914：导航入口必须经工作线程注入后再导航",
       load.contains("engineCookieInjection.injectThen("),
     )
-    val recovery = memberBody(code, "private fun recoverPageIfPending()")
+    val recovery = memberBody(code, "private fun recoverPageIfPending(")
     assertFalse(
       "issue #1914：前台恢复路径同样不得同步写 cookie",
       recovery.contains("CookieManager.getInstance().setCookie"),
     )
     assertTrue(
       "issue #1914：恢复路径必须经同一注入器",
-      recovery.contains("engineCookieInjection.injectThen("),
+      recovery.contains("loadConfirmedEnginePage(expected, it)") && load.contains("engineCookieInjection.injectThen("),
     )
   }
 

@@ -6,6 +6,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ForegroundPageRecoveryPolicyTest {
+  @Test fun asyncCookieAndEndpointChangeKeepManualRecoveryUntilADispatch() {
+    val p = ForegroundPageRecoveryPolicy()
+    p.resume()
+    p.userReloadRequested()
+    assertEquals(null, p.prepareReload(0))
+    val old = p.prepareReload(11)!!
+    assertEquals(null, p.prepareReload(11)) // coalesce ticks during injection
+    assertFalse(p.mayDispatch(old, 0))
+    val next = p.prepareReload(12)!!
+    p.finishReload(old, false) // stale callback must not release newer claim
+    assertTrue(p.reloadPending)
+    assertTrue(p.mayDispatch(next, 12))
+    p.finishReload(next, false) // navigation threw: no false success
+    val retry = p.prepareReload(12)!!
+    p.finishReload(next, true) // late callback, same epoch and generation but different identity
+    assertTrue(p.reloadPending)
+    assertTrue(p.mayDispatch(retry, 12))
+    p.finishReload(retry, true)
+    assertFalse(p.reloadPending)
+    assertEquals(null, p.prepareReload(12))
+  }
+
+  @Test fun backgroundOrRendererLossSupersedesPendingCookieWithoutConsumingRecovery() {
+    val p = ForegroundPageRecoveryPolicy()
+    p.resume(); p.requestReload()
+    val old = p.prepareReload(42)!!
+    p.pause(); p.resume()
+    assertFalse(p.mayDispatch(old, 42))
+    val next = p.prepareReload(42)!!
+    p.rendererLost()
+    assertFalse(p.mayDispatch(next, 42))
+    p.finishReload(next, false)
+    assertEquals(ForegroundPageRecoveryPolicy.Recovery.RECREATE, p.takeRecovery())
+  }
+
   @Test fun pausedCallbacksStayStaleAfterAQuickResume() {
     val policy = ForegroundPageRecoveryPolicy()
     policy.resume()
