@@ -2,6 +2,8 @@
 from hashlib import sha256
 import io
 import json
+import os
+import subprocess
 import posixpath
 import tarfile
 from pathlib import Path
@@ -31,6 +33,73 @@ class CandidateIdentityTest(unittest.TestCase):
             self.assertEqual(verifier["check_manifest"](text, mode), (code, name))
             with self.assertRaisesRegex(ValueError, "wrong APK identity"):
                 verifier["check_manifest"](text, not mode)
+
+
+    def test_official_cua91_manifest_disjoint(self):
+        text = "package: name='com.dsharnessmobile.shell' versionCode='91' versionName='0.15.0-preview-cua-test91'\nminSdkVersion:'28'\n"
+        self.assertEqual(verifier["check_manifest"](text, cua91=True), (91, "0.15.0-preview-cua-test91"))
+        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua91": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                verifier["check_manifest"](text, **kwargs)
+        for bad in (text.replace("'91'", "'87'"), text.replace("cua-test91", "2"), text.replace("'28'", "'26'")):
+            with self.assertRaises(ValueError):
+                verifier["check_manifest"](bad, cua91=True)
+
+    def test_cua91_provenance_rejects_wrong_screen_head_branch_abi_or_version(self):
+        source = "a" * 40
+        env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_SHA=source,
+                   DSH_CUA91_EXPECTED_SHA=source, DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
+        check = verifier["check_cua91_source"]
+        check("arm64", "0.3.0-rc.2", source, env)
+        check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
+        for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
+                           ("GITHUB_SHA", "b" * 40), ("DSH_CUA91_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
+                           ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check("arm64", "0.3.0-rc.2", source, {**env, key: value})
+        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4")]:
+            with self.assertRaises(ValueError):
+                check(abi, version, source, env)
+
+
+class CandidateRequestTest(unittest.TestCase):
+    def test_first_add_stale_manual_sha_and_replay(self):
+        script = Path(__file__).with_name("check-cua91-request.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                "-c", "commit.gpgsign=false", *args], cwd=tmp, text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            def run(event, head, previous, **overrides):
+                env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
+                       "DSH_CUA91_EXPECTED_SHA": head, "BEFORE": previous, **overrides}
+                return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
+
+            git("init", "-q")
+            base = commit()
+            request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v91.request"
+            request.parent.mkdir(parents=True)
+            request.write_text("rc2-arm64-virtual-1-code91\n")
+            head = commit()
+            self.assertEqual(run("push", head, base), 0)
+            self.assertEqual(run("workflow_dispatch", head, base), 0)
+            for overrides in ({"GITHUB_REF": "refs/heads/topic"}, {"DSH_CUA91_EXPECTED_SHA": base}, {"GITHUB_SHA": base}):
+                self.assertNotEqual(run("workflow_dispatch", head, base, **overrides), 0)
+            self.assertNotEqual(run("pull_request", head, base), 0)
+            normal = commit()
+            self.assertNotEqual(run("push", normal, head), 0)
+            request.unlink()
+            removed = commit()
+            self.assertNotEqual(run("push", removed, normal), 0)
+            request.write_text("rc2-arm64-virtual-1-code91\n")
+            self.assertNotEqual(run("push", commit(), removed), 0)
+            git("checkout", "-q", base)
+            request.parent.mkdir(parents=True, exist_ok=True)
+            request.write_text("wrong config\n")
+            self.assertNotEqual(run("push", commit(), base), 0)
 
 
 class LicenseInventoryTest(unittest.TestCase):
