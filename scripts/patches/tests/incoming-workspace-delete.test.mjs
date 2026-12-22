@@ -129,6 +129,33 @@ test('legacy private path aliases retain their workspace and sessions; unrelated
   assert.equal((await live.cmd.delete({ workspaceId: 'legacy' })).deleted, true)
 })
 
+test('registration at the canonical target of a symlinked incoming directory stays protected', { skip: process.platform === 'win32' }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-incoming-leaf-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const parent = join(root, 'home', '.dsh', 'workspaces')
+  const launchPath = join(parent, 'incoming'), target = join(root, 'inbox-target')
+  mkdirSync(parent, { recursive: true })
+  mkdirSync(target)
+  symlinkSync(target, launchPath, 'dir')
+  const record = { ...rows[0], path: realpathSync.native(launchPath) }
+  const otherPath = join(root, 'other')
+  mkdirSync(otherPath)
+  const other = { ...rows[1], path: realpathSync.native(otherPath) }
+  const api = hostProbe(host.apply(hostSrc), { DSH_MOBILE_INCOMING_WORKSPACE: launchPath }, [record, other])
+  for (const views of [[record, other].map(api.view), [record, other].map(r => api.changed(r.id, r))]) {
+    const owner = provider(menu.apply(uiSrc), views, true)
+    assert.equal(owner.resolve({ workspaceId: record.id }).length, 0)
+    assert.equal(owner.resolve({ workspaceId: other.id })[0].id, 'delete')
+  }
+  await assert.rejects(api.cmd.delete({ workspaceId: record.id }), e => e.code === 'gateway/bad-request')
+  assert.deepEqual(api.touched, [])
+  assert.deepEqual(api.regs.get(record.id).sessionIds, ['s1'])
+  assert.equal((await api.cmd.delete({ workspaceId: other.id })).deleted, true)
+  unlinkSync(launchPath)
+  symlinkSync(otherPath, launchPath, 'dir')
+  assert.equal(api.changed(record.id, record).dshMobileKeepWorkspace, undefined)
+})
+
 test('resolution failure does not hide unrelated or unknown directories, or break exact-path protection', async () => {
   const launchPath = '/missing/app/files/home/.dsh/workspaces/incoming'
   const unresolved = '/also-missing/app/files/home/.dsh/workspaces/incoming'

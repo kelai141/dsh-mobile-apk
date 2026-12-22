@@ -406,6 +406,7 @@ class EngineService : Service() {
         callerCurrent = { isEpochCurrent(epoch) },
         // §6.3：按本拍真实间隔折算的标准拍数记账（20 秒拍 = 4 个标准拍）。
         units = units,
+        observedBoot = { EngineManager.watchdogBootObserved() },
       )
       if (!isEpochCurrent(epoch)) return
       // §6.3：只有健康且不在冷启动窗口时才用 20 秒拍；DEGRADED_*/DEAD/冷启动一律回到
@@ -423,7 +424,8 @@ class EngineService : Service() {
         WatchdogV2.TickAction.HOLD -> Unit
         WatchdogV2.TickAction.UNDO -> Unit
         WatchdogV2.TickAction.RESTART -> {
-          if (!isEpochCurrent(epoch)) return
+          val mayRestart = { isEpochCurrent(epoch) && !EngineManager.watchdogBootObserved() }
+          if (!mayRestart()) return
           if (plan.force) {
             engineManager.mirrorDiagnosticsToShared("engine-boot-hung")
             LogCollector.log("dsh-watchdog", "tracked child exceeded boot deadline; forcing one controlled restart")
@@ -440,7 +442,8 @@ class EngineService : Service() {
           noteWakeActivity()
           // issue #684：让行（刷新中）不算「已发起」——日志要如实区分，否则排障时
           // 「accepted=true 但进程不在」无法归因。
-          val startOutcome = engineManager.startEngine(force = plan.force)
+          val startOutcome = engineManager.startEngine(force = plan.force, watchdogMayRestart = mayRestart)
+          if (startOutcome == EngineStartOutcome.DEFERRED_WATCHDOG) return
           val requested = startOutcome == EngineStartOutcome.STARTED
           if (!isEpochCurrent(epoch)) return
           val delayMs = WatchdogV2.nextDelayMs()

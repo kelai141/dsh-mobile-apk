@@ -84,6 +84,69 @@ object OwnershipRepair {
     )
   }
 
+  internal enum class CredentialModeResult { ABSENT, PRIVATE, TIGHTENED, SKIPPED_UNSAFE }
+
+  /** Removing group/other bits must never introduce owner read or write access. */
+  internal fun mayTightenCredentialMode(mode: Int): Boolean =
+    mode and 0x3f != 0 && mode and 0x180 == 0x180
+
+
+  /**
+   * No root transport and no credential reads: tighten only the credential inode under the
+   * Android-provided filesDir, while it is pinned and owned by this app's effective UID.
+   * Reuse the same no-follow directory handles as ownership maintenance without calling chown.
+   */
+  internal fun restrictStartupCredentialMode(filesDir: java.io.File): CredentialModeResult {
+    val uid = android.os.Process.myUid()
+    if (android.os.Build.VERSION.SDK_INT < 30 || Os.geteuid() != uid || Os.getuid() != uid ||
+        !OwnershipRepairCore.isAppUid(uid)) return CredentialModeResult.SKIPPED_UNSAFE
+    val backend = AndroidBackend(uid)
+    fun open(childOf: OwnershipRepairCore.Handle, name: String, directory: Boolean): OwnershipRepairCore.Handle? =
+      when (val child = backend.openChild(childOf, name, directory)) {
+        is OwnershipRepairCore.OpenResult.Opened -> child.handle
+        else -> null
+      }
+    try {
+      backend.openAnchor(filesDir.absolutePath).use { root ->
+        val device = backend.stat(root).device
+        fun ownedDirectory(dir: OwnershipRepairCore.Handle): Boolean {
+          val stat = backend.stat(dir)
+          return stat.kind == OwnershipRepairCore.Kind.DIRECTORY && stat.uid == uid && stat.device == device
+        }
+        if (!ownedDirectory(root)) return CredentialModeResult.SKIPPED_UNSAFE
+        val home = open(root, "home", true) ?: return CredentialModeResult.SKIPPED_UNSAFE
+        home.use {
+          if (!ownedDirectory(home)) return CredentialModeResult.SKIPPED_UNSAFE
+          val dsh = open(home, ".dsh", true) ?: return CredentialModeResult.SKIPPED_UNSAFE
+          dsh.use {
+            if (!ownedDirectory(dsh)) return CredentialModeResult.SKIPPED_UNSAFE
+            val file = open(dsh, ".credentials.yaml", false) ?: return CredentialModeResult.SKIPPED_UNSAFE
+            file.use {
+              val held = file as AndroidHandle
+              val before = Os.fstat(held.fd)
+              fun safe(stat: android.system.StructStat): Boolean =
+                OsConstants.S_ISREG(stat.st_mode) && stat.st_uid == uid && stat.st_dev == device && stat.st_nlink == 1L
+              if (!safe(before)) return CredentialModeResult.SKIPPED_UNSAFE
+              if (before.st_mode and 0x3f == 0) return CredentialModeResult.PRIVATE
+              val visible = Os.lstat((dsh as AndroidHandle).procPath + "/.credentials.yaml")
+              if (!safe(visible) || visible.st_ino != before.st_ino ||
+                  !mayTightenCredentialMode(visible.st_mode)) return CredentialModeResult.SKIPPED_UNSAFE
+              // The actual mutation targets only the already-verified handle; no path chmod.
+              Os.fchmod(held.fd, 0x180) // 0600
+              val after = Os.fstat(held.fd)
+              return if (safe(after) && after.st_ino == before.st_ino && after.st_mode and 0x1ff == 0x180)
+                CredentialModeResult.TIGHTENED else CredentialModeResult.SKIPPED_UNSAFE
+            }
+          }
+        }
+      }
+    } catch (error: ErrnoException) {
+      return if (error.errno == OsConstants.ENOENT) CredentialModeResult.ABSENT else CredentialModeResult.SKIPPED_UNSAFE
+    } catch (_: Exception) {
+      return CredentialModeResult.SKIPPED_UNSAFE
+    }
+  }
+
   private fun protectedHardlinksEnabled(): Boolean = try {
     val fd = Os.open("/proc/sys/fs/protected_hardlinks", OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW, 0)
     try {

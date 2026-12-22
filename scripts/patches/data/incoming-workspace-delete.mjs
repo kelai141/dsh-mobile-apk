@@ -6,7 +6,8 @@ const menuMarker = 'dsh-mobile incoming workspace menu'
 
 // The shell supplies its FileIncoming path without touching disk. Older registry
 // entries can use a different private prefix (e.g. /data/user/0 vs /data/data)
-// while retaining the fixed FileIncoming suffix and their original sessions.
+// while retaining the fixed suffix. New registrations use the resolved path,
+// which need not have that suffix when the incoming directory is itself a link.
 const changes = [
   ['function workspaceView(workspace) {', `/* ${hostMarker} */
 import { realpathSync as dshMobileRealpathSync } from "node:fs";
@@ -14,11 +15,14 @@ function dshMobileIsIncomingWorkspace(path) {
 	const protectedPath = process.env.DSH_MOBILE_INCOMING_WORKSPACE;
 	if (typeof protectedPath !== "string" || !protectedPath.startsWith("/") || typeof path !== "string") return false;
 	if (path === protectedPath) return true;
-	// Check the legacy layout before doing I/O. The suffix alone is never proof.
-	const suffix = "/home/.dsh/workspaces/incoming";
-	if (!path.startsWith("/") || !path.endsWith(suffix) || !protectedPath.endsWith(suffix)) return false;
+	if (!path.startsWith("/")) return false;
 	try {
-		return dshMobileRealpathSync.native(path) === dshMobileRealpathSync.native(protectedPath);
+		const target = dshMobileRealpathSync.native(protectedPath);
+		if (path === target) return true;
+		// Only probe a registered path for the legacy private spelling. A matching
+		// name or suffix is never itself proof, and ordinary paths are never opened.
+		const suffix = "/home/.dsh/workspaces/incoming";
+		return path.endsWith(suffix) && protectedPath.endsWith(suffix) && dshMobileRealpathSync.native(path) === target;
 	} catch {
 		// A missing or unreadable path is not evidence of an alias. The exact
 		// shell-owned spelling is still protected above, without filesystem I/O.
