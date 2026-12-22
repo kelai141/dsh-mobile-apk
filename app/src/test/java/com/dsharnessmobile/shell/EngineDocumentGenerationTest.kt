@@ -9,22 +9,26 @@ class EngineDocumentGenerationTest {
     fun source(name: String) = listOf("src/main/java", "app/src/main/java")
       .map { File(it, "com/dsharnessmobile/shell/$name.kt") }.first { it.isFile }.readText()
     val main = source("MainActivity")
-    val show = main.substringAfter("internal fun showWeb(confirmed: Long)").substringBefore("guideRenderer.showWeb()")
+    val show = main.substringAfter("internal fun showWeb(confirmed: Long, observedOwner: String?)").substringBefore("guideRenderer.showWeb()")
     val rebind = show.substringAfter("else if (engineDocument.needsRefresh(confirmed)")
     assertNotEquals(show, rebind)
     assertTrue(show.indexOf("if (!pageUiActive)") in 0 until show.indexOf("engineDocument.needsRefresh("))
-    assertTrue(rebind.indexOf("engineDocument.matches(confirmed, EngineEndpoint.confirmedGeneration)") in 0 until rebind.indexOf("webView.reload()"))
+    assertTrue(rebind.indexOf("observedChildStillOwnsGeneration()") in 0 until rebind.indexOf("webView.reload()"))
     assertTrue(rebind.indexOf("webView.reload()") in 0 until rebind.indexOf("engineDocument.navigated(confirmed)"))
     assertFalse(rebind.contains("clearCache"))
     assertFalse(show.contains("val confirmed = EngineEndpoint.confirmedGeneration"))
     val probe = source("EngineStartFlow").substringAfter("if (httpAlive) {").substringBefore("} else if (activity.enginePageFailed")
-    assertTrue(probe.contains("activity.showWeb(probedEngine)"))
+    assertTrue(probe.contains("activity.showWeb(probedEngine, probedOwner)"))
+    assertTrue(probe.contains("activity.needsEnginePresentation(probedEngine)"))
+    assertTrue(show.contains("confirmed, observedOwner, EngineManager.liveOwnedBootToken(), EngineEndpoint.confirmedGeneration"))
+    assertTrue(show.contains("loadConfirmedEnginePage(confirmed, retryOwnerValid = ::observedChildStillOwnsGeneration)"))
     val nav = main.substringAfter("val targetEngine = EngineEndpoint.confirmedGeneration").substringBefore("downloadSaver.openInExternalBrowser")
     assertTrue(nav.indexOf("!request.isForMainFrame") in 0 until nav.indexOf("view.loadUrl(url)"))
     assertTrue(nav.indexOf("isFragmentNavigation(view.url, url)") in 0 until nav.indexOf("view.loadUrl(url)"))
     assertTrue(nav.indexOf("view.loadUrl(url)") in 0 until nav.indexOf("engineDocument.navigated(targetEngine)"))
     val callback = main.substringAfter("fun navigate() {").substringBefore("} catch (e: Exception)")
     val dispatch = callback.indexOf("webView.reload()")
+    assertTrue(callback.indexOf("retryOwnerValid?.invoke() == false") in 0 until dispatch)
     assertTrue(callback.indexOf("mayDispatch(ticket, generation)") in 0 until dispatch)
     assertTrue(dispatch in 0 until callback.indexOf("enginePageFailed = false"))
     assertTrue(dispatch in 0 until callback.indexOf("showTestNotification("))
@@ -88,6 +92,43 @@ class EngineDocumentGenerationTest {
     workers.removeFirst().run(); main.removeFirst().run()
     assertEquals(listOf(3L), actual); assertEquals(1, notices); assertFalse(errorPage)
     assertFalse(page.needsRefresh(3)); assertFalse(recovery.reloadPending)
+  }
+
+  @Test fun supersededFirstCookieLoadWithNoGuideOrPriorDocumentRetriesExactlyOnce() {
+    val page = EngineDocumentGeneration()
+    val workers = java.util.ArrayDeque<Runnable>()
+    val main = java.util.ArrayDeque<Runnable>()
+    val cookies = EngineCookieInjection({}, workers::addLast, main::addLast)
+    val loads = mutableListOf<Long>()
+    var engine = 1L
+    fun request(g: Long) {
+      if (!page.startingBootstrap(g)) return
+      cookies.injectThen("fixture") {
+        if (page.matches(g, engine)) { loads.add(g); page.navigated(g) }
+        page.bootstrapFinished(g)
+      }
+    }
+    request(engine); request(engine)
+    assertEquals(1, workers.size)
+    workers.removeFirst().run(); engine = 0; main.removeFirst().run()
+    assertTrue(loads.isEmpty()); assertFalse(page.needsPresentation(engine))
+    engine = 2L
+    repeat(3) { if (page.needsPresentation(engine)) request(engine) }
+    assertEquals(1, workers.size)
+    workers.removeFirst().run(); main.removeFirst().run()
+    assertEquals(listOf(2L), loads); assertFalse(page.needsPresentation(engine))
+  }
+
+  @Test fun automaticReplacementRequiresTheSameLiveManagedChildNotJustTheSameEndpoint() {
+    val page = EngineDocumentGeneration().apply { navigated(1) }
+    fun tryRemount(observed: String?, live: String?, current: Long): Boolean {
+      if (!page.needsRefresh(2) || !page.matchesOwner(2, observed, live, current)) return false
+      page.navigated(2); return true
+    }
+    assertFalse(tryRemount(null, null, 2)); assertFalse(tryRemount(null, "b", 2))
+    assertFalse(tryRemount("a", null, 2)); assertFalse(tryRemount("a", "b", 2))
+    assertFalse(tryRemount("a", "a", 3)); assertFalse(tryRemount("a", "a", 0))
+    assertTrue(tryRemount("b", "b", 2)); assertFalse(tryRemount("b", "b", 2))
   }
 
   @Test fun samePortThreeGenerationsEachRemountExactlyOnce() {

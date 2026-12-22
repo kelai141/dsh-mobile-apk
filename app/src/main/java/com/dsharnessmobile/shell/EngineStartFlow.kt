@@ -67,6 +67,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       val monitor = this
       Thread {
         val probedEngine = EngineEndpoint.confirmedGeneration
+        val probedOwner = EngineManager.liveOwnedBootToken()
         val probe = try { EngineProbe.check(1_500) } catch (_: Exception) { null }
         val httpAlive = probe?.optBoolean("running", false) == true
         val portAlive = EngineProbe.portReachable(500)
@@ -88,9 +89,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                 // 否则那些世代只有 t_listen（TCP）而没有首个响应读数，C1 在门禁里会被判 SKIP 而非判绿。
                 LogCollector.markFirstHttp(activity)
                 val replaced = probedEngine > 0 && probedEngine == EngineEndpoint.confirmedGeneration &&
-                  !activity.enginePageFailed && activity.documentFromPreviousEngine(probedEngine)
+                  !activity.enginePageFailed && activity.needsEnginePresentation(probedEngine)
                 if (activity.guideView.visibility == View.VISIBLE || replaced || activity.pageRecovery.reloadPending) {
-                  activity.showWeb(probedEngine)
+                  activity.showWeb(probedEngine, probedOwner)
                 } else if (activity.enginePageFailed &&
                   System.currentTimeMillis() - lastEnginePageReloadAt > ENGINE_PAGE_RELOAD_INTERVAL_MS && EnginePageRetryPolicy.decide(activity.enginePageFailed, true, activity.pageRecovery.foreground, activity.pageRecovery.rendererGone, activity.userClosedEngine, activity.pageRecovery.retryBudgetSpent(currentStartGeneration), 0L, 0L) == EnginePageRetryPolicy.Decision.RETRY
                 ) {
@@ -1110,6 +1111,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       val pollStepMs = ENGINE_BOOT_POLL_STEP_MS
       val pollStartedAt = SystemClock.elapsedRealtime()
       var readyEngine = 0L
+      var readyOwner: String? = null
       val poll = awaitForegroundEngineBoot(
         budgetMs = pollBudgetMs,
         stepMs = pollStepMs,
@@ -1123,6 +1125,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
           // 必须触发重新认证，**不能**当成「已就绪」放行（旧实现正是这样把用户留在 401 页面且无出口），
           // 也**不能**当成「引擎死亡」（`running` 仍含 401 ⇒ engineProcessAlive 路径不变，D3/W2 不受影响）。
           val before = EngineEndpoint.confirmedGeneration
+          val ownerBefore = EngineManager.liveOwnedBootToken()
           val probe = EngineProbe.check()
           requireCurrentEngineFlow(generation)
           // check() may publish a previously unbound endpoint. In that case accept only
@@ -1143,7 +1146,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             // 认证刷新后本拍不算就绪：继续轮询，下一拍 200 才是真的就绪。
             return@probeReady false
           }
-          isReadyEngineHttp(probe.optInt("code", -1)).also { if (it) readyEngine = before }
+          isReadyEngineHttp(probe.optInt("code", -1)).also {
+            if (it) { readyEngine = before; readyOwner = ownerBefore }
+          }
         },
         onObserveChild = { child, deadline ->
           EngineManager.observeForegroundBoot(token, child, deadline) {
@@ -1225,7 +1230,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         requireCurrentEngineFlow(generation)
         startEngineService()
         applyShizukuKeepAlive(generation)
-        activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb(readyEngine) }
+        activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb(readyEngine, readyOwner) }
       } else {
         // 进程还活着或另一路仍在准备，但本轮等待结束仍未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
         // 引擎仍在启动，3s engineMonitorRunnable 会兜底切界面。

@@ -19,8 +19,8 @@
     "scripts/verify-browser-panel.mjs:123": 3,
     "plugins/dsh-android-file-open/src/index.ts:43": 1,
     "GuidePageRenderer.kt:363": 1,
-    "EngineStartFlow.kt:99": 1,
-    "EngineStartFlow.kt:430": 1,
+    "EngineStartFlow.kt:100": 1,
+    "EngineStartFlow.kt:431": 1,
     "ARCHITECTURE.md:15": 1,
     "docs/AGENTS/ARCHITECTURE.md:12": 2,
     "docs/AGENTS/ARCHITECTURE.md:15": 2,
@@ -187,15 +187,15 @@
     "docs/AGENTS/emulator-test-protocol.md:29": 2,
     "docs/AGENTS/emulator-test-protocol.md:61": 2,
     "docs/AGENTS/emulator-test-protocol.md:4": 2,
-    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:411": 1,
+    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:412": 1,
     "app/src/main/java/com/dsharnessmobile/shell/WebUiChrome.kt:19": 1,
-    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:297": 1,
+    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:298": 1,
     "app/src/main/java/com/dsharnessmobile/shell/ApkUpdateAction.kt:245": 1,
     "app/src/main/java/com/dsharnessmobile/shell/BootReceiver.kt:24": 1,
-    "EngineStartFlow.kt:348": 1,
+    "EngineStartFlow.kt:349": 1,
     "WatchdogV2.kt:258": 1,
     "LogCollector.kt:405": 1,
-    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:430": 1,
+    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:431": 1,
     "app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt:68": 1,
     "app/src/main/java/com/dsharnessmobile/shell/DownloadSaver.kt:101": 1,
     "app/src/main/java/com/dsharnessmobile/shell/PublicRepoProvision.kt:1": 1,
@@ -544,13 +544,13 @@
     "DownloadSaver.kt:61": [
       "* 回退 MediaStore.Downloads。仅接受引擎同源 URL；流式写入并设大小上限。"
     ],
-    "EngineStartFlow.kt:348": [
+    "EngineStartFlow.kt:349": [
       "/**"
     ],
-    "EngineStartFlow.kt:430": [
+    "EngineStartFlow.kt:431": [
       "internal val clientPluginFailureIds: List<String> get() = clientPluginFailureReasonIds"
     ],
-    "EngineStartFlow.kt:99": [
+    "EngineStartFlow.kt:100": [
       "// of leaving the user on ERR_CONNECTION_REFUSED."
     ],
     "FileIncoming.kt:32": [
@@ -793,13 +793,13 @@
     "app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt:68": [
       "*"
     ],
-    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:297": [
+    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:298": [
       "/**"
     ],
-    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:411": [
+    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:412": [
       "// 复用即重载环。latch 是独立的、只有用户显式动作才解除的闸门。"
     ],
-    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:430": [
+    "app/src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt:431": [
       "internal val clientPluginFailureIds: List<String> get() = clientPluginFailureReasonIds"
     ],
     "app/src/main/java/com/dsharnessmobile/shell/FileIncoming.kt:32": [

@@ -12,7 +12,7 @@
       "holder": "每个 MainActivity 的 EngineDocumentGeneration，仅主线程、非持久化",
       "writePath": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/MainActivity.kt:loadConfirmedEnginePage / showWeb / shouldOverrideUrlLoading，在已确认的整页导航下发后记账；同文档跳转不记账",
       "sourceOfTruth": "EngineEndpoint.confirmedGeneration（EngineManager 自有子进程日志确认），非端口与设置开关",
-      "syncPath": "新代已确认且前台 HTTP 就绪后比较文档世代，同一地址仅重载一次；后台与未确认不消费",
+      "syncPath": "前台 HTTP 观察与发起自动换代导航时，须为同一存活受管子进程和确认世代；同址仅重载一次。首航 cookie 尚未回调时保留候选，换代后在新观察上补一次；不挤占显式恢复或清空会话",
       "evidence": { "kind": "grep", "file": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/MainActivity.kt", "pattern": "engineDocument.navigated" }
     },
     {

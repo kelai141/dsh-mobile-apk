@@ -129,7 +129,7 @@ class ForegroundEngineBootTest {
     val common = src.substringAfter("val startOutcome = if (observeExisting) EngineStartOutcome.STARTED else activity.engineManager.startEngine()")
     val ordered = listOf("awaitForegroundEngineBoot(", "val before = EngineEndpoint.confirmedGeneration",
       "EngineProbe.check()", "before != EngineEndpoint.confirmedGeneration", "isReadyEngineHttp(",
-      "poll == ForegroundBootResult.READY", "if (booted)", "markFirstHttp(", "activity.showWeb(readyEngine)")
+      "poll == ForegroundBootResult.READY", "if (booted)", "markFirstHttp(", "activity.showWeb(readyEngine, readyOwner)")
     var at = -1
     ordered.forEach { key -> val next = common.indexOf(key, at + 1); assertTrue("Missing or out of order: " + key, next > at); at = next }
     assertTrue(src.contains("!activity.engineManager.trackedChildAlive() && CompileCachePolicy.shouldPurgeOnRetry"))
@@ -145,7 +145,7 @@ class ForegroundEngineBootTest {
     assertTrue(ready.indexOf("markFirstHttp(") in 0 until cold)
     assertTrue(cold in 0 until flush)
     assertTrue(ready.substring(cold, flush).contains("requireCurrentEngineFlow(generation)"))
-    assertTrue(flush in 0 until ready.indexOf("activity.showWeb(readyEngine)"))
+    assertTrue(flush in 0 until ready.indexOf("activity.showWeb(readyEngine, readyOwner)"))
     assertFalse(flow.contains("flushAfterEngineReady"))
     val files = shellSource("FileIncoming.kt")
     val queue = files.substringAfter("fun flushPending(context: Context): Boolean").substringBefore("fun processIncomingIntent(")

@@ -444,16 +444,17 @@ class MainActivity : ComponentActivity() {
 
   private val engineDocument = EngineDocumentGeneration()
   private var pendingPresentationEngine = 0L
+  private var pendingPresentationOwner: String? = null
   private var notifyManualReload = false
 
   /** Normal focus, reconnects and settings changes alone never discard the document. */
-  internal fun documentFromPreviousEngine(confirmed: Long): Boolean =
-    engineDocument.needsRefresh(confirmed)
+  internal fun needsEnginePresentation(confirmed: Long): Boolean =
+    engineDocument.needsPresentation(confirmed)
 
   /** 恢复 WebUI（委托 GuidePageRenderer）。 */
-  internal fun showWeb() = showWeb(pendingPresentationEngine)
+  internal fun showWeb() = showWeb(pendingPresentationEngine, pendingPresentationOwner)
 
-  internal fun showWeb(confirmed: Long) {
+  internal fun showWeb(confirmed: Long, observedOwner: String?) {
     if (userClosedEngine || EngineService.userShutdown || isFinishing || isDestroyed || !webViewReady) return
     if (engineManager.snapshotFingerprintProblem() != null) return
     // 插件装配失败 latch（CONTRACT §4）：latch 期内**不得**把坏页面推回前台。
@@ -465,7 +466,16 @@ class MainActivity : ComponentActivity() {
     // 位置：放在既有早退之后、展示之前——不改变任何既有早退的判据。
     if (engineFlow.clientPluginTreeFailedLatch) return
     if (!engineDocument.matches(confirmed, EngineEndpoint.confirmedGeneration)) return
-    if (!pageUiActive) { pendingPresentationEngine = confirmed; pendingWebPresentation = true; return }
+    if (!pageUiActive) {
+      pendingPresentationEngine = confirmed; pendingPresentationOwner = observedOwner
+      pendingWebPresentation = true
+      return
+    }
+    // Only our newly automatic replacement navigation requires proof from both ends
+    // of the HTTP observation. Ordinary first boot and explicit recovery keep their contracts.
+    fun observedChildStillOwnsGeneration() = engineDocument.matchesOwner(
+      confirmed, observedOwner, EngineManager.liveOwnedBootToken(), EngineEndpoint.confirmedGeneration,
+    )
     pendingWebPresentation = false
     if (pageRecovery.reloadPending) {
       recoverPageIfPending(confirmed)
@@ -483,9 +493,11 @@ class MainActivity : ComponentActivity() {
     } else {
       val current = runCatching { webView.url }.getOrNull()
       if (current.isNullOrBlank() || current == "about:blank" || !EngineProbe.isEngineOrigin(current)) {
-        loadConfirmedEnginePage(confirmed)
-      } else if (engineDocument.needsRefresh(confirmed) &&
-        engineDocument.matches(confirmed, EngineEndpoint.confirmedGeneration)) {
+        if (engineDocument.needsBootstrapRetry(confirmed)) {
+          if (!observedChildStillOwnsGeneration()) return
+          loadConfirmedEnginePage(confirmed, retryOwnerValid = ::observedChildStillOwnsGeneration)
+        } else loadConfirmedEnginePage(confirmed)
+      } else if (engineDocument.needsRefresh(confirmed) && observedChildStillOwnsGeneration()) {
         // Never stamp a newer endpoint that was not the subject of this HTTP observation.
         webView.reload()
         engineDocument.navigated(confirmed)
@@ -534,6 +546,7 @@ class MainActivity : ComponentActivity() {
   private fun loadConfirmedEnginePage(
     generation: Long = EngineEndpoint.confirmedGeneration,
     ticket: ForegroundPageRecoveryPolicy.ReloadTicket? = null,
+    retryOwnerValid: (() -> Boolean)? = null,
   ) {
     fun finish(dispatched: Boolean) {
       if (ticket != null) pageRecovery.finishReload(ticket, dispatched)
@@ -543,6 +556,7 @@ class MainActivity : ComponentActivity() {
       return
     }
     if (ticket == null && pageRecovery.reloadPending) { recoverPageIfPending(generation); return }
+    if (ticket == null && !engineDocument.startingBootstrap(generation)) return
     val target = EngineProbe.ENGINE_URL
     val reloadCurrent = ticket != null && EngineProbe.isEngineOrigin(webView.url.orEmpty())
     if (!reloadCurrent) {
@@ -558,7 +572,7 @@ class MainActivity : ComponentActivity() {
       var issued = false
       try {
         if (!webViewReady || userClosedEngine || EngineService.userShutdown || pageRecovery.rendererGone || isFinishing || isDestroyed ||
-          !engineDocument.matches(generation, EngineEndpoint.confirmedGeneration)) return
+          !engineDocument.matches(generation, EngineEndpoint.confirmedGeneration) || retryOwnerValid?.invoke() == false) return
         if (ticket != null && (!pageRecovery.mayDispatch(ticket, generation) ||
           pendingCookie != pendingEngineCookie || reloadCurrent != EngineProbe.isEngineOrigin(webView.url.orEmpty()))) return
         if (ticket == null && pageRecovery.reloadPending) return
@@ -584,7 +598,10 @@ class MainActivity : ComponentActivity() {
         }
       } catch (e: Exception) {
         Log.w(TAG, "engine page navigation failed", e)
-      } finally { finish(issued) }
+      } finally {
+        if (ticket == null) engineDocument.bootstrapFinished(generation)
+        finish(issued)
+      }
     }
     if (cookie != null) {
       engineCookieInjection.injectThen(cookie) { failure ->
