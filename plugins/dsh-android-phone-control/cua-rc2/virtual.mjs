@@ -95,7 +95,11 @@ function sessionDispatcher(screenId, bridge, owner) {
   let handle, lease, snapshot, nodes, ready = false
   const invalidate = () => { ready = false; handle = lease = snapshot = nodes = undefined }
   const readTarget = async (session, signal) => {
-    try { return target(await bridge.nativeControlCapabilities(session, signal), screenId) }
+    try {
+      const next = target(await bridge.nativeControlCapabilities(session, signal), screenId)
+      if (ready && ready !== next.reader) invalidate()
+      return next
+    }
     catch (error) { invalidate(); throw error }
   }
   return async ({ method, params }, { session, trace }, signal) => {
@@ -106,8 +110,8 @@ function sessionDispatcher(screenId, bridge, owner) {
     finally { if (method === 'invoke') trace?.('first-capabilities', capabilityStart) }
     signal.throwIfAborted()
     if (method === 'getCapabilities') {
-      ready = true
-      return { permissions: { accessibility: true, screenRecording: current.recording }, sessionLocked: null }
+      ready = current.reader
+      return { permissions: { accessibility: current.reader === 'a11y', screenRecording: current.recording }, sessionLocked: null }
     }
     requireFact(ready, 'HANDSHAKE_REQUIRED')
     const identity = JSON.stringify([screenId, current])
@@ -129,7 +133,7 @@ function sessionDispatcher(screenId, bridge, owner) {
     const execute = async (op, args) => {
       signal.throwIfAborted()
       requireFact(owner().session === session, 'SESSION_CHANGED')
-      const expected = op === 'click' && trace ? { ...current, trace } : current
+      const expected = { ...current, invalidateOnPreflightLoss: invalidate, ...(op === 'click' && trace ? { trace } : {}) }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'screenshot' && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
       requireFact(result.ok === true && result.executed === 'yes' && result.screenId === screenId,
