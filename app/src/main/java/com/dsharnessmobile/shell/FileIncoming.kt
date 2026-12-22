@@ -196,9 +196,12 @@ object FileIncoming {
   private const val MAX_FILE_BYTES = 200L * 1024 * 1024
 
   /** 安全拷贝进临时工作区；返回落盘路径（或 null——超限/IO 失败/归属断言拒绝）。 */
-  fun copyIn(context: Context, uri: Uri): File? {
+  fun copyIn(context: Context, uri: Uri): File? = copyIn(context, uri, null)
+
+  internal fun copyIn(context: Context, uri: Uri, cameraRoute: CameraCaptureRoute?): File? {
     return try {
-      val dir = tmpWorkspace(context)
+      val workspace = tmpWorkspace(context)
+      val dir = if (cameraRoute != null) cameraFilesDir(workspace) ?: return null else workspace
       val display = queryDisplayName(context, uri) ?: "file"
       val name = uniqueName(dir, sanitizeName(display))
       val target = safeTarget(dir, name) ?: run {
@@ -209,7 +212,7 @@ object FileIncoming {
       input.use { ins ->
         // 有界拷贝（R17：大小上限；防御流式读取绕过 SIZE 列声明）
         var written = 0L
-        target.outputStream().use { out ->
+        java.io.FileOutputStream(target).use { out ->
           val buf = ByteArray(64 * 1024)
           while (true) {
             val n = ins.read(buf)
@@ -295,6 +298,18 @@ object FileIncoming {
   /** 元数据条目名（生命礼仪豁免面，与 .sessions 对称）。 */
   private const val SESSIONS_ENTRY = ".sessions"
   private const val PENDING_ENTRY = ".pending-notify.ndjson"
+  internal const val CAMERA_PENDING_ENTRY = ".camera-incoming-v2.ndjson"
+  internal const val CAMERA_FILES_ENTRY = ".camera-v2"
+
+  /** New writers isolate the ledger and bytes from old readers and non-recursive cleanup. */
+  internal fun cameraPendingFile(filesDir: File): File = File(filesDir, CAMERA_PENDING_ENTRY)
+
+  internal fun cameraFilesDir(workspace: File): File? = runCatching {
+    val dir = File(workspace, CAMERA_FILES_ENTRY)
+    if (dir.canonicalFile != File(workspace.canonicalFile, CAMERA_FILES_ENTRY)) return null
+    if (!dir.isDirectory && !dir.mkdir()) return null
+    dir
+  }.getOrNull()
   internal const val META_ENTRY = ".meta.ndjson"
 
   /**
@@ -346,6 +361,18 @@ object FileIncoming {
     var removed = 0
     for (file in list) {
       if (file.name !in deletions || file.isDirectory) continue
+      val last = file.lastModified()
+      if (last > 0 && now - last > ttlMs && file.delete()) removed++
+    }
+    // Only the reserved direct child is eligible; never follow a link or recursively sweep user files.
+    val routedDir = File(dir, CAMERA_FILES_ENTRY)
+    val routedFiles = runCatching {
+      if (routedDir.canonicalFile == File(dir.canonicalFile, CAMERA_FILES_ENTRY)) routedDir.listFiles() else null
+    }.getOrNull()
+    val protectedRoutes = (pendingPaths + queuedPaths).map { path -> runCatching { File(path).canonicalPath }.getOrDefault(path) }.toSet()
+    for (file in routedFiles.orEmpty()) {
+      if (file.canonicalPath in protectedRoutes || !file.isFile ||
+        file.canonicalFile != File(routedDir.canonicalFile, file.name)) continue
       val last = file.lastModified()
       if (last > 0 && now - last > ttlMs && file.delete()) removed++
     }
@@ -408,8 +435,11 @@ object FileIncoming {
   }
 
   /** null = read failure. Callers that delete files must skip the pass rather than assume empty. */
-  private fun pendingPaths(context: Context): List<String>? =
-    readPending(pendingFile(context))?.map { it.second }
+  private fun pendingPaths(context: Context): List<String>? {
+    val legacy = readPending(pendingFile(context)) ?: return null
+    val routed = readPending(cameraPendingFile(context.filesDir), routesOnly = true) ?: return null
+    return (legacy + routed).map { it.second }
+  }
 
   /** Engine queue records whose source file must survive task removal until the browser claims it. */
   private fun queuedSessionPaths(context: Context): List<String>? =
@@ -419,7 +449,8 @@ object FileIncoming {
   internal fun readQueuedSessionPaths(dir: File): List<String>? {
     if (!dir.exists()) return emptyList()
     return try {
-      val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return null
+      val files = dir.listFiles { file -> file.isFile && (file.name.endsWith(".json") ||
+          file.name.endsWith(".camera-pending-v2") || file.name.endsWith(".camera-held-v2")) } ?: return null
       val result = mutableListOf<String>()
       for (file in files) {
         val record = try { org.json.JSONObject(file.readText()) } catch (_: Exception) { return null }
@@ -518,16 +549,24 @@ object FileIncoming {
    * 这条纪律的实际意义是：来源是**来件的属性**，不是调用时刻的属性；重试期间任何一次重复
    * 入队都不该让一个外部分享突然获得「并入用户当前会话」的能力。
    */
-  private fun enqueuePending(context: Context, path: String, origin: String) {
+  private fun enqueuePending(context: Context, path: String, origin: String): Boolean {
     synchronized(pendingLock) {
-      try {
-        val f = pendingFile(context)
-        val current = readPending(f)
-        if (current == null) LogCollector.log("dsh-file-open", "pending ledger enqueue skipped (unreadable)")
-        else if (current.any { it.second == path }) return
-        else writePending(f, current + (normalizeOrigin(origin) to path))
+      val routed = origin.startsWith(CameraCaptureRoute.PREFIX)
+      return try {
+        val f = if (routed) cameraPendingFile(context.filesDir) else pendingFile(context)
+        val current = readPending(f, routesOnly = routed)
+        if (current == null) {
+          LogCollector.log("dsh-file-open", "pending ledger enqueue skipped (unreadable)")
+          false
+        } else if (current.any { it.second == path }) {
+          !routed || current.any { it.second == path && it.first == origin }
+        } else {
+          writePending(f, current + (origin to path))
+          true
+        }
       } catch (_: Exception) {
         LogCollector.log("dsh-file-open", "pending ledger enqueue failed")
+        false
       }
     }
   }
@@ -540,10 +579,13 @@ object FileIncoming {
    *
    * @returns 来源 to 路径；null = 清单存在但读不出来（调用方必须跳过删除/改写）。
    */
-  internal fun readPending(f: File): List<Pair<String, String>>? {
+  internal fun readPending(f: File, routesOnly: Boolean = false): List<Pair<String, String>>? {
     if (!f.exists()) return emptyList()
     return try {
-      f.readLines().mapNotNull { decodePendingLine(it) }
+      val raw = f.readLines()
+      if (routesOnly && raw.any { it.isNotBlank() &&
+          decodePendingLine(it)?.let { entry -> CameraCaptureRoute.parse(entry.first) } == null }) return null
+      raw.mapNotNull { decodePendingLine(it) }
     } catch (_: Exception) {
       null
     }
@@ -566,6 +608,7 @@ object FileIncoming {
         java.nio.file.StandardCopyOption.ATOMIC_MOVE,
         java.nio.file.StandardCopyOption.REPLACE_EXISTING,
       )
+      AtomicFileReplace.syncParentDir(f)
     } finally {
       temp.delete()
     }
@@ -612,9 +655,23 @@ object FileIncoming {
     }
   }
 
+  /** Distinct v2 envelope is rejected by old servers and never degrades to external delivery. */
+  internal fun cameraHandoffBody(path: String, route: CameraCaptureRoute): String = org.json.JSONObject()
+    .put("requestId", route.requestId)
+    .put("cameraHandoffV2", org.json.JSONObject().put("path", path)
+      .put("targetSessionId", route.sessionId ?: org.json.JSONObject.NULL))
+    .toString()
+
+  internal fun cameraHandoffAccepted(body: String, route: CameraCaptureRoute): Boolean = runCatching {
+    val json = org.json.JSONObject(body)
+    val receipt = json.optJSONObject("cameraReceipt") ?: return false
+    json.optBoolean("ok", false) && receipt.optString("requestId") == route.requestId &&
+      receipt.optString("state") in setOf("queued", "draft-ready")
+  }.getOrDefault(false)
+
   /** 0.3 的 WebServer 在 exact 路由分派前验证会话，保留 0.2 原生令牌兼容。
    *  只对明确的 401 刷新一次。HTTP 200 仍须检查 ok，避免把路径拒收当作成功。 */
-  private fun deliverOnce(context: Context, path: String, origin: String, targetSessionId: String = "", requestId: String = "", mediaType: String = ""): Boolean {
+  private fun deliverOnce(context: Context, path: String, origin: String, targetSessionId: String = "", requestId: String = "", mediaType: String = "", cameraRoute: CameraCaptureRoute? = null): Boolean {
     val login = EngineAuth.LoginRetry()
     while (true) {
       var request: java.net.HttpURLConnection? = null
@@ -632,7 +689,9 @@ object FileIncoming {
         conn.setRequestProperty("X-DSH-Control-Token", DeviceControlService.token(context))
         // The 0.3 host authenticates HTTP before dispatching the plugin route.
         EngineAuth.attach(context, conn)
-        conn.outputStream.use { it.write(targetedRequestBody(path, origin, targetSessionId, requestId, mediaType).toByteArray()) }
+        val payload = if (cameraRoute != null) cameraHandoffBody(path, cameraRoute)
+          else targetedRequestBody(path, origin, targetSessionId, requestId, mediaType)
+        conn.outputStream.use { it.write(payload.toByteArray()) }
         val code = conn.responseCode
         if (code == 401) {
           conn.disconnect()
@@ -641,7 +700,8 @@ object FileIncoming {
         }
         val ok = if (code in 200..299) {
           val body = conn.inputStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-          try { org.json.JSONObject(body).optBoolean("ok", false) } catch (_: Exception) { false }
+          if (cameraRoute != null) cameraHandoffAccepted(body, cameraRoute)
+          else try { org.json.JSONObject(body).optBoolean("ok", false) } catch (_: Exception) { false }
         } else false
         if (!ok) LogCollector.log("dsh-file-open", "incoming rejected origin=$origin HTTP=$code")
         return ok
@@ -661,20 +721,32 @@ object FileIncoming {
    */
   fun flushPending(context: Context): Boolean {
     synchronized(pendingLock) {
-      val f = pendingFile(context)
-      val lines = readPending(f) ?: return false
-      if (lines.isEmpty()) { try { f.delete() } catch (_: Exception) {} ; return true }
-      val accepted = HashSet<Pair<String, String>>()
-      for (entry in lines) if (deliverOnce(context, entry.second, entry.first)) accepted += entry
-      try {
-        val current = readPending(f) ?: return false
-        val remaining = current.filter { it !in accepted }
-        if (remaining.isEmpty()) f.delete() else writePending(f, remaining)
-        if (remaining.isEmpty()) LogCollector.log("dsh-file-open", "pending incoming flushed (${lines.size} file(s))")
-        return remaining.isEmpty()
-      } catch (_: Exception) {
-        return false
+      var allFlushed = true
+      for ((f, routed) in listOf(pendingFile(context) to false, cameraPendingFile(context.filesDir) to true)) {
+        val lines = readPending(f, routesOnly = routed)
+        if (lines == null) { allFlushed = false; continue }
+        if (lines.isEmpty()) { try { f.delete() } catch (_: Exception) {}; continue }
+        val accepted = HashSet<Pair<String, String>>()
+        for (entry in lines) {
+          val route = CameraCaptureRoute.parse(entry.first)
+          val ok = when {
+            route != null && routed -> deliverOnce(context, entry.second, ORIGIN_CAMERA, cameraRoute = route)
+            // An unpublished intermediate build could have mixed a route into the old ledger.
+            // Keep such records intact; never degrade or blindly replay their old protocol.
+            routed || entry.first.startsWith(CameraCaptureRoute.PREFIX) -> false
+            else -> deliverOnce(context, entry.second, entry.first)
+          }
+          if (ok) accepted += entry
+        }
+        try {
+          val current = readPending(f, routesOnly = routed)
+          if (current == null) { allFlushed = false; continue }
+          val remaining = current.filter { it !in accepted }
+          if (remaining.isEmpty()) f.delete() else { writePending(f, remaining); allFlushed = false }
+          if (remaining.isEmpty()) LogCollector.log("dsh-file-open", "pending incoming flushed (${lines.size} file(s))")
+        } catch (_: Exception) { allFlushed = false }
       }
+      return allFlushed
     }
   }
 
@@ -747,14 +819,30 @@ object FileIncoming {
    * @param origin 来件来源，缺省 [ORIGIN_EXTERNAL]（强制新会话）。壳侧自产拍照传
    *   [ORIGIN_CAMERA]，页面侧据此把成品并入**当前会话**而不是新建一个。
    */
-  fun processIncomingPath(
+  internal fun processIncomingPath(
     context: Context,
     copied: File,
     notify: (title: String, text: String) -> Unit,
     origin: String = ORIGIN_EXTERNAL,
-  ) {
+    cameraRoute: CameraCaptureRoute? = null,
+  ): Boolean {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
     val normalized = normalizeOrigin(origin)
+    if (cameraRoute != null) {
+      // Camera calls from its background compression worker. Do not acknowledge success before
+      // the route and its source bytes are durably recorded in the new-format ledger.
+      val admitted = synchronized(pendingLock) {
+        val dir = cameraFilesDir(tmpWorkspace(context)) ?: return false
+        if (!copied.isFile || copied.canonicalFile != File(dir.canonicalFile, copied.name)) return false
+        recordOpening(context, copied.absolutePath)
+        enqueuePending(context, copied.absolutePath, cameraRoute.code)
+      }
+      if (!admitted) return false
+      retryDelivery(context, deliveryRetryBudgetMs, copied.absolutePath) {
+        main.post { notify("文件投递未确认", "引擎暂未受理，稍后自动重试") }
+      }
+      return true
+    }
     ioExecutor.execute {
       try {
         withIncomingDeliveryAfterSweep(pendingLock, activeDeliveries, { sweepExpired(context) }) {
@@ -775,6 +863,7 @@ object FileIncoming {
         main.post { notify("文件投递失败", t.message ?: t.javaClass.simpleName) }
       }
     }
+    return true
   }
 
   /**
@@ -843,7 +932,7 @@ object FileIncoming {
           if (flushPending(context)) return@execute
           // A stale share can stay pending even after this photo was accepted.
           if (watchedPath != null && synchronized(pendingLock) {
-              readPending(pendingFile(context))?.none { it.second == watchedPath } == true
+              pendingPaths(context)?.none { it == watchedPath } == true
             }) return@execute
           try {
             Thread.sleep(deliveryRetryIntervalMs)
@@ -934,7 +1023,7 @@ object FileIncoming {
    * 「强制新会话」——缺陷换个时机复活。
    */
   internal fun encodePendingLine(origin: String, path: String): String =
-    normalizeOrigin(origin) + PENDING_SEPARATOR + path
+    (if (origin.startsWith(CameraCaptureRoute.PREFIX)) origin else normalizeOrigin(origin)) + PENDING_SEPARATOR + path
 
   /**
    * 待发清单行解码。
@@ -953,7 +1042,8 @@ object FileIncoming {
     val cut = text.indexOf(PENDING_SEPARATOR)
     // cut <= 0：没有分隔符（旧格式，按 external）或分隔符在最前（畸形行，同样 fail-closed）。
     if (cut <= 0) return ORIGIN_EXTERNAL to text.trim()
-    val origin = normalizeOrigin(text.substring(0, cut).trim())
+    val key = text.substring(0, cut).trim()
+    val origin = if (key.startsWith(CameraCaptureRoute.PREFIX)) key else normalizeOrigin(key)
     val path = text.substring(cut + PENDING_SEPARATOR.length).trim()
     return if (path.isEmpty()) null else origin to path
   }

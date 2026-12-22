@@ -116,6 +116,23 @@ describe('「拍照」走原生相机（#1288 第 4 条）', () => {
     expect(bridge.calls).toEqual(['capture'])
   })
 
+  it('pins a capture at admission; late A receipt in a reloaded page cannot clear pending B', async () => {
+    const host = installPickerBridge()
+    const bridge = installBridge(['{"ok":true,"accepted":true,"requestId":"capture-B"}'])
+    document.documentElement.setAttribute('data-dsh-session-id', 'session-bbbb2222-target')
+    try {
+      buildCard(); await openSheet(); await clickCamera()
+      expect(JSON.parse(bridge.calls[0]!)).toEqual({ action: 'capture', targetSessionId: 'session-bbbb2222-target' })
+      const receipt = host.onPhotoCaptured as (payload: unknown) => void
+      receipt({ ok: true, requestId: 'capture-A' }); receipt({ ok: true })
+      await clickCamera()
+      expect(bridge.calls).toHaveLength(1)
+      expect(document.querySelector(STATUS)).not.toBeNull()
+      receipt({ ok: true, requestId: 'capture-B' })
+      expect(document.querySelector('[data-dsh-composer-sheet-backdrop]')).toBeNull()
+    } finally { document.documentElement.removeAttribute('data-dsh-session-id') }
+  })
+
   it('② 拍照全程不点任何 file input（这正是拉起图库的那一步）', async () => {
     installPickerBridge()
     installBridge(['{"ok":true,"accepted":true}'])
