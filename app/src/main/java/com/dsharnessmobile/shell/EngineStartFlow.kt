@@ -66,6 +66,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       val generation = monitorGeneration
       val monitor = this
       Thread {
+        val probedEngine = EngineEndpoint.confirmedGeneration
         val probe = try { EngineProbe.check(1_500) } catch (_: Exception) { null }
         val httpAlive = probe?.optBoolean("running", false) == true
         val portAlive = EngineProbe.portReachable(500)
@@ -86,7 +87,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                 // C1：本 tick 拿到了真实 HTTP 应答。这条路径覆盖「引擎由看门狗/服务拉起」的世代——
                 // 否则那些世代只有 t_listen（TCP）而没有首个响应读数，C1 在门禁里会被判 SKIP 而非判绿。
                 LogCollector.markFirstHttp(activity)
-                if (activity.guideView.visibility == View.VISIBLE) {
+                val replaced = probedEngine > 0 && probedEngine == EngineEndpoint.confirmedGeneration &&
+                  !activity.enginePageFailed && activity.documentFromPreviousEngine(probedEngine)
+                if (activity.guideView.visibility == View.VISIBLE || replaced) {
                   activity.showWeb()
                 } else if (activity.enginePageFailed &&
                   System.currentTimeMillis() - lastEnginePageReloadAt > ENGINE_PAGE_RELOAD_INTERVAL_MS && EnginePageRetryPolicy.decide(activity.enginePageFailed, true, activity.pageRecovery.foreground, activity.pageRecovery.rendererGone, activity.userClosedEngine, activity.pageRecovery.retryBudgetSpent(currentStartGeneration), 0L, 0L) == EnginePageRetryPolicy.Decision.RETRY

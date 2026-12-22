@@ -442,6 +442,12 @@ class MainActivity : ComponentActivity() {
   /** 当前原生视图树构建时使用的界面语言（见 refreshUiLanguageIfChanged）。 */
   private var appliedUiLanguage: String = AppLanguage.MODE_SYSTEM
 
+  private val engineDocument = EngineDocumentGeneration()
+
+  /** Normal focus, reconnects and settings changes alone never discard the document. */
+  internal fun documentFromPreviousEngine(confirmed: Long): Boolean =
+    engineDocument.needsRefresh(confirmed)
+
   /** 恢复 WebUI（委托 GuidePageRenderer）。 */
   internal fun showWeb() {
     if (userClosedEngine || EngineService.userShutdown || isFinishing || isDestroyed || !webViewReady) return
@@ -468,8 +474,14 @@ class MainActivity : ComponentActivity() {
       reloadEnginePage()
     }
     val current = runCatching { webView.url }.getOrNull()
+    val confirmed = EngineEndpoint.confirmedGeneration
     if (current.isNullOrBlank() || current == "about:blank" || !EngineProbe.isEngineOrigin(current)) {
       loadConfirmedEnginePage()
+    } else if (!enginePageFailed && engineDocument.needsRefresh(confirmed)) {
+      // A new owned engine on the same port has a new client plugin tree. Reload the
+      // current route once; keep the active session, cookies, storage and HTTP cache.
+      webView.reload()
+      engineDocument.navigated(confirmed)
     }
     guideRenderer.showWeb()
     engineFlow.startFreezeWatchdog()
@@ -525,6 +537,8 @@ class MainActivity : ComponentActivity() {
     // document-start 脚本对**其后**创建的文档生效，所以必须早于下面的 loadUrl。
     installBridgeOriginGuard()
     applyEngineWebViewCachePolicy()
+    val generation = EngineEndpoint.confirmedGeneration
+    if (generation <= 0) return
     val authCookie = EngineAuth.cookie(this)
     if (authCookie != null) {
       // issue #1914：同步写入会阻塞主线程（焦点/触摸分发超时的根因），改为工作线程写入、
@@ -533,12 +547,15 @@ class MainActivity : ComponentActivity() {
         if (failure != null) {
           Log.w("dsh-engine-auth", "CookieManager injection failed: " + failure.message)
         }
-        if (!webViewReady || isFinishing || isDestroyed) return@injectThen
+        if (!webViewReady || userClosedEngine || isFinishing || isDestroyed ||
+          EngineEndpoint.confirmedGeneration != generation) return@injectThen
         webView.loadUrl(EngineProbe.ENGINE_URL)
+        engineDocument.navigated(generation)
       }
     } else {
       val token = EngineAuth.tokenFromLog(this)
       webView.loadUrl(if (token != null) EngineProbe.ENGINE_URL + "/?token=" + token else EngineProbe.ENGINE_URL)
+      engineDocument.navigated(generation)
       initialAuthRecoveryPending = true
       webView.post { startInitialEngineAuthRecovery() }
     }
@@ -560,7 +577,15 @@ class MainActivity : ComponentActivity() {
             if (!userClosedEngine && webViewReady && !isFinishing && !isDestroyed) {
               enginePageFailed = false
               clearEngineWebViewCache("page-recovery-reload")
-              try { webView.reload() } catch (e: Exception) { Log.w(TAG, "foreground page recovery reload failed", e) }
+              val generation = EngineEndpoint.confirmedGeneration
+              if (generation > 0) try {
+                if (EngineProbe.isEngineOrigin(webView.url.orEmpty())) {
+                  webView.reload()
+                  engineDocument.navigated(generation)
+                } else {
+                  loadConfirmedEnginePage()
+                }
+              } catch (e: Exception) { Log.w(TAG, "foreground page recovery reload failed", e) }
             }
           }
           if (cookie != null) {
