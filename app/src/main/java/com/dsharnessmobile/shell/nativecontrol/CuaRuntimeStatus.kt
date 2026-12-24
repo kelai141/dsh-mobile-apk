@@ -55,3 +55,41 @@ internal fun a11yOperations(managedVirtual: Boolean, gestures: Boolean, screensh
   if (global && (!managedVirtual || tree)) add("global")
   if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
 }
+
+/** Managed heartbeat cannot advertise editor/coordinate input. Node actions need the same rooted tree. */
+internal fun cuaPassiveDisplayBits(raw: Int): Int {
+  if (raw < 0) return 0
+  val allowed = raw and (2 or 4 or 8)
+  return if (allowed and 2 == 0) allowed and 4.inv() else allowed
+}
+
+/** Old v6 transactions may lack the newer handshake. Only a known unimplemented method
+ * may fall back to its narrower window observation; other failures remain unavailable. */
+internal fun probeCuaPassiveCapabilities(
+  modern: () -> Int, legacy: () -> Boolean, unimplemented: (Exception) -> Boolean
+): Int = try {
+  cuaPassiveDisplayBits(modern())
+} catch (failure: Exception) {
+  if (unimplemented(failure) && runCatching(legacy).getOrDefault(false)) 2 else 0
+}
+
+/** Exact owned allocation's starter lifecycle. A call reaching show() is never retried. */
+internal class CuaStarterProgress(private val automatic: Boolean) {
+  private var attempts = 0
+  private var inFlight: Int? = null
+  private var enteredShow = false
+  fun pending() = automatic && !enteredShow && inFlight == null && attempts < 2
+  fun claim(): Int? {
+    if (!pending()) return null
+    attempts++
+    return attempts.also { inFlight = it }
+  }
+  fun enterShow(attempt: Int): Boolean {
+    if (inFlight != attempt || enteredShow) return false
+    enteredShow = true
+    return true
+  }
+  fun finish(attempt: Int) {
+    if (inFlight == attempt) inFlight = null
+  }
+}

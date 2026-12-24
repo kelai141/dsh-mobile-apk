@@ -28,7 +28,7 @@ export type ManagedCuaPermit = (operation: 'capabilities' | 'prepare' | NativeCo
 
 export interface PhoneControlBridge {
   nativeControlCapabilities(session: unknown, signal?: AbortSignal, permit?: ManagedCuaPermit): Promise<NativeControlReply>
-  nativeControlPrepareVirtual(session: unknown, signal?: AbortSignal, permit?: ManagedCuaPermit): Promise<NativeControlReply>
+  nativeControlPrepareVirtual(session: unknown, signal?: AbortSignal, permit?: ManagedCuaPermit, cuaStarter?: string): Promise<NativeControlReply>
   nativeControlExecute(
     operation: NativeControlOperation,
     screenId: string,
@@ -181,12 +181,12 @@ export function createPhoneControlBridge(
       return facts.response as NativeControlReply
     },
 
-    async nativeControlPrepareVirtual(session, signal, permit) {
+    async nativeControlPrepareVirtual(session, signal, permit, cuaStarter) {
       if (client === undefined) return unavailable(clientError ?? 'native-control-unavailable')
       if (!isU64(options.cuaRevision) || typeof client.cuaPrepareVirtual !== 'function')
         return unavailable('cua-prepare-unavailable')
       if (signal?.aborted || !allowed(session, 'prepare', permit)) return unavailable('session-permission-denied')
-      const result = await client.cuaPrepareVirtual(options.cuaRevision!, { signal, timeoutMs: 6000 })
+      const result = await client.cuaPrepareVirtual(options.cuaRevision!, { signal, timeoutMs: 6000 }, cuaStarter)
       if (signal?.aborted || !allowed(session, 'prepare', permit))
         return { ok: false, code: 'session-permission-revoked', executed: result.executed }
       return result.response ?? { ok: false, code: result.error?.code ?? 'native-result-unavailable', executed: result.executed }

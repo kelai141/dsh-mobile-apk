@@ -41,7 +41,9 @@ internal class NativeControlHost private constructor(
         facts = facts,
         platform = platform,
         cuaPrepareVirtual = if (com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
-          ({ revision, cancelled -> com.dsharnessmobile.shell.PhoneControlCua.prepareVirtual(app, revision, cancelled) }) else null,
+          ({ revision, starter, cancelled -> com.dsharnessmobile.shell.PhoneControlCua.prepareVirtual(app, revision, starter, cancelled = cancelled) }) else null,
+        cuaStarterPending = if (com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
+          ({ observed, response -> com.dsharnessmobile.shell.PhoneControlCua.pendingStarter(app, observed, response) }) else null,
         cuaStatus = if (com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
           ({ com.dsharnessmobile.shell.PhoneControlCua.status(app) }) else null,
       )

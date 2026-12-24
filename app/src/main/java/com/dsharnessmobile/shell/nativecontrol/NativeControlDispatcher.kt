@@ -14,7 +14,8 @@ internal class NativeControlDispatcher(
   private val core: Core,
   private val facts: Facts,
   private val platform: Platform,
-  private val cuaPrepareVirtual: ((String, () -> Boolean) -> JSONObject)? = null,
+  private val cuaPrepareVirtual: ((String, String?, () -> Boolean) -> JSONObject)? = null,
+  private val cuaStarterPending: ((JSONObject,JSONObject) -> String?)? = null,
   private val cuaStatus: (() -> CuaRuntimeStatus)? = null,
 ) : NativeControlSocketServer.Handler {
   fun interface Core {
@@ -56,7 +57,7 @@ internal class NativeControlDispatcher(
       val prepare = cuaPrepareVirtual ?: return reply("cua-unmanaged", "no")
       if (revision == null || cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true)
         return reply("cua-unavailable", "no")
-      val result = prepare(revision) { cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true }
+      val result = prepare(revision, request.opt("cuaStarter") as? String) { cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true }
       if (cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true)
         return reply("cua-authorization-changed", result.optString("executed", "unknown"))
       return result.put("protocolVersion", 1)
@@ -78,8 +79,11 @@ internal class NativeControlDispatcher(
     val response = when (request.getString("method")) {
       "cuaStatus" -> cuaStatus?.invoke()?.response() ?: error("cua-unmanaged", "no")
       "capabilities" -> {
-        val refreshed = refresh()
-        if (!refreshed.optBoolean("ok")) refreshed else exchange("capabilities")
+        val observed = facts.capture()
+        val refreshed = core.exchange(envelope("publishFacts").put("facts", observed))
+        if (!refreshed.optBoolean("ok")) refreshed else exchange("capabilities").also { capability ->
+          cuaStarterPending?.invoke(observed, capability)?.let { capability.put("cuaStarterPending", it) }
+        }
       }
       "status" -> exchange("operationStatus", request.getString("callId"))
       "cancel" -> exchange("cancel", request.getString("callId"))
@@ -206,7 +210,10 @@ internal class NativeControlDispatcher(
         val matchesBinding = expectedRevision == null || (currentPlan?.opt("revision") == expectedRevision &&
           (cuaReader == null || currentPlan?.opt("backend") == cuaReader) &&
           (cuaStatus == null || cuaStatus.invoke().admits(cuaRevision)))
-        val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" && matchesBinding
+        // Fact capture and Rust validation may block for a while. Recheck the live peer
+        // and deadline immediately before returning the one-shot platform permit.
+        val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" &&
+          matchesBinding && !cancellation.isCancelled() && System.nanoTime() < deadline
         if (!valid) denied = check.optJSONObject("settleHint") ?: if (!matchesBinding) error("stale-target", "no") else null
         valid
       }

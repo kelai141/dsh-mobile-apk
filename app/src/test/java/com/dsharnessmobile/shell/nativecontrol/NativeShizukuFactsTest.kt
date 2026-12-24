@@ -107,13 +107,16 @@ class NativeShizukuFactsTest {
     val idle = com.dsharnessmobile.shell.VdisplayController.IdleUse(7L, now)
     val initial = now
     // A full idle interval of the same managed observation sequence, no model calls.
-    val observed = mapOf(42 to DisplayCapabilities("virtual-1", 2, 7L))
+    val observed = mapOf(42 to DisplayCapabilities("virtual-1", cuaPassiveDisplayBits(2 or 4 or 8), 7L))
     val owned = mapOf(42 to ("virtual-1" to 7L))
     repeat(60) {
       now += 10_000L
       val t = facts.token()
       refreshBoundCua(facts, t, { true }, { true }, { true }, { true }, { true }, { 2000 }, { observed })
-      assertTrue(facts.snapshotForAllocations(owned).has("displayOperations"))
+      val ops = facts.snapshotForAllocations(owned).getJSONObject("displayOperations").getJSONArray("42")
+      val names = (0 until ops.length()).map { ops.getString(it) }
+      assertTrue(names.containsAll(listOf("snapshot","click","nodeText","setText","screenshot")))
+      assertFalse(facts.permitsCoordinateGesture(t,42,"virtual-1"))
       assertEquals(initial, idle.lastUsedAt)
     }
     assertTrue(idle.expired(now))
@@ -130,6 +133,36 @@ class NativeShizukuFactsTest {
     assertFalse(facts.snapshotForAllocations(owned).has("displayOperations"))
   }
 
+  @Test fun passiveProbeAdvertisesOnlyRealKnownCapabilitiesAndNarrowLegacyFallback() {
+    assertEquals(14,cuaPassiveDisplayBits(2 or 4 or 8))
+    assertEquals(14,cuaPassiveDisplayBits(1 or 2 or 4 or 8 or 16))
+    assertEquals(8,cuaPassiveDisplayBits(4 or 8)) // no rooted tree means no node action
+    assertEquals(0,cuaPassiveDisplayBits(-1))
+    var oldCalls = 0
+    fun probe(modern: () -> Int, unsupported: Boolean, legacyResult: Boolean = true) =
+      probeCuaPassiveCapabilities(modern, { oldCalls++; legacyResult }, { unsupported })
+    assertEquals(14,probe({ 14 },false))
+    assertEquals(0,probe({ 0 },true)) // a current probe returned no window, not missing transaction
+    assertEquals(0,probe({ throw IllegalStateException("binder unknown") },false))
+    assertEquals(0,oldCalls)
+    assertEquals(2,probe({ throw IllegalStateException("legacy unimplemented") },true))
+    assertEquals(0,probe({ throw IllegalStateException("legacy unimplemented") },true,false))
+    assertEquals(2,oldCalls)
+  }
+
+  @Test fun passiveProbeNeverRunsWindowReadForRevokedOrWrongIdentity() {
+    var reads = 0
+    for ((grant,uid) in listOf(false to 2000,true to 0,true to null)) {
+      val f = NativeShizukuFacts(clock = { now })
+      val t = f.tokenAt(1)
+      refreshBoundCua(f,t,{true},{true},{grant},{true},{true},{uid},
+        { reads++; mapOf(42 to DisplayCapabilities("virtual-1",14,7L)) })
+      assertEquals(0,reads)
+      assertNull(f.cuaShellIdentity())
+      assertFalse(f.snapshotForAllocations(mapOf(42 to ("virtual-1" to 7L))).has("displayOperations"))
+    }
+  }
+
   @Test fun passiveObserverUsesOnlyNoTouchExactAllocationQuery() {
     val root = "app/src/main/java/com/dsharnessmobile/shell/"
     val source = repoFile(root + "ShizukuTransport.kt").readText()
@@ -138,7 +171,32 @@ class NativeShizukuFactsTest {
       .substringBefore("private class NativeInputObservation")
       .substringAfter("windows = {")
     assertTrue(windowLoop.contains("isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId)"))
-    assertTrue(windowLoop.contains("DisplayCapabilities(allocation.alias, if (readable) 2 else 0, allocation.allocationId)"))
+    assertTrue(windowLoop.contains("probeCuaPassiveCapabilities("))
+    assertTrue(windowLoop.contains("modern = { remote.cuaVirtualCapabilities(id, allocation.alias, deadline) }"))
+    assertTrue(windowLoop.contains("legacy = { current() && SystemClock.elapsedRealtime() < deadline && remote.cuaVirtualWindowAvailable(id, deadline) }"))
+    assertTrue(windowLoop.contains("it is android.os.RemoteException && it.message == \"Method cuaVirtualCapabilities is unimplemented.\""))
+    assertTrue(windowLoop.contains("if (!current() || id <= 0) continue"))
+    assertTrue(windowLoop.contains("if (current() && SystemClock.elapsedRealtime() < deadline &&"))
+    assertTrue(windowLoop.contains("DisplayCapabilities(allocation.alias, bits, allocation.allocationId)"))
+    val passive = repoFile(root + "ShizukuUserService.kt").readText()
+      .substringAfter("override fun cuaVirtualCapabilities(").substringBefore("override fun nativeDisplayCapabilities(")
+    assertTrue(passive.contains("if (!nativeInputCallerAllowed() || displayId <= 0 || alias != \"virtual-1\") return 0"))
+    assertTrue(passive.contains("if (deadlineMs <= now) return 0"))
+    assertTrue(passive.contains("NativeShizukuTree.virtualWindowCapabilities(displayId, minOf(deadline, now + 2_000L))"))
+    assertTrue(passive.contains("NativeShizukuCapture.available(displayId, alias, deadline)"))
+    for (forbidden in listOf("NativeShizukuEditor.", "NativeShizukuCapture.capture(", "NativeShizukuNode.execute(", "nativeMotionDisplay("))
+      assertFalse("passive capability probe must not: " + forbidden, passive.contains(forbidden))
+    val tree = repoFile(root + "NativeShizukuTree.kt").readText().substringAfter("fun virtualWindowCapabilities(")
+      .substringBefore("fun interface Cancellation")
+    assertTrue(tree.contains("if (selected.displayId != displayId) return@withConnection 0"))
+    assertTrue(tree.contains("val root = selected.root ?: return@withConnection 0"))
+    assertTrue(tree.contains("root.childCount >= 0"))
+    assertFalse(tree.contains(".text")); assertFalse(tree.contains("performAction("))
+    val capture = repoFile(root + "NativeShizukuCapture.kt").readText()
+      .substringAfter("fun available(displayId: Int, alias: String, deadlineMs: Long)")
+      .substringBefore("fun capture(")
+    assertTrue(capture.contains("resolveToken(alias, deadlineMs) != null"))
+    assertFalse(capture.contains("capture("))
     for (forbidden in listOf("displayIdForAlias(", "aliasForDisplayId(", "touch(", "nativeUseReceipt(", "VdisplayController.create("))
       assertFalse("idle heartbeat must not: " + forbidden, windowLoop.contains(forbidden))
     val controller = repoFile(root + "VdisplayController.kt").readText()

@@ -2,7 +2,7 @@ name: Managed CUA isolated Android AVD
 on:
   push:
     branches: [native/cua93-avd-validation]
-    paths: ['ci/candidates/rc2-x86-managed-avd.request']
+    paths: ['ci/candidates/rc2-x86-managed-avd.request', 'ci/candidates/rc2-x86-managed-avd-recovery1.request']
 permissions:
   contents: read
   actions: read

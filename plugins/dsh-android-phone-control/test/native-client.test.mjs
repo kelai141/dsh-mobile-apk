@@ -193,6 +193,15 @@ test('managed preparation is private, revision-bound and accepts no arbitrary ta
   const result=await clientWith(socket).cuaPrepareVirtual('150',{screenId:'real',args:{}})
   assert.deepEqual(sentRequest(socket),{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:'150'})
   assert.deepEqual(result.response,receipt)
+  const resume=new ScriptedSocket()
+  resume.script=s=>reply(s,frame(receipt))
+  await clientWith(resume).cuaPrepareVirtual('150',{},'8:71')
+  assert.deepEqual(sentRequest(resume),{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:'150',cuaStarter:'8:71'})
+  for(const bad of ['0:71','8:0','real','8:9223372036854775808','2147483648:71']) {
+    const denied=new ScriptedSocket()
+    assert.equal((await clientWith(denied).cuaPrepareVirtual('150',{},bad)).ok,false)
+    assert.equal(denied.writes.length,0)
+  }
   const invalid=new ScriptedSocket()
   assert.equal((await clientWith(invalid).cuaPrepareVirtual('bad')).ok,false)
   assert.equal(invalid.writes.length,0)

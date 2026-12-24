@@ -18,6 +18,7 @@ class NativeControlDispatcherTest {
     var denySettlement = false
     var dispatchRevision: String? = null
     var dispatchBackend: String? = null
+    var duringValidation: () -> Unit = {}
     var valid = true
     var supported = true
     var sdkCalls = 0
@@ -43,7 +44,7 @@ class NativeControlDispatcherTest {
           .put("callId", req.getString("callId")).put("dispatch", "permitted")
           .put("plan", withArgs(plan).put("backend", "shizuku")) else JSONObject().put("ok", false)
         // ok=false is intentional: only valid+dispatch carry execution authority.
-        "validateDispatch" -> JSONObject().put("ok", false).put("valid", valid)
+        "validateDispatch" -> JSONObject().also { duringValidation() }.put("ok", false).put("valid", valid)
           .put("dispatch", if (valid) "permitted" else "forbidden")
           .put("plan", JSONObject().also {
             if (dispatchRevision != null) it.put("revision", dispatchRevision)
@@ -147,6 +148,18 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun cancellationOrDeadlineDuringFinalRustValidationDeniesSdkPermit() {
+    for (timeout in listOf(false,true)) {
+      val fixture = Fixture()
+      val cancel = NativeControlSocketServer.Cancellation()
+      fixture.duringValidation = { if (timeout) Thread.sleep(160L) else cancel.cancel() }
+      val req = request().put("timeoutMs", 100)
+      fixture.dispatcher.handle(req,cancel)
+      assertTrue("validateDispatch" in fixture.calls)
+      assertEquals(0,fixture.sdkCalls)
+    }
+  }
+
   @Test fun managedPeerCancellationBeforePrepareOrFinalGateCannotBeReplayed() {
     for (dropAtGate in listOf(false, true)) {
       val fixture = Fixture()
@@ -194,13 +207,45 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun starterCanResumeOnlyKnownPreShowFailureAndNeverReopenAfterShowEntered() {
+    val progress = CuaStarterProgress(true)
+    assertTrue(progress.pending())
+    val first = requireNotNull(progress.claim())
+    assertFalse(progress.pending()); assertNull(progress.claim())
+    progress.finish(first)
+    assertTrue(progress.pending())
+    val second = requireNotNull(progress.claim())
+    assertFalse(progress.enterShow(first))
+    assertTrue(progress.enterShow(second))
+    progress.finish(second)
+    assertFalse(progress.pending()); assertNull(progress.claim())
+    assertFalse(CuaStarterProgress(false).pending())
+  }
+
+  @Test fun starterResumeTokenReachesOnlyManagedPrepareHandler() {
+    val f=Fixture()
+    var seen:String? = null
+    val d = NativeControlDispatcher(f.core,{error("not a legacy request")},f.platform,
+      cuaPrepareVirtual={_,token,_ ->
+        seen=token
+        json("""{"ok":false,"code":"cua-starter-not-pending","executed":"no"}""")
+      }){CuaRuntimeStatus(true,true,"7")}
+    val req=json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7","cuaStarter":"42:9"}""")
+    assertEquals("cua-starter-not-pending",d.handle(req,NativeControlSocketServer.Cancellation()).optString("code"))
+    assertEquals("42:9",seen)
+    assertTrue(f.calls.isEmpty())
+    assertThrows(NativeControlFrames.WireException::class.java) {
+      d.handle(req.put("cuaStarter","0:9"),NativeControlSocketServer.Cancellation())
+    }
+  }
+
   @Test fun managedPrepareVirtualRequiresCurrentLeaseAndNeverUsesLegacyJournalOrDispatch() {
     val f = Fixture()
     var enabled = false
     var revision = "7"
     var calls = 0
     val d = NativeControlDispatcher(f.core, { error("prepare must use app-owned virtual registry") }, f.platform,
-      cuaPrepareVirtual = { _, cancelled ->
+      cuaPrepareVirtual = { _, _, cancelled ->
         calls++
         assertFalse(cancelled())
         json("""{"ok":true,"code":"cua-virtual-created","screenId":"virtual-1","executed":"yes"}""")

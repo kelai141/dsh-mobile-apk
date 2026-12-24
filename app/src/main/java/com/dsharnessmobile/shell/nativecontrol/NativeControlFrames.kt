@@ -18,7 +18,7 @@ internal object NativeControlFrames {
 
   private val fields = mapOf(
     "cuaStatus" to setOf("protocolVersion", "method"),
-    "cuaPrepareVirtual" to setOf("protocolVersion", "method", "cuaRevision"),
+    "cuaPrepareVirtual" to setOf("protocolVersion", "method", "cuaRevision", "cuaStarter"),
     "capabilities" to setOf("protocolVersion", "method"),
     "execute" to setOf("protocolVersion", "method", "callId", "epoch", "operation", "screenId", "generation", "expectedRevision", "cuaRevision", "cuaReader", "timeoutMs", "args"),
     "cancel" to setOf("protocolVersion", "method", "callId"),
@@ -64,8 +64,13 @@ internal object NativeControlFrames {
       val id = request.opt("callId") as? String ?: throw WireException("invalid-call-id")
       if (!id.matches(Regex("[A-Za-z0-9._:-]{1,64}"))) throw WireException("invalid-call-id")
     }
-    if (method == "cuaPrepareVirtual")
+    if (method == "cuaPrepareVirtual") {
       unsignedToken(request.opt("cuaRevision") as? String ?: throw WireException("invalid-cuaRevision"), "cuaRevision")
+      if (request.has("cuaStarter")) {
+        val starter = request.opt("cuaStarter") as? String ?: throw WireException("invalid-cuaStarter")
+        if (!starter.matches(Regex("[1-9][0-9]{0,9}:[1-9][0-9]{0,18}"))) throw WireException("invalid-cuaStarter")
+      }
+    }
     if (method == "execute") {
       val epoch = request.opt("epoch") as? String ?: throw WireException("invalid-epoch")
       unsignedToken(epoch, "epoch")

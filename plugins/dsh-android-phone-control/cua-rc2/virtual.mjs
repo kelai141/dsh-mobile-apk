@@ -49,7 +49,7 @@ function isolatedTarget(facts, screenId) {
     setValue: accessibility && measured(a11y, 'setText'), recording: accessibility && measured(a11y, 'screenshot') }
 }
 
-function target(facts, screenId) {
+function target(facts, screenId, onAllocation) {
   if (facts.ok !== true) {
     requireFact(!['session-permission-denied', 'session-permission-revoked'].includes(facts.code),
       'ANDROID_SESSION_PERMISSION_DENIED')
@@ -65,6 +65,9 @@ function target(facts, screenId) {
   const { displayId, width, height, generation, rotation } = rows[0]
   requireFact(positive(displayId) && positive(width) && positive(height) && token(generation) &&
     Number.isInteger(rotation) && rotation >= 0 && rotation <= 3, 'ANDROID_TARGET_UNAVAILABLE')
+  // An observed exact, valid allocation resolves a lost *preparation* receipt,
+  // independently of whether any connector has a readable window on it.
+  onAllocation?.(facts, displayId)
   requireFact(facts.operations.includes('snapshot'), 'ANDROID_TREE_UNAVAILABLE')
   const a11y = facts.channels?.a11y
   // The exact display's measured operations, not global connection flags or
@@ -103,20 +106,32 @@ function target(facts, screenId) {
 // One managed allocation request per live session at a time; a lost receipt
 // cannot be replayed even after a CUA transport/handle is replaced. A later
 // real observation of the target is evidence instead of a second creation.
-const preparing = new WeakMap(), uncertain = new WeakSet()
-async function prepareOnce(bridge, session, signal, permit) {
-  requireFact(!uncertain.has(session), 'ANDROID_VIRTUAL_PREPARATION_UNKNOWN')
+const preparing = new WeakMap(), uncertain = new WeakSet(), uncertainStarter = new WeakMap()
+const starterToken = (value, displayId) => {
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,9}:[1-9][0-9]{0,18}$/.test(value)) return undefined
+  const [id, allocation] = value.split(':')
+  return Number(id) === displayId && Number(id) <= 2147483647 &&
+    BigInt(allocation) <= 9223372036854775807n ? value : undefined
+}
+async function prepareOnce(bridge, session, signal, permit, starter) {
+  requireFact(!uncertain.has(session) &&
+    (starter === undefined || uncertainStarter.get(session) !== starter), 'ANDROID_VIRTUAL_PREPARATION_UNKNOWN')
   requireFact(typeof bridge.nativeControlPrepareVirtual === 'function', 'ANDROID_VIRTUAL_SCREEN_MISSING')
-  let request = preparing.get(session)
-  if (!request) {
-    request = Promise.resolve().then(() => bridge.nativeControlPrepareVirtual(session, signal, permit))
+  let pending = preparing.get(session)
+  if (!pending) {
+    const request = Promise.resolve().then(() => bridge.nativeControlPrepareVirtual(session, signal, permit, starter))
       .catch(() => ({ok:false,executed:'unknown'})).then(receipt => {
-        if (receipt.executed === 'unknown') uncertain.add(session)
+        if (receipt.executed === 'unknown') {
+          if (starter === undefined) uncertain.add(session)
+          else uncertainStarter.set(session, starter)
+        }
         return receipt
       }).finally(() => preparing.delete(session))
-    preparing.set(session, request)
+    pending = {request,starter}
+    preparing.set(session, pending)
   }
-  const result = await request
+  requireFact(starter === pending.starter, 'ANDROID_VIRTUAL_PREPARATION_REFUSED')
+  const result = await pending.request
   if (result.executed === 'unknown') throw new Refusal('ANDROID_VIRTUAL_PREPARATION_UNKNOWN')
   requireFact(result.ok === true && result.screenId === 'virtual-1' &&
     (result.executed === 'yes' || result.executed === 'no'), 'ANDROID_VIRTUAL_PREPARATION_REFUSED')
@@ -171,21 +186,33 @@ function sessionDispatcher(screenId, bridge, owner) {
   const readTarget = async (call, signal, allowPrepare = false) => {
     const { session, permission } = call
     try {
+      let pendingStarter
       const read = async () => {
+        pendingStarter = undefined
         const facts = await bridge.nativeControlCapabilities(session, signal, permission?.permit)
-        const observed = (permission ? target : isolatedTarget)(facts, screenId)
-        if (permission) uncertain.delete(session)
-        return observed
+        return permission
+          ? target(facts, screenId, (verified, displayId) => {
+            uncertain.delete(session)
+            pendingStarter = starterToken(verified.cuaStarterPending, displayId)
+            // A pending starter's unknown receipt cannot be replayed against
+            // the same token. A different exact token is native evidence of a new
+            // allocation. Temporary absence may mean an in-flight show;
+            // never interpret it as permission to retry the same token.
+            if (pendingStarter && pendingStarter !== uncertainStarter.get(session)) uncertainStarter.delete(session)
+          })
+          : isolatedTarget(facts, screenId)
       }
       let next
       try { next = await read() }
       catch (error) {
-        if (!permission || !allowPrepare || error.message !== 'ANDROID_VIRTUAL_SCREEN_MISSING') throw error
+        const missing = error.message === 'ANDROID_VIRTUAL_SCREEN_MISSING'
+        const pending = ['ANDROID_TREE_UNAVAILABLE','ANDROID_READER_UNAVAILABLE'].includes(error.message) && pendingStarter
+        if (!permission || !allowPrepare || (!missing && !pending)) throw error
         signal.throwIfAborted()
-        // Creating/reusing the app-owned target does not read its contents or
-        // authorize an outside app. Native checks the live master, connector
-        // and scope, and the official CUA app grant still follows selection.
-        await prepareOnce(bridge, session, signal, permission.permit)
+        // The optional pending token only resumes this allocation whose
+        // native starter was definitely never shown. It cannot create a
+        // replacement display or reopen a user-closed window.
+        await prepareOnce(bridge, session, signal, permission.permit, pending || undefined)
         const deadline = performance.now() + 2000
         // A new window/tree may not be service-visible until a subsequent
         // sample. Bounded read-only discovery is not another allocation.

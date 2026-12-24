@@ -2026,7 +2026,7 @@ class MainActivity : ComponentActivity() {
         },
         onVdisplayCreate = {
           if (BuildConfig.PHONE_CONTROL_CUA)
-            PhoneControlCua.prepareVirtual(this, PhoneControlCua.status(this).revision) { false }.toString()
+            PhoneControlCua.prepareVirtual(this, PhoneControlCua.status(this).revision, autoStarter = false) { false }.toString()
           else VdisplayController.create(this).toString()
         },
         onVdisplayDestroy = { VdisplayController.destroy(this).toString() },
