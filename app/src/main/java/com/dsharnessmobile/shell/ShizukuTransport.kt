@@ -1549,6 +1549,15 @@ object ShizukuTransport {
     }
   }
 
+  /** Re-check the already granted and bound shell channel; never start or authorize it. */
+  internal fun cuaAlreadyAuthorizedShell(app: Context): Boolean {
+    val consent = PhoneControlCua.observationEpoch(app) ?: return false
+    val (remote, ticket) = nativeInputConnection() ?: return false
+    return cuaBindingAllowed(app, consent) && NativeShizukuFacts.shared.cuaShellIdentity() != null &&
+      runCatching { remote.asBinder().pingBinder() && remote.uid() == 2000 }.getOrDefault(false) &&
+      isNativeInputConnection(remote, ticket) && PhoneControlCua.observationEpoch(app) == consent
+  }
+
   /** No Activity, binding, screenshots or editor/text reads: periodic facts for existing virtual windows. */
   internal fun observeBoundCua(app: Context) {
     val consent = PhoneControlCua.observationEpoch(app) ?: return
@@ -1566,12 +1575,14 @@ object ShizukuTransport {
         for (allocation in VdisplayController.nativeDisplayAllocations().take(MAX_OBSERVED_DISPLAYS)) {
           val id = allocation.display.displayId
           if (!current() || id <= 0) continue
-          // No real-display query; only two seconds and no screen contents even inside the service.
-          val deadline = SystemClock.elapsedRealtime() + DISPLAY_PROBE_BUDGET_MS
-          val readable = runCatching { remote.cuaVirtualWindowAvailable(id, deadline) }.getOrDefault(false)
+          // No pixels/text/editor or real-display query, only actual selected root and capture token.
+          val deadline = SystemClock.elapsedRealtime() + 4_000L
+          val bits = runCatching { remote.cuaVirtualCapabilities(id, allocation.alias, deadline) }.getOrElse {
+            if (runCatching { remote.cuaVirtualWindowAvailable(id, deadline) }.getOrDefault(false)) 2 else 0
+          }
           if (current() && SystemClock.elapsedRealtime() < deadline &&
             VdisplayController.isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId))
-            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, if (readable) 2 else 0, allocation.allocationId)
+            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, bits and (2 or 4 or 8), allocation.allocationId)
         }
         result
       })

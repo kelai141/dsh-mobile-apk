@@ -86,6 +86,90 @@ class NativeVirtualDisplayDeviceTest {
     }
   }
 
+  @Test fun managedSocketPeerLossIsARealNonblockingPoll() {
+    val pair = android.os.ParcelFileDescriptor.createSocketPair()
+    try {
+      assertFalse("A connected, idle duplex peer is not aborted", managedPeerGone(pair[0].fileDescriptor))
+      pair[1].close()
+      assertTrue("Real OS poll detects peer closure before native mutation", managedPeerGone(pair[0].fileDescriptor))
+    } finally {
+      pair.forEach { runCatching { it.close() } }
+    }
+  }
+
+  @Test fun managedColdStartUsesRealOwnDisplayAllocationAndRejectsStaleLease() {
+    val args = InstrumentationRegistry.getArguments()
+    assumeTrue("Dedicated managed AVD only", args.getString("managedCuaTest") == "yes")
+    val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    assertTrue("Requires code93 managed APK", com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
+    assertTrue("Fixture must start with no owned display", VdisplayController.activeAliases().isEmpty())
+    val oldScope = com.dsharnessmobile.shell.ScreenScopePrefs.current(ctx).wire
+    val wasEnabled = com.dsharnessmobile.shell.PhoneControlCua.enabled(ctx)
+    val desired = args.getString("managedCuaChannel") ?: "a11y"
+    try {
+      com.dsharnessmobile.shell.PhoneControlCua.setScope(ctx, "virtual-only")
+      com.dsharnessmobile.shell.PhoneControlCua.set(ctx, true)
+      val end = SystemClock.elapsedRealtime() + 30_000
+      while (!com.dsharnessmobile.shell.PhoneControlCua.status(ctx).connectorReady) {
+        ShizukuTransport.ensureCuaAuthorizedConnection(ctx) { true }
+        ShizukuTransport.observeBoundCua(ctx)
+        assertTrue("No authorized connector reached ready in isolated fixture", SystemClock.elapsedRealtime() < end)
+        SystemClock.sleep(300)
+      }
+      val android = NativeA11yExecution()
+      val realFacts = NativePlatformFacts(ctx, android, { com.dsharnessmobile.shell.ScreenScopePrefs.current(ctx).wire })
+      NativeControlHost.openIsolated(ctx, realFacts, NativeShizukuExecution(android)).use { host ->
+        fun status() = rpc(host, JSONObject().put("protocolVersion",1).put("method","cuaStatus"))
+        fun caps() = rpc(host, JSONObject().put("protocolVersion",1).put("method","capabilities"))
+        fun prepare(revision: String) = rpc(host, JSONObject().put("protocolVersion",1).put("method","cuaPrepareVirtual").put("cuaRevision",revision))
+        assertNull(screen(caps(),"virtual-1"))
+        val revision = status().getString("revision")
+        val first = prepare(revision)
+        assertEquals(first.toString(), "cua-virtual-created", first.optString("code"))
+        val slot = VdisplayController.nativeDisplayAllocations().single()
+        assertTrue(slot.display.displayId > 0)
+        assertTrue(slot.display.isValid)
+        val reused = prepare(status().getString("revision"))
+        assertEquals(reused.toString(),"cua-virtual-reused",reused.optString("code"))
+        assertEquals(slot.allocationId,VdisplayController.nativeDisplayAllocations().single().allocationId)
+        var actual = caps()
+        val checkEnd = SystemClock.elapsedRealtime() + 8_000
+        while (true) {
+          val ch = actual.getJSONObject("channels")
+          val observed = ch.getJSONObject(if (desired == "shizuku") "shizuku" else "a11y")
+            .optJSONObject("displayOperations")?.optJSONArray(slot.display.displayId.toString())
+          if (observed != null && (0 until observed.length()).any { observed.getString(it) == "snapshot" }) break
+          assertTrue("Actual virtual window not visible to requested connector: " + actual, SystemClock.elapsedRealtime() < checkEnd)
+          ShizukuTransport.observeBoundCua(ctx)
+          SystemClock.sleep(300)
+          actual = caps()
+        }
+        val row = requireNotNull(screen(actual,"virtual-1"))
+        val snapshot = rpc(host, JSONObject().put("protocolVersion",1).put("method","execute")
+          .put("callId","managed-cold-" + System.nanoTime()).put("epoch",actual.getString("epoch"))
+          .put("operation","snapshot").put("screenId","virtual-1").put("generation",row.getString("generation"))
+          .put("expectedRevision",actual.getString("revision")).put("cuaRevision",status().getString("revision"))
+          .put("cuaReader",if (desired == "shizuku") "shizuku" else "a11y")
+          .put("args",JSONObject()))
+        assertTrue(snapshot.toString(),snapshot.optBoolean("ok"))
+        assertEquals("virtual-1",snapshot.getJSONObject("tree").getString("screenId"))
+        VdisplayController.destroy(ctx, JSONObject().put("target","virtual-1"))
+        assertNull(screen(caps(),"virtual-1"))
+        assertTrue(prepare(status().getString("revision")).optBoolean("ok"))
+        assertNotEquals(slot.allocationId,VdisplayController.nativeDisplayAllocations().single().allocationId)
+        com.dsharnessmobile.shell.PhoneControlCua.set(ctx,false)
+        assertFalse(prepare(revision).optBoolean("ok"))
+        com.dsharnessmobile.shell.PhoneControlCua.setScope(ctx,"real-only")
+        com.dsharnessmobile.shell.PhoneControlCua.set(ctx,true)
+        assertFalse(prepare(status().getString("revision")).optBoolean("ok"))
+      }
+    } finally {
+      if (VdisplayController.activeAliases().isNotEmpty()) VdisplayController.destroy(ctx,JSONObject().put("target","virtual-1"))
+      com.dsharnessmobile.shell.PhoneControlCua.set(ctx,wasEnabled)
+      com.dsharnessmobile.shell.PhoneControlCua.setScope(ctx,oldScope)
+    }
+  }
+
   private fun screen(capabilities: JSONObject, alias: String): JSONObject? {
     val screens = capabilities.getJSONArray("screens")
     return (0 until screens.length()).asSequence().map { screens.getJSONObject(it) }

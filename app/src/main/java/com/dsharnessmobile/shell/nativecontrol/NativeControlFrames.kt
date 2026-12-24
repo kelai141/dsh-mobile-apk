@@ -18,8 +18,9 @@ internal object NativeControlFrames {
 
   private val fields = mapOf(
     "cuaStatus" to setOf("protocolVersion", "method"),
+    "cuaPrepareVirtual" to setOf("protocolVersion", "method", "cuaRevision"),
     "capabilities" to setOf("protocolVersion", "method"),
-    "execute" to setOf("protocolVersion", "method", "callId", "epoch", "operation", "screenId", "generation", "expectedRevision", "cuaRevision", "timeoutMs", "args"),
+    "execute" to setOf("protocolVersion", "method", "callId", "epoch", "operation", "screenId", "generation", "expectedRevision", "cuaRevision", "cuaReader", "timeoutMs", "args"),
     "cancel" to setOf("protocolVersion", "method", "callId"),
     "status" to setOf("protocolVersion", "method", "callId"),
   )
@@ -59,10 +60,12 @@ internal object NativeControlFrames {
     val allowed = fields[method] ?: throw WireException("unsupported-method")
     val keys = request.keys()
     while (keys.hasNext()) if (keys.next() !in allowed) throw WireException("unknown-request-field")
-    if (method != "capabilities" && method != "cuaStatus") {
+    if (method !in setOf("capabilities", "cuaStatus", "cuaPrepareVirtual")) {
       val id = request.opt("callId") as? String ?: throw WireException("invalid-call-id")
       if (!id.matches(Regex("[A-Za-z0-9._:-]{1,64}"))) throw WireException("invalid-call-id")
     }
+    if (method == "cuaPrepareVirtual")
+      unsignedToken(request.opt("cuaRevision") as? String ?: throw WireException("invalid-cuaRevision"), "cuaRevision")
     if (method == "execute") {
       val epoch = request.opt("epoch") as? String ?: throw WireException("invalid-epoch")
       unsignedToken(epoch, "epoch")
@@ -70,6 +73,10 @@ internal object NativeControlFrames {
       if (!operation.matches(Regex("[A-Za-z][A-Za-z0-9]{0,63}"))) throw WireException("invalid-operation")
       if (request.has("args") && request.opt("args") !is JSONObject) throw WireException("invalid-args")
       if (request.has("screenId") && request.opt("screenId") !is String) throw WireException("invalid-screen-id")
+      if (request.has("cuaReader")) {
+        if (request.opt("cuaReader") !in setOf("a11y","shizuku")) throw WireException("invalid-cuaReader")
+        if (!request.has("cuaRevision")) throw WireException("missing-cuaRevision")
+      }
       if (request.has("cuaRevision")) {
         val revision = request.opt("cuaRevision") as? String ?: throw WireException("invalid-cuaRevision")
         if (!request.has("expectedRevision")) throw WireException("missing-expectedRevision")

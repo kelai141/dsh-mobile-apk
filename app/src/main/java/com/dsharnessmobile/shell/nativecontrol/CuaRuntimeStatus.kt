@@ -44,3 +44,14 @@ internal fun refreshBoundCua(
 /** Shared cold-start/reconnect predicate: neither a saved preference nor an installed manager grants access. */
 internal fun cuaCanBegin(allowed: Boolean, systemGranted: Boolean, bound: Boolean, pending: Boolean, retryDue: Boolean) =
   allowed && systemGranted && !bound && !pending && retryDue
+
+/** A managed CUA target binds all package operations to one verified tree reader. */
+internal fun a11yOperations(managedVirtual: Boolean, gestures: Boolean, screenshots: Boolean,
+  global: Boolean, tree: Boolean): List<String> = buildList {
+  if (!managedVirtual && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
+  // No valid A11y tree = shell may own the entire bound target. A free-standing A11y
+  // screenshot would win Rust's A11yPreferred selection and violate the shell reader.
+  if (screenshots && (!managedVirtual || tree)) addAll(listOf("screenshot", "readRegion"))
+  if (global && (!managedVirtual || tree)) add("global")
+  if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
+}

@@ -149,5 +149,8 @@ interface ShizukuUserService {
     /** Optional v6 read-only capability: an application window exists on this virtual display.
      * Does not read nodes, labels, text or pixels. Old v6 services may reject this transaction. */
     boolean cuaVirtualWindowAvailable(int displayId, long deadlineMs) = 23;
+    /** Optional v6: actual window root (tree + node action path) and exact display capture-token metadata.
+     * No screenshot pixels, editor content, or coordinate injection. */
+    int cuaVirtualCapabilities(int displayId, String alias, long deadlineMs) = 24;
 }
 

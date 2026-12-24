@@ -186,7 +186,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     await act(async () => { gate.click() })
     expect(write).toHaveBeenCalledTimes(1)
     expect(gate.getAttribute('aria-checked')).toBe('true')
-    expect(el.textContent).toContain('只读，不提供点击或输入')
+    expect(el.textContent).toContain('节点操作与截图以当前虚拟屏实测能力为准')
     shell = false
     await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(gate.getAttribute('aria-checked')).toBe('true')
@@ -261,12 +261,12 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(setScreenScope).not.toHaveBeenCalled()
   })
 
-  it('仅有无障碍且无已创建的虚拟屏时，解释冷启动限制且不自动建屏', async () => {
+  it('仅有无障碍且系统当前报告不能建屏时，不谎报已准备且不自动申请权限', async () => {
     const state = () => JSON.stringify({managed: true, enabled: true, connectorReady: true, accessibility: true, shell: false})
     const create = vi.fn()
     const el = await render({getPhoneControlStatus: state, setPhoneControlStatus: state, getScreenScope: () => 'virtual-only',
       vdisplayStatus: () => JSON.stringify({state: 'blocked'}), vdisplayCreate: create})
-    expect(el.textContent).toContain('新建虚拟屏需另有可用的 Shizuku 或 su')
+    expect(el.textContent).toContain('可由应用尝试创建虚拟屏，实际能力取决于系统')
     await enter(el, '虚拟屏设置')
     expect(el.textContent).not.toContain('创建虚拟屏')
     expect(create).not.toHaveBeenCalled()

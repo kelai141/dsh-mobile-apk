@@ -17,6 +17,7 @@ class NativeControlDispatcherTest {
     var durable: JSONObject? = null
     var denySettlement = false
     var dispatchRevision: String? = null
+    var dispatchBackend: String? = null
     var valid = true
     var supported = true
     var sdkCalls = 0
@@ -44,7 +45,10 @@ class NativeControlDispatcherTest {
         // ok=false is intentional: only valid+dispatch carry execution authority.
         "validateDispatch" -> JSONObject().put("ok", false).put("valid", valid)
           .put("dispatch", if (valid) "permitted" else "forbidden")
-          .put("plan", JSONObject().also { if (dispatchRevision != null) it.put("revision", dispatchRevision) })
+          .put("plan", JSONObject().also {
+            if (dispatchRevision != null) it.put("revision", dispatchRevision)
+            it.put("backend", dispatchBackend ?: plan.optString("backend"))
+          })
           .also { if (!valid) it.put("settleHint", JSONObject("""{"ok":false,"code":"scope-generation-mismatch","executed":"no","screenId":"real"}""")) }
         "settle" -> {
           val receipt = req.getJSONObject("receipt")
@@ -102,8 +106,9 @@ class NativeControlDispatcherTest {
           scenario == "after" && f.sdkCalls > 0
         CuaRuntimeStatus(scenario != "off", scenario != "no-channel", if (stale) "12" else "11")
       }
-      val input = JSONObject(r.toString())
+      val input = JSONObject(r.toString()).put("cuaReader", "a11y")
       if (scenario != "missing") input.put("cuaRevision", "11")
+      else input.remove("cuaReader")
       val result = d.handle(input, NativeControlSocketServer.Cancellation())
       assertEquals(scenario, scenario == "ok", result.getBoolean("ok"))
       assertEquals(scenario, if (scenario in listOf("after","ok")) 1 else 0, f.sdkCalls)
@@ -139,6 +144,77 @@ class NativeControlDispatcherTest {
       }, { error("not reading facts") }, f.platform) { CuaRuntimeStatus(enabled,true,"8") }
       val out = d.handle(json("""{"protocolVersion":1,"method":"status","callId":"previous"}"""), NativeControlSocketServer.Cancellation())
       assertEquals("yes", out.getString("executed"));assertFalse(out.has("receipt"));assertFalse(out.has("tree"));assertFalse(out.has("data"))
+    }
+  }
+
+  @Test fun managedPeerCancellationBeforePrepareOrFinalGateCannotBeReplayed() {
+    for (dropAtGate in listOf(false, true)) {
+      val fixture = Fixture()
+      val cancel = NativeControlSocketServer.Cancellation()
+      var gone = false
+      cancel.observePeer {
+        // Model a real peer close before admission, or during a prepared mutation.
+        gone = gone || if (dropAtGate) "commit" in fixture.calls else true
+        gone
+      }
+      fixture.dispatcher.handle(request(),cancel)
+      assertTrue(cancel.isCancelled())
+      assertEquals(0,fixture.sdkCalls)
+      if (!dropAtGate) assertFalse("prepare" in fixture.calls)
+      gone = false
+      assertTrue(cancel.isCancelled())
+    }
+  }
+
+  @Test fun managedMixedReaderDoesNotAdvertiseA11yCaptureWithoutItsOwnTree() {
+    assertEquals(emptyList<String>(), a11yOperations(true,true,true,false,false))
+    assertEquals(listOf("screenshot","readRegion","snapshot","click","longClick","scroll","setText","nodeText"),
+      a11yOperations(true,true,true,false,true))
+    // Real screens and legacy adapters retain standalone screenshot support.
+    assertTrue("screenshot" in a11yOperations(false,false,true,false,false))
+    assertFalse("snapshot" in a11yOperations(false,false,true,false,false))
+  }
+
+  @Test fun managedReaderCannotBeSilentlySwitchedAfterPinning() {
+    val req = request().put("screenId","virtual-1").put("expectedRevision","8")
+      .put("cuaRevision","11").put("cuaReader","shizuku")
+    for (phase in listOf("prepare", "final", "ok")) {
+      val f = Fixture().apply {
+        plan.put("revision","8").put("screenId","virtual-1").put("displayId",9)
+          .put("backend", if (phase == "prepare") "a11y" else "shizuku")
+        dispatchRevision = "8"
+        if (phase == "final") dispatchBackend = "a11y"
+      }
+      val d = NativeControlDispatcher(f.core,{JSONObject()},f.platform){ CuaRuntimeStatus(true,true,"11") }
+      val result = d.handle(req,NativeControlSocketServer.Cancellation())
+      assertEquals(phase, phase == "ok", result.optBoolean("ok"))
+      assertEquals(phase, if (phase == "ok") 1 else 0, f.sdkCalls)
+      if (phase == "prepare") assertFalse("commit" in f.calls)
+      assertFalse("fallbackUnavailableA11y" in f.calls)
+    }
+  }
+
+  @Test fun managedPrepareVirtualRequiresCurrentLeaseAndNeverUsesLegacyJournalOrDispatch() {
+    val f = Fixture()
+    var enabled = false
+    var revision = "7"
+    var calls = 0
+    val d = NativeControlDispatcher(f.core, { error("prepare must use app-owned virtual registry") }, f.platform,
+      cuaPrepareVirtual = { _, cancelled ->
+        calls++
+        assertFalse(cancelled())
+        json("""{"ok":true,"code":"cua-virtual-created","screenId":"virtual-1","executed":"yes"}""")
+      }) { CuaRuntimeStatus(enabled,true,revision) }
+    val req = json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}""")
+    assertFalse(d.handle(req, NativeControlSocketServer.Cancellation()).getBoolean("ok"))
+    enabled = true; revision = "8"
+    assertFalse(d.handle(req, NativeControlSocketServer.Cancellation()).getBoolean("ok"))
+    assertEquals(0,calls)
+    revision = "7"
+    assertEquals("cua-virtual-created",d.handle(req, NativeControlSocketServer.Cancellation()).getString("code"))
+    assertEquals(1,calls);assertTrue(f.calls.isEmpty())
+    assertThrows(NativeControlFrames.WireException::class.java) {
+      d.handle(req.put("screenId","real"), NativeControlSocketServer.Cancellation())
     }
   }
 

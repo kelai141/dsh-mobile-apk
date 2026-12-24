@@ -241,10 +241,10 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
       // this disposable session; exact prompt label required.
       const promptVisible=await device.evaluate(()=>{
         const text=document.body.innerText
-        return /Android virtual display virtual-1/.test(text)&&/Allow for this session|允许本次会话|在本次会话中允许/.test(text)
+        return /Android virtual display virtual-1/.test(text)&&/Allow for this session|本会话允许|允许本次会话|在本次会话中允许/.test(text)
       })
       if(promptVisible){
-        for(const label of ['Allow for this session','允许本次会话','在本次会话中允许']){
+        for(const label of ['Allow for this session','本会话允许','允许本次会话','在本次会话中允许']){
           if(await clickDom(device,'label',label)){sc.reviewed=true;break}
         }
       }
@@ -285,7 +285,7 @@ async function launchShizuku(device){
   if(await shell('id','-u')!=='2000')throw Error('non-shell ADB environment')
   await adb('install',dir+'shizuku.apk')
   const manager='moe.shizuku.privileged.api'
-  const component=(await shell('cmd','package','resolve-activity','--brief',manager)).split('\n').at(-1)
+  const component=(await shell('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',manager)).split('\n').at(-1)
   if(!component?.startsWith(manager+'/'))throw Error('Shizuku manager launcher absent')
   await shell('am','start','-W','-n',component)
   await waitFor('Shizuku start script',async()=>{
@@ -297,7 +297,7 @@ async function launchShizuku(device){
   const path=(await shell('pm','path',manager)).match(/^package:(.*\/base\.apk)$/m)?.[1]
   if(!path)throw Error('Shizuku package path unavailable')
   const binary=path.replace(/base\.apk$/,'lib/x86_64/libshizuku.so')
-  if(!/^\/data\/app\/[a-zA-Z0-9_~+/=-]+\/lib\/x86_64\/libshizuku\.so$/.test(binary))throw Error('unexpected Shizuku installed path')
+  if(!/^\/data\/app\/[a-zA-Z0-9_.~+/=-]+\/lib\/x86_64\/libshizuku\.so$/.test(binary))throw Error('unexpected Shizuku installed path')
   await shell(binary)
   await shell('am','start','-W','-n',pkg+'/.MainActivity')
   await waitFor('Shizuku running',()=>device.evaluate(()=>{

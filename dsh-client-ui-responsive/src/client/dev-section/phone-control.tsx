@@ -934,7 +934,15 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     let message: string | null = null
     try {
       const result = JSON.parse(window.androidBridge?.vdisplayCreate?.() ?? '{}')
-      if (result.ok !== true || result.state !== 'active') message = typeof result.guidance === 'string' ? result.guidance : ''
+      if (result.ok !== true || result.state !== 'active') {
+        message = result.code === 'cua-virtual-android-denied'
+          ? tr('Android 拒绝创建虚拟屏，请检查设备系统限制；没有切换到真实屏。', 'Android refused virtual screen creation. Check system restrictions; no real screen was used.')
+          : result.code === 'cua-connector-unavailable' || result.code === 'authorize-denied'
+            ? tr('通道或权限已改变，未创建虚拟屏。', 'Channel or consent changed; no virtual screen was created.')
+            : result.executed === 'unknown'
+              ? tr('未能确认建屏结果；请查看实际状态，不要重复创建。', 'Creation was not confirmed. Check the actual state before retrying.')
+              : typeof result.guidance === 'string' ? result.guidance : ''
+      }
     } catch { message = '' }
     setCreateMessage(message === '' ? tr('未能确认创建，请先检查虚拟屏通道。', 'Could not confirm creation. Check the virtual screen connection.') : message)
     refreshVdisplay()
@@ -1437,12 +1445,12 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       ? tr('当前范围不加载 CUA。要使用手机控制，请选择「仅虚拟屏幕」。', 'CUA is not loaded for this scope. Select Virtual only to use phone control.')
     : !cua.connectorReady ? tr('当前不加载 CUA。已授权的 Shizuku 会自动连接；也可开启无障碍。', 'CUA is not loaded yet. Authorized Shizuku connects automatically; you can also enable Accessibility.')
     : vdisplay.state !== 'active' && cua.accessibility && !cua.shell && vdisplay.state !== 'ready'
-      ? tr('仅无障碍已连接；新建虚拟屏需另有可用的 Shizuku 或 su。未自动申请权限。', 'Accessibility is connected. Creating a virtual screen also requires Shizuku or su. No permissions were requested.')
+      ? tr('仅无障碍已连接；可由应用尝试创建虚拟屏，实际能力取决于系统。未自动申请权限。', 'Accessibility is connected. The app may create a virtual screen if Android allows it. No permissions were requested.')
     : vdisplay.state !== 'active' ? (vdisplay.state === 'ready'
-      ? tr('通道已就绪。请到「虚拟屏设置」创建虚拟屏。', 'Channel ready. Create a screen in Virtual screen settings.')
+      ? tr('通道已就绪。首次使用 CUA 时会自动准备虚拟屏。', 'Channel ready. CUA prepares a virtual screen on first use.')
       : tr('已允许 CUA，虚拟屏尚未就绪。请查看「虚拟屏设置」。', 'CUA is allowed. Check Virtual screen settings to prepare a screen.'))
     : !cua.accessibility && cua.shell
-      ? tr('仅 Shizuku 已连接：CUA 只读，不提供点击或输入。', 'Shizuku only: read-only, without tap or input.')
+      ? tr('仅 Shizuku 已连接。节点操作与截图以当前虚拟屏实测能力为准。', 'Shizuku only. Node actions and capture depend on measured virtual-screen capabilities.')
       : tr('已允许 CUA 使用虚拟屏；可用操作以当前通道实测为准。', 'CUA may use the virtual screen. Actions depend on current channel capabilities.')
 
   if (view !== 'home') return (
