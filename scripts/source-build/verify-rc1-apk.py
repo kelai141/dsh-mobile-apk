@@ -201,8 +201,8 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
             checked[relative] = pkg["version"]
         elif managed and relative == managed_loop:
             code = stream.read()
-            hook = b'await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
-            capture = b"const toolStep = ToolStep.capture(this.loopCtx.tools, this);"
+            hook = b'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
+            capture = b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);'
             marker = b"// dsh-mobile managed CUA before tool capture (RC2)"
             require(code.count(marker) == 1 and code.count(hook) == 1 and code.count(capture) == 1 and
                     re.search(re.escape(marker) + rb"\s+" + re.escape(hook) + rb"\s+signal\.throwIfAborted\(\);\s+" + re.escape(capture), code) is not None,

@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { patchManagedAgentLoop, patchManagedAgentLoopSource } from '../stage.mjs'
 import { parse } from 'yaml'
 import { createPhoneControlBridge } from '../../lib/native-bridge.js'
@@ -61,7 +62,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const dir = '/data/user/0/org.dsh.fixture/files'
   const previous = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
-  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, actions: [], reads: 0, text:'initial' }
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
   const wire = t.mock.method(net, 'createConnection', ({path}) => {
     assert.equal(path, dir + '/.native-control/control-v1.sock')
     const socket = new Duplex({read() {}, write(buf, _, done) {
@@ -71,6 +72,9 @@ test('standard RC2 model request declares one official CUA after enable, none af
       let body
       if (req.method === 'cuaStatus') {
         assert.deepEqual(req, { protocolVersion: 1, method: 'cuaStatus' })
+        state.statusReads++
+        if (state.noResponse) { done(); return }
+        if (state.transportError) { done(); queueMicrotask(()=>socket.destroy(Error('fixture connection lost'))); return }
         body = { ...base, code: 'cua-status', enabled: state.on, connectorReady: state.connector,
           revision: state.invalid ? {} : state.revision }
       } else if (req.method === 'capabilities') {
@@ -131,6 +135,16 @@ test('standard RC2 model request declares one official CUA after enable, none af
   })
   const step=async (preStep=patchedPreStep)=>
     (await preStep.call(agent,'next-turn',{turn:1,step:1})).assembly.schemas
+  const awaitReady=async()=>{
+    const limit=performance.now()+8000
+    while(performance.now()<limit){
+      const result=await step()
+      if(result.includes('cua')) return result
+      assert.deepEqual(result,[])
+      await sleep(50)
+    }
+    throw Error('the retired provider did not become ready again')
+  }
   const call=async (method,params={})=>{
     const exec={agent,name:'cua',signal:new AbortController().signal}
     const raw=ctx.tools.get('cua',agent)
@@ -158,7 +172,9 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.equal(ctx.get('computerUse'),undefined)
   assert.deepEqual([...sections],[])
   state.connector=true; state.revision='152'; state.shizuku=false
-  assert.deepEqual(await step(),['cua'])
+  // Normal first enable above is synchronous. During regrant, the old Cordis
+  // teardown may still own resources; no new provider until it actually drains.
+  assert.deepEqual(await awaitReady(),['cua'])
   assert.notEqual(ctx.tools.get('cua',agent),initial)
   assert.equal((await call('getCapabilities')).permissions.accessibility,true)
   const api=createCuaApi(({method,params})=>call(method,params))
@@ -175,7 +191,42 @@ test('standard RC2 model request declares one official CUA after enable, none af
   state.invalid=true
   assert.deepEqual(await step(),[])
   state.invalid=false; state.revision='153'
-  assert.deepEqual(await step(),['cua'])
+  assert.deepEqual(await step(),[]) // invalid status is not a trusted negative
+  assert.deepEqual(await awaitReady(),['cua'])
+
+  // Benchmark the actual patched RC2 preStep, not a synthetic ToolStep-only
+  // loop: responsive transport uses one fresh status per capture.
+  let statusReads=state.statusReads, started=performance.now()
+  for(let i=0;i<300;i++) assert.deepEqual(await step(),['cua'])
+  const fastMs=performance.now()-started
+  const fastReads=state.statusReads-statusReads
+  assert.ok(fastReads>=300 && fastReads<310, `positive observations must not be cached: ${fastReads}`)
+  t.diagnostic(`responsive 300 RC2 captures: ${fastReads} status reads, ${fastMs.toFixed(2)} ms`)
+
+  // Mimic both workers/queue occupied: the actual native client socket gets no
+  // response. Concurrent captures join the same 1000ms timeout; subsequent
+  // captures remain ordinary chat, without a repeated status deadline.
+  const stale=ctx.tools.get('cua',agent)
+  state.noResponse=true
+  statusReads=state.statusReads; started=performance.now()
+  const parallel=await Promise.all(Array.from({length:6},()=>step()))
+  for(const schema of parallel) assert.deepEqual(schema,[])
+  for(let i=0;i<300;i++) assert.deepEqual(await step(),[])
+  const blockedMs=performance.now()-started
+  assert.equal(state.statusReads-statusReads,1,'one timeout even when all capture calls overlap')
+  t.diagnostic(`no-response 306 RC2 captures: 1 status read, ${blockedMs.toFixed(2)} ms`)
+  assert.ok(blockedMs<3000,'ordinary chat must not wait a full deadline per step')
+  await assert.rejects(ctx.waterfall('tools/execute',{agent,name:'cua',signal:new AbortController().signal},
+    ()=>stale.execute({method:'getCapabilities',params:{}},{agent,name:'cua',signal:new AbortController().signal})))
+  assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
+  state.noResponse=false
+  assert.deepEqual(await awaitReady(),['cua'])
+  // Also test immediate connection failure and negative backoff.
+  state.transportError=true
+  statusReads=state.statusReads
+  for(let i=0;i<300;i++) assert.deepEqual(await step(),[])
+  assert.equal(state.statusReads-statusReads,1)
+  state.transportError=false
   state.on=false; state.revision='154'
   assert.deepEqual(await step(),[])
   state.connector=false
@@ -186,6 +237,15 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(names(),[])
   // A missing or suppressed provider must not block an ordinary chat step.
   assert.deepEqual(await step(),[])
+  // A Cordis-dependent fiber can delay actual retirement. The official
+  // patched capture masks only the retiring phone tool, not ordinary work.
+  const fixtureTool=name=>({name,description:name,parameters:{type:'object',properties:{}},output:{schema:{},render:()=>({content:[]})},execute:async()=>({})})
+  const removeOrdinary=ctx.tools.register(fixtureTool('ordinary'))
+  const removeHeld=ctx.tools.register(fixtureTool('cua'))
+  ctx.provide('androidCuaBeforeToolCapture',{refresh:async()=>false})
+  assert.deepEqual((await step(unmodifiedPreStep)).sort(),['cua','ordinary'])
+  assert.deepEqual(await step(),['ordinary'])
+  await removeHeld(); await removeOrdinary()
 })
 
 test('production action admission binds both revisions and never retries a refusal',async () => {
@@ -223,7 +283,49 @@ test('idle polling retires the old lease and rechecks before replacing a drainin
   t.after(()=>{clearTimeout(tick);release.resolve()})
   await Promise.race([draining.promise,timeout])
   assert.equal(lease.active,false)
+  // Dispose is deliberately held for an unrelated in-flight provider call.
+  // Capturing another chat must not await it or start a replacement.
+  const started=performance.now()
+  for(let i=0;i<300;i++) assert.equal(await control.fresh(),false)
+  assert.ok(performance.now()-started<250,'pending drain must not stall another chat')
   revision=null; release.resolve()
   await control.refresh()
   assert.deepEqual(installed,['1'])
+})
+
+test('spaced ordinary captures never wait on a failed bridge background retry', async t => {
+  const {supervise}=await import('../production.mjs')
+  const ctx=new Context()
+  t.after(()=>ctx.fiber.dispose())
+  let now=0, reads=0, finish, revisions=[]
+  const control=supervise(ctx,()=>{reads++
+    if(reads===1) return undefined
+    const request=Promise.withResolvers();finish=request.resolve;return request.promise
+  },(_scope,lease)=>revisions.push(lease.revision),100_000,()=>now)
+  await control.refresh()
+  // Use the idle observer's entry point on a simulated clock; inter-step
+  // intervals intentionally exceed the first backoff and can coincide with a
+  // retry that would formerly block the next model step for another second.
+  let attempts=0
+  for(let i=0;i<300;i++){
+    now+= i%2 ? 5000 : 2000
+    const before=reads
+    const retry=control.refresh()
+    await Promise.resolve();await Promise.resolve()
+    const started=performance.now()
+    assert.equal(await control.fresh(),false)
+    assert.ok(performance.now()-started<100,'known failure capture must not wait on background IPC')
+    if(reads!==before){attempts++;finish(undefined)}
+    await retry
+  }
+  assert.ok(attempts>0 && attempts<300)
+  assert.deepEqual(revisions,[])
+  t.diagnostic(`simulated 300 captures spaced 2–5 s over ${now/1000}s: ${reads} background retries including first, no capture waits`)
+  now+=6000
+  const recovering=control.refresh()
+  await Promise.resolve();await Promise.resolve()
+  assert.equal(await control.fresh(),false)
+  finish('4')
+  await recovering
+  assert.deepEqual(revisions,['4'])
 })

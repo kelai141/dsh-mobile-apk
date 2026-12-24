@@ -70,14 +70,16 @@ export function stage(out, screenId, traceTimings = false, managed = false) {
 // RC2 captures ToolStep before dispatching agent/pre-step. The managed-only
 // snapshot seam makes the actual capture wait for the current host lifecycle.
 export const managedCaptureAnchor = 'const toolStep = ToolStep.capture(this.loopCtx.tools, this);'
-export const managedCaptureRefresh = 'await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
+export const managedCaptureRefresh = 'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
+const managedCaptureFiltered = 'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);'
 const managedCaptureMarker = '// dsh-mobile managed CUA before tool capture (RC2)'
-const managedCaptureBlock = [managedCaptureMarker, managedCaptureRefresh, 'signal.throwIfAborted();', managedCaptureAnchor].join('\n\t\t')
+const managedCaptureBlock = [managedCaptureMarker, managedCaptureRefresh, 'signal.throwIfAborted();', managedCaptureFiltered].join('\n\t\t')
 
 export function patchManagedAgentLoopSource(code) {
-  assert(code.split(managedCaptureAnchor).length === 2, 'Managed CUA: unexpected RC2 tool capture anchor')
+  const captured = code.includes(managedCaptureMarker) ? managedCaptureFiltered : managedCaptureAnchor
+  assert(code.split(captured).length === 2, 'Managed CUA: unexpected RC2 tool capture anchor')
   const before = code.indexOf('async preStep(target, position) {')
-  const capture = code.indexOf(managedCaptureAnchor)
+  const capture = code.indexOf(captured)
   const assembly = code.indexOf('const assembly = await this.loopCtx.systemPrompt.assemble(', capture)
   const hook = code.indexOf('this.dispatch.waterfall("agent/pre-step"', capture)
   assert(before >= 0 && before < capture && capture < assembly && assembly < hook, 'Managed CUA: RC2 loop changed')

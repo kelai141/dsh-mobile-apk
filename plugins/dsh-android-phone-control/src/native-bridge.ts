@@ -99,14 +99,15 @@ function isU64(value: unknown): value is string {
 export function createCuaStatusReader(filesDir = process.env.DSH_FILES_DIR) {
   let client: NativeClient | undefined
   try { client = createNativeClient({ endpoint: nativeControlEndpoint(filesDir) }) } catch { /* no private bridge */ }
-  return async (signal?: AbortSignal): Promise<string | null> => {
-    if (!client || signal?.aborted) return null
+  // undefined is transport/protocol failure, null is a fresh, trusted negative state.
+  return async (signal?: AbortSignal): Promise<string | null | undefined> => {
+    if (!client || signal?.aborted) return undefined
     const result = await client.cuaStatus({ timeoutMs: 1000, signal })
     const r = result.response
     if (!result.ok || result.executed !== 'no' || r?.protocolVersion !== 1 || r.ok !== true ||
         r.code !== 'cua-status' || r.executed !== 'no' || r.screenId !== null ||
-        r.enabled !== true || r.connectorReady !== true || !isU64(r.revision)) return null
-    return r.revision
+        typeof r.enabled !== 'boolean' || typeof r.connectorReady !== 'boolean' || !isU64(r.revision)) return undefined
+    return r.enabled && r.connectorReady ? r.revision : null
   }
 }
 

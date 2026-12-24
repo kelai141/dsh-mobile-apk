@@ -328,9 +328,9 @@ class CuaInventoryTest(unittest.TestCase):
             if packaged_managed and bad_capture != "missing":
                 code = (b'async preStep(target, position) {\n'
                         b'// dsh-mobile managed CUA before tool capture (RC2)\n'
-                        b'await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();\n'
+                        b'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();\n'
                         b'signal.throwIfAborted();\n'
-                        b'const toolStep = ToolStep.capture(this.loopCtx.tools, this);\n'
+                        b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);\n'
                         b'const assembly = await this.loopCtx.systemPrompt.assemble({});\n'
                         b'this.dispatch.waterfall("agent/pre-step", {}); }')
                 if bad_capture == "late":
