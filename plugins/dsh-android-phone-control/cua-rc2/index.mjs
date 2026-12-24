@@ -32,11 +32,83 @@ export function installRegistry(ctx) {
   new ComputerUseRegistry(ctx)
 }
 
+// Bind each real tool call to the live DSH session policy. The official CUA
+// runtime still owns app selection/consent and Auto review still wraps its
+// normal ToolStep. Only read-only external mutations need its existing
+// one-shot user approval; that decision cannot widen the session itself.
+const mutation = operation => operation === 'click' || operation === 'setText'
+export function createManagedCuaPermissions(ctx) {
+  const revisions = new WeakMap(), inflight = new WeakMap()
+  const changed = session => {
+    revisions.set(session, (revisions.get(session) ?? 0) + 1)
+    for (const pending of inflight.get(session) ?? []) pending.abort()
+  }
+  // The official permission picker writes these committed session events.
+  // Cancel even a switch away and back to the same effective sandbox mode.
+  ctx.on('session/event', (session, event) => {
+    if (['permission/preset', 'sandbox/mode', 'approval/policy'].includes(event.type))
+      changed(session)
+  }, { global: true })
+  const read = (session) => {
+    try {
+      if (!session || typeof session.id !== 'string' || ctx.sessions.get(session.id) !== session) return null
+      const mode = ctx.sandboxPolicy.resolve({ session }).mode
+      if (!['read-only', 'workspace-write', 'danger-full-access'].includes(mode)) return null
+      const approval = ctx.get('approval')?.effectivePolicy?.(session)
+      return { mode, approval, revision: revisions.get(session) ?? 0 }
+    } catch { return null }
+  }
+  return exec => {
+    const agent = exec.agent, session = agent?.session, state = read(session)
+    if (!state || ctx.agents.get(agent.id) !== agent) throw Error('Android CUA: trusted session permission is unavailable')
+    const controller = new AbortController()
+    const pending = inflight.get(session) ?? new Set()
+    inflight.set(session, pending)
+    pending.add(controller)
+    const signal = AbortSignal.any([exec.signal, controller.signal])
+    const valid = () => {
+      const live = read(session)
+      return !signal.aborted && agent.session === session && ctx.agents.get(agent.id) === agent &&
+        live != null && live.mode === state.mode && live.approval === state.approval && live.revision === state.revision
+    }
+    let approved, asked = false
+    const permit = operation => valid() && (state.mode !== 'read-only' || !mutation(operation) || approved === operation)
+    return {
+      signal, valid, permit,
+      identity: JSON.stringify([state.mode, state.approval, state.revision]),
+      mode: state.mode,
+      async authorize(operation, nativeSignal) {
+        if (!valid() || nativeSignal.aborted) return false
+        if (permit(operation)) return true
+        if (asked || state.mode !== 'read-only' || !mutation(operation)) return false
+        asked = true
+        const approval = ctx.get('approval')
+        if (!approval?.request || !exec.callId) return false
+        let outcome
+        try {
+          outcome = await approval.request({
+            agent, toolName: 'cua', callId: exec.callId,
+            reason: operation === 'click'
+              ? 'Allow this one node click on the authorized Android virtual screen? The session remains read-only.'
+              : 'Allow this one text edit on the authorized Android virtual screen? The session remains read-only.',
+            signal: AbortSignal.any([signal, nativeSignal]),
+          })
+        } catch { return false }
+        if (outcome !== 'allowed-once' || nativeSignal.aborted || !valid()) return false
+        approved = operation
+        return permit(operation)
+      },
+      release() { pending.delete(controller) },
+    }
+  }
+}
+
 export function installVirtualProvider(ctx, screenId, bridge, traceTimings = false, lifecycle) {
   if (typeof screenId !== 'string' || !/^virtual-[1-9]\d{0,19}$/.test(screenId) ||
       BigInt(screenId.slice(8)) > 0xffffffffffffffffn) throw Error('An explicit virtual display is required')
   if (ctx.get('cuaAccess') || ctx.get('cuaEnabled') !== undefined) throw Error('Conflicting CUA provider')
   const active = new AsyncLocalStorage()
+  const bindPermission = lifecycle ? createManagedCuaPermissions(ctx) : undefined
   // RC2 createChannel receives a subprocess owner, not the agent. Scope the
   // agent and session to the awaited host execution, never to JSONL arguments.
   const settings = Config({ enabled: true, blockSystemInput: true })
@@ -59,15 +131,18 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
     if (lifecycle && !await lifecycle.check(exec.signal)) throw Error('Android phone control is off or changed; no operation dispatched')
     if (!enabled() || ctx.agents.get(exec.agent.id) !== exec.agent) throw Error('Android CUA runtime unavailable')
     trace?.('tool-entry-authorization', started)
-    const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace,
-      ...(lifecycle ? { verifyDelivery: signal => lifecycle.check(signal) } : {}) }
+    const permission = bindPermission?.(exec)
+    if (permission) exec.signal = permission.signal // official mutable ToolDispatchExecution signal
+    const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace, permission,
+      ...(lifecycle ? { verifyDelivery: async signal => permission.valid() && await lifecycle.check(signal) } : {}) }
     try {
       const result = await active.run(current, next)
-      if (lifecycle && !await lifecycle.check(exec.signal))
-        throw Error('Android phone control changed. Result withheld; operation may have run. Do not retry.')
+      if (lifecycle && (!permission.valid() || !await lifecycle.check(exec.signal)))
+        throw Error('Android phone control or session permission changed. Result withheld; operation may have run. Do not retry.')
       return result
     } finally {
       current.open = false
+      permission?.release()
       trace?.('tool-return', started)
     }
   })
@@ -79,7 +154,7 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
       (mode === 'raw'
         ? 'When screenRecording is true, call screenshot with appHandle and windowId.'
         : 'When screenRecording is true, call getScreenshot() on that window.') +
-      ' No coordinate input.',
+      (lifecycle ? ' Use the android capabilities in getCapabilities to distinguish actual tree reading, node click, text entry and screenshot support. An authorized local virtual display is prepared only when needed. Read-only sessions need a one-time official approval for external node edits; the session mode never changes. No coordinate input.' : ' No coordinate input.'),
     createChannel: () => channel(screenId, bridge, () => {
       const call = active.getStore()
       if (!enabled() || !call?.open || call.agent.session !== call.session ||

@@ -29,6 +29,17 @@ internal object NativeShizukuTree {
     } == true
   }
 
+  /** Exact-window tree/node metadata, no text or screenshots. Same root anchors the two bits. */
+  fun virtualWindowCapabilities(displayId: Int, deadline: Long): Int {
+    if (displayId <= 0 || !ShellUiAutomation.supported() || SystemClock.elapsedRealtime() >= deadline) return 0
+    return ShellUiAutomation.withConnection(deadline) { ui ->
+      val selected = selectWindow(ui, displayId) ?: return@withConnection 0
+      if (selected.displayId != displayId) return@withConnection 0
+      val root = selected.root ?: return@withConnection 0
+      try { if (root.childCount >= 0) 2 or 4 else 0 } finally { recycle(root) }
+    } ?: 0
+  }
+
   fun interface Cancellation {
     fun isCancelled(): Boolean
 
@@ -160,6 +171,19 @@ internal object NativeShizukuTree {
       if (displayId == 0) windows.firstOrNull { it.isActive } ?: windows.firstOrNull { it.isFocused }
       else windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.let { apps ->
         apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: apps.singleOrNull()
+          ?: if (BuildConfig.PHONE_CONTROL_CUA && displayId > 0) {
+            // A Presentation is classified as a system window on some Android releases.
+            // Only accept our own named starter on this exact owned display; verify its
+            // root package (metadata only), never enumerate arbitrary system-window content.
+            windows.singleOrNull { w ->
+              if (w.displayId != displayId || w.title?.toString() != CuaVirtualSeed.TITLE) false
+              else {
+                val root = w.root
+                try { root?.packageName?.toString() == BuildConfig.APPLICATION_ID }
+                finally { recycle(root) }
+              }
+            }
+          } else null
       }
     }
   } catch (_: Throwable) {

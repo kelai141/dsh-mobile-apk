@@ -20,7 +20,7 @@ internal object PhoneControlCua {
     val generation = DeviceControlService.bindingGeneration()
     val connected = DeviceControlService.connected()
     val a11y = generation.takeIf { system == true && connected && generation == DeviceControlService.bindingGeneration() }
-    val shell = NativeShizukuFacts.shared.cuaShellIdentity().takeIf { !connected || system != null }
+    val shell = NativeShizukuFacts.shared.cuaShellIdentity()
     val binding = Binding(prefs(c).getBoolean(KEY, false), ScreenScopePrefs.current(c), a11y, shell)
     if (previous != binding) { revision++; previous = binding }
     return binding
@@ -39,6 +39,26 @@ internal object PhoneControlCua {
     if (!enabled(c)) return CuaRuntimeStatus(false, false, revision.toULong().toString())
     val state = read(c)
     return CuaRuntimeStatus(state.enabled, state.ready(), revision.toULong().toString())
+  }
+
+  /** Final live consent at public DisplayManager entry; a cached privilege is not a grant. */
+  fun admitsPrepare(c: Context, expected: String): Boolean {
+    if (!status(c).admits(expected)) return false
+    val a11y = systemAccessibilityEnabled(c) == true && DeviceControlService.connected()
+    return a11y || ShizukuTransport.cuaAlreadyAuthorizedShell(c)
+  }
+
+  fun prepareVirtual(c: Context, expected: String, cancelled: () -> Boolean): JSONObject {
+    val allowed = { !cancelled() && admitsPrepare(c, expected) }
+    if (!allowed()) return JSONObject().put("ok", false).put("code", "cua-connector-unavailable").put("executed", "no")
+    val receipt = VdisplayController.create(c.applicationContext, authorize = allowed, appOwnedCua = true)
+    if (receipt.optString("code") == "cua-virtual-created" && allowed()) {
+      CuaVirtualSeed.show(c.applicationContext, allowed)
+      // Immediately try the existing, authorized per-window observer. The regular heartbeat also
+      // runs if a ROM delivers window metadata later; neither probe launches or requests grants.
+      if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
+    }
+    return receipt
   }
 
   @Synchronized fun settings(c: Context): String {
@@ -102,5 +122,50 @@ internal object CuaReviewPage {
     panel.setContentView(box)
     // Never retry a failed secondary window on display 0.
     panel.show();last = java.lang.ref.WeakReference(panel);owner = java.lang.ref.WeakReference(activity)
+  }
+}
+
+/** An empty owned display has no Android window tree. Show only our own isolated starter window. */
+internal object CuaVirtualSeed {
+  const val TITLE = "DeepCode CUA owned starter"
+  fun show(app: Context, allowed: () -> Boolean) {
+    val slot = VdisplayController.nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" } ?: return
+    val id = slot.display.displayId
+    if (id <= 0) return
+    val done = java.util.concurrent.CountDownLatch(1)
+    val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    val work = Runnable {
+      try {
+        if (finished.get() || !allowed() || !VdisplayController.isNativeDisplayAllocationCurrent(slot.alias, id, slot.allocationId)) return@Runnable
+        val panel = android.app.Presentation(app, slot.display)
+        val label = android.widget.TextView(panel.context).apply {
+          text = UiText.t(app, "DeepCode 虚拟屏", "DeepCode virtual screen")
+          setPadding(24,24,24,24)
+          textSize = 24f
+        }
+        panel.setTitle(TITLE)
+        val box = android.widget.LinearLayout(panel.context).apply {
+          orientation = android.widget.LinearLayout.VERTICAL
+          addView(label)
+          addView(android.widget.Button(context).apply {
+            text = UiText.t(app, "关闭起始页", "Close starter")
+            setOnClickListener { panel.dismiss() }
+          })
+        }
+        panel.setContentView(box)
+        if (finished.get() || !allowed() || !VdisplayController.isNativeDisplayAllocationCurrent(slot.alias, id, slot.allocationId)) return@Runnable
+        panel.show()
+        // Android Presentation automatically dismisses on display removal.
+        if (finished.get() || !allowed()) panel.dismiss()
+      } catch (_: RuntimeException) {
+        // The ROM may refuse presentation on this owned display. No fallback to the real display.
+      } finally { done.countDown() }
+    }
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work.run()
+    else if (handler.post(work)) {
+      try { done.await(1200, java.util.concurrent.TimeUnit.MILLISECONDS) }
+      finally { finished.set(true); handler.removeCallbacks(work) }
+    }
   }
 }

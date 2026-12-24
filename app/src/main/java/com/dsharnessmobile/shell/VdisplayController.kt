@@ -299,8 +299,11 @@ object VdisplayController {
     // 读路径解耦（0.14.0 缺陷修复）：设置页「刷新 Shizuku 状态」与面板轮询都走这里。
     // 若已授权但 UserService 尚未绑定，触发一次**后台**绑定并立即返回当前状态——下一次
     // 轮询（2s）即收敛为 ready。绝不在此阻塞等待（本函数在 UI/控制队列高频路径上）。
-    ShizukuTransport.kickBind(appContext)
-    val privileged = ShizukuTransport.status(appContext)
+    val managed = BuildConfig.PHONE_CONTROL_CUA
+    val privileged = if (managed) JSONObject() else {
+      ShizukuTransport.kickBind(appContext)
+      ShizukuTransport.status(appContext)
+    }
     val active = synchronized(lock) { records.values.toList() }
     val selected = synchronized(lock) { selectedAlias }
     val out = JSONObject()
@@ -322,6 +325,13 @@ object VdisplayController {
         .put("displayId", first.displayId)
         .put("aliases", JSONArray(active.map { it.alias }))
         .put("guidance", "虚拟屏幕 ${first.alias.removePrefix("virtual-")} 已激活（Android displayId=${first.displayId}）。")
+    }
+    if (managed) {
+      val canPrepare = PhoneControlCua.status(appContext).let { it.enabled && it.connectorReady }
+      return out.put("ok", canPrepare).put("state", if (canPrepare) "ready" else "blocked")
+        .put("code", if (canPrepare) "vdisplay-ready" else "cua-unavailable")
+        .put("guidance", if (canPrepare) "可尝试由应用自身创建虚拟屏，仍取决于系统允许的显示能力。"
+          else "请启用手机控制、选择仅虚拟屏幕，并连接已授权的通道。")
     }
     if (privileged.optBoolean("ok")) {
       val shizukuIsRoot = privileged.optInt("uid", -1) == RootGrant.ROOT_UID
@@ -394,8 +404,10 @@ object VdisplayController {
     args: JSONObject? = null,
     authorize: (() -> Boolean)? = null,
     backend: String? = null,
+    appOwnedCua: Boolean = false,
   ): JSONObject {
     val appContext = context.applicationContext
+    if (appOwnedCua && (!BuildConfig.PHONE_CONTROL_CUA || authorize == null || !authorize())) return nativeDenied()
     val session = args?.optString("session", "")?.takeIf { it.isNotBlank() }
     // 0.14.0 用户口径修正：**隔离「可见性/操作」，但共享「物理资源」**。
     //
@@ -410,9 +422,20 @@ object VdisplayController {
     //   - 销毁：任何会话都能关（用户明确要求，否则创建者消失后没人能关）。
     //
     // 因此幂等判断回到「本机是否已有屏」——存在即复用，无论它当初由谁创建。
+    fun prepared(reused: Boolean): JSONObject {
+      val slot = nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" }
+        ?: return JSONObject().put("ok", false).put("code", "cua-virtual-target-missing").put("executed", "no")
+      return JSONObject().put("ok", true).put("state", "active").put("screenId", slot.alias)
+        .put("code", if (reused) "cua-virtual-reused" else "cua-virtual-created")
+        .put("executed", if (reused) "no" else "yes")
+    }
     val existing = synchronized(lock) { records.size }
-    if (existing > 0) return if (authorize == null || authorize()) status(appContext) else nativeDenied()
-    when (backend) {
+    if (existing > 0) return if (authorize == null || authorize()) {
+      if (appOwnedCua) prepared(true) else status(appContext)
+    } else nativeDenied()
+    // Managed phone control uses public own-content-only DisplayManager. No Shizuku/su call
+    // is involved in allocating this app's own surface; legacy privileged paths stay unchanged.
+    if (!appOwnedCua) when (backend) {
       "root" -> {
         if (!RootGrant.isGranted(appContext)) {
           return status(appContext).put("ok", false).put("executed", "no")
@@ -461,8 +484,14 @@ object VdisplayController {
       ?: Math.round(real.heightPixels * scale).toInt().coerceIn(MIN_EDGE, MAX_EDGE)
 
     synchronized(lock) {
+      // UI and socket preparations may race. Never create a second screen or silently choose another.
+      if (records.isNotEmpty()) return if (authorize == null || authorize()) {
+        if (appOwnedCua) prepared(true) else status(appContext)
+      } else nativeDenied()
       var nextReader: ImageReader? = null
       var nextThread: HandlerThread? = null
+      var attemptedCreate = false
+      var nextDisplay: VirtualDisplay? = null
       try {
         val dpi = (args?.optInt("densityDpi", 0) ?: 0).takeIf { it > 0 }?.coerceIn(120, 640)
           ?: Math.round(real.densityDpi * scale).toInt().coerceIn(120, 640)
@@ -515,6 +544,7 @@ object VdisplayController {
           nextReader.close(); nextThread.quitSafely()
           return nativeDenied()
         }
+        attemptedCreate = true
         val created = manager.createVirtualDisplay(
           "DSH $alias",
           width,
@@ -523,6 +553,11 @@ object VdisplayController {
           nextReader.surface,
           flags,
         ) ?: throw IllegalStateException("DisplayManager returned null VirtualDisplay")
+        nextDisplay = created
+        if (appOwnedCua && (created.display.displayId <= 0 || !created.display.isValid || authorize?.invoke() != true)) {
+          created.release(); nextReader.close(); nextThread.quitSafely()
+          return JSONObject().put("ok", false).put("code", "cua-virtual-authorization-changed").put("executed", "unknown")
+        }
         records[alias] = Record(alias, created, ++lastAllocationId, nextReader, nextThread, width, height, dpi,
           owner = session)
         if (selectedAlias == null) selectedAlias = alias
@@ -531,13 +566,17 @@ object VdisplayController {
         lastCode = "vdisplay-active"
         lastGuidance = "$alias 已创建。"
         Log.i(TAG, "created alias=$alias displayId=${created.display.displayId} size=${width}x$height dpi=$dpi generation=$generation")
-        return status(appContext)
+        return if (appOwnedCua) prepared(false) else status(appContext)
       } catch (t: Throwable) {
+        if (appOwnedCua) runCatching { nextDisplay?.release() }
         runCatching { nextReader?.close() }
         runCatching { nextThread?.quitSafely() }
         lastCode = if (t is SecurityException) "vd-denied-flags" else "vd-create-failed"
         lastGuidance = t.javaClass.simpleName + ": " + (t.message ?: "")
         Log.w(TAG, "create failed $lastGuidance")
+        if (appOwnedCua) return JSONObject().put("ok", false)
+          .put("code", if (t is SecurityException) "cua-virtual-android-denied" else "cua-virtual-create-failed")
+          .put("executed", if (t is SecurityException || !attemptedCreate) "no" else "unknown")
         return status(appContext).put("code", lastCode).put("guidance", lastGuidance)
       }
     }

@@ -62,7 +62,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const dir = '/data/user/0/org.dsh.fixture/files'
   const previous = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
-  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, virtual: false, prepareCalls: 0, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
   const wire = t.mock.method(net, 'createConnection', ({path}) => {
     assert.equal(path, dir + '/.native-control/control-v1.sock')
     const socket = new Duplex({read() {}, write(buf, _, done) {
@@ -79,16 +79,22 @@ test('standard RC2 model request declares one official CUA after enable, none af
           revision: state.invalid ? {} : state.revision }
       } else if (req.method === 'capabilities') {
         state.reads++
-        const ops = state.shizuku ? ['snapshot'] : ['snapshot', 'click', 'setText']
-        const measured = { displaySupport: {state: 'known', values: {8:true}}, supportedOps: {state:'known', ops}, displayOperations: {8:ops} }
-        body = { ...base, code: 'capabilities', scope: 'virtual-only', epoch:'4', revision:'77', operations:ops,
-          screens: [{ screenId:'virtual-1', generation:'1', displayId:8, rotation:0, width:400, height:800 }],
-          channels: { a11y: {...measured, enabled: state.shizuku ? 'no':'yes', online:state.shizuku ? 'no':'yes'},
-          shizuku:{...measured, installed:'yes', running:'yes', granted:'yes', bound:'yes', functionalReady:'yes', serverUid:{kind:'shell2000'}} } }
+        const ops = ['snapshot','nodeText','click','setText','screenshot']
+        const measured = active => ({ displaySupport: {state: 'known', values: {8:active}}, supportedOps: {state:'known', ops:active?ops:[]}, displayOperations: {8:active?ops:[]} })
+        body = { ...base, code: 'capabilities', scope: 'virtual-only', epoch:'4', revision:'77', operations:state.virtual?ops:[],
+          screens: state.virtual ? [{ screenId:'virtual-1', generation:'1', displayId:8, rotation:0, width:400, height:800 }] : [],
+          channels: { a11y: {...measured(state.a11y), enabled: state.a11y ? 'yes':'no', online:state.a11y ? 'yes':'no'},
+          shizuku:{...measured(state.shizuku), installed:'yes', running:state.shizuku?'yes':'no', granted:state.shizuku?'yes':'no', bound:state.shizuku?'yes':'no', functionalReady:state.shizuku?'yes':'no', serverUid:{kind:'shell2000'}} } }
+      } else if (req.method === 'cuaPrepareVirtual') {
+        assert.deepEqual(req,{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:state.revision})
+        state.prepareCalls++
+        state.virtual=true
+        body={...base,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
       } else if (req.method === 'execute') {
         state.actions.push(req)
         assert.equal(req.cuaRevision,state.revision)
         assert.equal(req.expectedRevision,'77')
+        assert.equal(req.cuaReader,state.a11y?'a11y':'shizuku')
         assert.equal(req.screenId,'virtual-1')
         body = { ...base, code:'performed', executed:'yes', screenId:req.screenId, callId:req.callId }
         if (req.operation === 'snapshot') body.tree = { screenId:'virtual-1', epoch:'4', generation:'1', displayId:8,
@@ -113,7 +119,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   agent.ctx=createScope(ctx,agent).ctx
   ctx.provide('agents', new Map([[agent.id,agent]]))
   ctx.provide('sessions', new Map([[session.id, session]]))
-  ctx.provide('sandboxPolicy', {resolve: () => ({mode:'danger-full-access'})})
+  ctx.provide('sandboxPolicy', {resolve: () => ({mode:state.mode})})
   ctx.provide('userQuestions',{async ask({questions}){assert.match(questions[0].question,/virtual-1/)
     return {answers:[{id:questions[0].id,selected:['Allow for this session']}]}}})
   const sections=new Set()
@@ -146,7 +152,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
     throw Error('the retired provider did not become ready again')
   }
   const call=async (method,params={})=>{
-    const exec={agent,name:'cua',signal:new AbortController().signal}
+    const exec={agent,name:'cua',callId:randomUUID(),arguments:{method,params},signal:new AbortController().signal}
     const raw=ctx.tools.get('cua',agent)
     assert.ok(raw)
     return ctx.waterfall('tools/execute',exec,()=>raw.execute({method,params},exec))
@@ -162,7 +168,20 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await step(),['cua'])
   const initial=ctx.tools.get('cua',agent)
   assert.equal(ctx.computerUse.providerName,'dsh-cua')
-  assert.equal((await call('getCapabilities')).permissions.accessibility,false)
+  const shellCaps=await call('getCapabilities')
+  assert.equal(shellCaps.permissions.accessibility,false)
+  assert.deepEqual(shellCaps.android,{screenId:'virtual-1',reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
+  assert.equal(state.prepareCalls,1,'lazy preparation occurs once after explicit Android scope/master')
+  const shellApi=createCuaApi(({method,params})=>call(method,params))
+  const shellApp=await shellApi.getApp('virtual-1')
+  const shellWindow=await shellApp.getWindow((await shellApp.getWindows())[0].windowId)
+  assert.match(await shellWindow.getAccessibilityTree(),/initial/)
+  await shellWindow.invoke('e4:g1:s5:n1')
+  await shellWindow.getAccessibilityTree()
+  await shellWindow.setValue('e4:g1:s5:n1','shell-write')
+  assert.match(await shellWindow.getAccessibilityTree(),/shell-write/)
+  assert.deepEqual(state.actions.map(op=>op.operation),['snapshot','click','snapshot','setText','snapshot'])
+  state.actions.length=0;state.text='initial'
   assert.ok(sections.size>0)
   state.connector=false; state.revision='151'
   const reads=state.reads
@@ -171,7 +190,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await step(),[])
   assert.equal(ctx.get('computerUse'),undefined)
   assert.deepEqual([...sections],[])
-  state.connector=true; state.revision='152'; state.shizuku=false
+  state.connector=true; state.revision='152'; state.shizuku=false; state.a11y=true
   // Normal first enable above is synchronous. During regrant, the old Cordis
   // teardown may still own resources; no new provider until it actually drains.
   assert.deepEqual(await awaitReady(),['cua'])
@@ -254,12 +273,13 @@ test('production action admission binds both revisions and never retries a refus
     client:{capabilities:async()=>({ok:true,response:{ok:true,scope:'virtual-only',epoch:'4',revision:'77',
       operations:['click'],screens:[{screenId:'virtual-1',displayId:8,generation:'1',width:400,height:800,rotation:0}]}}),
       execute:async req=>{calls.push(req);return {response:{ok:false,executed:'unknown'}}}}}
-  const target={epoch:'4',revision:'77',generation:'1',displayId:8,width:400,height:800,rotation:0}
+  const target={epoch:'4',revision:'77',generation:'1',displayId:8,width:400,height:800,rotation:0,reader:'a11y',permit:()=>true}
   const bridge=createPhoneControlBridge({}, {...opts,cuaRevision:'150'})
   assert.equal((await bridge.nativeControlExecute('click','virtual-1',{},session)).code,'cua-lifecycle-unbound')
+  assert.equal((await bridge.nativeControlExecute('click','virtual-1',{},session,undefined,{...target,permit:undefined})).code,'session-permission-denied')
   assert.equal((await bridge.nativeControlExecute('click','virtual-1',{},session,undefined,target)).executed,'unknown')
   assert.equal(calls.length,1)
-  assert.equal(calls[0].cuaRevision,'150'); assert.equal(calls[0].expectedRevision,'77')
+  assert.equal(calls[0].cuaRevision,'150'); assert.equal(calls[0].expectedRevision,'77'); assert.equal(calls[0].cuaReader,'a11y')
 })
 
 // A provider must retire even when an agent is idle; a stale positive status

@@ -220,7 +220,24 @@ internal class NativeAccessibilityPlatform(
    */
   fun pointGesturesSupported(displayId: Int): Boolean = guardGesture(displayId) == null
   fun screenshotsSupported(displayId: Int): Boolean = guardCapture(displayId) == null
-  fun windowContentSupported(displayId: Int): Boolean = guardContent(displayId) == null
+  fun windowContentSupported(displayId: Int): Boolean {
+    if (guardContent(displayId) != null) return false
+    if (!com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA || displayId <= 0) return true
+    return runCatching {
+      Build.VERSION.SDK_INT >= 30 && service.windowsOnAllDisplays[displayId]?.any {
+        if (it.displayId != displayId) false
+        else {
+          val active = it.isActive || it.isFocused
+          if (!active && it.title?.toString() != com.dsharnessmobile.shell.CuaVirtualSeed.TITLE) false
+          else {
+            val root = it.root
+            try { root != null && (active || root.packageName?.toString() == service.packageName) }
+            finally { recycle(root) }
+          }
+        }
+      } == true
+    }.getOrDefault(false)
+  }
   fun globalActionsSupported(displayId: Int): Boolean = guardGlobal(displayId) == null
 
   fun capabilities(displayId: Int): RawCapabilities {
@@ -776,8 +793,13 @@ internal class NativeAccessibilityPlatform(
         if (window.displayId != target.displayId) continue
         val active = window.isActive
         val focused = window.isFocused
-        if (!active && !focused) continue
+        val ownStarter = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA &&
+          target.displayId > 0 && window.title?.toString() == com.dsharnessmobile.shell.CuaVirtualSeed.TITLE
+        if (!active && !focused && !ownStarter) continue
         val root = window.root ?: continue
+        if (!active && !focused && root.packageName?.toString() != service.packageName) {
+          recycle(root); continue
+        }
         candidates.add(Candidate(window.id, active, focused, root))
       } catch (_: Throwable) {
         // 单个窗口读失败不影响其它窗口；全部失败时由下方给出结构化原因。

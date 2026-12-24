@@ -2024,7 +2024,11 @@ class MainActivity : ComponentActivity() {
           if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
           org.json.JSONObject().put("requested", accepted).toString()
         },
-        onVdisplayCreate = { VdisplayController.create(this).toString() },
+        onVdisplayCreate = {
+          if (BuildConfig.PHONE_CONTROL_CUA)
+            PhoneControlCua.prepareVirtual(this, PhoneControlCua.status(this).revision) { false }.toString()
+          else VdisplayController.create(this).toString()
+        },
         onVdisplayDestroy = { VdisplayController.destroy(this).toString() },
         onVdisplayBounds = { bounds -> vdisplayHost.setStageBounds(bounds) },
         onVdisplaySelect = { alias -> VdisplayController.select(this, alias).toString() },
