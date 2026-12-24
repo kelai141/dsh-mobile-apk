@@ -15,6 +15,7 @@ name: build-apk
 on:
   workflow_call:
     inputs:
+      cua_avd_expected_sha: {type: string, default: ''}
       cua92_expected_sha: {type: string, default: ''}
       cua91_expected_sha: {type: string, default: ''}
       node_candidate: {type: boolean, default: false}
@@ -100,6 +101,8 @@ jobs:
       DSH_APK_DIR: ${{ github.workspace }}
       DSH_RC2_CUA91: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua91_expected_sha != '' && inputs.cua91_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test91' && inputs.version_code == '91' && inputs.android_cua_screen == 'virtual-1' && !inputs.android_cua_timings }}
       DSH_RC2_CUA92: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua92_expected_sha != '' && inputs.cua92_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test92' && inputs.version_code == '92' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+      DSH_RC2_CUA_AVD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/native/cua93-avd-validation' && inputs.cua_avd_expected_sha != '' && inputs.cua_avd_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'x86_64' && inputs.suffix == '-cua-avd93' && inputs.version_code == '93' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+      DSH_CUA_AVD_EXPECTED_SHA: ${{ inputs.cua_avd_expected_sha }}
       DSH_CUA92_EXPECTED_SHA: ${{ inputs.cua92_expected_sha }}
       DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
       DSH_RC2_PREVIEW_2: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v0.15.0-preview-2') && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '-2' && inputs.version_code == '90' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
@@ -117,8 +120,11 @@ jobs:
       - name: 拒绝不匹配的 CUA92 专用参数
         if: ${{ (inputs.cua92_expected_sha != '' || inputs.suffix == '-cua-test92') && env.DSH_RC2_CUA92 != 'true' }}
         run: exit 1
+      - name: Reject mismatched managed AVD test request
+        if: ${{ (inputs.cua_avd_expected_sha != '' || inputs.suffix == '-cua-avd93') && env.DSH_RC2_CUA_AVD != 'true' }}
+        run: exit 1
       - name: 限定 RC2 来源及版本，禁止混用候选
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA_AVD != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
       - name: Validate the isolated RC4 test target
         if: ${{ inputs.harness_rc4 && (github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.harness_rc2 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87' || inputs.android_cua_screen != '' || inputs.android_cua_timings) }}
@@ -149,6 +155,12 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: bash scripts/source-build/check-cua92-request.sh
+      - name: Verify exact isolated AVD source and first request
+        if: env.DSH_RC2_CUA_AVD == 'true'
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/cua-avd/check-request.sh
       - name: 缓存底座归档（命中则跳过 LFS 拉取）
         id: lfs-base
         if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 }}
@@ -216,7 +228,7 @@ jobs:
           echo "tree=$PWD" >> "$GITHUB_OUTPUT"
           echo "DSH_APK_DIR=$PWD" >> "$GITHUB_ENV"
       - name: 装配显式指定的 RC2 虚拟屏 CUA 测试配置
-        if: ${{ inputs.harness_rc2 && (inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true') }}
+        if: ${{ inputs.harness_rc2 && (inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA_AVD == 'true') }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -243,7 +255,7 @@ jobs:
           )
           opts=()
           [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
-          if [[ "$DSH_RC2_CUA92" == true ]]; then
+          if [[ "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA_AVD" == true ]]; then
             opts+=(--managed)
             CUA_SCREEN=virtual-1
             printf 'ORG_GRADLE_PROJECT_phoneControlCua=true\n' >> "$GITHUB_ENV"
@@ -450,7 +462,7 @@ jobs:
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
-          DSH_CUA_EXPECTED_SCREEN: ${{ env.DSH_RC2_CUA92 == 'true' && 'virtual-1' || inputs.android_cua_screen }}
+          DSH_CUA_EXPECTED_SCREEN: ${{ (env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA_AVD == 'true') && 'virtual-1' || inputs.android_cua_screen }}
           DSH_CUA_EXPECTED_TIMINGS: ${{ inputs.android_cua_timings }}
         shell: bash
         run: |
@@ -487,7 +499,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4) }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA_AVD != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4) }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}
@@ -510,6 +522,14 @@ jobs:
           path: rc1-upload/
           if-no-files-found: error
           retention-days: 14
+      - name: Upload isolated managed x86_64 AVD candidate
+        if: env.DSH_RC2_CUA_AVD == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-mobile-apk-x86_64-cua-avd93
+          path: rc1-upload/
+          if-no-files-found: error
+          retention-days: 7
       - name: 上传 APK 产物（本地下载 debug；不出 Release）
         if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 }}
         uses: actions/upload-artifact@v4
