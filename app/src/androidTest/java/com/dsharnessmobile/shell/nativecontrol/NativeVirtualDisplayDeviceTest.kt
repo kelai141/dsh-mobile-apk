@@ -145,9 +145,9 @@ class NativeVirtualDisplayDeviceTest {
         assertTrue("No authorized connector reached ready in isolated fixture", SystemClock.elapsedRealtime() < end)
         SystemClock.sleep(300)
       }
-      val android = NativeA11yExecution()
-      val realFacts = NativePlatformFacts(ctx, android, { com.dsharnessmobile.shell.ScreenScopePrefs.current(ctx).wire })
-      NativeControlHost.openIsolated(ctx, realFacts, NativeShizukuExecution(android)).use { host ->
+      val a11y = NativeA11yExecution()
+      val realFacts = NativePlatformFacts(ctx, a11y, { com.dsharnessmobile.shell.ScreenScopePrefs.current(ctx).wire })
+      NativeControlHost.openIsolated(ctx, realFacts, NativeShizukuExecution(a11y)).use { host ->
         fun status() = rpc(host, JSONObject().put("protocolVersion",1).put("method","cuaStatus"))
         fun caps() = rpc(host, JSONObject().put("protocolVersion",1).put("method","capabilities"))
         fun prepare(revision: String) = rpc(host, JSONObject().put("protocolVersion",1).put("method","cuaPrepareVirtual").put("cuaRevision",revision))
