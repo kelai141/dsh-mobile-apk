@@ -64,3 +64,42 @@ test('actual native refusal cannot yield successful reply',async()=>{
   assert.match(f.state.scenario.error,/ANDROID_SCOPE_UNAVAILABLE/)
   assert.throws(()=>resultValue({is_error:true,content:'{}'}))
 })
+
+async function throughReviewPage(f, action){
+  await request(f,[user('main')],[])
+  f.begin('action','cua123','success','a11y','done',action)
+  const h=[user('cua123')]
+  let next=await request(f,h,schema)
+  h.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:'a11y',treeRead:true,nodeClick:true},permissions:{accessibility:true}}))
+  next=await request(f,h,schema)
+  h.push(actual(next.id,{running:true,appHandle:'h'}))
+  next=await request(f,h,schema)
+  h.push(actual(next.id,[{windowId:'w',bounds:{width:10,height:10}}]))
+  next=await request(f,h,schema)
+  h.push(actual(next.id,{appHandle:'h',windowId:'w',snapshotId:'actual-s',truncated:false,tree:JSON.stringify([
+    {text:'CUA 本地测试页'},{text:'尚未点击'},{text:'测试点击',invoke:true,elementId:'actual-e'}
+  ])}))
+  next=await request(f,h,schema)
+  assert.deepEqual(next.params,{method:'invoke',params:{appHandle:'h',windowId:'w',snapshotId:'actual-s',elementId:'actual-e'}})
+  return {h,next}
+}
+test('click passes only if official dispatch and actual readback both agree',async()=>{
+  const f=modelFixture('main','ok')
+  const {h,next}=await throughReviewPage(f,'click')
+  h.push(actual(next.id,{dispatched:true}))
+  const read=await request(f,h,schema)
+  assert.equal(read.params.method,'getState')
+  h.push(actual(read.id,{appHandle:'h',windowId:'w',truncated:false,tree:JSON.stringify([{text:'CUA 本地测试页'},{text:'已点击'}])}))
+  assert.deepEqual(await request(f,h,schema),{text:'done'})
+  assert.equal(f.state.evidence.at(-1).action,'clicked-confirmed-readback')
+})
+test('read-only denial needs genuine approval interaction and unchanged fixture',async()=>{
+  const f=modelFixture('main','ok')
+  const {h,next}=await throughReviewPage(f,'deny')
+  f.state.scenario.denied=true
+  h.push(actual(next.id,{error:'rejected'},true))
+  const read=await request(f,h,schema)
+  h.push(actual(read.id,{appHandle:'h',windowId:'w',truncated:false,tree:JSON.stringify([{text:'CUA 本地测试页'},{text:'尚未点击'}])}))
+  assert.deepEqual(await request(f,h,schema),{text:'done'})
+  assert.equal(f.state.evidence.at(-1).action,'denied-confirmed-unchanged')
+})

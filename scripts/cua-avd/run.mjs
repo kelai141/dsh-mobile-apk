@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process'
 import {writeFileSync, readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {modelFixture} from './provider.mjs'
-import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapControl,tapWebView,point,waitFor} from '../candidate-avd/session.mjs'
+import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapControl,point,waitFor} from '../candidate-avd/session.mjs'
 
 const pkg = 'com.dsharnessmobile.shell'
 const dir = '.deploy-tmp/avd/'
@@ -172,6 +172,34 @@ async function setA11y(device,on) {
     return v.serviceConnected===on && v.systemEnabled===on
   },35)
 }
+// UIAutomator dump may temporarily suppress real accessibility services.
+// Once testing A11y, dispatch the official WebView DOM control's click through
+// the signed companion's CDP renderer. The actual UI handler runs; no RPC or
+// private setting is called for permissions/consent/send. Match exact visible
+// control and same session/draft again within the same evaluation.
+async function clickDom(device,role,label=null,sid=null,prompt=null) {
+  return device.evaluate(({role,label,sid,prompt})=>{
+    const card=document.querySelector('[data-composer-card]')
+    if(role==='send' && (document.documentElement.getAttribute('data-dsh-session-id')!==sid ||
+      !card || ![...card.querySelectorAll('[contenteditable=true],textarea')].some(e=>(e.value??e.innerText??'').trim()===prompt)))return false
+    const root=role==='send'||role==='editor'?card:document
+    if(!root)return false
+    const selector=role==='editor'?'[contenteditable=true],textarea':'button,[role=button],[role=menuitem],[role=menuitemradio]'
+    const controls=[...root.querySelectorAll(selector)].filter(e=>{
+      if(e.disabled||e.getAttribute('aria-disabled')==='true')return false
+      const name=(e.getAttribute('aria-label')||e.innerText||'').trim()
+      if(role==='send'&&!['Send message','发送消息'].includes(name))return false
+      if(role==='label'&&name!==label)return false
+      const r=e.getBoundingClientRect()
+      return r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })
+    if(controls.length!==1)return false
+    const el=controls[0]
+    if(role==='editor')el.focus()
+    el.click()
+    return true
+  },{role,label,sid,prompt})
+}
 async function selectPermission(device,mode,labels){
   // Choose using visible official controls, verify selected label; never edit
   // session stores or permissions directly.
@@ -181,9 +209,9 @@ async function selectPermission(device,mode,labels){
     return candidates.length===1?candidates[0]:null
   }))
   if(labels.some(x=>label.includes(x)))return
-  if(!await tapControl(device,label))throw Error('access-mode picker not clickable')
+  if(!await clickDom(device,'label',label))throw Error('access-mode picker not clickable')
   await waitFor('visible permission choice '+mode,async()=>{
-    for(const value of labels)if(await tapControl(device,value))return true
+    for(const value of labels)if(await clickDom(device,'label',value))return true
     return false
   },15)
   await waitFor('official selected permission '+mode,()=>device.evaluate(labels=>{
@@ -197,7 +225,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
   const answer='reply'+randomBytes(8).toString('hex')
   const sc=begin(label,prompt,expect,reader,answer,action)
   if(await device.evaluate(point,'selected')!==sid)throw Error('session changed')
-  await waitFor('visible editor',()=>tapControl(device,'editor'))
+  await waitFor('visible editor',()=>clickDom(device,'editor'))
   await shell('input','text',prompt)
   await waitFor('exact scenario draft',()=>device.evaluate(m=>[...document.querySelectorAll('[data-composer-card] [contenteditable=true],[data-composer-card] textarea')].some(e=>(e.value??e.innerText??'').trim()===m),prompt))
   const ime=()=>shell('dumpsys','input_method').then(x=>/mInputShown=true/.test(x))
@@ -205,10 +233,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
     await shell('input','keyevent','KEYCODE_BACK')
     await waitFor('keyboard dismissal',async()=>!await ime(),10)
   }
-  const xml=await hierarchy()
-  const hit=await device.evaluate(point,{target:'send',sid,marker:prompt})
-  if(!hit||await ime())throw Error('scenario send changed')
-  await tapWebView(shell,xml,hit)
+  if(await ime()||!await clickDom(device,'send',null,sid,prompt))throw Error('scenario send changed')
   await waitFor('real official CUA turn '+label,async()=>{
     if(sc.finished){if(sc.error)throw Error(label+': '+sc.error);return true}
     if(sc.pending?.method==='getApp'&&!sc.reviewed){
@@ -220,7 +245,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
       })
       if(promptVisible){
         for(const label of ['Allow for this session','允许本次会话','在本次会话中允许']){
-          if(await tapControl(device,label)){sc.reviewed=true;break}
+          if(await clickDom(device,'label',label)){sc.reviewed=true;break}
         }
       }
     }
@@ -228,7 +253,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
       const visible=await device.evaluate(()=>/approval|permission|授权|审批|权限/i.test(document.body.innerText)&&
         /CUA|virtual-1|Android/i.test(document.body.innerText))
       if(visible)for(const label of ['Deny','Reject','拒绝','不允许']){
-        if(await tapControl(device,label)){sc.denied=true;break}
+        if(await clickDom(device,'label',label)){sc.denied=true;break}
       }
     }
     return false
