@@ -111,6 +111,34 @@ class CandidateIdentityTest(unittest.TestCase):
                 check(abi, version, source, env)
 
 
+    def test_official_cua93_manifest_disjoint(self):
+        text = "package: name='com.dsharnessmobile.shell' versionCode='93' versionName='0.15.0-preview-cua-test93'\nminSdkVersion:'28'\n"
+        self.assertEqual(verifier["check_manifest"](text, cua93=True), (93, "0.15.0-preview-cua-test93"))
+        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua93": True}, {"cua92": True, "cua93": True}, {"cua91": True, "cua93": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                verifier["check_manifest"](text, **kwargs)
+        for bad in (text.replace("'93'", "'87'"), text.replace("cua-test93", "2"), text.replace("'28'", "'26'")):
+            with self.assertRaises(ValueError):
+                verifier["check_manifest"](bad, cua93=True)
+
+    def test_cua93_provenance_rejects_wrong_screen_head_branch_abi_or_version(self):
+        source = "a" * 40
+        env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_SHA=source,
+                   DSH_CUA93_EXPECTED_SHA=source, DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
+        check = verifier["check_cua93_source"]
+        check("arm64", "0.3.0-rc.2", source, env)
+        with self.assertRaises(ValueError):
+            check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
+        for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
+                           ("GITHUB_SHA", "b" * 40), ("DSH_CUA93_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
+                           ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check("arm64", "0.3.0-rc.2", source, {**env, key: value})
+        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4")]:
+            with self.assertRaises(ValueError):
+                check(abi, version, source, env)
+
+
 class CandidateRequestTest(unittest.TestCase):
     def test_first_add_stale_manual_sha_and_replay(self):
         script = Path(__file__).with_name("check-cua91-request.sh").resolve()
@@ -187,6 +215,87 @@ class CandidateRequestTest(unittest.TestCase):
             request.parent.mkdir(parents=True, exist_ok=True)
             request.write_text("wrong config\n")
             self.assertNotEqual(run("push", commit(), base), 0)
+
+
+    def test_managed_code93_exact_first_parent_and_replay(self):
+        script = Path(__file__).with_name("check-cua93-request.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                "-c", "commit.gpgsign=false", *args], cwd=tmp, text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            def run(event, head, previous, **overrides):
+                env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
+                       "DSH_CUA93_EXPECTED_SHA": head, "BEFORE": previous, "GITHUB_RUN_ATTEMPT": "1", **overrides}
+                return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
+
+            git("init", "-q")
+            base = commit()
+            request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v93.request"
+            request.parent.mkdir(parents=True)
+            request.write_text("rc2-arm64-managed-code93\n")
+            head = commit()
+            self.assertEqual(run("push", head, base), 0)
+            self.assertNotEqual(run("push", head, base, GITHUB_RUN_ATTEMPT="2"), 0)
+            self.assertNotEqual(run("push", head, base, GITHUB_RUN_ATTEMPT=""), 0)
+            self.assertNotEqual(run("workflow_dispatch", head, base), 0)
+            for overrides in ({"GITHUB_REF": "refs/heads/topic"}, {"DSH_CUA93_EXPECTED_SHA": base}, {"GITHUB_SHA": base}):
+                self.assertNotEqual(run("push", head, base, **overrides), 0)
+            self.assertNotEqual(run("pull_request", head, base), 0)
+            normal = commit()
+            self.assertNotEqual(run("push", normal, base), 0)
+            self.assertNotEqual(run("push", normal, head), 0)
+            request.unlink()
+            removed = commit()
+            self.assertNotEqual(run("push", removed, normal), 0)
+            request.write_text("rc2-arm64-managed-code93\n")
+            self.assertNotEqual(run("push", commit(), removed), 0)
+            git("checkout", "-q", base)
+            request.parent.mkdir(parents=True, exist_ok=True)
+            request.write_text("wrong config\n")
+            self.assertNotEqual(run("push", commit(), base), 0)
+
+
+    def test_managed_code93_merge_commit_requires_exact_first_parent(self):
+        script = Path(__file__).with_name("check-cua93-request.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                "-c", "commit.gpgsign=false", *args], cwd=tmp, text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            def run(head, before, attempt="1"):
+                env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+                       "GITHUB_SHA": head, "DSH_CUA93_EXPECTED_SHA": head, "BEFORE": before, "GITHUB_RUN_ATTEMPT": attempt}
+                return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
+            git("init", "-q")
+            base = commit()
+            git("checkout", "-qb", "marker-side", base)
+            request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v93.request"
+            request.parent.mkdir(parents=True)
+            request.write_text("rc2-arm64-managed-code93\n")
+            side = commit()
+            git("checkout", "-qb", "main-fixture", base)
+            git("merge", "--no-ff", "-qm", "one-shot marker", "marker-side")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(git("rev-parse", head + "^1"), base)
+            self.assertEqual(git("rev-parse", head + "^2"), side)
+            self.assertEqual(run(head, base), 0)
+            self.assertNotEqual(run(head, side), 0)
+            self.assertNotEqual(run(head, base, attempt="2"), 0)
+            git("checkout", "-qb", "other-side", base)
+            request.parent.mkdir(parents=True, exist_ok=True)
+            request.write_text("rc2-arm64-managed-code93\n")
+            (Path(tmp) / "unrelated.txt").write_text("not a marker")
+            commit()
+            git("checkout", "-qb", "bad-main", base)
+            git("merge", "--no-ff", "-qm", "mixed marker", "other-side")
+            self.assertNotEqual(run(git("rev-parse", "HEAD"), base), 0)
 
 
     def test_managed_recovery_requires_consumed_original_and_new_exact_single_file(self):

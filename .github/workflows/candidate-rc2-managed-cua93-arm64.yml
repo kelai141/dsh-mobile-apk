@@ -1,0 +1,17 @@
+name: RC2 ARM64 官方 CUA 测试包 (93)
+on:
+  push:
+    branches: [main]
+    paths: ['ci/candidates/rc2-arm64-cua-v93.request']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      abi: arm64
+      suffix: '-cua-test93'
+      version_code: '93'
+      harness_rc2: true
+      cua93_expected_sha: ${{ github.sha }}

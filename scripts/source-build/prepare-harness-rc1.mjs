@@ -244,8 +244,11 @@ async function main() {
   const cua92 = process.env.DSH_RC2_CUA92 === 'true'
   if (cua92) assert(!preview2 && !cua91 && version === '0.3.0-rc.2' && opt.abi === 'arm64' &&
     source === process.env.DSH_CUA92_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid managed CUA92 target')
-  const summary = { stage: 'inputs-only', versionCode: cua92 ? 92 : cua91 ? 91 : preview2 ? 90 : 87,
-    versionName: cua92 ? '0.15.0-preview-cua-test92' : cua91 ? '0.15.0-preview-cua-test91' : preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2',
+  const cua93 = process.env.DSH_RC2_CUA93 === 'true'
+  if (cua93) assert(!preview2 && !cua91 && !cua92 && version === '0.3.0-rc.2' && opt.abi === 'arm64' &&
+    source === process.env.DSH_CUA93_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid managed CUA93 target')
+  const summary = { stage: 'inputs-only', versionCode: cua93 ? 93 : cua92 ? 92 : cua91 ? 91 : preview2 ? 90 : 87,
+    versionName: cua93 ? '0.15.0-preview-cua-test93' : cua92 ? '0.15.0-preview-cua-test92' : cua91 ? '0.15.0-preview-cua-test91' : preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2',
     source, version, commit, overlay: digest(overlay),
     contract: digest(contractPath), lock: lock.lockSha256, bases: lock.nodeBases, assets: lock.assetsSha256[opt.abi], abi: opt.abi }
   write(join(out, '.deploy-tmp/rc1-inputs.json'), summary)

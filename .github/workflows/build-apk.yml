@@ -15,6 +15,7 @@ name: build-apk
 on:
   workflow_call:
     inputs:
+      cua93_expected_sha: {type: string, default: ''}
       cua92_expected_sha: {type: string, default: ''}
       cua91_expected_sha: {type: string, default: ''}
       node_candidate: {type: boolean, default: false}
@@ -74,7 +75,7 @@ on:
 # Keep the manual entry group separate from the reusable source workflow group. In source-audit mode,
 # the caller waits for that workflow, so sharing a workflow-level group would block the nested run.
 concurrency:
-  group: build-apk-entry-${{ github.ref }}-${{ inputs.cua92_expected_sha != '' && 'cua92' || 'standard' }}
+  group: build-apk-entry-${{ github.ref }}-${{ inputs.cua93_expected_sha != '' && 'cua93' || inputs.cua92_expected_sha != '' && 'cua92' || 'standard' }}
   cancel-in-progress: false
 
 permissions:
@@ -82,11 +83,11 @@ permissions:
 
 jobs:
   source-audit:
-    if: ${{ inputs.source_audit && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+    if: ${{ inputs.source_audit && inputs.cua93_expected_sha == '' && inputs.suffix != '-cua-test93' && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
     uses: ./.github/workflows/build-apk-source.yml
 
   build:
-    if: ${{ !inputs.source_audit || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
+    if: ${{ !inputs.source_audit || inputs.cua93_expected_sha != '' || inputs.suffix == '-cua-test93' || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
     runs-on: ubuntu-latest
     # 实测：build job 历史最长 23 分 47 秒（2026-08-27 run 33098313385 / 33146339496），
     # 取 60 分钟，约 2.5 倍余量。原先是平台默认 360 分钟，卡死一次会白烧 6 小时 runner。
@@ -99,6 +100,8 @@ jobs:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
       DSH_RC2_CUA91: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua91_expected_sha != '' && inputs.cua91_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test91' && inputs.version_code == '91' && inputs.android_cua_screen == 'virtual-1' && !inputs.android_cua_timings }}
+      DSH_RC2_CUA93: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.cua93_expected_sha != '' && inputs.cua92_expected_sha == '' && inputs.cua91_expected_sha == '' && inputs.cua93_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test93' && inputs.version_code == '93' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+      DSH_CUA93_EXPECTED_SHA: ${{ inputs.cua93_expected_sha }}
       DSH_RC2_CUA92: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua92_expected_sha != '' && inputs.cua92_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test92' && inputs.version_code == '92' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CUA92_EXPECTED_SHA: ${{ inputs.cua92_expected_sha }}
       DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
@@ -117,8 +120,11 @@ jobs:
       - name: 拒绝不匹配的 CUA92 专用参数
         if: ${{ (inputs.cua92_expected_sha != '' || inputs.suffix == '-cua-test92') && env.DSH_RC2_CUA92 != 'true' }}
         run: exit 1
+      - name: 拒绝不匹配的 CUA93 专用参数
+        if: ${{ (inputs.cua93_expected_sha != '' || inputs.suffix == '-cua-test93') && env.DSH_RC2_CUA93 != 'true' }}
+        run: exit 1
       - name: 限定 RC2 来源及版本，禁止混用候选
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA93 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
       - name: Validate the isolated RC4 test target
         if: ${{ inputs.harness_rc4 && (github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.harness_rc2 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87' || inputs.android_cua_screen != '' || inputs.android_cua_timings) }}
@@ -149,6 +155,12 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: bash scripts/source-build/check-cua92-request.sh
+      - name: Verify exact main and one-time CUA93 request (before LFS)
+        if: env.DSH_RC2_CUA93 == 'true'
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/source-build/check-cua93-request.sh
       - name: 缓存底座归档（命中则跳过 LFS 拉取）
         id: lfs-base
         if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 }}
@@ -216,7 +228,7 @@ jobs:
           echo "tree=$PWD" >> "$GITHUB_OUTPUT"
           echo "DSH_APK_DIR=$PWD" >> "$GITHUB_ENV"
       - name: 装配显式指定的 RC2 虚拟屏 CUA 测试配置
-        if: ${{ inputs.harness_rc2 && (inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true') }}
+        if: ${{ inputs.harness_rc2 && (inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -243,7 +255,7 @@ jobs:
           )
           opts=()
           [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
-          if [[ "$DSH_RC2_CUA92" == true ]]; then
+          if [[ "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA93" == true ]]; then
             opts+=(--managed)
             CUA_SCREEN=virtual-1
             printf 'ORG_GRADLE_PROJECT_phoneControlCua=true\n' >> "$GITHUB_ENV"
@@ -450,7 +462,7 @@ jobs:
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
-          DSH_CUA_EXPECTED_SCREEN: ${{ env.DSH_RC2_CUA92 == 'true' && 'virtual-1' || inputs.android_cua_screen }}
+          DSH_CUA_EXPECTED_SCREEN: ${{ (env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') && 'virtual-1' || inputs.android_cua_screen }}
           DSH_CUA_EXPECTED_TIMINGS: ${{ inputs.android_cua_timings }}
         shell: bash
         run: |
@@ -487,7 +499,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4) }}
+        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA93 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4) }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}
@@ -507,6 +519,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-arm64-cua-v92
+          path: rc1-upload/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload ARM64 managed CUA93 APK and SHA256SUMS
+        if: env.DSH_RC2_CUA93 == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-mobile-apk-arm64-cua-v93
           path: rc1-upload/
           if-no-files-found: error
           retention-days: 14

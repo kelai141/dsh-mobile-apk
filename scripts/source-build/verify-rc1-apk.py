@@ -38,11 +38,21 @@ def check_cua92_source(abi, version, source, env):
             "invalid managed CUA92 provenance or configuration")
 
 
-def check_manifest(text, preview2=False, cua91=False, cua92=False):
-    require(sum((preview2, cua91, cua92)) <= 1, "mixed candidate identity")
+def check_cua93_source(abi, version, source, env):
+    require(abi == "arm64" and version == "0.3.0-rc.2" and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_EVENT_NAME") == "push"
+            and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA93_EXPECTED_SHA")
+            and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
+            "invalid managed CUA93 provenance or configuration")
+
+
+def check_manifest(text, preview2=False, cua91=False, cua92=False, cua93=False):
+    require(sum((preview2, cua91, cua92, cua93)) <= 1, "mixed candidate identity")
     code, name = (90, "0.15.0-preview-2") if preview2 else (87, "0.15.0-preview-test2")
     if cua92:
         code, name = 92, "0.15.0-preview-cua-test92"
+    if cua93:
+        code, name = 93, "0.15.0-preview-cua-test93"
     if cua91:
         code, name = 91, "0.15.0-preview-cua-test91"
     package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
@@ -298,9 +308,12 @@ def main():
     cua92 = os.environ.get("DSH_RC2_CUA92") == "true"
     if cua92:
         check_cua92_source(abi, lock["version"], source, os.environ)
-    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True), preview2, cua91, cua92)
+    cua93 = os.environ.get("DSH_RC2_CUA93") == "true"
+    if cua93:
+        check_cua93_source(abi, lock["version"], source, os.environ)
+    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True), preview2, cua91, cua92, cua93)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
-    if cua92:
+    if cua92 or cua93:
         check_managed_manifest(subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True))
         proof["managedAndroidFlag"] = True
     node = json.loads(Path(f".deploy-tmp/{'arm64' if abi == 'arm64' else 'x64'}-base/node-candidate.json").read_text())
@@ -324,14 +337,14 @@ def main():
         with archive.open("assets/snapshot.tar.xz") as raw, tarfile.open(fileobj=raw, mode="r|xz") as tar:
             engine = check_engine(tar, abi, lock["version"], assets["assets"],
                                   os.environ.get("DSH_CUA_EXPECTED_SCREEN", ""),
-                                  os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "true", managed=cua92)
+                                  os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "true", managed=cua92 or cua93)
     proof.update(stage="apk-not-device-tested", apkSha256=node["apkSha256"], nodeVersion=node["version"],
                  node=node, engine=engine, native=native, licenseAssets=licenses, minSdk=28,
                  upstreamAssets=assets["assets"])
     out.mkdir()
     shutil.copyfile(apk, out / apk.name)
     require(digest(out / apk.name) == proof["apkSha256"], "copy changed")
-    if cua91 or cua92:
+    if cua91 or cua92 or cua93:
         (out / "SHA256SUMS").write_text(f'{proof["apkSha256"]}  {apk.name}\n')
     (out / "rc1-proof.json").write_text(json.dumps(proof, indent=2) + "\n")
 
