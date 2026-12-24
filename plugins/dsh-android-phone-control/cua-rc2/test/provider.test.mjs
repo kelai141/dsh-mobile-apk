@@ -74,7 +74,7 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
   ctx.provide('agents', new Map([[agent.id, agent]]))
   ctx.provide('sessions', new Map([[session.id, session]]))
   ctx.provide('sandboxPolicy', {resolve:()=>({ mode:state.mode })})
-  ctx.provide('tools', { register(tool) {
+  ctx.provide('tools', { guard:()=>()=>{}, register(tool) {
     registrations.set(tool.name, tool)
     return () => registrations.delete(tool.name)
   } })

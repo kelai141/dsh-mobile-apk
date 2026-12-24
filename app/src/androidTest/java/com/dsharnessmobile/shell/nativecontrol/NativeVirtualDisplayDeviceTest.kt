@@ -86,6 +86,17 @@ class NativeVirtualDisplayDeviceTest {
     }
   }
 
+  @Test fun managedSocketPeerLossIsARealNonblockingPoll() {
+    val pair = android.os.ParcelFileDescriptor.createSocketPair()
+    try {
+      assertFalse("A connected, idle duplex peer is not aborted", managedPeerGone(pair[0].fileDescriptor))
+      pair[1].close()
+      assertTrue("Real OS poll detects peer closure before native mutation", managedPeerGone(pair[0].fileDescriptor))
+    } finally {
+      pair.forEach { runCatching { it.close() } }
+    }
+  }
+
   @Test fun managedColdStartUsesRealOwnDisplayAllocationAndRejectsStaleLease() {
     val args = InstrumentationRegistry.getArguments()
     assumeTrue("Dedicated managed AVD only", args.getString("managedCuaTest") == "yes")

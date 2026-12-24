@@ -103,12 +103,43 @@ export function createManagedCuaPermissions(ctx) {
   }
 }
 
+// Official Auto review and its approval phase happen before tools/execute.
+// Bind the permission at the start of that real policy pipeline and use the
+// official monotonic guard after interactive approval returns. We never change
+// the read-only pre-execute signal or duplicate the official reviewer.
+export function installManagedPermissionGate(ctx, bind) {
+  const admitted = new WeakMap()
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.name !== 'cua') return next()
+    const permission = bind(exec)
+    admitted.set(exec, permission)
+    const decision = await next()
+    return permission.valid() ? decision : {kind:'cancel'}
+  }, {prepend:true})
+  ctx.tools.guard(exec => {
+    if (exec.name === 'cua' && !admitted.get(exec)?.valid())
+      return 'Android CUA: the session permission changed while reviewing this call. It was not dispatched.'
+  })
+  ctx.on('tools/result', exec => {
+    admitted.get(exec)?.release()
+    admitted.delete(exec)
+  })
+  return exec => {
+    const permission = admitted.get(exec)
+    // All real RC2 registry executions have an executor-generated token. A
+    // dispatch from that pipeline must carry the same pre-execute authority.
+    if (exec.token !== undefined && !permission?.valid())
+      throw Error('Android CUA: session permission changed before dispatch')
+    return permission ?? bind(exec)
+  }
+}
+
 export function installVirtualProvider(ctx, screenId, bridge, traceTimings = false, lifecycle) {
   if (typeof screenId !== 'string' || !/^virtual-[1-9]\d{0,19}$/.test(screenId) ||
       BigInt(screenId.slice(8)) > 0xffffffffffffffffn) throw Error('An explicit virtual display is required')
   if (ctx.get('cuaAccess') || ctx.get('cuaEnabled') !== undefined) throw Error('Conflicting CUA provider')
   const active = new AsyncLocalStorage()
-  const bindPermission = lifecycle ? createManagedCuaPermissions(ctx) : undefined
+  const bindPermission = lifecycle ? installManagedPermissionGate(ctx, createManagedCuaPermissions(ctx)) : undefined
   // RC2 createChannel receives a subprocess owner, not the agent. Scope the
   // agent and session to the awaited host execution, never to JSONL arguments.
   const settings = Config({ enabled: true, blockSystemInput: true })
@@ -132,7 +163,11 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
     if (!enabled() || ctx.agents.get(exec.agent.id) !== exec.agent) throw Error('Android CUA runtime unavailable')
     trace?.('tool-entry-authorization', started)
     const permission = bindPermission?.(exec)
-    if (permission) exec.signal = permission.signal // official mutable ToolDispatchExecution signal
+    const originalSignal = exec.signal
+    if (permission) {
+      if (!permission.valid()) { permission.release(); throw Error('Android CUA: session permission changed before dispatch') }
+      exec.signal = AbortSignal.any([originalSignal, permission.signal]) // only the official mutable ToolDispatchExecution field
+    }
     const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace, permission,
       ...(lifecycle ? { verifyDelivery: async signal => permission.valid() && await lifecycle.check(signal) } : {}) }
     try {
@@ -142,6 +177,7 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
       return result
     } finally {
       current.open = false
+      exec.signal = originalSignal
       permission?.release()
       trace?.('tool-return', started)
     }

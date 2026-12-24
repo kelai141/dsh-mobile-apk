@@ -147,6 +147,34 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun managedPeerCancellationBeforePrepareOrFinalGateCannotBeReplayed() {
+    for (dropAtGate in listOf(false, true)) {
+      val fixture = Fixture()
+      val cancel = NativeControlSocketServer.Cancellation()
+      var gone = false
+      cancel.observePeer {
+        // Model a real peer close before admission, or during a prepared mutation.
+        gone = gone || if (dropAtGate) "commit" in fixture.calls else true
+        gone
+      }
+      fixture.dispatcher.handle(request(),cancel)
+      assertTrue(cancel.isCancelled())
+      assertEquals(0,fixture.sdkCalls)
+      if (!dropAtGate) assertFalse("prepare" in fixture.calls)
+      gone = false
+      assertTrue(cancel.isCancelled())
+    }
+  }
+
+  @Test fun managedMixedReaderDoesNotAdvertiseA11yCaptureWithoutItsOwnTree() {
+    assertEquals(emptyList<String>(), a11yOperations(true,true,true,false,false))
+    assertEquals(listOf("screenshot","readRegion","snapshot","click","longClick","scroll","setText","nodeText"),
+      a11yOperations(true,true,true,false,true))
+    // Real screens and legacy adapters retain standalone screenshot support.
+    assertTrue("screenshot" in a11yOperations(false,false,true,false,false))
+    assertFalse("snapshot" in a11yOperations(false,false,true,false,false))
+  }
+
   @Test fun managedReaderCannotBeSilentlySwitchedAfterPinning() {
     val req = request().put("screenId","virtual-1").put("expectedRevision","8")
       .put("cuaRevision","11").put("cuaReader","shizuku")

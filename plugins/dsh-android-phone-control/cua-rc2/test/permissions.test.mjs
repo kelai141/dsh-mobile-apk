@@ -9,7 +9,9 @@ import { MemorySessionDataService, createLiveSession } from '@deepseek-ai/dsh-ag
 import { SandboxPolicyService, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { PermissionPresetService } from '@deepseek-ai/dsh-permission-presets'
-import { createManagedCuaPermissions } from '../index.mjs'
+import ToolsService from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
+import { createManagedCuaPermissions, installManagedPermissionGate } from '../index.mjs'
 import { createPhoneControlBridge } from '../../lib/native-bridge.js'
 
 test('pinned RC2 live session permission presets, one-shot official approval and revocation', async t => {
@@ -35,7 +37,7 @@ test('pinned RC2 live session permission presets, one-shot official approval and
     assert.equal(req.agent,agent)
     assert.equal(req.toolName,'cua')
     assert.ok(req.callId)
-    assert.match(req.reason,/session remains read-only/)
+    assert.match(req.reason,/session remains read-only|fixture review/)
     requests++
     if (pending) return pending.promise
     return answer
@@ -94,9 +96,61 @@ test('pinned RC2 live session permission presets, one-shot official approval and
   assert.equal(await resumed.authorize('setText',signal),true)
   assert.equal(requests,3)
   resumed.release()
+  // Real RC2 registry pipeline: preserve authority through an external
+  // reviewer/approval that waits before tools/execute; deny an old grant
+  // after a switch away and back, even when the final mode is identical.
+  ctx.provide('systemPrompt',{tools:()=>()=>{}})
+  await ctx.plugin(ToolsService)
+  ctx.tools.setRoot(new NativeToolRegistry())
+  const review=Promise.withResolvers(), entered=Promise.withResolvers()
+  let bodyCount=0, reviewCount=0
+  ctx.on('tools/pre-execute',async(exec,next)=>{
+    if(exec.name==='cua') {
+      reviewCount++
+      if(reviewCount===1){entered.resolve();await review.promise}
+      if(reviewCount===3) return {kind:'ask',reason:'fixture review'}
+    }
+    return next()
+  })
+  const admission=installManagedPermissionGate(ctx,bind)
+  ctx.on('tools/execute',async(exec,next)=>{
+    if(exec.name!=='cua') return next()
+    const p=admission(exec)
+    try {assert.equal(p.valid(),true);return await next()} finally {p.release()}
+  })
+  ctx.tools.register({name:'cua',description:'fixture',parameters:{type:'object',properties:{}},
+    output:{schema:{},render:()=>({content:[{type:'text',text:'ok'}]})},execute:async()=>{bodyCount++;return {}}})
+  const execute=()=>ctx.tools.execute({agent,signal:new AbortController().signal,
+    calls:[{type:'tool-call',id:randomUUID(),name:'cua',arguments:'{}'}]})
+  const stale=execute()
+  await entered.promise
+  switchTo('read-only')
+  switchTo('workspace-write')
+  review.resolve()
+  const staleResult=await stale
+  assert.equal(staleResult.results[0].result.isError,true)
+  assert.equal(bodyCount,0)
+  const nextResult=await execute()
+  assert.notEqual(nextResult.results[0].result.isError,true)
+  assert.equal(bodyCount,1)
+  // In the official pipeline the interactive ask occurs AFTER pre-execute
+  // has returned. A late allowed-once is audited, but the monotonic guard
+  // must prevent dispatch in a changed session even after switching back.
+  pending=Promise.withResolvers()
+  const staleApproval=execute()
+  for(let i=0;i<50 && requests<4;i++) await new Promise(resolve=>setTimeout(resolve,1))
+  assert.equal(requests,4)
+  switchTo('danger-full-access')
+  switchTo('workspace-write')
+  pending.resolve('allowed-once')
+  pending=undefined
+  const late=await staleApproval
+  assert.equal(late.results[0].result.isError,true)
+  assert.match(late.results[0].result.error.message,/permission changed/)
+  assert.equal(bodyCount,1)
   const audit=(await session.readEvents()).filter(event=>event.type==='approval/decided')
-  assert.deepEqual(audit.map(e=>e.data.outcome),['allowed-once','rejected','rejected','cancelled'])
-  assert.equal((await session.readEvents()).filter(event=>event.type==='approval/asked').length,4)
+  assert.deepEqual(audit.map(e=>e.data.outcome),['allowed-once','rejected','rejected','cancelled','allowed-once'])
+  assert.equal((await session.readEvents()).filter(event=>event.type==='approval/asked').length,5)
 })
 
 test('an aborted in-flight managed mutation withdraws its exact native request once, without replay',async () => {

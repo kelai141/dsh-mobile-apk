@@ -10,15 +10,13 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
   fun supportedOperations(displayId: Int): List<String> {
     val service = DeviceControlService.nativePlatformService() ?: return emptyList()
     val platform = NativeAccessibilityPlatform(service)
-    return buildList {
-      val managedVirtual = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA && displayId > 0
-      // CUA clicks/setValue use a retained node reference, not raw point gestures.
-      // A gesture-only A11y channel must not preempt a verified Shizuku node route.
-      if (!managedVirtual && platform.pointGesturesSupported(displayId)) addAll(listOf("click", "longClick", "scroll", "swipe"))
-      if (platform.screenshotsSupported(displayId)) addAll(listOf("screenshot", "readRegion"))
-      if (platform.globalActionsSupported(displayId)) add("global")
-      if (platform.windowContentSupported(displayId)) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
-    }
+    return a11yOperations(
+      managedVirtual = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA && displayId > 0,
+      gestures = platform.pointGesturesSupported(displayId),
+      screenshots = platform.screenshotsSupported(displayId),
+      global = platform.globalActionsSupported(displayId),
+      tree = platform.windowContentSupported(displayId),
+    )
   }
 
   override fun implements(plan: JSONObject): Boolean =

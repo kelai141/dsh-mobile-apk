@@ -62,7 +62,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const dir = '/data/user/0/org.dsh.fixture/files'
   const previous = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
-  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, virtual: false, prepareCalls: 0, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, a11yConnected:false, virtual: false, prepareCalls: 0, prepareUnknown:false, noTree:false, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
   const wire = t.mock.method(net, 'createConnection', ({path}) => {
     assert.equal(path, dir + '/.native-control/control-v1.sock')
     const socket = new Duplex({read() {}, write(buf, _, done) {
@@ -79,17 +79,20 @@ test('standard RC2 model request declares one official CUA after enable, none af
           revision: state.invalid ? {} : state.revision }
       } else if (req.method === 'capabilities') {
         state.reads++
-        const ops = ['snapshot','nodeText','click','setText','screenshot']
+        const ops = state.noTree ? [] : ['snapshot','nodeText','click','setText','screenshot']
         const measured = active => ({ displaySupport: {state: 'known', values: {8:active}}, supportedOps: {state:'known', ops:active?ops:[]}, displayOperations: {8:active?ops:[]} })
         body = { ...base, code: 'capabilities', scope: 'virtual-only', epoch:'4', revision:'77', operations:state.virtual?ops:[],
           screens: state.virtual ? [{ screenId:'virtual-1', generation:'1', displayId:8, rotation:0, width:400, height:800 }] : [],
-          channels: { a11y: {...measured(state.a11y), enabled: state.a11y ? 'yes':'no', online:state.a11y ? 'yes':'no'},
+          channels: { a11y: {...measured(state.a11y), enabled: state.a11y||state.a11yConnected ? 'yes':'no', online:state.a11y||state.a11yConnected ? 'yes':'no'},
           shizuku:{...measured(state.shizuku), installed:'yes', running:state.shizuku?'yes':'no', granted:state.shizuku?'yes':'no', bound:state.shizuku?'yes':'no', functionalReady:state.shizuku?'yes':'no', serverUid:{kind:'shell2000'}} } }
       } else if (req.method === 'cuaPrepareVirtual') {
         assert.deepEqual(req,{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:state.revision})
         state.prepareCalls++
-        state.virtual=true
-        body={...base,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
+        if (state.prepareUnknown) body={...base,ok:false,code:'cua-prepare-unknown',executed:'unknown'}
+        else {
+          state.virtual=true
+          body={...base,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
+        }
       } else if (req.method === 'execute') {
         state.actions.push(req)
         assert.equal(req.cuaRevision,state.revision)
@@ -120,6 +123,12 @@ test('standard RC2 model request declares one official CUA after enable, none af
   ctx.provide('agents', new Map([[agent.id,agent]]))
   ctx.provide('sessions', new Map([[session.id, session]]))
   ctx.provide('sandboxPolicy', {resolve: () => ({mode:state.mode})})
+  let approvalOutcome='rejected', mutationApprovals=0
+  ctx.provide('approval',{effectivePolicy:()=> 'ask',async request(request){
+    assert.equal(request.agent,agent);assert.equal(request.toolName,'cua');assert.ok(request.callId)
+    assert.match(request.reason,/session remains read-only/);mutationApprovals++
+    return approvalOutcome
+  }})
   ctx.provide('userQuestions',{async ask({questions}){assert.match(questions[0].question,/virtual-1/)
     return {answers:[{id:questions[0].id,selected:['Allow for this session']}]}}})
   const sections=new Set()
@@ -172,6 +181,18 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.equal(shellCaps.permissions.accessibility,false)
   assert.deepEqual(shellCaps.android,{screenId:'virtual-1',reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
   assert.equal(state.prepareCalls,1,'lazy preparation occurs once after explicit Android scope/master')
+  // The actual NativeToolRegistry execution pipeline includes the official
+  // pre-execute/guard and application-scoped tool. The direct helper calls
+  // below exercise stateful window operations with the exact same tool.
+  const batch=await ctx.tools.execute({agent,signal:new AbortController().signal,
+    calls:[{type:'tool-call',id:randomUUID(),name:'cua',arguments:JSON.stringify({method:'getCapabilities',params:{}})}]})
+  assert.notEqual(batch.results[0].result.isError,true)
+  assert.match(JSON.stringify(batch.results[0].result.content),/shizuku/)
+  state.a11yConnected=true // dual-connected, but no measured A11y window/tree
+  const mixed=await call('getCapabilities')
+  assert.equal(mixed.android.reader,'shizuku')
+  assert.equal(mixed.android.screenRecording,true)
+  state.a11yConnected=false
   const shellApi=createCuaApi(({method,params})=>call(method,params))
   const shellApp=await shellApi.getApp('virtual-1')
   const shellWindow=await shellApp.getWindow((await shellApp.getWindows())[0].windowId)
@@ -207,6 +228,58 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.match(await window.getAccessibilityTree(),/single-write/)
   const expectedOps=['snapshot','click','snapshot','setText','snapshot']
   assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
+
+  // A real staged RC2 tool call in the SAME session switches policy rather
+  // than requiring a different full-access agent or bypassing app consent.
+  state.mode='read-only'
+  assert.equal((await call('getCapabilities')).android.actionApprovalRequired,true)
+  await assert.rejects(window.getAccessibilityTree(),/HANDSHAKE_REQUIRED|STALE_TARGET/)
+  const readonly=await select()
+  await readonly.getAccessibilityTree()
+  const beforeRejection=state.actions.length
+  await assert.rejects(readonly.invoke('e4:g1:s5:n1'),/ANDROID_ACTION_APPROVAL_DENIED/)
+  assert.equal(state.actions.length,beforeRejection)
+  assert.equal(mutationApprovals,1)
+  await assert.rejects(readonly.invoke('e4:g1:s5:n1'),/STALE_SNAPSHOT/)
+  assert.equal(mutationApprovals,1,'old denied call never asks or dispatches again')
+  await readonly.getAccessibilityTree()
+  approvalOutcome='allowed-once'
+  await readonly.invoke('e4:g1:s5:n1')
+  assert.equal(state.mode,'read-only')
+  assert.equal(mutationApprovals,2)
+  assert.deepEqual(state.actions.slice(expectedOps.length).map(op=>op.operation),['snapshot','snapshot','click'])
+  state.actions.length=expectedOps.length
+  state.mode='workspace-write'
+
+  // A lost allocation receipt cannot cause a replay: wrong targets never
+  // prepare; even a new channel after lifecycle retirement is not a license
+  // to issue a second request. Explicitly observing the real display recovers.
+  state.virtual=false
+  state.prepareUnknown=true
+  const beforePrepare=state.prepareCalls
+  await assert.rejects(call('getApp',{selector:'real'}),/APP_ACCESS_DENIED/)
+  assert.equal(state.prepareCalls,beforePrepare)
+  await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
+  await assert.rejects(call('getApp',{selector:'virtual-1'}),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
+  assert.equal(state.prepareCalls,beforePrepare+1)
+  state.connector=false;state.revision='1521'
+  assert.deepEqual(await step(),[])
+  state.connector=true;state.revision='1522'
+  assert.deepEqual(await awaitReady(),['cua'])
+  await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
+  assert.equal(state.prepareCalls,beforePrepare+1)
+  state.virtual=true;state.prepareUnknown=false
+  assert.equal((await call('getCapabilities')).android.reader,'a11y')
+  state.noTree=true
+  const empty=await call('getCapabilities')
+  assert.equal(empty.android.treeRead,false)
+  assert.equal(empty.android.reader,null)
+  assert.equal(empty.android.reason,'ANDROID_TREE_UNAVAILABLE')
+  assert.match(empty.android.guidance,/manually/)
+  await assert.rejects(call('getApp',{selector:'virtual-1'}),/ANDROID_TREE_UNAVAILABLE/)
+  assert.equal(state.prepareCalls,beforePrepare+1,'empty existing display never auto-reopens a closed window')
+  state.noTree=false
+  assert.equal((await call('getCapabilities')).android.treeRead,true)
   state.invalid=true
   assert.deepEqual(await step(),[])
   state.invalid=false; state.revision='153'

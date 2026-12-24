@@ -211,6 +211,20 @@ function sessionDispatcher(screenId, bridge, owner) {
     const capabilityStart = performance.now()
     let current
     try { current = await readTarget(call, signal, method === 'getCapabilities' || method === 'getApp') }
+    catch (error) {
+      // An existing allocation with no verified readable window is not a
+      // failed DSH/Android permission grant. Do not reopen an app the owner
+      // closed, claim a tree or automatically prepare another display.
+      if (permission && method === 'getCapabilities' && !signal.aborted &&
+          error instanceof Refusal && ['ANDROID_TREE_UNAVAILABLE','ANDROID_READER_UNAVAILABLE'].includes(error.message)) {
+        return {permissions:{accessibility:false, screenRecording:false},sessionLocked:null,
+          android:{screenId,reader:null,treeRead:false,nodeClick:false,nodeText:false,screenRecording:false,
+            sessionMode:permission.mode,actionApprovalRequired:permission.mode==='read-only',
+            reason:error.message,
+            guidance:'No verified readable window on virtual-1. Check the connector state and open the virtual-display test page or another authorized app manually.'}}
+      }
+      throw error
+    }
     finally { if (method === 'invoke') trace?.('first-capabilities', capabilityStart) }
     signal.throwIfAborted()
     if (method === 'getCapabilities') {
@@ -334,7 +348,7 @@ export function channel(screenId, bridge, owner) {
         ANDROID_VIRTUAL_SCREEN_MISSING: 'The authorized virtual-1 display has not been allocated or has disappeared.',
         ANDROID_VIRTUAL_PREPARATION_UNKNOWN: 'Virtual-screen preparation was not confirmed. Check the actual virtual-screen status; do not retry the unknown allocation.',
         ANDROID_VIRTUAL_PREPARATION_REFUSED: 'Android refused to prepare the virtual screen. Verify phone control and an authorized connector.',
-        ANDROID_TREE_UNAVAILABLE: 'Virtual-1 exists, but no currently measured tree operation is available on it.',
+        ANDROID_TREE_UNAVAILABLE: 'Virtual-1 exists, but no verified readable window is available. Check the connector and manually open the virtual-display test page or an authorized app.',
         ANDROID_READER_UNAVAILABLE: 'Neither connector has a verified tree reader on this virtual display. Check channel readiness and refresh state.',
         ANDROID_BRIDGE_UNAVAILABLE: 'The Android private native bridge did not return current capabilities.',
         ANDROID_ACTION_APPROVAL_DENIED: 'The read-only session requires official approval for this one external node edit. No action was dispatched; do not repeat automatically.',

@@ -34,7 +34,12 @@ internal class NativeControlSocketServer(
 
   class Cancellation internal constructor() {
     private val cancelled = AtomicBoolean(false)
-    fun isCancelled(): Boolean = cancelled.get()
+    @Volatile private var disconnected: (() -> Boolean)? = null
+    fun isCancelled(): Boolean {
+      if (!cancelled.get() && disconnected?.invoke() == true) cancel()
+      return cancelled.get()
+    }
+    internal fun observePeer(probe: () -> Boolean) { disconnected = probe }
     internal fun cancel(): Boolean = cancelled.compareAndSet(false, true)
   }
 
@@ -143,6 +148,13 @@ internal class NativeControlSocketServer(
       socket.soTimeout = 5000
       if (stopped.get() || cancellation.isCancelled()) return
       val request = NativeControlFrames.readRequest(socket.inputStream)
+      // A managed CUA client sends exactly one frame and keeps the duplex socket open for
+      // its response. Abort closes the peer immediately, even if the exact callId cancel RPC
+      // arrives before prepare. A zero-time poll at existing admission/dispatch checks
+      // observes EOF/HUP without a blocking monitor thread or consuming any input.
+      if (request.optString("method") == "cuaPrepareVirtual" ||
+        request.optString("method") == "execute" && request.has("cuaReader"))
+        cancellation.observePeer { managedPeerGone(socket.fileDescriptor) }
       callId = (request.opt("callId") as? String)
       val timeout = request.optInt("timeoutMs", 15_000)
       deadline = timer.schedule({
@@ -192,4 +204,16 @@ internal class NativeControlSocketServer(
       if (OsConstants.S_ISSOCK(current.st_mode) && current.st_uid == appUid && current.st_ino == socketInode) file.delete()
     }
   }
+}
+
+/** Once the single managed request frame is consumed, more input or EOF is invalid. */
+internal fun managedPeerGone(fd: java.io.FileDescriptor?): Boolean {
+  if (fd == null || !fd.valid()) return true
+  return runCatching {
+    val poll = android.system.StructPollfd().apply {
+      this.fd = fd
+      events = (OsConstants.POLLIN or OsConstants.POLLHUP or OsConstants.POLLERR).toShort()
+    }
+    Os.poll(arrayOf(poll), 0) > 0 && poll.revents.toInt() != 0
+  }.getOrDefault(true)
 }
