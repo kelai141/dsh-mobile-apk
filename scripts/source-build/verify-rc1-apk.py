@@ -54,26 +54,41 @@ def check_manifest(text, preview2=False, cua91=False, cua92=False):
 
 
 def check_managed_manifest(xmltree):
-    # aapt2 renders compiled boolean true as type 0x12 / 0xffffffff.
-    # Match the meta-data node, not arbitrary strings elsewhere in the manifest.
-    matches = []
-    block = None
+    # AAPT2 XmlPrinter emits the full resource namespace and a typed boolean
+    # as bare true (not the quoted string "true"). Track XML ancestry by
+    # element indentation, not adjacency; nested component metadata is not
+    # application metadata.
+    uri = r"http://schemas\.android\.com/apk/res/android:"
+    key = "com.dsharnessmobile.shell.PHONE_CONTROL_CUA"
+    name = re.compile(r'A: ' + uri + r'name\(0x01010003\)="([^"]*)"(?: \(Raw: "[^"]*"\))?')
+    value = re.compile(r"A: " + uri + r"value\(0x01010024\)=true")
+    stack = []
+    rows = []
     for line in xmltree.splitlines():
         stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
         if stripped.startswith("E: "):
-            if block is not None:
-                matches.append(block)
-            block = [] if re.match(r"E: meta-data(?:\s|$)", stripped) else None
-        elif block is not None and stripped.startswith("A: "):
-            block.append(stripped)
-    if block is not None:
-        matches.append(block)
-    rows = [row for row in matches if any(re.match(
-        r'A: android:name(?:\([^)]*\))?="com\.dsharnessmobile\.shell\.PHONE_CONTROL_CUA"(?:\s|$)', line) for line in row)]
-    require(len(rows) == 1, "missing or duplicate managed CUA manifest flag")
-    require(sum(bool(re.fullmatch(
-        r'A: android:value(?:\([^)]*\))?=\s*\(type 0x12\)0xffffffff', line)) for line in rows[0]) == 1,
-        "managed CUA Android flag is not true")
+            element = stripped[3:].split()[0]
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            parent_path = tuple(node[1] for node in stack)
+            attrs = []
+            stack.append((indent, element, attrs))
+            if element == "meta-data":
+                rows.append((parent_path, attrs))
+        elif stripped.startswith("A: ") and stack and indent > stack[-1][0]:
+            stack[-1][2].append(stripped)
+    matches = []
+    for ancestry, attrs in rows:
+        names = [match.group(1) for line in attrs if (match := name.fullmatch(line))]
+        if key in names:
+            require(names == [key], "ambiguous managed CUA manifest name")
+            matches.append((ancestry, attrs))
+    require(len(matches) == 1, "missing or duplicate managed CUA manifest flag")
+    ancestry, attrs = matches[0]
+    require(ancestry == ("manifest", "application"), "managed CUA flag is not application metadata")
+    values = [line for line in attrs if line.startswith("A: http://schemas.android.com/apk/res/android:value(")]
+    require(len(values) == 1 and value.fullmatch(values[0]), "managed CUA Android flag is not true")
 
 
 def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, managed=False):

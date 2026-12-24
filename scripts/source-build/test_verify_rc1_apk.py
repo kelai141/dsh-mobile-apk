@@ -27,14 +27,26 @@ def apk(entries):
 
 class CandidateIdentityTest(unittest.TestCase):
     def test_managed_flag_is_a_compiled_boolean_attribute(self):
-        xml = ('    E: application\n      E: meta-data\n'
-               '        A: android:name(0x01010003)="com.dsharnessmobile.shell.PHONE_CONTROL_CUA" (Raw: "com.dsharnessmobile.shell.PHONE_CONTROL_CUA")\n'
-               '        A: android:value(0x01010024)=(type 0x12)0xffffffff\n')
+        # AAPT2 2.19-12006047: compiled manifest from link, then dump xmltree.
+        xml = ('N: android=http://schemas.android.com/apk/res/android (line=1)\n'
+               '  E: manifest (line=1)\n'
+               '    A: package="org.example.cuatest" (Raw: "org.example.cuatest")\n'
+               '      E: application (line=1)\n'
+               '          E: meta-data (line=1)\n'
+               '            A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.dsharnessmobile.shell.PHONE_CONTROL_CUA" (Raw: "com.dsharnessmobile.shell.PHONE_CONTROL_CUA")\n'
+               '            A: http://schemas.android.com/apk/res/android:value(0x01010024)=true\n')
         check = verifier["check_managed_manifest"]
         check(xml)
-        for bad in ("", xml + xml, xml.replace("0xffffffff", "0x0"), xml.replace("0x12", "0x10"),
-                    xml.replace("E: meta-data", "E: activity")):
-            with self.assertRaises(ValueError):
+        block = xml[xml.index("          E: meta-data"):]
+        nested = xml[:xml.index(block)] + "          E: activity (line=1)\n" + "".join("    " + line + "\n" for line in block.splitlines())
+        for bad in ("", xml + xml, xml + block, xml.replace("=true", "=false"),
+                    xml.replace("=true", '="true" (Raw: "true")'),
+                    xml.replace("0x01010024", "0x01010003"),
+                    xml.replace("0x01010003", "0x01010024"),
+                    xml.replace("http://schemas.android.com/apk/res/android:value", "wrong:value"),
+                    nested, xml.replace("E: application", "E: activity"),
+                    xml + "            A: http://schemas.android.com/apk/res/android:value(0x01010024)=false\n"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check(bad)
 
     def test_distinct_preview_versions(self):
