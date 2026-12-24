@@ -582,25 +582,34 @@ object ShizukuTransport {
    * 旧服务或未确认配置返回 false，执行面拒绝派发；不能在身份/归一化能力未知时继续写入。
    */
   private fun configureIfNeeded(context: Context, expected: ShizukuUserService? = null): Boolean {
-    val remote = service ?: return false
-    if (expected != null && expected !== remote) return false
-    val age = connectedAt
-    if (age <= 0L) return false
-    if (configuredForAge == age) return true
+    val remote: ShizukuUserService
+    val age: Long
+    val generation: Long
+    synchronized(lock) {
+      remote = service ?: return false
+      if (expected != null && expected !== remote) return false
+      age = connectedAt
+      generation = bindState.currentGeneration
+      if (age <= 0L) return false
+      if (configuredForAge == age) return true
+    }
     val app = context.applicationContext
     val uid = app.applicationInfo.uid
     val root = app.applicationInfo.dataDir
     return try {
       if (remote.protocolVersion() < ShizukuUserServiceBridge.PROTOCOL_VERSION) return false
       if (expected != null && (!PhoneControlCua.observeAllowed(app) || service !== remote)) return false
+      if (!synchronized(lock) {
+          service === remote && connectedAt == age && bindState.currentGeneration == generation
+        }) return false
       remote.configure(uid, root)
       val ack = remote.configuration()
       val valid = ack.getBoolean("ok") && ack.getInt("appUid", -1) == uid &&
         ack.getString("appDataDir") == root && ack.getInt("protocolVersion", -1) >= ShizukuUserServiceBridge.PROTOCOL_VERSION
       synchronized(lock) {
-        // The result took place on a specific Binder/age. Do not acknowledge a
-        // replacement connection after an in-flight configure returns.
-        val current = valid && service === remote && connectedAt == age
+        // The result belongs to the captured Binder, age and generation, even
+        // if the same Binder is rebound in the same elapsedRealtime millisecond.
+        val current = canCommitOwnerAck(valid, service === remote, age, connectedAt, generation, bindState.currentGeneration)
         if (current) configuredForAge = age
         current
       }
@@ -1572,6 +1581,15 @@ object ShizukuTransport {
         Unit
       }
     }
+  }
+
+  /** Managed UI/private status only. Snapshot the current owner age/generation under the
+   * existing connection lock; no SDK call, ping, probe, rebind or authorization is done here.
+   * Connection callbacks need only the non-synchronized PhoneControlCua observation predicate,
+   * never its synchronized read/status methods (no reverse monitor acquisition). */
+  internal fun cachedCuaShellIdentity(): String? = synchronized(lock) {
+    NativeShizukuFacts.shared.cuaShellIdentityForBinding(
+      bindState.currentGeneration, service != null, connectedAt, configuredForAge)
   }
 
   /** Re-check the already granted and bound shell channel; never start or authorize it. */

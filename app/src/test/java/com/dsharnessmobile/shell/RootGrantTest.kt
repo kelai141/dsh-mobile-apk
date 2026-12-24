@@ -323,11 +323,24 @@ class RootGrantTest {
     val configure = body("ShizukuTransport.kt", "private fun configureIfNeeded(")
     assertBefore(configure, "remote.protocolVersion() < ShizukuUserServiceBridge.PROTOCOL_VERSION", "remote.configure(uid, root)")
     assertBefore(configure, "remote.configure(uid, root)", "val ack = remote.configuration()")
+    val commit = "val current = canCommitOwnerAck(valid, service === remote, age, connectedAt, generation, bindState.currentGeneration)"
+    val guardedWrite = "if (current) configuredForAge = age"
     for (check in listOf("""ack.getBoolean("ok")""", """ack.getInt("appUid", -1) == uid""",
       """ack.getString("appDataDir") == root""",
       """ack.getInt("protocolVersion", -1) >= ShizukuUserServiceBridge.PROTOCOL_VERSION""")) {
-      assertBefore(configure, check, "if (valid) configuredForAge = age")
+      assertBefore(configure, check, commit)
+      assertBefore(configure, check, guardedWrite)
     }
+    // The same four exact acknowledgement checks still precede the write, but they
+    // cannot authorize a replacement Binder/age/generation, even if a call returns late.
+    assertTrue(configure.contains("""val valid = ack.getBoolean("ok") && ack.getInt("appUid", -1) == uid &&"""))
+    assertTrue(configure.contains("""ack.getString("appDataDir") == root && ack.getInt("protocolVersion", -1) >= ShizukuUserServiceBridge.PROTOCOL_VERSION"""))
+    assertBefore(configure, "synchronized(lock)", "remote = service ?: return false")
+    assertBefore(configure, "generation = bindState.currentGeneration", "remote.configure(uid, root)")
+    assertBefore(configure, "service === remote && connectedAt == age && bindState.currentGeneration == generation", "remote.configure(uid, root)")
+    assertBefore(configure, commit, guardedWrite)
+    assertTrue(configure.contains("if (current) configuredForAge = age\n        current"))
+    assertFalse("不得恢复早于换代检查的旧写面", configure.contains("if (valid) configuredForAge = age"))
     assertTrue("未确认或异常不得记为就绪", configure.contains("false"))
   }
 

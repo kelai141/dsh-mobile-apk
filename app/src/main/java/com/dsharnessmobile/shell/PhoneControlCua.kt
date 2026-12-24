@@ -2,7 +2,6 @@ package com.dsharnessmobile.shell
 
 import android.content.Context
 import com.dsharnessmobile.shell.nativecontrol.CuaRuntimeStatus
-import com.dsharnessmobile.shell.nativecontrol.NativeShizukuFacts
 import org.json.JSONObject
 import java.security.SecureRandom
 
@@ -20,7 +19,7 @@ internal object PhoneControlCua {
     val generation = DeviceControlService.bindingGeneration()
     val connected = DeviceControlService.connected()
     val a11y = generation.takeIf { system == true && connected && generation == DeviceControlService.bindingGeneration() }
-    val shell = NativeShizukuFacts.shared.cuaShellIdentity()
+    val shell = ShizukuTransport.cachedCuaShellIdentity()
     val binding = Binding(prefs(c).getBoolean(KEY, false), ScreenScopePrefs.current(c), a11y, shell)
     if (previous != binding) { revision++; previous = binding }
     return binding

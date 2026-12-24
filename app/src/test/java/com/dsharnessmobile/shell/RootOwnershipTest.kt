@@ -33,8 +33,38 @@ class RootOwnershipTest {
       assertTrue("既有事务号不得重排：" + anchor, aidl.contains(anchor))
     }
     val transport = kotlin("ShizukuTransport")
-    assertTrue(transport.contains("val ack = remote.configuration()"))
-    assertTrue(transport.contains("if (valid) configuredForAge = age"))
+    val configure = transport.substringAfter("private fun configureIfNeeded(").substringBefore("fun repairOwnership(")
+    assertTrue(configure.contains("val ack = remote.configuration()"))
+    val commit = "val current = canCommitOwnerAck(valid, service === remote, age, connectedAt, generation, bindState.currentGeneration)"
+    val write = "if (current) configuredForAge = age"
+    assertTrue(configure.indexOf(commit) >= 0 && configure.indexOf(write) > configure.indexOf(commit))
+    assertTrue(configure.contains("age = connectedAt"))
+    assertTrue(configure.contains("generation = bindState.currentGeneration"))
+    assertFalse("late valid ACK must not revive the previous binding", configure.contains("if (valid) configuredForAge = age"))
+  }
+
+  @Test fun `owner acknowledgement commits only to the same binding generation`() {
+    val binding = ShizukuBindState(20_000L)
+    val age = 1_000L
+    assertTrue(binding.beginAttempt(age))
+    val old = binding.currentGeneration
+    assertTrue(binding.onConnected(true,old,age))
+    assertTrue(canCommitOwnerAck(true,true,age,age,old,binding.currentGeneration))
+    // A missing/invalid ack (ok, exact app UID, exact data anchor or protocol version
+    // rejected by the real configure path) can never commit, even to this live Binder.
+    assertFalse(canCommitOwnerAck(false,true,age,age,old,binding.currentGeneration))
+    assertFalse(canCommitOwnerAck(true,false,age,age,old,binding.currentGeneration))
+    assertFalse(canCommitOwnerAck(true,true,age,age+1,old,binding.currentGeneration))
+    assertFalse(canCommitOwnerAck(true,true,0,0,old,binding.currentGeneration))
+
+    // Rebind at the exact same monotonic millisecond, even using the same Binder identity.
+    assertTrue(binding.onDisconnected(old))
+    assertTrue(binding.beginAttempt(age))
+    val current = binding.currentGeneration
+    assertTrue(current != old && binding.onConnected(true,current,age))
+    assertFalse(canCommitOwnerAck(true,true,age,age,old,current))
+    assertTrue(canCommitOwnerAck(true,true,age,age,current,current))
+    assertFalse(canCommitOwnerAck(false,true,age,age,current,current))
   }
 
   @Test fun `service configuration binds full calling UID and trusted anchor`() {

@@ -2,6 +2,12 @@ package com.dsharnessmobile.shell
 
 import org.json.JSONObject
 
+/** Owner configure reply may commit only to the exact binding that initiated it.
+ * Equal elapsedRealtime milliseconds alone do not prove the same generation. */
+internal fun canCommitOwnerAck(valid: Boolean, sameService: Boolean, capturedAge: Long, liveAge: Long,
+  capturedGeneration: Long, liveGeneration: Long): Boolean =
+  valid && sameService && capturedAge > 0 && capturedAge == liveAge && capturedGeneration == liveGeneration
+
 /**
  * Shizuku UserService 绑定状态机（**纯逻辑**，JVM 可直接测；不触碰 Android / Shizuku 类）。
  *
