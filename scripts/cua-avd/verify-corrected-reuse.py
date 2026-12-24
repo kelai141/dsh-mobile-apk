@@ -20,16 +20,18 @@ ZIP_SHA='1e9e58867ed2e6ec0c6947f1c047c43c35966f7fba40b20f42bf2c0968c2d232'
 APK_SHA='6ef83f67578c1584ef3f5f8aaa34f3e4d34de01cc696c207be1c3ad15abde73d'
 MARKER='ci/candidates/rc2-x86-managed-avd-corrected-smoke.request'
 MARKER2='ci/candidates/rc2-x86-managed-avd-shizuku-focus.request'
+MARKER3='ci/candidates/rc2-x86-managed-avd-both-focus.request'
 TEST_SOURCE='app/src/androidTest/java/com/dsharnessmobile/shell/nativecontrol/NativeVirtualDisplayDeviceTest.kt'
 ALLOWED={MARKER,TEST_SOURCE,'.github/workflows/cua-managed-corrected-smoke.yml',
          'scripts/cua-avd/run.mjs','scripts/cua-avd/grant-question.mjs','scripts/cua-avd/grant-question.test.mjs',
          'scripts/cua-avd/verify-corrected-reuse.py','scripts/cua-avd/corrected-reuse_test.py'}
 ALLOWED2=ALLOWED|{MARKER2,'.github/workflows/cua-managed-shizuku-focus.yml',
                   'scripts/cua-avd/native-instrument.sh','scripts/cua-avd/verify-native-companion.py','scripts/cua-avd/native-companion_test.py','scripts/cua-avd/check-native-test-manifest.py'}
+ALLOWED3=ALLOWED2|{MARKER3,'.github/workflows/cua-managed-both-focus.yml','scripts/cua-avd/provider.mjs','scripts/cua-avd/provider.test.mjs'}
 def git(*args):
     return subprocess.check_output(['git',*args],cwd=ROOT,text=True).strip()
 def verify_paths(paths):
-    require(set(paths) in (ALLOWED,ALLOWED2),'expected exact test-only changes, not product modifications')
+    require(set(paths) in (ALLOWED,ALLOWED2,ALLOWED3),'expected exact test-only changes, not product modifications')
 def verify_meta(meta):
     require(meta.get('id')==ARTIFACT_ID and meta.get('name')=='dsh-mobile-apk-x86_64-cua-avd93'
           and meta.get('expired') is False and meta.get('digest')=='sha256:'+ZIP_SHA
@@ -41,10 +43,12 @@ def source_guard():
             and os.environ['GITHUB_REF']=='refs/heads/native/cua93-avd-validation'
             and os.environ['GITHUB_EVENT_NAME']=='push' and git('rev-parse','HEAD')==head,'wrong isolated test branch')
     request=git('diff','--no-renames','--name-only',before,head)
-    require(request in (MARKER,MARKER2),'unknown corrected-test marker')
-    if request==MARKER2:
+    require(request in (MARKER,MARKER2,MARKER3),'unknown corrected-test marker')
+    if request in (MARKER2,MARKER3):
         require(git('show',before+':'+MARKER)=='rc2-x86_64-managed-avd93-corrected-smoke','prior corrected smoke missing')
-    expected='rc2-x86_64-managed-avd93-shizuku-focus' if request==MARKER2 else 'rc2-x86_64-managed-avd93-corrected-smoke'
+    if request==MARKER3:
+        require(git('show',before+':'+MARKER2)=='rc2-x86_64-managed-avd93-shizuku-focus','prior Shizuku focus missing')
+    expected={MARKER:'rc2-x86_64-managed-avd93-corrected-smoke',MARKER2:'rc2-x86_64-managed-avd93-shizuku-focus',MARKER3:'rc2-x86_64-managed-avd93-both-focus'}[request]
     require(git('rev-parse',head+'^')==before
             and git('diff','--no-renames','--diff-filter=A','--name-only',before,head)==request
             and not git('log','--first-parent','-1','--format=%H',before,'--',request)

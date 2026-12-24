@@ -125,6 +125,7 @@ export function modelFixture(marker, reply) {
       sc.capabilities={reader:val.android.reader,treeRead:val.android.treeRead,sessionMode:val.android.sessionMode,actionApprovalRequired:val.android.actionApprovalRequired,
         nodeClick:val.android.nodeClick===true,nodeText:val.android.nodeText===true,
         screenRecording:val.permissions?.screenRecording===true}
+      if(sc.expect==='capabilities-only')return finish(sc,sc.answer)
       return next(sc,'getApp',{selector:'virtual-1'})
     }
     if(op.method==='getApp'){

@@ -120,3 +120,15 @@ test('non-error but unreadable capabilities fail with a bounded concrete reason,
   assert.equal(e.capabilityObservation.reader,'missing')
   assert.ok(!JSON.stringify(e).includes('do-not-retain'))
 })
+
+test('fresh bounded late capability-only observation never proceeds to app authorization',async()=>{
+  const f=modelFixture('main','ok')
+  await request(f,[user('main')],[])
+  f.begin('late','cua-late','capabilities-only','shizuku','done')
+  const h=[user('cua-late')]
+  const next=await request(f,h,schema)
+  assert.equal(next.params.method,'getCapabilities')
+  h.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:'shizuku',treeRead:true,sessionMode:'workspace-write',actionApprovalRequired:false},permissions:{accessibility:false}}))
+  assert.deepEqual(await request(f,h,schema),{text:'done'})
+  assert.deepEqual(f.state.evidence.at(-1).methods,['getCapabilities'])
+})

@@ -240,11 +240,13 @@ function saveProgress(){
       seedSeen:sc.seedSeen===true,choiceSelected:sc.choiceSelected===true,reviewed:sc.reviewed===true,
       denied:sc.denied===true,action:sc.actionResult??null,screenshot:sc.screenshot??null,finished:sc.finished===true}},null,2))
 }
-async function sendScenario(device,sid,label,expect,reader,action=null) {
+async function sendScenario(device,sid,label,expect,reader,action=null,permitDiagnosticFailure=false) {
   stage('cua-'+label)
   const prompt='cua'+randomBytes(8).toString('hex')
   const answer='reply'+randomBytes(8).toString('hex')
   const sc=begin(label,prompt,expect,reader,answer,action)
+  const startedAt=Date.now()
+  const diagnosticFailure=()=>permitDiagnosticFailure&&sc.error&&sc.declared===true&&sc.ops.length===1&&sc.pending?.method==='getCapabilities'
   // After first send, the official workspace chip is absent. The HTML session
   // marker is the same official ID used by exercise() durable history and the
   // guarded send click below. Do not navigate or fall back to another session.
@@ -258,7 +260,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
   note('Accepted exact session/prompt through official authenticated controller')
   await waitFor('real official CUA turn '+label,async()=>{
     saveProgress()
-    if(sc.finished){if(sc.error)throw Error(label+': '+sc.error);return true}
+    if(sc.finished){if(sc.error&&!diagnosticFailure())throw Error(label+': '+sc.error);return true}
     if(sc.pending?.method==='getApp'&&!sc.reviewed){
       // The official visible form is two-stage: exact allowed option then
       // Submit in the same scoped virtual-display question card.
@@ -281,12 +283,13 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
     const page=await rpc(device.evaluate,'session/events',{request:{address:{kind:'session',sessionId:sid}}})
     const records=page.records?.filter(x=>x.type==='event').map(x=>x.event)??[]
     const users=records.filter(x=>x.type==='user/message'&&JSON.stringify(x.data).includes(prompt))
-    const assistants=records.filter(x=>x.type==='assistant/message'&&JSON.stringify(x.data).includes(answer))
+    const assistants=records.filter(x=>x.type==='assistant/message'&&JSON.stringify(x.data).includes(diagnosticFailure()?'AVD_FAILURE':answer))
     return users.length===1&&JSON.stringify(users[0].data).includes(requestId)&&assistants.length===1&&users[0].seq<assistants[0].seq&&records.some(x=>x.type==='turn/end'&&x.seq>assistants[0].seq&&x.data?.reason?.kind==='completed')
   },40)
   saveProgress()
   await capture('cua-'+label)
   writeFileSync(out+'cua-integration.json',JSON.stringify({scenarios:state.evidence,observations:state.device},null,2))
+  return diagnosticFailure()?{error:sc.error,elapsedMs:Date.now()-startedAt}:null
 }
 function uiNode(xml,labels,expectedPkg){
   const nodes=[...xml.matchAll(/<node\b[^>]+>/g)].map(x=>x[0])
@@ -358,7 +361,7 @@ async function launchShizuku(device){
   startup.actualGrantedAndBound=true;saveStartup()
   await shell('am','start','-W','-n',pkg+'/.MainActivity')
 }
-async function diagnoseVirtualReader() {
+async function diagnoseVirtualReader(suffix='') {
   if(!liveEvaluate)return
   const samples=[]
   // Read-only system metadata after actual CUA refusal. Never persist the
@@ -374,9 +377,10 @@ async function diagnoseVirtualReader() {
         selected:v.selected==='virtual-1',aliases:Array.isArray(v.aliases)?v.aliases.filter(x=>x==='virtual-1'):[],
         row:row?{displayId:row.displayId,kind:row.kind,state:row.state,selectable:row.selectable,width:row.width,height:row.height}:null}
     })
-    const [display,windows,a11y,logs]=await Promise.all([
+    const [display,windows,a11y,logs,shellLogs]=await Promise.all([
       shell('dumpsys','display').catch(()=>''),shell('dumpsys','window','windows').catch(()=>''),
-      shell('dumpsys','accessibility').catch(()=>''),adb('logcat','--pid='+targetPid,'-d','-v','brief','dsh-vdisplay:I','*:S').then(x=>x.toString()).catch(()=>'' )
+      shell('dumpsys','accessibility').catch(()=>''),adb('logcat','--pid='+targetPid,'-d','-v','brief','dsh-vdisplay:I','*:S').then(x=>x.toString()).catch(()=>'' ),
+      adb('logcat','-d','-v','brief','dsh-shizuku-user:V','dsh-shizuku:V','dsh-cua-starter:V','UiAutomation:V','UiAutomationConnection:V','AccessibilityManagerService:V','*:S').then(x=>x.toString()).catch(()=>'')
     ])
     const id=owned.displayId??owned.row?.displayId
     const ownTitle=/DeepCode CUA owned starter|DeepCode virtual screen|DeepCode 虚拟屏/i
@@ -394,12 +398,28 @@ async function diagnoseVirtualReader() {
     const ownA11y=aix.map(l=>({targetDisplay:matchId(l),active:/active=true|active: true/i.test(l),focused:/focused=true|focused: true/i.test(l),
       type:l.match(/TYPE_(APPLICATION|INPUT_METHOD|SYSTEM|ACCESSIBILITY_OVERLAY|SPLIT_SCREEN_DIVIDER|WINDOW_MAGNIFICATION_OVERLAY)/)?.[1]??null}))
     const create=logs.split('\n').map(l=>l.match(/created alias=virtual-1 displayId=(\d+) size=(\d+)x(\d+) dpi=(\d+) generation=(\d+)/)).filter(Boolean).map(m=>({displayId:Number(m[1]),width:Number(m[2]),height:Number(m[3]),density:Number(m[4]),generation:Number(m[5])}))
-    samples.push({label,state,owned,display:{available:!!display,ownedMetadataRows:drows.length,flags:flags.filter(f=>drows.some(l=>l.includes(f)))},
+    // Report only known registration/connection markers, bounded exception
+    // classes and counts. No raw system window titles or log messages.
+    const automationLines=alines.filter(l=>/UiAutomation|UiAutomationManager|mUiAutomationService/i.test(l))
+    const shellSummary={
+      shellUserServiceCreated2000:/dsh-shizuku-user[^\n]*created[^\n]*uid=2000/.test(shellLogs),
+      shellUserServiceCallback:/dsh-shizuku[^\n]*user service callback/.test(shellLogs),
+      configureRejected:/configure rejected|configure not acknowledged/i.test(shellLogs),
+      uiAutomationLogLines:shellLogs.split('\n').filter(l=>/UiAutomation|UiAutomationConnection/.test(l)).length,
+      uiAutomationErrors:shellLogs.split('\n').filter(l=>/UiAutomation|UiAutomationConnection|AccessibilityManagerService/.test(l)&&/failed|error|exception|denied|timeout|not connected|already registered/i.test(l)).length,
+      exceptionClasses:['SecurityException','IllegalStateException','RemoteException','TimeoutException','NoSuchMethodException','InvocationTargetException','NullPointerException','UnsupportedOperationException'].filter(x=>shellLogs.includes(x)),
+      starterAttached:/dsh-cua-starter[^\n]*(?:shown|attached)[^\n]*(?:true|displayId)/i.test(shellLogs),
+      automationDumpLines:automationLines.length,
+      automationRegistered:automationLines.some(l=>/mUiAutomationService\s*[:=]\s*(?!null\b)\S|UiAutomationService\{/.test(l)),
+      automationExplicitNull:automationLines.some(l=>/mUiAutomationService\s*[:=]\s*null/.test(l)),
+      automationExplicitFlags:automationLines.some(l=>/FLAG_RETRIEVE_INTERACTIVE_WINDOWS|CAN_RETRIEVE_WINDOW_CONTENT/.test(l))
+    }
+    samples.push({label,state,owned,shellSummary,display:{available:!!display,ownedMetadataRows:drows.length,flags:flags.filter(f=>drows.some(l=>l.includes(f)))},
       windows:{available:!!windows,ownedMatches:winInfo},accessibility:{available:!!a11y,serviceMention:a11y.includes(pkg+'.DeviceControlService'),
         retrieveInteractiveWindows:a11y.includes('FLAG_RETRIEVE_INTERACTIVE_WINDOWS'),canRetrieveContent:a11y.includes('CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT'),
         explicitTargetDisplayLines:alines.filter(l=>matchId(l)).length,ownedTitleMatches:ownA11y},create})
   }
-  writeFileSync(out+'native-virtual-diagnostics.json',JSON.stringify(samples,null,2))
+  writeFileSync(out+'native-virtual-diagnostics'+(suffix?'-'+suffix:'')+'.json',JSON.stringify(samples,null,2))
   note('Saved bounded native display/accessibility metadata')
 }
 async function main() {
@@ -477,7 +497,32 @@ async function main() {
   const sid=session.sessionId
   if(state.scenario.error)throw Error(state.scenario.error)
   await selectPermission(device,'Workspace Write',['Workspace Write','工作区内修改'])
-  if(process.env.CUA_SHIZUKU_FOCUS==='true'){
+  let shizukuDiagnosticFailure=null
+  if(process.env.CUA_BOTH_FOCUS==='true'){
+    await launchShizuku(device)
+    await persistEvidence('shizuku-only-diagnostic-before-read',device,{enabled:true,ready:true,a11y:false,shell:true})
+    // Reproduce the established read-only Shizuku failure, retain exact
+    // evidence and wait for its one durable final turn; allow only this
+    // first capability failure to continue to an *independent* both/off test.
+    shizukuDiagnosticFailure=await sendScenario(device,sid,'shizuku-diagnostic','success','shizuku',null,true)
+    await diagnoseVirtualReader('shizuku-initial')
+    let late=null
+    if(shizukuDiagnosticFailure){
+      await new Promise(r=>setTimeout(r,12000))
+      // Fresh observational call, not a repeat of any uncertain action.
+      late=await sendScenario(device,sid,'shizuku-diagnostic-late','capabilities-only','shizuku',null,true)
+      await diagnoseVirtualReader('late')
+    }
+    writeFileSync(out+'shizuku-diagnostic-result.json',JSON.stringify({failure:shizukuDiagnosticFailure,lateProbed:!!shizukuDiagnosticFailure,lateFailure:late},null,2))
+    if((await checkState(evaluate)).displayState==='active'){
+      await evaluate(()=>window.androidBridge.vdisplayDestroy())
+      await waitFor('destroy diagnostic display',async()=>(await checkState(evaluate)).displayState!=='active',20)
+    }
+    await setA11y(device,true)
+    const beforeBoth=await persistEvidence('both-connectors-before-lazy-create',device,{enabled:true,ready:true,a11y:true,shell:true})
+    if(beforeBoth.displayState==='active')throw Error('unexpected virtual display before actual dual-channel CUA')
+    await sendScenario(device,sid,'both','success','a11y')
+  }else if(process.env.CUA_SHIZUKU_FOCUS==='true'){
     // The original same-APK A11y/read/write/deny/recreation scenarios already
     // passed independently. Focus this run on the other real connector and
     // dual-channel transitions, still requiring actual no-connector round.
@@ -537,7 +582,8 @@ async function main() {
     throw Error('test companion did not confirm engine evidence')
   }
   writeFileSync(out+'acceptance.json',JSON.stringify({identity, environment, uid, plugins:required, session,
-    model:'local Messages fixture', requests:state.turns, cua:state.evidence, observations:state.device, result:'x86_64 AVD only'},null,2))
+    model:'local Messages fixture', requests:state.turns, cua:state.evidence, observations:state.device, result:shizukuDiagnosticFailure?'partial: Shizuku reader failed, independent dual/off completed':'x86_64 AVD only'},null,2))
+  if(shizukuDiagnosticFailure){note('Independent dual/off evidence complete; diagnostic Shizuku reader still failed');process.exitCode=1}
   note('Verified original APK cold launch and completed local round-trip on x86_64 AVD')
 }
 
