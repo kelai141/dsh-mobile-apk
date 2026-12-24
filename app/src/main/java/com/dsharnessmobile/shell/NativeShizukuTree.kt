@@ -20,6 +20,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal object NativeShizukuTree {
   private val busy = AtomicBoolean(false)
+  // Access only inside ShellUiAutomation's lock. No per-heartbeat cache reset.
+  private var lastManagedUi = java.lang.ref.WeakReference<UiAutomation>(null)
+  private var lastManagedDisplayId = -1
 
   /** Window metadata only. Never borrow another display's in-flight read as positive evidence. */
   fun virtualWindowPresent(displayId: Int, deadline: Long): Boolean {
@@ -33,6 +36,13 @@ internal object NativeShizukuTree {
   fun virtualWindowCapabilities(displayId: Int, deadline: Long): Int {
     if (displayId <= 0 || !ShellUiAutomation.supported() || SystemClock.elapsedRealtime() >= deadline) return 0
     return ShellUiAutomation.withConnection(deadline) { ui ->
+      // The shared connection may have cached the window list before the owned display existed.
+      // Public API34 clears only its accessibility cache once per new actual target/connection.
+      if (Build.VERSION.SDK_INT >= 34 && (lastManagedUi.get() !== ui || lastManagedDisplayId != displayId)) {
+        lastManagedUi = java.lang.ref.WeakReference(ui)
+        lastManagedDisplayId = displayId
+        runCatching { ui.clearCache() }
+      }
       val selected = selectWindow(ui, displayId) ?: return@withConnection 0
       if (selected.displayId != displayId) return@withConnection 0
       val root = selected.root ?: return@withConnection 0

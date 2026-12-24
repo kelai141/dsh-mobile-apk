@@ -2,7 +2,7 @@ name: Managed CUA isolated Android AVD
 on:
   push:
     branches: [native/cua93-avd-validation]
-    paths: ['ci/candidates/rc2-x86-managed-avd.request', 'ci/candidates/rc2-x86-managed-avd-recovery1.request', 'ci/candidates/rc2-x86-managed-avd-recovery2.request', 'ci/candidates/rc2-x86-managed-avd-recovery3.request']
+    paths: ['ci/candidates/rc2-x86-managed-avd.request', 'ci/candidates/rc2-x86-managed-avd-recovery1.request', 'ci/candidates/rc2-x86-managed-avd-recovery2.request', 'ci/candidates/rc2-x86-managed-avd-recovery3.request', 'ci/candidates/rc2-x86-managed-avd-recovery4.request']
 permissions:
   contents: read
   actions: read
@@ -45,7 +45,7 @@ jobs:
         run: |
           set -eu
           python3 scripts/cua-avd/verify_test.py
-          node --test scripts/cua-avd/provider.test.mjs scripts/cua-avd/guarded-send.test.mjs scripts/cua-avd/official-prompt.test.mjs scripts/candidate-avd/session.test.mjs
+          node --test scripts/cua-avd/provider.test.mjs scripts/cua-avd/guarded-send.test.mjs scripts/cua-avd/official-prompt.test.mjs scripts/cua-avd/grant-question.test.mjs scripts/candidate-avd/session.test.mjs
       - uses: actions/download-artifact@v4
         with:
           name: dsh-mobile-apk-x86_64-cua-avd93
@@ -62,12 +62,13 @@ jobs:
           path: .deploy-tmp/avd/evidence/
           if-no-files-found: warn
           retention-days: 7
-  native-smoke:
+  shizuku-cold:
     needs: candidate
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       IMAGE: modern
+      CUA_SHIZUKU_FOCUS: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,19 +89,106 @@ jobs:
           echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Isolated test harness negative controls
+        run: |
+          set -eu
+          python3 scripts/cua-avd/verify_test.py
+          node --test scripts/cua-avd/provider.test.mjs scripts/cua-avd/guarded-send.test.mjs scripts/cua-avd/official-prompt.test.mjs scripts/cua-avd/grant-question.test.mjs scripts/candidate-avd/session.test.mjs
       - uses: actions/download-artifact@v4
         with:
           name: dsh-mobile-apk-x86_64-cua-avd93
           path: .deploy-tmp/avd/input/
+      - name: Verify same-run test artifact and source
+        run: python3 scripts/cua-avd/verify.py
+      - name: Real Android APK, private channels and official CUA turn
+        run: bash scripts/cua-avd/emulator.sh
+      - name: Save bounded evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-avd-shizuku-cold-evidence-${{ github.run_id }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  native-smoke:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      IMAGE: modern
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
-          name: managed-cua-native-androidtest-x86_64
-          path: .deploy-tmp/avd/native-input/
-      - name: Verify same-run unmodified APK and native test companion
-        run: python3 scripts/cua-avd/verify.py
-      - name: Genuine Android API35 owned-display presentation negative and exact root positive
+          name: dsh-mobile-apk-x86_64-cua-avd93
+          path: .deploy-tmp/avd/input/
+      - name: Verify original same-run APK and copy exact snapshot for test assembly
+        run: |
+          set -eu
+          python3 scripts/cua-avd/verify.py
+          python3 scripts/cua-avd/prepare-native-assets.py
+      - name: Prepare pinned x86_64 NDK and Rust
+        run: node scripts/source-build/setup-apk-native.mjs x86_64
+      - name: Compile only selected unchanged Release AndroidTest source
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          dest=.deploy-tmp/avd
+          old_sha=$(sha256sum "$dest/candidate.apk")
+          # Test-only build: select this exact standalone source (other legacy
+          # AndroidTests depend on debug-only fixtures). No app main code change.
+          source=app/src/androidTest/java/com/dsharnessmobile/shell/nativecontrol/NativeVirtualDisplayDeviceTest.kt
+          before=$(sha256sum "$source")
+          mkdir "$RUNNER_TEMP/native-test-selection"
+          cp "$source" "$RUNNER_TEMP/native-test-selection/"
+          mv app/src/androidTest/java "$RUNNER_TEMP/native-test-selection/original-java"
+          if [[ -d app/src/androidTest/kotlin ]]; then mv app/src/androidTest/kotlin "$RUNNER_TEMP/native-test-selection/original-kotlin"; fi
+          mkdir -p "$(dirname "$source")"
+          cp "$RUNNER_TEMP/native-test-selection/NativeVirtualDisplayDeviceTest.kt" "$source"
+          [[ "$(sha256sum "$source")" == "$before" ]]
+          [[ "$(find app/src/androidTest -type f \( -name '*.kt' -o -name '*.java' \) | wc -l)" == 1 ]]
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle.kts')
+          s=p.read_text()
+          anchor='android {\n  namespace ='
+          assert s.count(anchor)==1
+          p.write_text(s.replace(anchor,'android {\n  testBuildType = "release"\n  namespace =',1))
+          PY
+          args=(-PphoneControlCua=true -PnativeControlAbis=x86_64 -PversionCode=93 -PversionNameSuffix=-cua-avd93 --no-daemon --console=plain)
+          ./gradlew :app:compileReleaseAndroidTestKotlin "${args[@]}"
+          ./gradlew :app:assembleReleaseAndroidTest "${args[@]}"
+          [[ "$(sha256sum "$dest/candidate.apk")" == "$old_sha" ]]
+          mapfile -t tests < <(find app/build/outputs/apk/androidTest/release -maxdepth 1 -type f -name '*.apk' | sort)
+          [[ "${#tests[@]}" == 1 ]]
+          mkdir "$dest/native-input"
+          apksigner sign --ks keystore/debug.keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --out "$dest/native-input/test.apk" "${tests[0]}"
+          node scripts/check-apk-signatures.mjs --apk "$dest/native-input/test.apk" --keystore keystore/debug.keystore --keystore-alias androiddebugkey --keystore-pass android
+          printf '%s\n' "$GITHUB_SHA" > "$dest/native-input/source.txt"
+          (cd "$dest/native-input" && sha256sum test.apk > SHA256SUMS)
+          [[ "$(sha256sum "$dest/candidate.apk")" == "$old_sha" ]]
+      - name: Actual API35 old flags negative and native lease/owned root test
         run: bash scripts/cua-avd/native-instrument.sh
-      - name: Save native instrumentation evidence
+      - name: Save bounded native evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -2,6 +2,7 @@
 // No credentials, model request body, window content or raw tree are persisted.
 import {createServer} from 'node:http'
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 
 const forbidden = /ANDROID_(?:SCOPE_UNAVAILABLE|VIRTUAL_SCREEN_MISSING|TREE_UNAVAILABLE|READER_UNAVAILABLE|SESSION_PERMISSION_DENIED)/
 const oldPhone = /^(?:android_ui_|android_act_|cuaStatus$|cua_status$|android_screen_|android_app_)/
@@ -44,13 +45,13 @@ export function modelFixture(marker, reply) {
   const finish=(sc,text,error=null)=>{
     sc.finished=true;sc.error=error
     state.evidence.push({scenario:sc.label,expected:sc.expect,reader:sc.reader,declared:sc.declared,
-      methods:sc.ops.map(o=>o.method),seedSeen:sc.seedSeen===true,capabilities:sc.capabilities??null,capabilityObservation:sc.capabilityObservation??null,action:sc.actionResult??null,screenshot:sc.screenshot??null,
+      methods:sc.ops.map(o=>o.method),timings:sc.ops.filter(o=>Number.isSafeInteger(o.durationMs)).map(o=>({method:o.method,ms:o.durationMs})),seedSeen:sc.seedSeen===true,capabilities:sc.capabilities??null,capabilityObservation:sc.capabilityObservation??null,action:sc.actionResult??null,textResult:sc.textResult??null,screenshot:sc.screenshot??null,screenCapture:sc.screenCapture??null,
       ...(error?{error}:{})})
     return{text}
   }
   const next=(sc,method,params={})=>{
     const id='toolu_'+sc.label.replace(/[^a-z0-9]/g,'_')+'_'+sc.step++
-    const op={id,method,params};sc.ops.push(op);sc.pending=op
+    const op={id,method,params,requestedAt:Date.now()};sc.ops.push(op);sc.pending=op
     return op
   }
   function decide(input){
@@ -74,6 +75,7 @@ export function modelFixture(marker, reply) {
     }
     const op=sc.pending
     const block=latestResult(messages,op.id)
+    op.durationMs=Math.max(0,Date.now()-op.requestedAt)
     if(sc.expect==='denied'){
       const text=JSON.stringify(block.content)
       assert.ok(block.is_error && /ANDROID_SESSION_PERMISSION_DENIED|permission/i.test(text),'expected read-only permission denial')
@@ -90,9 +92,15 @@ export function modelFixture(marker, reply) {
       throw Error(op.method+':'+code)
     }
     if(op.method==='screenshot'){
-      const image=Array.isArray(block.content)&&block.content.some(x=>x.type==='image'&&x.source?.type==='base64'&&
+      const image=Array.isArray(block.content)&&block.content.find(x=>x.type==='image'&&x.source?.type==='base64'&&
         /^image\/(?:png|jpeg|webp)$/.test(x.source.media_type)&&typeof x.source.data==='string'&&x.source.data.length>0)
       assert.ok(image,'actual model result has no screenshot image')
+      const bytes=Buffer.from(image.source.data,'base64'),mediaType=image.source.media_type
+      const magic=mediaType==='image/png'?bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a':
+        mediaType==='image/jpeg'?bytes.subarray(0,2).toString('hex')==='ffd8':
+        bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP'
+      assert.ok(bytes.length>8&&magic,'model screenshot bytes do not match actual media type')
+      sc.screenCapture={mediaType,bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),previewSameCapture:'not-verified'}
       sc.screenshot='image-returned'
       return finish(sc,sc.answer)
     }
@@ -151,11 +159,17 @@ export function modelFixture(marker, reply) {
       const has=(pattern)=>rows.some(r=>label(r,pattern))
       sc.seedSeen=has(/DeepCode (?:虚拟屏|virtual screen)|CUA 本地测试页/)
       assert.ok(sc.seedSeen,'actual virtual-display seed or review page not observed')
+      if(sc.action==='capture'){
+        assert.equal(sc.capabilities.screenRecording,true,'screenshot capability absent in fresh capture-only observation')
+        return next(sc,'screenshot',{appHandle:sc.appHandle,windowId:sc.windowId})
+      }
       if(sc.action && !sc.actionResult){
-        if(!sc.capabilities.nodeClick){sc.actionResult='not-run: connector did not advertise click';return finish(sc,sc.answer)}
+        assert.equal(sc.capabilities.nodeClick,true,'connector did not advertise actual click in known fixture')
+        if(sc.action==='click')assert.equal(sc.capabilities.nodeText,true,'connector did not advertise text entry in known fixture')
         assert.ok(has(/尚未点击/),'test button must be untouched')
         const node=rows.find(r=>r.invoke===true&&label(r,/^测试点击$/))
         assert.ok(node?.elementId&&val.snapshotId,'actual review page button or snapshot reference missing')
+        sc.clickSnapshot=val.snapshotId
         return next(sc,'invoke',{appHandle:sc.appHandle,windowId:sc.windowId,snapshotId:val.snapshotId,elementId:node.elementId})
       }
       if(sc.actionResult==='denied-no-readback-yet'){
@@ -164,9 +178,25 @@ export function modelFixture(marker, reply) {
       }else if(sc.actionResult==='clicked-no-readback-yet'){
         assert.ok(has(/^已点击$/),'actual fixture text did not change')
         sc.actionResult='clicked-confirmed-readback'
+        const edits=rows.filter(r=>r.setValue===true&&typeof r.elementId==='string')
+        assert.equal(edits.length,1,'expected one actual editable fixture node')
+        assert.ok(val.snapshotId&&val.snapshotId!==sc.clickSnapshot,'fresh post-click snapshot required before text action')
+        sc.editValue='avdtext-'+sc.label
+        sc.editSnapshot=val.snapshotId
+        return next(sc,'setValue',{appHandle:sc.appHandle,windowId:sc.windowId,snapshotId:val.snapshotId,elementId:edits[0].elementId,value:sc.editValue})
+      }
+      if(sc.textResult==='set-no-readback-yet'){
+        assert.ok(rows.some(r=>r.setValue===true&&r.text===sc.editValue),'actual fixture input text did not match single setValue')
+        assert.ok(has(/^已点击$/),'text edit changed unrelated click state')
+        sc.textResult='set-confirmed-readback'
       }
       if(sc.action==='click'&&sc.capabilities.screenRecording)return next(sc,'screenshot',{appHandle:sc.appHandle,windowId:sc.windowId})
       return finish(sc,sc.answer)
+    }
+    if(op.method==='setValue'){
+      assert.equal(val.dispatched,true,'official setValue did not dispatch')
+      sc.textResult='set-no-readback-yet'
+      return next(sc,'getState',{appHandle:sc.appHandle,windowId:sc.windowId})
     }
     if(op.method==='invoke'){
       assert.notEqual(sc.action,'deny','read-only invoke returned success despite denial')

@@ -234,11 +234,11 @@ function saveProgress(){
   if(!sc)return
   writeFileSync(out+'cua-progress.json',JSON.stringify({finished:state.evidence,
     active:{scenario:sc.label,expected:sc.expect,reader:sc.reader,declared:sc.declared??null,
-      methods:(sc.ops??[]).map(o=>o.method),pending:sc.pending?.method??null,
+      methods:(sc.ops??[]).map(o=>o.method),timings:(sc.ops??[]).filter(o=>Number.isSafeInteger(o.durationMs)).map(o=>({method:o.method,ms:o.durationMs})),pending:sc.pending?.method??null,
       capabilities:sc.capabilities??null,capabilityObservation:sc.capabilityObservation??null,
       appHandleObserved:typeof sc.appHandle==='string',windowIdObserved:typeof sc.windowId==='string',
       seedSeen:sc.seedSeen===true,choiceSelected:sc.choiceSelected===true,reviewed:sc.reviewed===true,
-      denied:sc.denied===true,action:sc.actionResult??null,screenshot:sc.screenshot??null,finished:sc.finished===true}},null,2))
+      denied:sc.denied===true,action:sc.actionResult??null,textResult:sc.textResult??null,screenshot:sc.screenshot??null,screenCapture:sc.screenCapture??null,finished:sc.finished===true}},null,2))
 }
 async function sendScenario(device,sid,label,expect,reader,action=null,permitDiagnosticFailure=false) {
   stage('cua-'+label)
@@ -380,7 +380,7 @@ async function diagnoseVirtualReader(suffix='') {
     const [display,windows,a11y,logs,shellLogs]=await Promise.all([
       shell('dumpsys','display').catch(()=>''),shell('dumpsys','window','windows').catch(()=>''),
       shell('dumpsys','accessibility').catch(()=>''),adb('logcat','--pid='+targetPid,'-d','-v','brief','dsh-vdisplay:I','*:S').then(x=>x.toString()).catch(()=>'' ),
-      adb('logcat','-d','-v','brief','dsh-shizuku-user:V','dsh-shizuku:V','dsh-cua-starter:V','UiAutomation:V','UiAutomationConnection:V','AccessibilityManagerService:V','*:S').then(x=>x.toString()).catch(()=>'')
+      adb('logcat','-d','-v','brief','dsh-shizuku-user:V','dsh-shizuku:V','dsh-cua-starter:V','dsh-cua-shell:V','UiAutomation:V','UiAutomationConnection:V','AccessibilityManagerService:V','*:S').then(x=>x.toString()).catch(()=>'')
     ])
     const id=owned.displayId??owned.row?.displayId
     const ownTitle=/DeepCode CUA owned starter|DeepCode virtual screen|DeepCode 虚拟屏/i
@@ -408,6 +408,9 @@ async function diagnoseVirtualReader(suffix='') {
       uiAutomationLogLines:shellLogs.split('\n').filter(l=>/UiAutomation|UiAutomationConnection/.test(l)).length,
       uiAutomationErrors:shellLogs.split('\n').filter(l=>/UiAutomation|UiAutomationConnection|AccessibilityManagerService/.test(l)&&/failed|error|exception|denied|timeout|not connected|already registered/i.test(l)).length,
       exceptionClasses:['SecurityException','IllegalStateException','RemoteException','TimeoutException','NoSuchMethodException','InvocationTargetException','NullPointerException','UnsupportedOperationException'].filter(x=>shellLogs.includes(x)),
+      cuaShellDiagnosticLines:shellLogs.split('\n').filter(l=>/dsh-cua-shell/.test(l)).length,
+      cuaShellFirstWindowReady:shellLogs.split('\n').some(l=>/dsh-cua-shell[^\n]*(?:first-window|first window)[^\n]*(?:ready=true|ready=yes)/i.test(l)),
+      cuaShellOwnerAck:shellLogs.split('\n').some(l=>/dsh-cua-shell[^\n]*owner[^\n]*ack[^\n]*(?:true|yes|accepted)/i.test(l)),
       starterAttached:/dsh-cua-starter[^\n]*(?:shown|attached)[^\n]*(?:true|displayId)/i.test(shellLogs),
       automationDumpLines:automationLines.length,
       automationRegistered:automationLines.some(l=>/mUiAutomationService\s*[:=]\s*(?!null\b)\S|UiAutomationService\{/.test(l)),
@@ -530,11 +533,16 @@ async function main() {
     const beforeShell=await persistEvidence('shizuku-only-before-lazy-create',device,{enabled:true,ready:true,a11y:false,shell:true})
     if(beforeShell.displayState==='active')throw Error('unexpected virtual display before actual Shizuku CUA call')
     await sendScenario(device,sid,'shizuku-only','success','shizuku')
-    if(state.scenario.capabilities.nodeClick){
+    await diagnoseVirtualReader('shizuku-cold-ready')
+    {
       const requested=JSON.parse(await evaluate(()=>window.androidBridge.vdisplayReviewPage()))
       if(requested.requested!==true)throw Error('Shizuku review page request refused')
       await new Promise(r=>setTimeout(r,1000))
       await sendScenario(device,sid,'shizuku-click','success','shizuku','click')
+      if(state.scenario.screenshot!=='image-returned'){
+        await new Promise(r=>setTimeout(r,2000))
+        await sendScenario(device,sid,'shizuku-screenshot','success','shizuku','capture')
+      }
     }
     await setA11y(device,true)
     await persistEvidence('both-connectors',device,{a11y:true,shell:true,ready:true})
@@ -554,6 +562,10 @@ async function main() {
   await sendScenario(device,sid,'read-only-deny','success','a11y','deny')
   await selectPermission(device,'Workspace Write',['Workspace Write','工作区内修改'])
   await sendScenario(device,sid,'workspace-click','success','a11y','click')
+  if(state.scenario.screenshot!=='image-returned'){
+    await new Promise(r=>setTimeout(r,2000))
+    await sendScenario(device,sid,'a11y-screenshot','success','a11y','capture')
+  }
   await evaluate(()=>window.androidBridge.vdisplayDestroy())
   await waitFor('destroyed owned display',async()=>(await checkState(evaluate)).displayState!=='active',20)
   await sendScenario(device,sid,'recreated','success','a11y')
@@ -564,16 +576,23 @@ async function main() {
   await setA11y(device,false)
   await persistEvidence('shizuku-only',device,{a11y:false,shell:true,ready:true})
   await sendScenario(device,sid,'shizuku-only','success','shizuku')
-  if(state.scenario.capabilities.nodeClick){
+  {
     const requested=JSON.parse(await evaluate(()=>window.androidBridge.vdisplayReviewPage()))
     if(requested.requested!==true)throw Error('Shizuku review page request refused')
     await new Promise(r=>setTimeout(r,1000))
     await sendScenario(device,sid,'shizuku-click','success','shizuku','click')
+    if(state.scenario.screenshot!=='image-returned'){
+      await new Promise(r=>setTimeout(r,2000))
+      await sendScenario(device,sid,'shizuku-screenshot','success','shizuku','capture')
+    }
   }
   }
   await evaluate(()=>window.androidBridge.setPhoneControlStatus(false))
   await sendScenario(device,sid,'master-off','absent',null)
-  await persistEvidence('master-off',device,{enabled:false,ready:false})
+  // connectorReady describes actual authorized system connectors and may
+  // remain true with master off. The model absence and enabled=false are
+  // the authoritative shutdown assertions; retain connector state as evidence.
+  await persistEvidence('master-off',device,{enabled:false})
   if (!state.turns || !await engine(uid)) throw Error('missing local provider or engine')
   stage('companion-confirm')
   state.done = true

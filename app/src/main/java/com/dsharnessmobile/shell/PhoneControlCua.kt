@@ -57,7 +57,7 @@ internal object PhoneControlCua {
       // Never retarget, recreate, or restart a starter already entered.
       val claim = VdisplayController.claimCuaStarter(starter) ?: return unavailable("cua-starter-not-pending")
       val result = CuaVirtualSeed.show(c.applicationContext, claim, allowed)
-      if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
+      if (result.executed == "yes" && allowed()) ShizukuTransport.refreshPreparedCua(c.applicationContext, starter)
       return JSONObject().put("ok", result.executed == "yes").put("screenId", "virtual-1")
         .put("code", if (result.executed == "yes") "cua-virtual-reused" else result.code).put("executed", result.executed)
     }
@@ -72,7 +72,10 @@ internal object PhoneControlCua {
         return receipt.put("ok", false).put("code", starterResult.code)
           .put("executed", if (starterResult.executed == "unknown") "unknown" else "yes")
       }
-      if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
+      if (starterResult?.executed == "yes" && allowed()) ShizukuTransport.refreshPreparedCua(c.applicationContext, token)
+    } else if (receipt.optString("code") == "cua-virtual-reused" && token != null && autoStarter && allowed()) {
+      // Reuse an already-owned allocation; metadata only, no re-seed or display creation.
+      ShizukuTransport.refreshPreparedCua(c.applicationContext, token)
     }
     return receipt
   }
@@ -152,6 +155,8 @@ internal object CuaReviewPage {
     panel.setContentView(box)
     // Never retry a failed secondary window on display 0.
     panel.show();last = java.lang.ref.WeakReference(panel);owner = java.lang.ref.WeakReference(activity)
+    if (panel.isShowing) ShizukuTransport.refreshPreparedCua(activity.applicationContext,
+      "${slot.display.displayId}:${slot.allocationId}")
   }
 }
 

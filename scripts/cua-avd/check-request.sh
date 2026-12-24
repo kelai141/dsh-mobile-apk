@@ -8,6 +8,7 @@ first=ci/candidates/rc2-x86-managed-avd.request
 retry=ci/candidates/rc2-x86-managed-avd-recovery1.request
 retry2=ci/candidates/rc2-x86-managed-avd-recovery2.request
 retry3=ci/candidates/rc2-x86-managed-avd-recovery3.request
+retry4=ci/candidates/rc2-x86-managed-avd-recovery4.request
 request=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA")
 case "$request" in
   "$first") value=rc2-x86_64-managed-avd93 ;;
@@ -38,6 +39,17 @@ case "$request" in
     git show "$BEFORE:$retry" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery1)
     git show "$BEFORE:$retry2" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery2)
     value=rc2-x86_64-managed-avd93-recovery3
+    ;;
+  "$retry4")
+    # New product fix after actual same-APK Shizuku cold reader failure;
+    # earlier product artifact and independent diagnostics remain immutable.
+    origin=$(git log --first-parent -1 --format=%H "$BEFORE" -- "$retry3")
+    [[ -n "$origin" && "$origin" != "$BEFORE" ]]
+    git show "$BEFORE:$first" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93)
+    git show "$BEFORE:$retry" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery1)
+    git show "$BEFORE:$retry2" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery2)
+    git show "$BEFORE:$retry3" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery3)
+    value=rc2-x86_64-managed-avd93-recovery4
     ;;
   *) exit 1 ;;
 esac

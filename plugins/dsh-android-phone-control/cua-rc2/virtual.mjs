@@ -192,9 +192,9 @@ function sessionDispatcher(screenId, bridge, owner) {
     const { session, permission } = call
     try {
       let pendingStarter
-      const read = async () => {
+      const read = async (readSignal = signal) => {
         pendingStarter = undefined
-        const facts = await bridge.nativeControlCapabilities(session, signal, permission?.permit)
+        const facts = await bridge.nativeControlCapabilities(session, readSignal, permission?.permit)
         return permission
           ? target(facts, screenId, (verified, displayId) => {
             uncertain.delete(session)
@@ -218,16 +218,28 @@ function sessionDispatcher(screenId, bridge, owner) {
         // native starter was definitely never shown. It cannot create a
         // replacement display or reopen a user-closed window.
         await prepareOnce(bridge, session, signal, permission.permit, pending || undefined)
-        const deadline = performance.now() + 2000
-        // A new window/tree may not be service-visible until a subsequent
-        // sample. Bounded read-only discovery is not another allocation.
+        // Only fresh preparation gets a settling window. Android runs a
+        // short per-allocation metadata refresh after the starter attaches;
+        // these reads observe its measured facts (not another preparation).
+        // No ordinary tool step or existing empty screen waits for discovery.
+        const settling = AbortSignal.any([signal, AbortSignal.timeout(4000)])
+        let lastTransient
         for (;;) {
           signal.throwIfAborted()
-          try { next = await read(); break }
-          catch (nextError) {
-            if (!['ANDROID_TREE_UNAVAILABLE','ANDROID_READER_UNAVAILABLE','ANDROID_VIRTUAL_SCREEN_MISSING'].includes(nextError.message) ||
-              performance.now() >= deadline) throw nextError
-            await sleep(150, undefined, { signal })
+          if (settling.aborted) throw lastTransient ?? new Refusal('ANDROID_BRIDGE_UNAVAILABLE')
+          try {
+            next = await read(settling)
+            settling.throwIfAborted()
+            break
+          } catch (nextError) {
+            signal.throwIfAborted()
+            if (settling.aborted) throw lastTransient ?? new Refusal('ANDROID_BRIDGE_UNAVAILABLE')
+            if (!['ANDROID_TREE_UNAVAILABLE','ANDROID_READER_UNAVAILABLE','ANDROID_VIRTUAL_SCREEN_MISSING'].includes(nextError.message)) throw nextError
+            lastTransient = nextError
+            await sleep(150, undefined, { signal: settling }).catch(error => {
+              signal.throwIfAborted()
+              throw settling.aborted ? lastTransient : error
+            })
           }
         }
       }
@@ -253,7 +265,7 @@ function sessionDispatcher(screenId, bridge, owner) {
           android:{screenId,reader:null,treeRead:false,nodeClick:false,nodeText:false,screenRecording:false,
             sessionMode:permission.mode,actionApprovalRequired:permission.mode==='read-only',
             reason:error.message,
-            guidance:'No verified readable window on virtual-1. Check the connector state and open the virtual-display test page or another authorized app manually.'}}
+            guidance:'No verified readable window on virtual-1 yet. Refresh getCapabilities once if the display is still initializing; otherwise check the connector state and open the virtual-display test page or another authorized app manually.'}}
       }
       throw error
     }
