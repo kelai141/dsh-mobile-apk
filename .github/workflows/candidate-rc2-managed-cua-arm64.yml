@@ -1,0 +1,25 @@
+name: RC2 ARM64 官方 CUA 测试包 (92)
+on:
+  push:
+    branches: [main]
+    paths: ['ci/candidates/rc2-arm64-cua-v92.request']
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: '完整 main SHA（仅手动重跑；不发布）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      abi: arm64
+      suffix: '-cua-test92'
+      version_code: '92'
+      harness_rc2: true
+      cua92_expected_sha: ${{ github.event_name == 'push' && github.sha || inputs.expected_main_sha }}

@@ -730,9 +730,15 @@ class FactoryProfilePatchTest {
       assertEquals("Expected a single CUA profile selector", 1, selectors)
       val screenNumber = screen.singleOrNull()?.substringAfter("screenId: virtual-", "")?.toULongOrNull()
       assertTrue("Expected one positive uint64 virtual screen number", screenNumber != null && screenNumber > 0uL)
+      val selector = phone.single { it.trimStart().startsWith("androidCuaProfile:") }
+      assertTrue(selector in listOf("        androidCuaProfile: virtual-rc2", "        androidCuaProfile: managed-rc2"))
+      if (selector.endsWith("managed-rc2")) {
+        assertEquals(1uL, screenNumber)
+        assertFalse(timings)
+      }
       val expected = listOf(
         "      config:",
-        "        androidCuaProfile: virtual-rc2",
+        selector,
         "        screenId: virtual-$screenNumber",
       ) + if (timings) listOf("        traceTimings: true") else emptyList()
       assertEquals("Expected the staged phone-control config", expected, phone.dropWhile { it != "      config:" })
