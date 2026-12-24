@@ -2,7 +2,7 @@ name: Managed CUA exact APK smoke recovery
 on:
   push:
     branches: [native/cua93-avd-validation]
-    paths: ['ci/candidates/rc2-x86-managed-avd-smoke2.request', 'ci/candidates/rc2-x86-managed-avd-smoke3.request', 'ci/candidates/rc2-x86-managed-avd-smoke4.request']
+    paths: ['ci/candidates/rc2-x86-managed-avd-smoke2.request', 'ci/candidates/rc2-x86-managed-avd-smoke3.request', 'ci/candidates/rc2-x86-managed-avd-smoke4.request', 'ci/candidates/rc2-x86-managed-avd-smoke5.request']
 permissions:
   contents: read
   actions: read

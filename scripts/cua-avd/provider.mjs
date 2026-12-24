@@ -10,7 +10,7 @@ export function resultValue(block) {
   const text = typeof block.content === 'string' ? block.content
     : block.content?.find(x=>x.type === 'text')?.text
   assert.equal(typeof text,'string','missing text result')
-  return JSON.parse(text)
+  try{return JSON.parse(text)}catch{throw Error('tool result JSON parse failed')}
 }
 function latestResult(messages, id) {
   const hits = messages.flatMap(m=>Array.isArray(m.content) ? m.content : []).filter(x=>x.type==='tool_result'&&x.tool_use_id===id)
@@ -44,7 +44,7 @@ export function modelFixture(marker, reply) {
   const finish=(sc,text,error=null)=>{
     sc.finished=true;sc.error=error
     state.evidence.push({scenario:sc.label,expected:sc.expect,reader:sc.reader,declared:sc.declared,
-      methods:sc.ops.map(o=>o.method),seedSeen:sc.seedSeen===true,capabilities:sc.capabilities??null,action:sc.actionResult??null,screenshot:sc.screenshot??null,
+      methods:sc.ops.map(o=>o.method),seedSeen:sc.seedSeen===true,capabilities:sc.capabilities??null,capabilityObservation:sc.capabilityObservation??null,action:sc.actionResult??null,screenshot:sc.screenshot??null,
       ...(error?{error}:{})})
     return{text}
   }
@@ -98,36 +98,52 @@ export function modelFixture(marker, reply) {
     }
     const val=resultValue(block)
     if(op.method==='getCapabilities'){
-      assert.equal(val.platform,'android')
-      assert.equal(val.android?.screenId,'virtual-1')
-      assert.equal(val.android?.reader,sc.reader)
-      assert.equal(val.android?.treeRead,true)
+      // Capture only bounded capability enums/booleans, not tree, screenshot,
+      // arbitrary model result content, native handles or device identifiers.
+      const known=(value,allowed)=>value==null?'missing':allowed.includes(value)?value:'other'
+      const bool=value=>typeof value==='boolean'?value:null
+      const a=val?.android??{}, permissions=val?.permissions??{}
+      sc.capabilityObservation={
+        platform:known(val?.platform,['android','linux','darwin','win32','windows','macos']),
+        screenId:known(a.screenId,['virtual-1']),
+        reader:known(a.reader,['a11y','shizuku']),
+        treeRead:bool(a.treeRead),nodeClick:bool(a.nodeClick),nodeText:bool(a.nodeText),
+        screenRecording:bool(a.screenRecording),sessionMode:known(a.sessionMode,['read-only','workspace-write','full-access','auto-review']),
+        actionApprovalRequired:bool(a.actionApprovalRequired),accessibility:bool(permissions.accessibility),
+        permissionsScreenRecording:bool(permissions.screenRecording),
+        reason:a.reason==null?null:known(a.reason,['ANDROID_BACKEND_MISMATCH','ANDROID_SCOPE_UNAVAILABLE','ANDROID_TARGET_UNAVAILABLE','ANDROID_SESSION_PERMISSION_DENIED','ANDROID_BRIDGE_UNAVAILABLE','ANDROID_VIRTUAL_SCREEN_MISSING','ANDROID_TREE_UNAVAILABLE','ANDROID_READER_UNAVAILABLE','ANDROID_VIRTUAL_PREPARATION_UNKNOWN','ANDROID_VIRTUAL_PREPARATION_REFUSED','ANDROID_REFUSED','ANDROID_DELIVERY_REVOKED']),
+        hasAndroid:!!val?.android
+      }
+      assert.equal(val.platform,'android','getCapabilities.platform mismatch')
+      assert.equal(val.android?.screenId,'virtual-1','getCapabilities.android.screenId mismatch')
+      assert.equal(val.android?.reader,sc.reader,'getCapabilities.android.reader mismatch')
+      assert.equal(val.android?.treeRead,true,'getCapabilities.android.treeRead mismatch')
       const mode=sc.label.startsWith('read-only')?'read-only':'workspace-write'
-      assert.equal(val.android?.sessionMode,mode,'actual session permission mode mismatch')
-      assert.equal(val.android?.actionApprovalRequired,mode==='read-only')
-      assert.equal(val.permissions?.accessibility,sc.reader==='a11y')
+      assert.equal(val.android?.sessionMode,mode,'getCapabilities.android.sessionMode mismatch')
+      assert.equal(val.android?.actionApprovalRequired,mode==='read-only','getCapabilities.android.actionApprovalRequired mismatch')
+      assert.equal(val.permissions?.accessibility,sc.reader==='a11y','getCapabilities.permissions.accessibility mismatch')
       sc.capabilities={reader:val.android.reader,treeRead:val.android.treeRead,sessionMode:val.android.sessionMode,actionApprovalRequired:val.android.actionApprovalRequired,
         nodeClick:val.android.nodeClick===true,nodeText:val.android.nodeText===true,
         screenRecording:val.permissions?.screenRecording===true}
       return next(sc,'getApp',{selector:'virtual-1'})
     }
     if(op.method==='getApp'){
-      assert.equal(val.running,true)
-      assert.ok(typeof val.appHandle==='string'&&val.appHandle.length>0)
+      assert.equal(val.running,true,'getApp.running mismatch')
+      assert.ok(typeof val.appHandle==='string'&&val.appHandle.length>0,'getApp.appHandle absent')
       sc.appHandle=val.appHandle
       return next(sc,'listWindows',{appHandle:val.appHandle})
     }
     if(op.method==='listWindows'){
       assert.ok(Array.isArray(val)&&val.length===1,'wrong window count')
       const win=val[0]
-      assert.ok(typeof win.windowId==='string'&&win.bounds?.width>0&&win.bounds?.height>0)
+      assert.ok(typeof win.windowId==='string'&&win.bounds?.width>0&&win.bounds?.height>0,'listWindows invalid id or bounds')
       sc.windowId=win.windowId
       return next(sc,'getState',{appHandle:sc.appHandle,windowId:sc.windowId})
     }
     if(op.method==='getState'){
-      assert.equal(val.appHandle,sc.appHandle)
-      assert.equal(val.windowId,sc.windowId)
-      assert.equal(val.truncated,false)
+      assert.equal(val.appHandle,sc.appHandle,'getState.appHandle mismatch')
+      assert.equal(val.windowId,sc.windowId,'getState.windowId mismatch')
+      assert.equal(val.truncated,false,'getState.truncated mismatch')
       const rows=JSON.parse(val.tree)
       assert.ok(Array.isArray(rows)&&rows.length>0,'empty or invalid real tree')
       const label=(r,pattern)=>[r.text,r.description].some(v=>typeof v==='string'&&pattern.test(v))

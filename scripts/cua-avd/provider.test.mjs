@@ -103,3 +103,20 @@ test('read-only denial needs genuine approval interaction and unchanged fixture'
   assert.deepEqual(await request(f,h,schema),{text:'done'})
   assert.equal(f.state.evidence.at(-1).action,'denied-confirmed-unchanged')
 })
+
+test('non-error but unreadable capabilities fail with a bounded concrete reason, never raw content',async()=>{
+  const f=modelFixture('main','ok')
+  await request(f,[user('main')],[])
+  f.begin('positive','cua123','success','a11y','done')
+  const history=[user('cua123')]
+  const next=await request(f,history,schema)
+  history.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:null,treeRead:false,nodeClick:false,
+    sessionMode:'workspace-write',actionApprovalRequired:false,reason:'ANDROID_READER_UNAVAILABLE',secretTree:'do-not-retain'},permissions:{accessibility:false},secret:'do-not-retain'}))
+  assert.deepEqual(await request(f,history,schema),{text:'AVD_FAILURE'})
+  const e=f.state.evidence.at(-1)
+  assert.equal(e.error,'getCapabilities.android.reader mismatch')
+  assert.equal(e.capabilityObservation.reason,'ANDROID_READER_UNAVAILABLE')
+  assert.equal(e.capabilityObservation.treeRead,false)
+  assert.equal(e.capabilityObservation.reader,'missing')
+  assert.ok(!JSON.stringify(e).includes('do-not-retain'))
+})
