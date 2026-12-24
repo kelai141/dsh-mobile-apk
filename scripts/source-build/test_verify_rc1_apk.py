@@ -229,7 +229,7 @@ class CandidateRequestTest(unittest.TestCase):
                 return git("rev-parse", "HEAD")
             def run(event, head, previous, **overrides):
                 env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
-                       "DSH_CUA93_EXPECTED_SHA": head, "BEFORE": previous, **overrides}
+                       "DSH_CUA93_EXPECTED_SHA": head, "BEFORE": previous, "GITHUB_RUN_ATTEMPT": "1", **overrides}
                 return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
 
             git("init", "-q")
@@ -239,6 +239,8 @@ class CandidateRequestTest(unittest.TestCase):
             request.write_text("rc2-arm64-managed-code93\n")
             head = commit()
             self.assertEqual(run("push", head, base), 0)
+            self.assertNotEqual(run("push", head, base, GITHUB_RUN_ATTEMPT="2"), 0)
+            self.assertNotEqual(run("push", head, base, GITHUB_RUN_ATTEMPT=""), 0)
             self.assertNotEqual(run("workflow_dispatch", head, base), 0)
             for overrides in ({"GITHUB_REF": "refs/heads/topic"}, {"DSH_CUA93_EXPECTED_SHA": base}, {"GITHUB_SHA": base}):
                 self.assertNotEqual(run("push", head, base, **overrides), 0)

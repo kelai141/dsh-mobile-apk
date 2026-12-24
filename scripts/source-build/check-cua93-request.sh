@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Candidate only: main push must add one new exact request on the first parent.
 set -euo pipefail
-[[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+[[ "${GITHUB_RUN_ATTEMPT:-}" == 1 && "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$DSH_CUA93_EXPECTED_SHA" == "$GITHUB_SHA" ]]
 [[ "$BEFORE" =~ ^[a-f0-9]{40}$ && "$(git rev-parse "$GITHUB_SHA^")" == "$BEFORE" ]]
 request=ci/candidates/rc2-arm64-cua-v93.request
