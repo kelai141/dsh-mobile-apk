@@ -62,7 +62,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const dir = '/data/user/0/org.dsh.fixture/files'
   const previous = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
-  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, a11yConnected:false, virtual: false, prepareCalls: 0, prepareUnknown:false, noTree:false, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, a11yConnected:false, virtual: false, prepareCalls: 0, prepareUnknown:false, noTree:false, starterPending:null, starterUnknown:false, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
   const wire = t.mock.method(net, 'createConnection', ({path}) => {
     assert.equal(path, dir + '/.native-control/control-v1.sock')
     const socket = new Duplex({read() {}, write(buf, _, done) {
@@ -83,12 +83,21 @@ test('standard RC2 model request declares one official CUA after enable, none af
         const measured = active => ({ displaySupport: {state: 'known', values: {8:active}}, supportedOps: {state:'known', ops:active?ops:[]}, displayOperations: {8:active?ops:[]} })
         body = { ...base, code: 'capabilities', scope: 'virtual-only', epoch:'4', revision:'77', operations:state.virtual?ops:[],
           screens: state.virtual ? [{ screenId:'virtual-1', generation:'1', displayId:8, rotation:0, width:400, height:800 }] : [],
+          ...(state.virtual && state.starterPending ? {cuaStarterPending:state.starterPending}:{}),
           channels: { a11y: {...measured(state.a11y), enabled: state.a11y||state.a11yConnected ? 'yes':'no', online:state.a11y||state.a11yConnected ? 'yes':'no'},
           shizuku:{...measured(state.shizuku), installed:'yes', running:state.shizuku?'yes':'no', granted:state.shizuku?'yes':'no', bound:state.shizuku?'yes':'no', functionalReady:state.shizuku?'yes':'no', serverUid:{kind:'shell2000'}} } }
       } else if (req.method === 'cuaPrepareVirtual') {
-        assert.deepEqual(req,{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:state.revision})
+        assert.deepEqual(req,{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:state.revision,
+          ...(req.cuaStarter ? {cuaStarter:state.starterPending}:{})})
         state.prepareCalls++
-        if (state.prepareUnknown) body={...base,ok:false,code:'cua-prepare-unknown',executed:'unknown'}
+        if (req.cuaStarter) {
+          assert.equal(state.virtual,true,'resume never allocates')
+          if (state.starterUnknown) body={...base,ok:false,code:'cua-starter-unknown',executed:'unknown'}
+          else {
+            state.noTree=false;state.starterPending=null
+            body={...base,code:'cua-starter-shown',executed:'yes',screenId:'virtual-1'}
+          }
+        } else if (state.prepareUnknown) body={...base,ok:false,code:'cua-prepare-unknown',executed:'unknown'}
         else {
           state.virtual=true
           body={...base,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
@@ -268,9 +277,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await awaitReady(),['cua'])
   await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
   assert.equal(state.prepareCalls,beforePrepare+1)
-  state.virtual=true;state.prepareUnknown=false
-  assert.equal((await call('getCapabilities')).android.reader,'a11y')
-  state.noTree=true
+  state.virtual=true;state.prepareUnknown=false;state.noTree=true
   const empty=await call('getCapabilities')
   assert.equal(empty.android.treeRead,false)
   assert.equal(empty.android.reader,null)
@@ -278,8 +285,32 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.match(empty.android.guidance,/manually/)
   await assert.rejects(call('getApp',{selector:'virtual-1'}),/ANDROID_TREE_UNAVAILABLE/)
   assert.equal(state.prepareCalls,beforePrepare+1,'empty existing display never auto-reopens a closed window')
-  state.noTree=false
+  // The previous creation was actually confirmed by valid allocation facts,
+  // not tree readiness. The owner explicitly destroys it; this is a new
+  // preparation, rather than replaying the unknown receipt.
+  state.virtual=false;state.noTree=false
   assert.equal((await call('getCapabilities')).android.treeRead,true)
+  assert.equal(state.prepareCalls,beforePrepare+2)
+  assert.equal((await call('getCapabilities')).android.reader,'a11y')
+  // Only a matching native pending token permits recovering an initialization
+  // that never reached the show gate. It is not an arbitrary display selector.
+  state.noTree=true
+  state.starterPending='9:71'
+  assert.equal((await call('getCapabilities')).android.treeRead,false)
+  assert.equal(state.prepareCalls,beforePrepare+2)
+  state.starterPending='8:71';state.starterUnknown=true
+  await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
+  await assert.rejects(call('getApp',{selector:'virtual-1'}),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
+  assert.equal(state.prepareCalls,beforePrepare+3)
+  state.starterPending=null
+  assert.equal((await call('getCapabilities')).android.treeRead,false)
+  state.starterPending='8:71'
+  await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PREPARATION_UNKNOWN/)
+  assert.equal(state.prepareCalls,beforePrepare+3,'ambiguous pending receipt cannot be replayed')
+  // A subsequent explicitly new allocation has a distinct native token.
+  state.starterPending='8:72';state.starterUnknown=false
+  assert.equal((await call('getCapabilities')).android.treeRead,true)
+  assert.equal(state.prepareCalls,beforePrepare+4)
   state.invalid=true
   assert.deepEqual(await step(),[])
   state.invalid=false; state.revision='153'

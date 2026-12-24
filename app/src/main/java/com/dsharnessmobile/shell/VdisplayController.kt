@@ -75,6 +75,8 @@ object VdisplayController {
     val owner: String? = null,
     /** 最近一次被本会话使用（创建/选择/启动/取树）的时间戳，供空闲回收判定。 */
     val usage: IdleUse = IdleUse(allocationId, android.os.SystemClock.elapsedRealtime()),
+    val cuaStarter: com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress =
+      com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(false),
   )
 
   private val lock = Any()
@@ -330,8 +332,10 @@ object VdisplayController {
       val canPrepare = PhoneControlCua.status(appContext).let { it.enabled && it.connectorReady }
       return out.put("ok", canPrepare).put("state", if (canPrepare) "ready" else "blocked")
         .put("code", if (canPrepare) "vdisplay-ready" else "cua-unavailable")
-        .put("guidance", if (canPrepare) "可尝试由应用自身创建虚拟屏，仍取决于系统允许的显示能力。"
-          else "请启用手机控制、选择仅虚拟屏幕，并连接已授权的通道。")
+        .put("guidance", if (canPrepare) UiText.t(context, "可尝试由应用自身创建虚拟屏，仍取决于系统允许的显示能力。",
+          "The app may create its own virtual screen if Android permits it.")
+          else UiText.t(context, "请启用手机控制、选择仅虚拟屏幕，并连接已授权的通道。",
+            "Enable phone control, select Virtual only, and connect an authorized channel."))
     }
     if (privileged.optBoolean("ok")) {
       val shizukuIsRoot = privileged.optInt("uid", -1) == RootGrant.ROOT_UID
@@ -405,6 +409,7 @@ object VdisplayController {
     authorize: (() -> Boolean)? = null,
     backend: String? = null,
     appOwnedCua: Boolean = false,
+    autoStarter: Boolean = false,
   ): JSONObject {
     val appContext = context.applicationContext
     if (appOwnedCua && (!BuildConfig.PHONE_CONTROL_CUA || authorize == null || !authorize())) return nativeDenied()
@@ -428,6 +433,7 @@ object VdisplayController {
       return JSONObject().put("ok", true).put("state", "active").put("screenId", slot.alias)
         .put("code", if (reused) "cua-virtual-reused" else "cua-virtual-created")
         .put("executed", if (reused) "no" else "yes")
+        .put("starterAllocation", starterToken(slot.display.displayId, slot.allocationId))
     }
     val existing = synchronized(lock) { records.size }
     if (existing > 0) return if (authorize == null || authorize()) {
@@ -559,7 +565,7 @@ object VdisplayController {
           return JSONObject().put("ok", false).put("code", "cua-virtual-authorization-changed").put("executed", "unknown")
         }
         records[alias] = Record(alias, created, ++lastAllocationId, nextReader, nextThread, width, height, dpi,
-          owner = session)
+          owner = session, cuaStarter = com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(appOwnedCua && autoStarter))
         if (selectedAlias == null) selectedAlias = alias
         if (ownerSessionId == null && session != null) ownerSessionId = session
         generation += 1
@@ -1370,6 +1376,37 @@ object VdisplayController {
     }
   }
   /** Verify a passive observation against the same allocation, without renewing its idle lease. */
+  private fun starterToken(id: Int, allocation: Long) = "$id:$allocation"
+
+  /** Caller owns lock; compare both identity parts and actual current display without touching idle. */
+  private fun starterRecord(token: String): Record? {
+    val record = records["virtual-1"] ?: return null
+    val display = record.display.display ?: return null
+    return record.takeIf { display.isValid && display.displayId > 0 &&
+      starterToken(display.displayId, record.allocationId) == token }
+  }
+
+  internal fun cuaStarterPending(id: Int, allocation: Long): String? = synchronized(lock) {
+    val token = starterToken(id, allocation)
+    token.takeIf { starterRecord(token)?.cuaStarter?.pending() == true }
+  }
+
+  internal data class StarterAttempt(val token: String, val attempt: Int, val display: Display)
+
+  internal fun claimCuaStarter(token: String): StarterAttempt? = synchronized(lock) {
+    val record = starterRecord(token) ?: return@synchronized null
+    val attempt = record.cuaStarter.claim() ?: return@synchronized null
+    StarterAttempt(token, attempt, record.display.display)
+  }
+
+  internal fun enterCuaStarterShow(claim: StarterAttempt): Boolean = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.enterShow(claim.attempt) == true
+  }
+
+  internal fun finishCuaStarter(claim: StarterAttempt) = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.finish(claim.attempt)
+  }
+
   internal fun isNativeDisplayAllocationCurrent(alias: String, displayId: Int, allocationId: Long): Boolean = synchronized(lock) {
     val record = records[alias] ?: return@synchronized false
     val display = record.display.display ?: return@synchronized false

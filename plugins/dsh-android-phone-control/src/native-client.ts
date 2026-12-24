@@ -55,6 +55,8 @@ export interface NativeCuaStatusRequest {
 export interface NativeCuaPrepareVirtualRequest {
   method: 'cuaPrepareVirtual'
   cuaRevision: string
+  /** Trusted pending starter token; excludes new allocation or retargeting. */
+  cuaStarter?: string
 }
 
 export interface NativeExecuteRequest {
@@ -168,7 +170,7 @@ export interface NativeExecuteInput {
 
 export interface NativeClient {
   cuaStatus(options?: NativeRpcOptions): Promise<NativeTransportResult>
-  cuaPrepareVirtual(cuaRevision: string, options?: NativeRpcOptions): Promise<NativeTransportResult>
+  cuaPrepareVirtual(cuaRevision: string, options?: NativeRpcOptions, cuaStarter?: string): Promise<NativeTransportResult>
   capabilities(options?: NativeRpcOptions): Promise<NativeTransportResult>
   execute(request: NativeExecuteInput, options?: NativeRpcOptions): Promise<NativeTransportResult>
   cancel(callId: string, options?: NativeRpcOptions): Promise<NativeTransportResult>
@@ -182,6 +184,12 @@ const OPERATION = /^[A-Za-z][A-Za-z0-9]{0,63}$/
 const UNSIGNED = /^(?:[0-9]{1,20}|0[xX][0-9A-Fa-f]{1,16})$/
 const U64_MAX_DECIMAL = '18446744073709551615'
 
+function isCuaStarterToken(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,9}:[1-9][0-9]{0,18}$/.test(value)) return false
+  const [displayId, allocationId] = value.split(':')
+  return Number(displayId) <= 2147483647 && BigInt(allocationId) <= 9223372036854775807n
+}
+
 export function createNativeClient(options: NativeClientOptions): NativeClient {
   let endpoint: string
   try {
@@ -194,9 +202,14 @@ export function createNativeClient(options: NativeClientOptions): NativeClient {
   return {
     cuaStatus: (rpc = {}) =>
       rpcCall(connector, endpoint, { method: 'cuaStatus' }, rpc),
-    cuaPrepareVirtual: (cuaRevision, rpc = {}) => typeof cuaRevision === 'string' && isUnsignedU64(cuaRevision)
-      ? rpcCall(connector, endpoint, { method: 'cuaPrepareVirtual', cuaRevision }, rpc)
-      : Promise.resolve(requestFailure('cuaRevision must be an opaque u64 string')),
+    cuaPrepareVirtual: (cuaRevision, rpc = {}, cuaStarter) => {
+      if (typeof cuaRevision !== 'string' || !isUnsignedU64(cuaRevision))
+        return Promise.resolve(requestFailure('cuaRevision must be an opaque u64 string'))
+      if (cuaStarter !== undefined && !isCuaStarterToken(cuaStarter))
+        return Promise.resolve(requestFailure('cuaStarter must identify one exact pending native allocation'))
+      return rpcCall(connector, endpoint, { method: 'cuaPrepareVirtual', cuaRevision,
+        ...(cuaStarter === undefined ? {} : { cuaStarter }) }, rpc)
+    },
     capabilities: (rpc = {}) =>
       rpcCall(connector, endpoint, { method: 'capabilities' }, rpc),
     execute: (request, rpc = {}) => {

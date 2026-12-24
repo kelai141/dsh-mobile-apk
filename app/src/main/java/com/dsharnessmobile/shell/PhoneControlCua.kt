@@ -48,17 +48,41 @@ internal object PhoneControlCua {
     return a11y || ShizukuTransport.cuaAlreadyAuthorizedShell(c)
   }
 
-  fun prepareVirtual(c: Context, expected: String, cancelled: () -> Boolean): JSONObject {
+  fun prepareVirtual(c: Context, expected: String, starter: String? = null, autoStarter: Boolean = true, cancelled: () -> Boolean): JSONObject {
     val allowed = { !cancelled() && admitsPrepare(c, expected) }
-    if (!allowed()) return JSONObject().put("ok", false).put("code", "cua-connector-unavailable").put("executed", "no")
-    val receipt = VdisplayController.create(c.applicationContext, authorize = allowed, appOwnedCua = true)
-    if (receipt.optString("code") == "cua-virtual-created" && allowed()) {
-      CuaVirtualSeed.show(c.applicationContext, allowed)
-      // Immediately try the existing, authorized per-window observer. The regular heartbeat also
-      // runs if a ROM delivers window metadata later; neither probe launches or requests grants.
+    fun unavailable(code: String) = JSONObject().put("ok", false).put("code", code).put("executed", "no")
+    if (!allowed()) return unavailable("cua-connector-unavailable")
+    if (starter != null) {
+      // Resume only the verified pending allocation named by the previous capability frame.
+      // Never retarget, recreate, or restart a starter already entered.
+      val claim = VdisplayController.claimCuaStarter(starter) ?: return unavailable("cua-starter-not-pending")
+      val result = CuaVirtualSeed.show(c.applicationContext, claim, allowed)
+      if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
+      return JSONObject().put("ok", result == "yes").put("screenId", "virtual-1")
+        .put("code", if (result == "yes") "cua-virtual-reused" else "cua-starter-unconfirmed").put("executed", result)
+    }
+    val receipt = VdisplayController.create(c.applicationContext, authorize = allowed, appOwnedCua = true, autoStarter = autoStarter)
+    val token = receipt.opt("starterAllocation") as? String
+    receipt.remove("starterAllocation") // allocation identity stays native, except the bounded pending token
+    if (receipt.optString("code") == "cua-virtual-created" && token != null && autoStarter && allowed()) {
+      VdisplayController.claimCuaStarter(token)?.let { CuaVirtualSeed.show(c.applicationContext,it,allowed) }
       if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
     }
     return receipt
+  }
+
+  /** A capability reply can only advertise a pending marker from the exact published allocation. */
+  fun pendingStarter(c: Context, observed: JSONObject, response: JSONObject): String? {
+    if (!status(c).let { it.enabled && it.connectorReady } || observed.optString("scope") != "virtual-only" ||
+      response.optString("scope") != "virtual-only" || !response.optBoolean("ok")) return null
+    val slot = observed.optJSONObject("screens")?.optJSONObject("virtual-1") ?: return null
+    val id = slot.optInt("displayId",0)
+    val allocation = slot.optString("allocationId").toLongOrNull() ?: return null
+    val rows = response.optJSONArray("screens") ?: return null
+    val matches = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+      .count { it.optString("screenId") == "virtual-1" && it.optInt("displayId") == id }
+    if (id <= 0 || matches != 1) return null
+    return VdisplayController.cuaStarterPending(id,allocation)
   }
 
   @Synchronized fun settings(c: Context): String {
@@ -128,17 +152,15 @@ internal object CuaReviewPage {
 /** An empty owned display has no Android window tree. Show only our own isolated starter window. */
 internal object CuaVirtualSeed {
   const val TITLE = "DeepCode CUA owned starter"
-  fun show(app: Context, allowed: () -> Boolean) {
-    val slot = VdisplayController.nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" } ?: return
-    val id = slot.display.displayId
-    if (id <= 0) return
+  fun show(app: Context, claim: VdisplayController.StarterAttempt, allowed: () -> Boolean): String {
     val done = java.util.concurrent.CountDownLatch(1)
     val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+    val outcome = java.util.concurrent.atomic.AtomicReference("no")
     val handler = android.os.Handler(android.os.Looper.getMainLooper())
     val work = Runnable {
       try {
-        if (finished.get() || !allowed() || !VdisplayController.isNativeDisplayAllocationCurrent(slot.alias, id, slot.allocationId)) return@Runnable
-        val panel = android.app.Presentation(app, slot.display)
+        if (finished.get() || !allowed() || !claim.display.isValid || claim.display.displayId <= 0) return@Runnable
+        val panel = android.app.Presentation(app, claim.display)
         val label = android.widget.TextView(panel.context).apply {
           text = UiText.t(app, "DeepCode 虚拟屏", "DeepCode virtual screen")
           setPadding(24,24,24,24)
@@ -154,18 +176,29 @@ internal object CuaVirtualSeed {
           })
         }
         panel.setContentView(box)
-        if (finished.get() || !allowed() || !VdisplayController.isNativeDisplayAllocationCurrent(slot.alias, id, slot.allocationId)) return@Runnable
+        if (finished.get() || !allowed() || !VdisplayController.enterCuaStarterShow(claim)) return@Runnable
+        // Once show is entered, failure is an unknown result; never reopen this starter.
+        outcome.set("unknown")
+        if (finished.get() || !allowed()) return@Runnable
         panel.show()
-        // Android Presentation automatically dismisses on display removal.
         if (finished.get() || !allowed()) panel.dismiss()
+        else outcome.set("yes")
       } catch (_: RuntimeException) {
-        // The ROM may refuse presentation on this owned display. No fallback to the real display.
-      } finally { done.countDown() }
+        // No Android/ROM workaround, no fallback to the real display.
+      } finally {
+        VdisplayController.finishCuaStarter(claim)
+        done.countDown()
+      }
     }
-    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work.run()
-    else if (handler.post(work)) {
-      try { done.await(1200, java.util.concurrent.TimeUnit.MILLISECONDS) }
-      finally { finished.set(true); handler.removeCallbacks(work) }
+    try {
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work.run()
+      else if (handler.post(work)) done.await(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+    } finally {
+      finished.set(true); handler.removeCallbacks(work)
+      // If never entered show, only this attempt may return to pending; a late handler
+      // cannot enterShow after release or claim a different allocation.
+      VdisplayController.finishCuaStarter(claim)
     }
+    return outcome.get()
   }
 }

@@ -1577,12 +1577,14 @@ object ShizukuTransport {
           if (!current() || id <= 0) continue
           // No pixels/text/editor or real-display query, only actual selected root and capture token.
           val deadline = SystemClock.elapsedRealtime() + 4_000L
-          val bits = runCatching { remote.cuaVirtualCapabilities(id, allocation.alias, deadline) }.getOrElse {
-            if (runCatching { remote.cuaVirtualWindowAvailable(id, deadline) }.getOrDefault(false)) 2 else 0
-          }
+          val bits = com.dsharnessmobile.shell.nativecontrol.probeCuaPassiveCapabilities(
+            modern = { remote.cuaVirtualCapabilities(id, allocation.alias, deadline) },
+            legacy = { current() && SystemClock.elapsedRealtime() < deadline && remote.cuaVirtualWindowAvailable(id, deadline) },
+            unimplemented = { it is android.os.RemoteException && it.message == "Method cuaVirtualCapabilities is unimplemented." },
+          )
           if (current() && SystemClock.elapsedRealtime() < deadline &&
             VdisplayController.isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId))
-            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, bits and (2 or 4 or 8), allocation.allocationId)
+            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, bits, allocation.allocationId)
         }
         result
       })
