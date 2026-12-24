@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 // 与 registration.test.mjs 一致：测试先经 npm run build 生成 lib，再验证发布形态。
 // 桥内部按 NodeNext 规则导入 './native-client.js'，因此这里不能直接加载 src/*.ts。
-import { createPhoneControlBridge, nativeControlEndpoint, NATIVE_CONTROL_SOCKET } from '../lib/native-bridge.js'
+import { createPhoneControlBridge, nativeControlEndpoint, NATIVE_CONTROL_SOCKET, NATIVE_CONTROL_OPERATIONS } from '../lib/native-bridge.js'
 
 const FILES = '/data/user/0/com.dsharnessmobile.shell/files'
 const EPOCH = '18446744073709551615'
@@ -120,6 +120,13 @@ test('未知操作、非法屏、非法参数与未登记屏都在发请求前�
   assert.equal((await h.bridge.nativeControlExecute('click', 'real', null, h.session)).code, 'args-invalid')
   assert.equal((await h.bridge.nativeControlExecute('click', 'virtual-9', {}, h.session)).code, 'screen-not-ready')
   assert.deepEqual(h.calls, ['capabilities'])
+})
+
+test('host-only cuaStatus is not an executable phone operation even in full-access sessions', async () => {
+  const h = harness()
+  assert.ok(!NATIVE_CONTROL_OPERATIONS.includes('cuaStatus'))
+  assert.equal((await h.bridge.nativeControlExecute('cuaStatus', 'real', {}, h.session)).code, 'operation-unsupported')
+  assert.deepEqual(h.calls, [])
 })
 
 test('能力缺 epoch、代次或使用非 u64 形态时拒绝，不猜目标', async () => {

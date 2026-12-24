@@ -232,6 +232,8 @@ jobs:
             cd "$test_root"
             node "$GITHUB_WORKSPACE/scripts/source-build/install-project-dependencies.mjs" "$plugin" "$OLDPWD/.deploy-tmp/source-build/cua-profile-test-install.json"
             npm --prefix "$plugin" run build
+            # Exercise legacy and private client contracts before expensive APK packaging.
+            node --test "$plugin"/test/*.test.mjs
             export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
             rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
             cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"

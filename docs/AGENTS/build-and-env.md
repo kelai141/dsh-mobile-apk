@@ -548,3 +548,5 @@ node scripts/source-build/prepare-harness-rc1.mjs --abi x86_64 --out "$candidate
 ### RC2 ARM64 managed CUA code92 候选
 
 仅在 main 通过专用 workflow 触发，首次添加 `ci/candidates/rc2-arm64-cua-v92.request`（固定内容 `rc2-arm64-managed-code92`）或提供实际完整 main SHA 手动重跑。code92 使用 `managed-rc2` 产品入口而非 code91 的隔离入口；保持旧版本构建路径与历史签名。产物门禁检查两个 profile、实际包入口与 RC2 官方依赖；这不代表真机升级/会话注册和交互已验收，需另测。仅上传候选 APK、证明和 SHA256SUMS，不发布。
+
+Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/actions/runs/51576492538) 在完整插件单测门禁发现旧四方法断言未涵盖私有只读 `cuaStatus`，未生成 APK。修复并合入以后，独立恢复入口仅接受新增一次 `ci/candidates/rc2-arm64-cua-v92-recovery-51576492538.request`（内容 `rc2-arm64-managed-code92-recovery-51576492538`），要求首次请求已经存在、当前 main 的触发提交只新增这个请求，禁止原请求重放；其余出包验证、历史签名、ABI、安装号不变。

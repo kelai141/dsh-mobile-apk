@@ -189,6 +189,49 @@ class CandidateRequestTest(unittest.TestCase):
             self.assertNotEqual(run("push", commit(), base), 0)
 
 
+    def test_managed_recovery_requires_consumed_original_and_new_exact_single_file(self):
+        script = Path(__file__).with_name("check-cua92-request.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                "-c", "commit.gpgsign=false", *args], cwd=tmp, text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            def run(head, previous):
+                env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push", "GITHUB_SHA": head,
+                       "DSH_CUA92_EXPECTED_SHA": head, "BEFORE": previous}
+                return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
+            git("init", "-q")
+            base = commit()
+            original = Path(tmp) / "ci/candidates/rc2-arm64-cua-v92.request"
+            recovery = original.with_name("rc2-arm64-cua-v92-recovery-51576492538.request")
+            recovery.parent.mkdir(parents=True)
+            content = "rc2-arm64-managed-code92-recovery-51576492538\n"
+            recovery.write_text(content)
+            self.assertNotEqual(run(commit(), base), 0)
+            git("checkout", "-q", base)
+            original.parent.mkdir(parents=True, exist_ok=True)
+            original.write_text("rc2-arm64-managed-code92\n")
+            first = commit()
+            self.assertEqual(run(first, base), 0)
+            recovery.write_text(content)
+            head = commit()
+            self.assertEqual(run(head, first), 0)
+            recovery.unlink()
+            deleted = commit()
+            recovery.write_text(content)
+            self.assertNotEqual(run(commit(), deleted), 0)
+            git("checkout", "-q", first)
+            recovery.write_text("wrong\n")
+            self.assertNotEqual(run(commit(), first), 0)
+            git("checkout", "-q", first)
+            recovery.write_text(content)
+            (Path(tmp) / "extraneous").write_text("not a one-file request")
+            self.assertNotEqual(run(commit(), first), 0)
+
+
 class LicenseInventoryTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

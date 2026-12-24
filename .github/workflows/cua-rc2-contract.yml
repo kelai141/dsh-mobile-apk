@@ -1,0 +1,55 @@
+name: RC2 CUA contract
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'plugins/dsh-android-phone-control/**'
+      - 'native/phone-control-core/**'
+      - 'scripts/profile-web.cordis.patch.yml'
+      - 'scripts/source-build/check-cua92-request.sh'
+      - 'scripts/source-build/test_verify_rc1_apk.py'
+      - 'scripts/source-build/verify-rc1-apk.py'
+      - '.github/workflows/build-apk.yml'
+      - '.github/workflows/candidate-rc2-managed-cua-arm64.yml'
+      - '.github/workflows/cua-rc2-contract.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cua-contract-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Source and APK provenance fixtures
+        run: |
+          set -euo pipefail
+          python3 scripts/source-build/test_verify_rc1_apk.py
+          node --test scripts/source-build/prepare-harness-rc2.test.mjs
+      - name: Full parent phone-control tests (including real private socket)
+        run: |
+          set -euo pipefail
+          plugin=plugins/dsh-android-phone-control
+          node scripts/source-build/install-project-dependencies.mjs "$plugin" .deploy-tmp/cua-contract-lock.json
+          npm --prefix "$plugin" test
+      - name: Official RC2 staged provider and lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+          cd plugins/dsh-android-phone-control/cua-rc2
+          npm ci --ignore-scripts
+          CUA_NATIVE_FIXTURE=1 npm test
