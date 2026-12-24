@@ -4,6 +4,7 @@ import {writeFileSync, readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {modelFixture} from './provider.mjs'
 import {admitOfficialPrompt} from './official-prompt.mjs'
+import {grantQuestionStep} from './grant-question.mjs'
 import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapControl,point,waitFor} from '../candidate-avd/session.mjs'
 
 const pkg = 'com.dsharnessmobile.shell'
@@ -228,6 +229,17 @@ async function selectPermission(device,mode,labels){
       .map(e=>e.getAttribute('aria-label')).some(x=>/Access mode|访问模式|权限模式|权限/.test(x)&&labels.some(l=>x.includes(l)))
   },labels),15)
 }
+function saveProgress(){
+  const sc=state.scenario
+  if(!sc)return
+  writeFileSync(out+'cua-progress.json',JSON.stringify({finished:state.evidence,
+    active:{scenario:sc.label,expected:sc.expect,reader:sc.reader,declared:sc.declared??null,
+      methods:(sc.ops??[]).map(o=>o.method),pending:sc.pending?.method??null,
+      capabilities:sc.capabilities??null,capabilityObservation:sc.capabilityObservation??null,
+      appHandleObserved:typeof sc.appHandle==='string',windowIdObserved:typeof sc.windowId==='string',
+      seedSeen:sc.seedSeen===true,choiceSelected:sc.choiceSelected===true,reviewed:sc.reviewed===true,
+      denied:sc.denied===true,action:sc.actionResult??null,screenshot:sc.screenshot??null,finished:sc.finished===true}},null,2))
+}
 async function sendScenario(device,sid,label,expect,reader,action=null) {
   stage('cua-'+label)
   const prompt='cua'+randomBytes(8).toString('hex')
@@ -245,18 +257,16 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
   const requestId=await admitOfficialPrompt(device.evaluate,sid,prompt)
   note('Accepted exact session/prompt through official authenticated controller')
   await waitFor('real official CUA turn '+label,async()=>{
+    saveProgress()
     if(sc.finished){if(sc.error)throw Error(label+': '+sc.error);return true}
     if(sc.pending?.method==='getApp'&&!sc.reviewed){
-      // Approve only the genuine official in-app virtual-screen prompt on
-      // this disposable session; exact prompt label required.
-      const promptVisible=await device.evaluate(()=>{
-        const text=document.body.innerText
-        return /Android virtual display virtual-1/.test(text)&&/Allow for this session|本会话允许|允许本次会话|在本次会话中允许/.test(text)
-      })
-      if(promptVisible){
-        for(const label of ['Allow for this session','本会话允许','允许本次会话','在本次会话中允许']){
-          if(await clickDom(device,'label',label)){sc.reviewed=true;break}
-        }
+      // The official visible form is two-stage: exact allowed option then
+      // Submit in the same scoped virtual-display question card.
+      const phase=sc.choiceSelected?'submit':'select'
+      const hit=await device.evaluate(grantQuestionStep,{sid,prompt,phase})
+      if(hit){
+        if(phase==='select'){sc.choiceSelected=true;note('Selected exact scoped official app grant choice')}
+        else{sc.reviewed=true;note('Submitted selected scoped official app grant')}
       }
     }
     if(sc.pending?.method==='invoke'&&sc.action==='deny'&&!sc.denied){
@@ -274,6 +284,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
     const assistants=records.filter(x=>x.type==='assistant/message'&&JSON.stringify(x.data).includes(answer))
     return users.length===1&&JSON.stringify(users[0].data).includes(requestId)&&assistants.length===1&&users[0].seq<assistants[0].seq&&records.some(x=>x.type==='turn/end'&&x.seq>assistants[0].seq&&x.data?.reason?.kind==='completed')
   },40)
+  saveProgress()
   await capture('cua-'+label)
   writeFileSync(out+'cua-integration.json',JSON.stringify({scenarios:state.evidence,observations:state.device},null,2))
 }
@@ -491,6 +502,7 @@ async function main() {
 
 try { await main() } catch (error) {
   if (installed) {
+    try { saveProgress() } catch {}
     try { await capture('failed') } catch {}
     if(step.startsWith('cua-'))try{await diagnoseVirtualReader()}catch{note('bounded native display diagnostics unavailable')}
     if (!agent) {
