@@ -2,7 +2,7 @@ name: Managed CUA exact APK smoke recovery
 on:
   push:
     branches: [native/cua93-avd-validation]
-    paths: ['ci/candidates/rc2-x86-managed-avd-smoke2.request']
+    paths: ['ci/candidates/rc2-x86-managed-avd-smoke2.request', 'ci/candidates/rc2-x86-managed-avd-smoke3.request']
 permissions:
   contents: read
   actions: read
@@ -38,7 +38,7 @@ jobs:
           set -eu
           python3 scripts/cua-avd/verify_test.py
           python3 scripts/cua-avd/reuse_test.py
-          node --test scripts/cua-avd/provider.test.mjs
+          node --test scripts/cua-avd/provider.test.mjs scripts/cua-avd/guarded-send.test.mjs scripts/candidate-avd/session.test.mjs
       - name: Download exact immutable original build artifact
         env:
           GH_TOKEN: ${{ github.token }}

@@ -3,6 +3,7 @@ import {spawn} from 'node:child_process'
 import {writeFileSync, readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {modelFixture} from './provider.mjs'
+import {guardedTouchSend} from './guarded-send.mjs'
 import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapControl,point,waitFor} from '../candidate-avd/session.mjs'
 
 const pkg = 'com.dsharnessmobile.shell'
@@ -101,7 +102,7 @@ async function connect() {
   socket = new WebSocket('ws://127.0.0.1:' + debugPort + path)
   await once(socket,'open',{signal:AbortSignal.timeout(10000)})
   let id = 0
-  return (fn,args=null) => new Promise((resolve,reject) => {
+  const request = (method,params) => new Promise((resolve,reject) => {
     const key = ++id
     const timeout = setTimeout(()=>fail('CDP timeout'),15000)
     function clear() {
@@ -120,16 +121,24 @@ async function connect() {
       if (message.id !== key) return
       if (message.error || message.result?.exceptionDetails) return fail('WebView evaluation failed')
       clear()
-      resolve(message.result.result.value)
+      resolve(message.result)
     }
     if (socket.readyState !== WebSocket.OPEN) return lost()
     socket.addEventListener('message',receive)
     socket.addEventListener('close',lost)
     socket.addEventListener('error',lost)
-    socket.send(JSON.stringify({id:key, method:'Runtime.evaluate', params:{
-      expression:'(' + fn.toString() + ')(' + JSON.stringify(args) + ')', awaitPromise:true, returnByValue:true
-    }}))
+    socket.send(JSON.stringify({id:key,method,params}))
   })
+  const evaluate=(fn,args=null)=>request('Runtime.evaluate',{
+    expression:'(' + fn.toString() + ')(' + JSON.stringify(args) + ')', awaitPromise:true, returnByValue:true
+  }).then(value=>value.result.value)
+  // Real browser touch event sequence, not a direct submit RPC. Never replay a
+  // dispatched start/end on ambiguous response. No UIAutomator during A11y.
+  evaluate.touch=async ({x,y})=>{
+    await request('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]})
+    await request('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+  }
+  return evaluate
 }
 
 async function checkState(evaluate) {
@@ -231,12 +240,22 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
   await waitFor('visible editor',()=>clickDom(device,'editor'))
   await shell('input','text',prompt)
   await waitFor('exact scenario draft',()=>device.evaluate(m=>[...document.querySelectorAll('[data-composer-card] [contenteditable=true],[data-composer-card] textarea')].some(e=>(e.value??e.innerText??'').trim()===m),prompt))
-  const ime=()=>shell('dumpsys','input_method').then(x=>/mInputShown=true/.test(x))
+  async function ime(){
+    const input=await shell('dumpsys','input_method')
+    const shown=[...input.matchAll(/\bmInputShown=(true|false)\b/g)]
+    if(shown.length!==1)throw Error('native keyboard state unavailable')
+    const windows=await shell('dumpsys','window')
+    const focus=windows.match(/\bmCurrentFocus=Window\{[^}\n]*?\s([^\s/]+)\/([^\s}]+)/)
+    if(focus?.[1]!==pkg||!['.MainActivity',pkg+'.MainActivity'].includes(focus[2]))throw Error('composer lost actual foreground')
+    return shown[0][1]==='true'
+  }
   if(await ime()){
     await shell('input','keyevent','KEYCODE_BACK')
     await waitFor('keyboard dismissal',async()=>!await ime(),10)
   }
-  if(await ime()||!await clickDom(device,'send',null,sid,prompt))throw Error('scenario send changed')
+  await guardedTouchSend(device,sid,prompt,{ime,waitFor})
+  note('Sent exact official draft with real touch in existing session')
+
   await waitFor('real official CUA turn '+label,async()=>{
     if(sc.finished){if(sc.error)throw Error(label+': '+sc.error);return true}
     if(sc.pending?.method==='getApp'&&!sc.reviewed){

@@ -15,9 +15,11 @@ RUN_ID = '51593774769'
 ARTIFACT_ID = 17772338310
 ZIP_SHA = '22609b53f18f0534a05df95d262f9e9b325bc1cb5b4e1967f48b80a619a07ae3'
 MARKER = 'ci/candidates/rc2-x86-managed-avd-smoke2.request'
-ALLOWED = {MARKER,'.github/workflows/cua-managed-avd-smoke2.yml',
+MARKER3 = 'ci/candidates/rc2-x86-managed-avd-smoke3.request'
+ALLOWED = {MARKER,MARKER3,'.github/workflows/cua-managed-avd-smoke2.yml',
            'scripts/cua-avd/run.mjs','scripts/cua-avd/verify.py',
-           'scripts/cua-avd/verify-reuse.py','scripts/cua-avd/reuse_test.py'}
+           'scripts/cua-avd/verify-reuse.py','scripts/cua-avd/reuse_test.py',
+           'scripts/cua-avd/guarded-send.mjs','scripts/cua-avd/guarded-send.test.mjs'}
 def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT,text=True).strip()
 def verify_reuse_paths(paths):
@@ -34,10 +36,15 @@ def source_guard():
             and os.environ['GITHUB_REF']=='refs/heads/native/cua93-avd-validation'
             and os.environ['GITHUB_EVENT_NAME']=='push' and git('rev-parse','HEAD')==head,
             'wrong isolated smoke branch')
-    require(git('rev-parse',head+'^')==before and git('diff','--no-renames','--name-only',before,head)==MARKER
-            and git('diff','--no-renames','--diff-filter=A','--name-only',before,head)==MARKER
-            and not git('log','--first-parent','-1','--format=%H',before,'--',MARKER)
-            and subprocess.check_output(['git','show',head+':'+MARKER],cwd=ROOT)==b'rc2-x86_64-managed-avd93-smoke2\n',
+    request=git('diff','--no-renames','--name-only',before,head)
+    require(request in (MARKER,MARKER3),'unknown smoke request')
+    if request==MARKER3:
+        require(git('show',before+':'+MARKER)=='rc2-x86_64-managed-avd93-smoke2','prior smoke2 request absent')
+    label='rc2-x86_64-managed-avd93-smoke3' if request==MARKER3 else 'rc2-x86_64-managed-avd93-smoke2'
+    require(git('rev-parse',head+'^')==before
+            and git('diff','--no-renames','--diff-filter=A','--name-only',before,head)==request
+            and not git('log','--first-parent','-1','--format=%H',before,'--',request)
+            and subprocess.check_output(['git','show',head+':'+request],cwd=ROOT)==(label+'\n').encode(),
             'not a first independent smoke request')
     require(git('rev-parse',PRODUCT+'^{tree}')==PRODUCT_TREE,'wrong exact product tree')
     subprocess.run(['git','merge-base','--is-ancestor',PRODUCT,SOURCE],cwd=ROOT,check=True)
