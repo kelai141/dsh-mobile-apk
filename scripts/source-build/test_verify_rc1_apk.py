@@ -26,6 +26,17 @@ def apk(entries):
 
 
 class CandidateIdentityTest(unittest.TestCase):
+    def test_managed_flag_is_a_compiled_boolean_attribute(self):
+        xml = ('    E: application\n      E: meta-data\n'
+               '        A: android:name(0x01010003)="com.dsharnessmobile.shell.PHONE_CONTROL_CUA" (Raw: "com.dsharnessmobile.shell.PHONE_CONTROL_CUA")\n'
+               '        A: android:value(0x01010024)=(type 0x12)0xffffffff\n')
+        check = verifier["check_managed_manifest"]
+        check(xml)
+        for bad in ("", xml + xml, xml.replace("0xffffffff", "0x0"), xml.replace("0x12", "0x10"),
+                    xml.replace("E: meta-data", "E: activity")):
+            with self.assertRaises(ValueError):
+                check(bad)
+
     def test_distinct_preview_versions(self):
         for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 90, "0.15.0-preview-2")]:
             text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
@@ -54,6 +65,32 @@ class CandidateIdentityTest(unittest.TestCase):
         check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
         for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
                            ("GITHUB_SHA", "b" * 40), ("DSH_CUA91_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
+                           ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check("arm64", "0.3.0-rc.2", source, {**env, key: value})
+        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4")]:
+            with self.assertRaises(ValueError):
+                check(abi, version, source, env)
+
+    def test_official_cua92_manifest_disjoint(self):
+        text = "package: name='com.dsharnessmobile.shell' versionCode='92' versionName='0.15.0-preview-cua-test92'\nminSdkVersion:'28'\n"
+        self.assertEqual(verifier["check_manifest"](text, cua92=True), (92, "0.15.0-preview-cua-test92"))
+        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua92": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                verifier["check_manifest"](text, **kwargs)
+        for bad in (text.replace("'92'", "'87'"), text.replace("cua-test92", "2"), text.replace("'28'", "'26'")):
+            with self.assertRaises(ValueError):
+                verifier["check_manifest"](bad, cua92=True)
+
+    def test_cua92_provenance_rejects_wrong_screen_head_branch_abi_or_version(self):
+        source = "a" * 40
+        env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_SHA=source,
+                   DSH_CUA92_EXPECTED_SHA=source, DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
+        check = verifier["check_cua92_source"]
+        check("arm64", "0.3.0-rc.2", source, env)
+        check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
+        for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
+                           ("GITHUB_SHA", "b" * 40), ("DSH_CUA92_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check("arm64", "0.3.0-rc.2", source, {**env, key: value})
@@ -95,6 +132,44 @@ class CandidateRequestTest(unittest.TestCase):
             removed = commit()
             self.assertNotEqual(run("push", removed, normal), 0)
             request.write_text("rc2-arm64-virtual-1-code91\n")
+            self.assertNotEqual(run("push", commit(), removed), 0)
+            git("checkout", "-q", base)
+            request.parent.mkdir(parents=True, exist_ok=True)
+            request.write_text("wrong config\n")
+            self.assertNotEqual(run("push", commit(), base), 0)
+
+    def test_managed_first_add_stale_manual_sha_and_replay(self):
+        script = Path(__file__).with_name("check-cua92-request.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                "-c", "commit.gpgsign=false", *args], cwd=tmp, text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            def run(event, head, previous, **overrides):
+                env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": event, "GITHUB_SHA": head,
+                       "DSH_CUA92_EXPECTED_SHA": head, "BEFORE": previous, **overrides}
+                return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
+
+            git("init", "-q")
+            base = commit()
+            request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v92.request"
+            request.parent.mkdir(parents=True)
+            request.write_text("rc2-arm64-managed-code92\n")
+            head = commit()
+            self.assertEqual(run("push", head, base), 0)
+            self.assertEqual(run("workflow_dispatch", head, base), 0)
+            for overrides in ({"GITHUB_REF": "refs/heads/topic"}, {"DSH_CUA92_EXPECTED_SHA": base}, {"GITHUB_SHA": base}):
+                self.assertNotEqual(run("workflow_dispatch", head, base, **overrides), 0)
+            self.assertNotEqual(run("pull_request", head, base), 0)
+            normal = commit()
+            self.assertNotEqual(run("push", normal, head), 0)
+            request.unlink()
+            removed = commit()
+            self.assertNotEqual(run("push", removed, normal), 0)
+            request.write_text("rc2-arm64-managed-code92\n")
             self.assertNotEqual(run("push", commit(), removed), 0)
             git("checkout", "-q", base)
             request.parent.mkdir(parents=True, exist_ok=True)
@@ -202,7 +277,7 @@ class NativeInventoryTest(unittest.TestCase):
 
 class CuaInventoryTest(unittest.TestCase):
     def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False,
-              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale=""):
+              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale="", managed=False, packaged_managed=False):
         base = "usr/lib/node_modules/@deepseek-ai/dsh/"
         home = "home/.dsh/profiles/"
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
@@ -247,7 +322,7 @@ class CuaInventoryTest(unittest.TestCase):
             for profile in ("web", "headless"):
                 config = "- id: android-phone-control\n"
                 plugin = f"{home}{profile}/node_modules/@dsh-android/dsh-android-phone-control/"
-                active = "lib/android-cua.mjs" if packaged else "lib/index.js"
+                active = "lib/android-cua-production.mjs" if packaged_managed else "lib/android-cua.mjs" if packaged else "lib/index.js"
                 pkg = {"name": "@dsh-android/dsh-android-phone-control", "type": "module",
                        "main": "lib/index.js" if bad_main else active,
                        "exports": {".": "./lib/index.js" if bad_exports else "./" + active,
@@ -255,7 +330,7 @@ class CuaInventoryTest(unittest.TestCase):
                 add(tar, plugin + "package.json", json.dumps(pkg).encode())
                 add(tar, plugin + "lib/index.js", b"export * from './legacy.js'")
                 if packaged:
-                    config += f"    androidCuaProfile: virtual-rc2\n    screenId: {packaged}\n"
+                    config += f"    androidCuaProfile: {'managed-rc2' if packaged_managed else 'virtual-rc2'}\n    screenId: {packaged}\n"
                     if timings:
                         config += "    traceTimings: true\n"
                     config += "- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n"
@@ -264,6 +339,8 @@ class CuaInventoryTest(unittest.TestCase):
                         implementation += b" import './index.js'"
                     add(tar, plugin + "lib/android-cua.mjs", implementation)
                     add(tar, plugin + "lib/virtual.mjs", b"fixture")
+                    if packaged_managed:
+                        add(tar, plugin + "lib/android-cua-production.mjs", b"import './android-cua.mjs'")
                 add(tar, f"{home}{profile}/cordis.patch.yml", config.encode())
             if packaged:
                 for peer in ("dsh-cua", "dsh-computer-use"):
@@ -276,7 +353,7 @@ class CuaInventoryTest(unittest.TestCase):
                     tar.addfile(entry)
         bytes_.seek(0)
         with tarfile.open(fileobj=bytes_, mode="r|") as tar:
-            return check_engine(tar, "arm64", version, assets, target, timings)
+            return check_engine(tar, "arm64", version, assets, target, timings, managed=managed)
 
     def test_rc4_requires_bash_and_chat_assets_with_standard_phone_control(self):
         args = dict(version="0.3.0-rc.4", target="", packaged="", timings=False)
@@ -306,6 +383,15 @@ class CuaInventoryTest(unittest.TestCase):
             self.check(packaged="virtual-5")
         with self.assertRaisesRegex(ValueError, "wrong Android CUA peer link"):
             self.check(bad_peer=True)
+
+    def test_managed_profile_distinct_from_isolated_candidate(self):
+        args = dict(target="virtual-1", packaged="virtual-1", timings=False)
+        self.assertEqual(self.check(**args, managed=True, packaged_managed=True)["androidCua"]["mode"], "managed-rc2")
+        for modes in (dict(managed=True), dict(packaged_managed=True)):
+            with self.assertRaises(ValueError):
+                self.check(**args, **modes)
+        with self.assertRaisesRegex(ValueError, "wrong active Android provider"):
+            self.check(**args, managed=True, packaged_managed=True, bad_exports=True)
 
     def test_cua_manifest_cannot_point_back_to_legacy_or_import_it(self):
         for wrong in ("bad_main", "bad_exports"):

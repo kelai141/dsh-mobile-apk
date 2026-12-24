@@ -544,3 +544,7 @@ node scripts/source-build/prepare-harness-rc1.mjs --abi x86_64 --out "$candidate
 `--assets` 缺席目录时从官方 npm 获取，不接受不完整的既有目录。可选 `--publication-map` 只接受
 登记摘要对应的生成器版本缓存。继续装配时按 workflow 将原始 base-dsh.tar.xz 放入候选，必须用
 候选检出作为工作目录和 DSH_APK_DIR，不能在普通工作树里执行候选覆盖。
+
+### RC2 ARM64 managed CUA code92 候选
+
+仅在 main 通过专用 workflow 触发，首次添加 `ci/candidates/rc2-arm64-cua-v92.request`（固定内容 `rc2-arm64-managed-code92`）或提供实际完整 main SHA 手动重跑。code92 使用 `managed-rc2` 产品入口而非 code91 的隔离入口；保持旧版本构建路径与历史签名。产物门禁检查两个 profile、实际包入口与 RC2 官方依赖；这不代表真机升级/会话注册和交互已验收，需另测。仅上传候选 APK、证明和 SHA256SUMS，不发布。

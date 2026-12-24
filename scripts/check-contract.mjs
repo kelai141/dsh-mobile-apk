@@ -831,7 +831,7 @@ console.log('== 8. 上游行面不变量（G-4：我们禁用的行必须还在�
       // candidate; do not change the standard row inventory or waive missing IDs.
       const extraTargets = new Set()
       if (contract.baseline === '0.3.0-rc.2' &&
-          /^ *androidCuaProfile: virtual-rc2$/m.test(readFileSync(PROFILE_PATCH_PATH, 'utf8'))) {
+          /^ *androidCuaProfile: (?:virtual|managed)-rc2$/m.test(readFileSync(PROFILE_PATCH_PATH, 'utf8'))) {
         const patch = join(root, contract.upstreamRepo, 'packages/bundle/web-app/cua.patch.yml')
         try {
           for (const row of parseCordisRows(readFileSync(patch, 'utf8'), 'upstream RC2 CUA bundle')) {
