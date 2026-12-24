@@ -241,8 +241,11 @@ async function main() {
   const cua91 = process.env.DSH_RC2_CUA91 === 'true'
   if (cua91) assert(!preview2 && version === '0.3.0-rc.2' && opt.abi === 'arm64' &&
     source === process.env.DSH_CUA91_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid official CUA91 target')
-  const summary = { stage: 'inputs-only', versionCode: cua91 ? 91 : preview2 ? 90 : 87,
-    versionName: cua91 ? '0.15.0-preview-cua-test91' : preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2',
+  const cua92 = process.env.DSH_RC2_CUA92 === 'true'
+  if (cua92) assert(!preview2 && !cua91 && version === '0.3.0-rc.2' && opt.abi === 'arm64' &&
+    source === process.env.DSH_CUA92_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid managed CUA92 target')
+  const summary = { stage: 'inputs-only', versionCode: cua92 ? 92 : cua91 ? 91 : preview2 ? 90 : 87,
+    versionName: cua92 ? '0.15.0-preview-cua-test92' : cua91 ? '0.15.0-preview-cua-test91' : preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2',
     source, version, commit, overlay: digest(overlay),
     contract: digest(contractPath), lock: lock.lockSha256, bases: lock.nodeBases, assets: lock.assetsSha256[opt.abi], abi: opt.abi }
   write(join(out, '.deploy-tmp/rc1-inputs.json'), summary)

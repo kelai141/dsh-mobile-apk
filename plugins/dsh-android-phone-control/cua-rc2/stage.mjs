@@ -9,7 +9,7 @@ const json = file => JSON.parse(read(file))
 const version = '0.3.0-rc.2'
 const commit = '3c8592f5417a5cb74e52832ac656260f3a3b58ee'
 
-export function stage(out, screenId, traceTimings = false) {
+export function stage(out, screenId, traceTimings = false, managed = false) {
   assert(typeof traceTimings === 'boolean', 'Android CUA: invalid timing flag')
   const root = realpathSync(out)
   assert(/^virtual-[1-9]\d{0,19}$/.test(screenId) && BigInt(screenId.slice(8)) <= 0xffffffffffffffffn,
@@ -24,6 +24,7 @@ export function stage(out, screenId, traceTimings = false) {
   const source = join(plugin, 'src/index.ts')
   const compiler = join(plugin, 'tsconfig.json')
   const manifest = join(plugin, 'package.json')
+  assert(typeof managed === 'boolean' && (!managed || !traceTimings), 'Android CUA: invalid managed mode')
   const pkg = json(manifest)
   const tsconfig = json(compiler)
   const base = read(profile).replaceAll('\r\n', '\n')
@@ -49,18 +50,24 @@ export function stage(out, screenId, traceTimings = false) {
   tsconfig.compilerOptions.allowJs = true
   writeFileSync(join(plugin, 'src/android-cua.mjs'), runtime[0].replace('../lib/native-bridge.js', './native-bridge.js'), { flag: 'wx' })
   writeFileSync(join(plugin, 'src/virtual.mjs'), runtime[1], { flag: 'wx' })
+  if (managed) {
+    const checked = read(join(import.meta.dirname, 'production.mjs'))
+    assert.equal(read(join(plugin, 'cua-rc2', 'production.mjs')), checked, 'Android CUA: source mismatch')
+    writeFileSync(join(plugin, 'src/android-cua-production.mjs'),
+      checked.replaceAll('./index.mjs', './android-cua.mjs').replaceAll('../lib/native-bridge.js', './native-bridge.js'), { flag: 'wx' })
+  }
   writeFileSync(compiler, JSON.stringify(tsconfig, null, 2) + '\n')
-  pkg.main = 'lib/android-cua.mjs'
-  pkg.exports['.'] = './lib/android-cua.mjs'
+  pkg.main = managed ? 'lib/android-cua-production.mjs' : 'lib/android-cua.mjs'
+  pkg.exports['.'] = './' + pkg.main
   writeFileSync(manifest, JSON.stringify(pkg, null, 2) + '\n')
   writeFileSync(profile, base.replace(slot,
-    '      config:\n        androidCuaProfile: virtual-rc2\n        screenId: ' + screenId + '\n' + (traceTimings ? '        traceTimings: true\n' : '\n')) +
+    '      config:\n        androidCuaProfile: ' + (managed ? 'managed-rc2' : 'virtual-rc2') + '\n        screenId: ' + screenId + '\n' + (traceTimings ? '        traceTimings: true\n' : '\n')) +
     '\n# The composite owns activation and the exclusive registry. No desktop providers.\n' +
     '- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n')
   return profile
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  const { values } = parseArgs({ options: { out: { type: 'string' }, screen: { type: 'string' }, 'trace-timings': { type: 'boolean' } } })
-  console.log('Staged isolated Android CUA profile:', stage(values.out, values.screen, values['trace-timings']))
+  const { values } = parseArgs({ options: { out: { type: 'string' }, screen: { type: 'string' }, 'trace-timings': { type: 'boolean' }, managed: { type: 'boolean' } } })
+  console.log('Staged isolated Android CUA profile:', stage(values.out, values.screen, values['trace-timings'], values.managed))
 }

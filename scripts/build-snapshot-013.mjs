@@ -1326,7 +1326,7 @@ const PROFILE_SHARED_LINKS = [
   // 插件把 undici 声明为 peer（见 vendor/dsh-plugin-subscriptions/PROVENANCE.md），由引擎提供。
   'undici',
 ]
-const ANDROID_CUA_PROFILE = /^ *androidCuaProfile: virtual-rc2$/m.test(readFileSync(cordisTpl, 'utf8'))
+const ANDROID_CUA_PROFILE = /^ *androidCuaProfile: (?:virtual|managed)-rc2$/m.test(readFileSync(cordisTpl, 'utf8'))
 const ANDROID_CUA_PEERS = ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']
 if (ANDROID_CUA_PROFILE) {
   const contract = JSON.parse(readFileSync(join(ROOT, 'scripts/contract.json'), 'utf8'))
