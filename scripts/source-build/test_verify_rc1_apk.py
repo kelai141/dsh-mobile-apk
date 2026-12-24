@@ -259,6 +259,45 @@ class CandidateRequestTest(unittest.TestCase):
             self.assertNotEqual(run("push", commit(), base), 0)
 
 
+    def test_managed_code93_merge_commit_requires_exact_first_parent(self):
+        script = Path(__file__).with_name("check-cua93-request.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                "-c", "commit.gpgsign=false", *args], cwd=tmp, text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("commit", "--allow-empty", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            def run(head, before, attempt="1"):
+                env = {**os.environ, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "push",
+                       "GITHUB_SHA": head, "DSH_CUA93_EXPECTED_SHA": head, "BEFORE": before, "GITHUB_RUN_ATTEMPT": attempt}
+                return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
+            git("init", "-q")
+            base = commit()
+            git("checkout", "-qb", "marker-side", base)
+            request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v93.request"
+            request.parent.mkdir(parents=True)
+            request.write_text("rc2-arm64-managed-code93\n")
+            side = commit()
+            git("checkout", "-qb", "main-fixture", base)
+            git("merge", "--no-ff", "-qm", "one-shot marker", "marker-side")
+            head = git("rev-parse", "HEAD")
+            self.assertEqual(git("rev-parse", head + "^1"), base)
+            self.assertEqual(git("rev-parse", head + "^2"), side)
+            self.assertEqual(run(head, base), 0)
+            self.assertNotEqual(run(head, side), 0)
+            self.assertNotEqual(run(head, base, attempt="2"), 0)
+            git("checkout", "-qb", "other-side", base)
+            request.parent.mkdir(parents=True, exist_ok=True)
+            request.write_text("rc2-arm64-managed-code93\n")
+            (Path(tmp) / "unrelated.txt").write_text("not a marker")
+            commit()
+            git("checkout", "-qb", "bad-main", base)
+            git("merge", "--no-ff", "-qm", "mixed marker", "other-side")
+            self.assertNotEqual(run(git("rev-parse", "HEAD"), base), 0)
+
+
     def test_managed_recovery_requires_consumed_original_and_new_exact_single_file(self):
         script = Path(__file__).with_name("check-cua92-request.sh").resolve()
         with tempfile.TemporaryDirectory() as tmp:

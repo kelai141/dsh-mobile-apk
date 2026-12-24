@@ -83,11 +83,11 @@ permissions:
 
 jobs:
   source-audit:
-    if: ${{ inputs.source_audit && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+    if: ${{ inputs.source_audit && inputs.cua93_expected_sha == '' && inputs.suffix != '-cua-test93' && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
     uses: ./.github/workflows/build-apk-source.yml
 
   build:
-    if: ${{ !inputs.source_audit || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
+    if: ${{ !inputs.source_audit || inputs.cua93_expected_sha != '' || inputs.suffix == '-cua-test93' || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
     runs-on: ubuntu-latest
     # 实测：build job 历史最长 23 分 47 秒（2026-08-27 run 33098313385 / 33146339496），
     # 取 60 分钟，约 2.5 倍余量。原先是平台默认 360 分钟，卡死一次会白烧 6 小时 runner。
