@@ -47,7 +47,7 @@ set +e
 timeout 300s adb shell am instrument -w -r \
   -e managedCuaTest yes -e managedCuaChannel a11y \
   -e class "$class#oldManagedFlagsCannotHostPresentationOnApi35,$class#managedColdStartUsesRealOwnDisplayAllocationAndRejectsStaleLease" \
-  "$pkg.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$dest/evidence/native-instrument.txt"
+  "$pkg.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tr -d '\r' | tee "$dest/evidence/native-instrument.txt"
 rc=${PIPESTATUS[0]}
 set -e
 adb logcat -d -v brief 'dsh-cua-starter:I' '*:S' >"$dest/evidence/native-starter.log" || true
