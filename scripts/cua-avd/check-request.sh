@@ -10,6 +10,7 @@ retry2=ci/candidates/rc2-x86-managed-avd-recovery2.request
 retry3=ci/candidates/rc2-x86-managed-avd-recovery3.request
 retry4=ci/candidates/rc2-x86-managed-avd-recovery4.request
 retry5=ci/candidates/rc2-x86-managed-avd-recovery5.request
+retry6=ci/candidates/rc2-x86-managed-avd-recovery6.request
 request=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA")
 case "$request" in
   "$first") value=rc2-x86_64-managed-avd93 ;;
@@ -63,6 +64,21 @@ case "$request" in
     git show "$BEFORE:$retry3" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery3)
     git show "$BEFORE:$retry4" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery4)
     value=rc2-x86_64-managed-avd93-recovery5
+    ;;
+  "$retry6")
+    # Actual Android run 51627633118 and immutable same-APK diagnostic
+    # 51633650743 proved shared first starter UNKNOWN after allocation.
+    # New product correction, strict first-call success, never replay old input.
+    origin=$(git log --first-parent -1 --format=%H "$BEFORE" -- "$retry5")
+    [[ -n "$origin" && "$origin" != "$BEFORE" ]]
+    git show "$BEFORE:$first" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93)
+    git show "$BEFORE:$retry" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery1)
+    git show "$BEFORE:$retry2" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery2)
+    git show "$BEFORE:$retry3" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery3)
+    git show "$BEFORE:$retry4" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery4)
+    git show "$BEFORE:$retry5" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-recovery5)
+    git show "$BEFORE:ci/candidates/rc2-x86-managed-avd-starter-diagnostic.request" | cmp - <(printf '%s\n' rc2-x86_64-managed-avd93-starter-diagnostic)
+    value=rc2-x86_64-managed-avd93-recovery6
     ;;
   *) exit 1 ;;
 esac

@@ -1407,6 +1407,11 @@ object VdisplayController {
     starterRecord(claim.token)?.cuaStarter?.enterShow(claim.attempt) == true
   }
 
+  /** Read-only exact identity check for the actual Presentation before/after show. */
+  internal fun isCuaStarterCurrent(claim: StarterAttempt): Boolean = synchronized(lock) {
+    starterRecord(claim.token) != null
+  }
+
   internal fun finishCuaStarter(claim: StarterAttempt) = synchronized(lock) {
     starterRecord(claim.token)?.cuaStarter?.finish(claim.attempt)
   }

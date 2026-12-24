@@ -390,7 +390,7 @@ export function channel(screenId, bridge, owner) {
         ANDROID_SESSION_PERMISSION_DENIED: 'The live DSH session or its permission changed or is unavailable. Check the current session permission mode.',
         ANDROID_SCOPE_UNAVAILABLE: 'Phone control requires the explicitly authorized virtual-only screen scope; no real-screen fallback.',
         ANDROID_VIRTUAL_SCREEN_MISSING: 'The authorized virtual-1 display has not been allocated or has disappeared.',
-        ANDROID_VIRTUAL_PREPARATION_UNKNOWN: 'Virtual-screen preparation was not confirmed. Check the actual virtual-screen status; do not retry the unknown allocation.',
+        ANDROID_VIRTUAL_PREPARATION_UNKNOWN: 'Virtual-screen preparation was not confirmed. Refresh the actual status in Phone Control > Virtual Display Settings. If the existing virtual-1 is empty, the user can manually open its test page. Do not retry the unknown allocation or replay any action.',
         ANDROID_VIRTUAL_PREPARATION_REFUSED: 'Android refused to prepare the virtual screen. Verify phone control and an authorized connector.',
         ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE: 'Android did not permit the starter window on this owned virtual display. Check the virtual-screen settings; there is no real-screen fallback.',
         ANDROID_VIRTUAL_STARTER_NOT_SHOWN: 'The virtual display may exist but the starter window was not shown. Check the virtual-screen settings; only a newly verified pending allocation can resume.',

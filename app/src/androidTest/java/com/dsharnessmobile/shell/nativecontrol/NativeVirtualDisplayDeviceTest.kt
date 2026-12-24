@@ -135,6 +135,13 @@ class NativeVirtualDisplayDeviceTest {
     val oldScope = com.dsharnessmobile.shell.ScreenScopePrefs.current(ctx).wire
     val wasEnabled = com.dsharnessmobile.shell.PhoneControlCua.enabled(ctx)
     val desired = args.getString("managedCuaChannel") ?: "a11y"
+    // AndroidJUnitRunner may otherwise suppress the genuinely enabled
+    // accessibility service when initializing its own UiAutomation.
+    // This test never uses UiAutomation to read/control CUA or adopt grants.
+    if (desired == "a11y") {
+      InstrumentationRegistry.getInstrumentation().getUiAutomation(
+        android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+    }
     try {
       com.dsharnessmobile.shell.PhoneControlCua.setScope(ctx, "virtual-only")
       com.dsharnessmobile.shell.PhoneControlCua.set(ctx, true)
