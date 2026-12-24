@@ -9,10 +9,45 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { build } from './stage-fixture.mjs'
-import { pathToFileURL } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { patchManagedAgentLoop, patchManagedAgentLoopSource } from '../stage.mjs'
 import { parse } from 'yaml'
 import { createPhoneControlBridge } from '../../lib/native-bridge.js'
+
+// Import the actual, locked RC2 loop class; only expose its otherwise private
+// prototype in a disposable test module, never alter the installed dependency.
+async function officialPreStep(t, managed) {
+  const input = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-agent-loop'))
+  const upstream = readFileSync(input, 'utf8')
+  let code = upstream
+  if (managed) {
+    const snapshot = mkdtempSync(join(dirname(input), '.managed-snapshot-'))
+    t.after(() => rmSync(snapshot,{recursive:true,force:true}))
+    const target = join(snapshot,'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-loop')
+    mkdirSync(join(target,'lib'),{recursive:true})
+    const manifest = join(target,'package.json')
+    writeFileSync(manifest,JSON.stringify({name:'@deepseek-ai/dsh-agent-loop',version:'0.3.0-rc.1'}))
+    const entry = join(target,'lib/index.js')
+    writeFileSync(entry,upstream)
+    assert.throws(()=>patchManagedAgentLoop(snapshot),/exact RC2/)
+    writeFileSync(manifest,readFileSync(join(dirname(input),'../package.json')))
+    patchManagedAgentLoop(snapshot)
+    code=readFileSync(entry,'utf8')
+    patchManagedAgentLoop(snapshot)
+    assert.equal(readFileSync(entry,'utf8'),code)
+    assert.equal(readFileSync(input,'utf8'),upstream)
+    assert.equal(patchManagedAgentLoopSource(code), code)
+    assert.throws(() => patchManagedAgentLoopSource(upstream.replace('ToolStep.capture(this.loopCtx.tools, this)', 'getTools()')), /anchor/)
+    assert.throws(() => patchManagedAgentLoopSource(code.replace('?.refresh()', '?.not_refresh()')), /partial/)
+  }
+  const path = join(dirname(input), '.managed-capture-' + randomUUID() + '.mjs')
+  writeFileSync(path, code + '\nexport { ReactLoopAgent as TestRC2Loop };\n', { flag: 'wx' })
+  t.after(() => rmSync(path, { force: true }))
+  return (await import(pathToFileURL(path))).TestRC2Loop.prototype.preStep
+}
 
 test('standard RC2 model request declares one official CUA after enable, none after disconnect/off; live agent need not restart', async t => {
   const staged=build(t,false,true)
@@ -80,12 +115,22 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const sections=new Set()
   let offer
   ctx.provide('systemPrompt',{tools(fn){offer=fn;return ()=>{}}, getSectionOrder:()=>1,
-    section(s){sections.add(s.name);return ()=>sections.delete(s.name)}})
+    section(s){sections.add(s.name);return ()=>sections.delete(s.name)},
+    async assemble(payload){return {contexts:[],schemas:offer(payload).schemas.map(s=>s.name)}}})
   await ctx.plugin(ToolsService)
   ctx.tools.setRoot(new NativeToolRegistry())
   // Actual pinned ToolsService -> NativeToolRegistry -> ToolStep -> prompt schemas.
   const names=()=>offer({scope:agent,toolStep:ToolStep.capture(ctx.tools,agent)}).schemas.map(s=>s.name)
-  const step=()=>ctx.waterfall('agent/pre-step',{agent},names)
+  const patchedPreStep=await officialPreStep(t,true)
+  const unmodifiedPreStep=await officialPreStep(t,false)
+  Object.assign(agent,{
+    loopCtx:ctx, phase:{kind:'running',abort:new AbortController()},
+    inbox:{claim:()=>[]}, model:{current:()=>({provider:'fixture',model:'fixture'})},
+    dispatch:{waterfall:(name,payload,next)=>ctx.waterfall(name,{agent,...payload},next)},
+    runtimeContext:{project:()=>undefined},
+  })
+  const step=async (preStep=patchedPreStep)=>
+    (await preStep.call(agent,'next-turn',{turn:1,step:1})).assembly.schemas
   const call=async (method,params={})=>{
     const exec={agent,name:'cua',signal:new AbortController().signal}
     const raw=ctx.tools.get('cua',agent)
@@ -97,6 +142,9 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(names(),[]); assert.equal(ctx.get('computerUse'),undefined)
   assert.deepEqual([...sections],[])
   state.on=true
+  // The unmodified official RC2 captures the previous tool state; the exact
+  // staged patch refreshes before capture, even on the first immediate send.
+  assert.deepEqual(await step(unmodifiedPreStep),[])
   assert.deepEqual(await step(),['cua'])
   const initial=ctx.tools.get('cua',agent)
   assert.equal(ctx.computerUse.providerName,'dsh-cua')
@@ -136,6 +184,8 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.equal(session.modelState,'preserved')
   await provider.dispose()
   assert.deepEqual(names(),[])
+  // A missing or suppressed provider must not block an ordinary chat step.
+  assert.deepEqual(await step(),[])
 })
 
 test('production action admission binds both revisions and never retries a refusal',async () => {

@@ -67,6 +67,39 @@ export function stage(out, screenId, traceTimings = false, managed = false) {
   return profile
 }
 
+// RC2 captures ToolStep before dispatching agent/pre-step. The managed-only
+// snapshot seam makes the actual capture wait for the current host lifecycle.
+export const managedCaptureAnchor = 'const toolStep = ToolStep.capture(this.loopCtx.tools, this);'
+export const managedCaptureRefresh = 'await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
+const managedCaptureMarker = '// dsh-mobile managed CUA before tool capture (RC2)'
+const managedCaptureBlock = [managedCaptureMarker, managedCaptureRefresh, 'signal.throwIfAborted();', managedCaptureAnchor].join('\n\t\t')
+
+export function patchManagedAgentLoopSource(code) {
+  assert(code.split(managedCaptureAnchor).length === 2, 'Managed CUA: unexpected RC2 tool capture anchor')
+  const before = code.indexOf('async preStep(target, position) {')
+  const capture = code.indexOf(managedCaptureAnchor)
+  const assembly = code.indexOf('const assembly = await this.loopCtx.systemPrompt.assemble(', capture)
+  const hook = code.indexOf('this.dispatch.waterfall("agent/pre-step"', capture)
+  assert(before >= 0 && before < capture && capture < assembly && assembly < hook, 'Managed CUA: RC2 loop changed')
+  if (code.includes(managedCaptureMarker)) {
+    assert(code.split(managedCaptureMarker).length === 2 && code.split(managedCaptureBlock).length === 2 && code.split(managedCaptureRefresh).length === 2, 'Managed CUA: partial capture patch')
+    return code
+  }
+  assert(!code.includes(managedCaptureRefresh), 'Managed CUA: ambiguous capture hook')
+  return code.replace(managedCaptureAnchor, managedCaptureBlock)
+}
+
+export function patchManagedAgentLoop(root) {
+  const dir = join(root, 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-loop')
+  const pkg = json(join(dir, 'package.json'))
+  assert(pkg.name === '@deepseek-ai/dsh-agent-loop' && pkg.version === version, 'Managed CUA: expected exact RC2 agent-loop')
+  const path = join(dir, 'lib/index.js')
+  assert(realpathSync(path).startsWith(realpathSync(root) + '/'), 'Managed CUA: loop escaped snapshot tree')
+  const source = read(path)
+  const patched = patchManagedAgentLoopSource(source)
+  if (patched !== source) writeFileSync(path, patched)
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const { values } = parseArgs({ options: { out: { type: 'string' }, screen: { type: 'string' }, 'trace-timings': { type: 'boolean' }, managed: { type: 'boolean' } } })
   console.log('Staged isolated Android CUA profile:', stage(values.out, values.screen, values['trace-timings'], values.managed))

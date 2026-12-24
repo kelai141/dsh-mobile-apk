@@ -863,7 +863,11 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   const [, setLanguageTick] = useState(0)
   const languageMountedRef = useRef(false)
   const [cua, refreshCua] = useShellState(readCuaSettings, phoneStateOptions)
-  const [cuaMessage, setCuaMessage] = useState<string | null>(null)
+  const [cuaUnconfirmed, setCuaUnconfirmed] = useState<boolean | null>(null)
+  useEffect(() => {
+    // A later truthful read can confirm a slow write. Do not let an earlier error mask live status.
+    if (cuaUnconfirmed !== null && cua?.enabled === cuaUnconfirmed) setCuaUnconfirmed(null)
+  }, [cua?.enabled, cuaUnconfirmed])
   const [createMessage, setCreateMessage] = useState<string | null>(null)
   const [scopeRead, refreshScope] = useShellState(readScope, phoneStateOptions)
   const [vdisplay, refreshVdisplay] = useShellState(readVdisplay, phoneStateOptions)
@@ -919,8 +923,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
 
   const setCuaEnabled = useCallback((next: boolean) => {
     try { window.androidBridge?.setPhoneControlStatus?.(next) } catch { /* never claim the write */ }
-    setCuaMessage(readCuaSettings()?.enabled === next ? null
-      : tr('未能确认开关状态，请重试。', 'Could not confirm the switch. Try again.'))
+    setCuaUnconfirmed(readCuaSettings()?.enabled === next ? null : next)
     refreshCua()
   }, [refreshCua])
   const createVirtual = useCallback(() => {
@@ -1870,7 +1873,11 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       <div className="dsh-gs-row" data-dsh-cua-gate="">
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">{cua ? tr('手机控制开关', 'Phone control') : tr('实验性手机操控', 'Experimental phone control')}</div>
-          <div className="dsh-gs-desc" role="status">{cuaMessage ?? cuaDescription}</div>
+          <div className="dsh-gs-desc" role="status">{
+            cuaUnconfirmed !== null && cua?.enabled !== cuaUnconfirmed
+              ? tr('未能确认开关状态，请重试。', 'Could not confirm the switch. Try again.')
+              : cuaDescription
+          }</div>
         </div>
         <Switch checked={cua?.enabled === true} disabled={!cua}
           label={cua ? tr('手机控制开关', 'Phone control') : tr('实验性手机操控', 'Experimental phone control')} onChange={setCuaEnabled} />

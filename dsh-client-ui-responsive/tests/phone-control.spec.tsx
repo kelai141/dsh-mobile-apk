@@ -197,6 +197,29 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(gate.getAttribute('aria-checked')).toBe('false')
   })
 
+  it('后续回读只清已证实的操作错误，不遮蔽随后断连或范围提示', async () => {
+    let enabled = false, shell = true
+    let scope = 'virtual-only'
+    const state = () => JSON.stringify({ managed: true, enabled, connectorReady: shell, accessibility: false, shell })
+    const el = await render({ getPhoneControlStatus: state, setPhoneControlStatus: state, getScreenScope: () => scope })
+    const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
+    await act(async () => { gate.click() })
+    expect(el.textContent).toContain('未能确认开关状态')
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).toContain('未能确认开关状态')
+    enabled = true; shell = false
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).not.toContain('未能确认开关状态')
+    expect(el.textContent).toContain('当前不加载 CUA')
+    scope = 'all'
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).toContain('当前范围不加载 CUA')
+    // A subsequent transition back to the previous value must not resurrect the old error.
+    enabled = false
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).not.toContain('未能确认开关状态')
+  })
+
   it('壳拒绝写入时不开启；用户明确点击创建后才调用建屏接口', async () => {
     let enabled = false, active = false
     const state = () => JSON.stringify({ managed: true, enabled, connectorReady: true, accessibility: false, shell: true })

@@ -12,6 +12,8 @@ export function apply(ctx, config) {
     installRegistry(child)
     installVirtualProvider(child, config.screenId, createPhoneControlBridge(child, { cuaRevision: lease.revision }), false, lease)
   })
+  // The candidate's pinned loop calls this before freezing its ToolStep.
+  ctx.provide('androidCuaBeforeToolCapture', { refresh: control.fresh })
   // Complete the initial discovery attempt before the plugin reports ready.
   return control.refresh()
 }
@@ -78,7 +80,7 @@ export function supervise(ctx, readStatus, install, pollMs = 1500) {
     await refresh()
   }
   ctx.on('agent/created', fresh)
-  ctx.on('agent/pre-step', async (_step, next) => { await fresh(); return next() }, true)
+  // Upstream agent/pre-step is deliberately too late to change this step's ToolStep.
   const timer = setInterval(observe, pollMs)
   timer.unref?.()
   ctx.effect(() => () => {
@@ -87,5 +89,5 @@ export function supervise(ctx, readStatus, install, pollMs = 1500) {
     if (current) current.active = false
     return Promise.resolve(pending).catch(() => {}).then(close)
   }, 'Android phone-control supervisor')
-  return { refresh }
+  return { refresh, fresh }
 }
