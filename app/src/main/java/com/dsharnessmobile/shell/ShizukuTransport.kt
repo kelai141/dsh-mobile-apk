@@ -212,6 +212,10 @@ object ShizukuTransport {
 
   /** Synchronous invalidation of queued auto connect on a user master/scope change. */
   internal fun stopCuaPending() = synchronized(lock) {
+    // Also withdraw queued first-window metadata on runtime stop/master/scope changes;
+    // in-flight read results must still pass the readiness epoch before publication.
+    cuaReadinessEpoch.incrementAndGet()
+    cuaPreparedWorker.queue.clear()
     activeAttempt?.let { abandonCuaPending(it) }
   }
 
@@ -227,7 +231,12 @@ object ShizukuTransport {
         return
       }
       if (pending?.cuaConsent != null && pending.cuaConsent != consent) abandonCuaPending(pending)
-      if (service?.asBinder()?.pingBinder() == true) return
+      if (service?.asBinder()?.pingBinder() == true) {
+        // A completed bind is not an acknowledged owner. Retry only the existing,
+        // already granted handoff on this bounded scheduler, not a new permission/bind.
+        if (configuredForAge != connectedAt) prepareCuaBoundOwner(app)
+        return
+      }
       // Only reap this lane's attempts; a concurrent user or other tool owns its own timeout.
       if (pending?.cuaConsent != null && bindState.reapIfStale(SystemClock.elapsedRealtime())) {
         activeAttempt = null
@@ -588,8 +597,13 @@ object ShizukuTransport {
       val ack = remote.configuration()
       val valid = ack.getBoolean("ok") && ack.getInt("appUid", -1) == uid &&
         ack.getString("appDataDir") == root && ack.getInt("protocolVersion", -1) >= ShizukuUserServiceBridge.PROTOCOL_VERSION
-      if (valid) configuredForAge = age
-      valid
+      synchronized(lock) {
+        // The result took place on a specific Binder/age. Do not acknowledge a
+        // replacement connection after an in-flight configure returns.
+        val current = valid && service === remote && connectedAt == age
+        if (current) configuredForAge = age
+        current
+      }
     } catch (failure: Throwable) {
       Log.w(TAG, "configure not acknowledged: " + failure.javaClass.simpleName)
       false
@@ -1535,15 +1549,26 @@ object ShizukuTransport {
     java.util.concurrent.ThreadFactory { r -> Thread(r, "cua-bound-owner").apply { isDaemon = true } },
     java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy()).apply { allowCoreThreadTimeOut(true) }
 
+  private fun cuaOwnerAcknowledged(remote: ShizukuUserService, ticket: LinkToken): Boolean = synchronized(lock) {
+    service === remote && bindState.currentGeneration == ticket.generation &&
+      connectedAt > 0 && configuredForAge == connectedAt
+  }
+
   internal fun prepareCuaBoundOwner(context: Context) {
     val app = context.applicationContext
     val consent = PhoneControlCua.observationEpoch(app) ?: return
     val (remote, ticket) = nativeInputConnection() ?: return
+    if (cuaOwnerAcknowledged(remote, ticket)) return
     cuaHandoff.execute {
       runCatching {
         if (PhoneControlCua.observationEpoch(app) == consent && isNativeInputConnection(remote, ticket) &&
           Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED &&
-          remote.uid() == 2000) configureIfNeeded(app, remote)
+          remote.uid() == 2000 && !cuaOwnerAcknowledged(remote, ticket)) {
+          val acknowledged = configureIfNeeded(app, remote) && cuaOwnerAcknowledged(remote, ticket)
+          Log.i("dsh-cua-shell", "owner-ack=$acknowledged")
+          if (acknowledged && cuaBindingAllowed(app, consent) && cuaOwnerAcknowledged(remote, ticket))
+            observeBoundCua(app)
+        }
         Unit
       }
     }
@@ -1554,40 +1579,117 @@ object ShizukuTransport {
     val consent = PhoneControlCua.observationEpoch(app) ?: return false
     val (remote, ticket) = nativeInputConnection() ?: return false
     return cuaBindingAllowed(app, consent) && NativeShizukuFacts.shared.cuaShellIdentity() != null &&
+      cuaOwnerAcknowledged(remote, ticket) &&
       runCatching { remote.asBinder().pingBinder() && remote.uid() == 2000 }.getOrDefault(false) &&
       isNativeInputConnection(remote, ticket) && PhoneControlCua.observationEpoch(app) == consent
   }
 
-  /** No Activity, binding, screenshots or editor/text reads: periodic facts for existing virtual windows. */
-  internal fun observeBoundCua(app: Context) {
+  // A single metadata producer at a time: heartbeat, owner acknowledgement and first-window
+  // convergence cannot overwrite each other's result with a spurious shared-connection timeout.
+  private val cuaObservationLock = java.util.concurrent.locks.ReentrantLock()
+  private val cuaPrepared = com.dsharnessmobile.shell.nativecontrol.PreparedCuaObservation()
+  private val cuaReadinessEpoch = java.util.concurrent.atomic.AtomicLong()
+  private val cuaPreparedWorker = java.util.concurrent.ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS,
+    java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+    java.util.concurrent.ThreadFactory { r -> Thread(r, "cua-first-window").apply { isDaemon = true } },
+    java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy()).apply { allowCoreThreadTimeOut(true) }
+
+  /** Called only after an exact allocation/show receipt; may be called on the UI thread.
+   * Captures no Activity, does no Shizuku RPC at this entry, and never renews the display lease. */
+  internal fun refreshPreparedCua(context: Context, allocationToken: String) {
+    val ids = allocationToken.split(':')
+    if (ids.size != 2) return
+    val id = ids[0].toIntOrNull() ?: return
+    val allocation = ids[1].toLongOrNull() ?: return
+    val app = context.applicationContext
     val consent = PhoneControlCua.observationEpoch(app) ?: return
-    val (remote, ticket) = nativeInputConnection() ?: return
-    val current = { PhoneControlCua.observationEpoch(app) == consent && isNativeInputConnection(remote, ticket) &&
-      NativeShizukuFacts.shared.token().sameConnectionAs(ticket) }
-    com.dsharnessmobile.shell.nativecontrol.refreshBoundCua(NativeShizukuFacts.shared, ticket, current,
-      running = { runCatching { Shizuku.pingBinder() }.getOrNull() },
-      granted = { runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrNull() },
-      bound = { runCatching { remote.asBinder().pingBinder() }.getOrDefault(false) },
-      protocol = { runCatching { remote.protocolVersion() >= ShizukuUserServiceBridge.PROTOCOL_VERSION }.getOrDefault(false) },
-      uid = { runCatching { remote.uid() }.getOrNull() },
-      windows = {
-        val result = mutableMapOf<Int, com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities>()
-        for (allocation in VdisplayController.nativeDisplayAllocations().take(MAX_OBSERVED_DISPLAYS)) {
-          val id = allocation.display.displayId
-          if (!current() || id <= 0) continue
-          // No pixels/text/editor or real-display query, only actual selected root and capture token.
-          val deadline = SystemClock.elapsedRealtime() + 4_000L
-          val bits = com.dsharnessmobile.shell.nativecontrol.probeCuaPassiveCapabilities(
-            modern = { remote.cuaVirtualCapabilities(id, allocation.alias, deadline) },
-            legacy = { current() && SystemClock.elapsedRealtime() < deadline && remote.cuaVirtualWindowAvailable(id, deadline) },
-            unimplemented = { it is android.os.RemoteException && it.message == "Method cuaVirtualCapabilities is unimplemented." },
+    val (_, ticket) = nativeInputConnection() ?: return
+    val readinessEpoch = cuaReadinessEpoch.get()
+    val target = com.dsharnessmobile.shell.nativecontrol.PreparedCuaTarget(id, allocation, consent, ticket.generation, ticket.epoch, readinessEpoch)
+    fun exact() = PhoneControlCua.observationEpoch(app) == consent && cuaReadinessEpoch.get() == readinessEpoch &&
+      NativeShizukuFacts.shared.token().sameConnectionAs(ticket) &&
+      VdisplayController.isNativeDisplayAllocationCurrent("virtual-1", id, allocation)
+    // Begin and enqueue together: an older caller paused after begin cannot later
+    // evict the newest target from the bounded queue.
+    synchronized(cuaPrepared) {
+      if (!exact() || !cuaPrepared.begin(target)) return
+      val finish = SystemClock.elapsedRealtime() + com.dsharnessmobile.shell.nativecontrol.CUA_FIRST_WINDOW_BUDGET_MS
+      cuaPreparedWorker.execute {
+        runCatching {
+          val current = { cuaPrepared.current(target) && exact() && cuaBindingAllowed(app, consent) }
+          val ready = com.dsharnessmobile.shell.nativecontrol.refreshPreparedCuaReadiness(
+            now = { SystemClock.elapsedRealtime() }, current = current, pause = { Thread.sleep(it) },
+            probe = { deadline -> observeBoundCua(app, target, deadline)?.let { it and 2 != 0 } == true },
+            finish = finish,
           )
-          if (current() && SystemClock.elapsedRealtime() < deadline &&
-            VdisplayController.isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId))
-            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, bits, allocation.allocationId)
+          if (current()) Log.i("dsh-cua-shell", "first-window ready=$ready")
         }
-        result
-      })
+      }
+    }
+  }
+
+  /** No Activity, binding, screenshots or editor/text reads: periodic facts for existing virtual windows. */
+  internal fun observeBoundCua(app: Context) { observeBoundCua(app, null, null) }
+
+  private fun observeBoundCua(app: Context, target: com.dsharnessmobile.shell.nativecontrol.PreparedCuaTarget?,
+    preparationDeadline: Long?): Int? {
+    // A first-window worker may wait briefly for a heartbeat already in flight; ordinary
+    // heartbeats never queue behind it. Neither path may spend beyond this attempt's deadline.
+    val locked = if (preparationDeadline == null) cuaObservationLock.tryLock() else {
+      val waitMs = (preparationDeadline - SystemClock.elapsedRealtime()).coerceIn(0L, 400L)
+      cuaObservationLock.tryLock(waitMs, TimeUnit.MILLISECONDS)
+    }
+    if (!locked) return null
+    try {
+      val consent = PhoneControlCua.observationEpoch(app) ?: return null
+      val (remote, ticket) = nativeInputConnection() ?: return null
+      val current = { PhoneControlCua.observationEpoch(app) == consent && isNativeInputConnection(remote, ticket) &&
+        NativeShizukuFacts.shared.token().sameConnectionAs(ticket) &&
+        (target == null || cuaPrepared.current(target) && target.consent == consent &&
+          target.readinessEpoch == cuaReadinessEpoch.get() && target.generation == ticket.generation && target.epoch == ticket.epoch &&
+          VdisplayController.isNativeDisplayAllocationCurrent("virtual-1", target.displayId, target.allocationId) &&
+          preparationDeadline != null && SystemClock.elapsedRealtime() < preparationDeadline) }
+      var measured: Int? = null
+      com.dsharnessmobile.shell.nativecontrol.refreshBoundCua(NativeShizukuFacts.shared, ticket, current,
+        running = { runCatching { Shizuku.pingBinder() }.getOrNull() },
+        granted = { runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrNull() },
+        bound = { runCatching { remote.asBinder().pingBinder() }.getOrDefault(false) },
+        protocol = { runCatching {
+          cuaOwnerAcknowledged(remote, ticket) &&
+            remote.protocolVersion() >= ShizukuUserServiceBridge.PROTOCOL_VERSION &&
+            cuaOwnerAcknowledged(remote, ticket)
+        }.getOrDefault(false) },
+        uid = { runCatching { remote.uid() }.getOrNull() },
+        windows = {
+          val result = mutableMapOf<Int, com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities>()
+          for (allocation in VdisplayController.nativeDisplayAllocations().take(MAX_OBSERVED_DISPLAYS)) {
+            val id = allocation.display.displayId
+            if (!current() || id <= 0) continue
+            if (target != null && (target.displayId != id || target.allocationId != allocation.allocationId ||
+                allocation.alias != "virtual-1")) continue
+            // No pixels/text/editor or real-display query, only actual selected root and capture token.
+            val deadline = minOf(SystemClock.elapsedRealtime() + 4_000L, preparationDeadline ?: Long.MAX_VALUE)
+            val allowed = { current() && SystemClock.elapsedRealtime() < deadline && cuaBindingAllowed(app, consent) }
+            val bits = com.dsharnessmobile.shell.nativecontrol.probeCuaPassiveCapabilities(
+              modern = { if (allowed()) remote.cuaVirtualCapabilities(id, allocation.alias, deadline) else 0 },
+              legacy = { allowed() && remote.cuaVirtualWindowAvailable(id, deadline) },
+              unimplemented = { it is android.os.RemoteException && it.message == "Method cuaVirtualCapabilities is unimplemented." },
+            )
+            if (current() && SystemClock.elapsedRealtime() < deadline &&
+              VdisplayController.isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId)) {
+              // Revocation can race the remote metadata query; invalidate before any publication.
+              if (!cuaBindingAllowed(app, consent)) {
+                NativeShizukuFacts.shared.onGranted(ticket, null)
+                break
+              }
+              result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, bits, allocation.allocationId)
+              if (target != null) measured = bits
+            }
+          }
+          result
+        })
+      return measured.takeIf { current() }
+    } finally { cuaObservationLock.unlock() }
   }
 
   private class NativeInputObservation(val capabilities: Int, val token: LinkToken)

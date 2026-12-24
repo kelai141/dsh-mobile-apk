@@ -73,6 +73,46 @@ internal fun probeCuaPassiveCapabilities(
   if (unimplemented(failure) && runCatching(legacy).getOrDefault(false)) 2 else 0
 }
 
+/** One bounded metadata convergence for an observed owned display and an exact consent/connection. */
+internal data class PreparedCuaTarget(
+  val displayId: Int, val allocationId: Long, val consent: Long, val generation: Long, val epoch: Long,
+  val readinessEpoch: Long = 0L,
+)
+
+/** Deduplicate concurrent initial readiness requests. A late old target cannot replace a new allocation. */
+internal class PreparedCuaObservation {
+  private val latest = java.util.concurrent.atomic.AtomicReference<PreparedCuaTarget?>()
+  fun begin(target: PreparedCuaTarget): Boolean {
+    if (target.displayId <= 0 || target.allocationId <= 0) return false
+    while (true) {
+      val previous = latest.get()
+      if (previous == target || previous != null && (target.allocationId < previous.allocationId ||
+          target.consent < previous.consent || target.generation < previous.generation || target.epoch < previous.epoch ||
+          target.readinessEpoch < previous.readinessEpoch)) return false
+      if (latest.compareAndSet(previous, target)) return true
+    }
+  }
+  fun current(target: PreparedCuaTarget) = latest.get() == target
+}
+
+/** Do not wait for the 10s steady heartbeat after showing a new window. This loop is
+ * metadata-only, never reopens the starter, grants permission, or dispatches input.
+ * Its absolute deadline applies to every retry; late evidence cannot escape. */
+internal const val CUA_FIRST_WINDOW_BUDGET_MS = 3_500L
+internal fun refreshPreparedCuaReadiness(
+  now: () -> Long, current: () -> Boolean, pause: (Long) -> Unit, probe: (Long) -> Boolean,
+  finish: Long = now() + CUA_FIRST_WINDOW_BUDGET_MS,
+): Boolean {
+  for (delay in listOf(0L, 150L, 400L, 800L)) {
+    if (!current() || finish - now() <= delay) return false
+    if (delay > 0) pause(delay)
+    if (!current() || now() >= finish) return false
+    val deadline = minOf(finish, now() + 2_250L)
+    if (probe(deadline) && current() && now() < deadline) return true
+  }
+  return false
+}
+
 /** Exact owned allocation's starter lifecycle. A call reaching show() is never retried. */
 internal class CuaStarterProgress(private val automatic: Boolean) {
   private var attempts = 0

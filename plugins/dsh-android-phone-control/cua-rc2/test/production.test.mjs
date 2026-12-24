@@ -79,6 +79,11 @@ test('standard RC2 model request declares one official CUA after enable, none af
           revision: state.invalid ? {} : state.revision }
       } else if (req.method === 'capabilities') {
         state.reads++
+        if (state.stallCapabilitiesAt === state.reads) {
+          state.stalledCapability = true
+          socket.once('close',()=>{state.stalledCapabilityClosed=true})
+          done(); return
+        }
         const awaitingWindow = state.delayedTreeSamples > 0
         if (awaitingWindow) state.delayedTreeSamples--
         const ops = state.noTree || awaitingWindow ? [] : ['snapshot','nodeText','click','setText','screenshot']
@@ -106,9 +111,10 @@ test('standard RC2 model request declares one official CUA after enable, none af
         } else if (state.prepareUnknown) body={...base,ok:false,code:'cua-prepare-unknown',executed:'unknown'}
         else {
           state.virtual=true
-          // Real Android window publication may lag the allocation receipt.
-          // Only the initial fixture holds the first two read-only samples.
-          if (state.prepareCalls===1) state.delayedTreeSamples=2
+          // Real Shizuku tree publication can lag past the old two-second
+          // settling window. Only the first authorized allocation takes a
+          // bounded sequence of negative, read-only samples to become ready.
+          if (state.prepareCalls===1) state.delayedTreeSamples=14
           body={...base,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
         }
       } else if (req.method === 'execute') {
@@ -197,7 +203,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.equal(ctx.computerUse.providerName,'dsh-cua')
   const beforeColdReads=state.reads
   const shellCaps=await call('getCapabilities')
-  assert.ok(state.reads>=beforeColdReads+4,'missing allocation, two delayed-window reads, then verified tree')
+  assert.ok(state.reads>=beforeColdReads+16,'missing allocation, fourteen delayed-window reads, then verified tree')
   assert.equal(state.delayedTreeSamples,0)
   assert.equal(shellCaps.permissions.accessibility,false)
   assert.deepEqual(shellCaps.android,{screenId:'virtual-1',reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
@@ -337,6 +343,23 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.equal((await call('getCapabilities')).android.treeRead,false)
   assert.equal(state.prepareCalls,beforePrepare+7,'native presentation refusal is not permission to retry')
   state.noTree=false;state.starterRefuse=false
+
+  // A stalled metadata read near the end of first-window convergence must
+  // consume the same overall discovery deadline, not another full IPC wait.
+  // Preserve the last real no-tree observation and never replay preparation.
+  state.virtual=false;state.noTree=true
+  state.stallCapabilitiesAt=state.reads+18
+  const beforeSettling=state.prepareCalls
+  const timeoutCaps=await call('getCapabilities')
+  assert.equal(timeoutCaps.android.reason,'ANDROID_TREE_UNAVAILABLE')
+  assert.equal(timeoutCaps.android.treeRead,false)
+  await sleep(0)
+  assert.equal(state.stalledCapability,true)
+  assert.equal(state.stalledCapabilityClosed,true)
+  assert.equal(state.prepareCalls,beforeSettling+1)
+  state.noTree=false
+  assert.equal((await call('getCapabilities')).android.treeRead,true)
+  assert.equal(state.prepareCalls,beforeSettling+1,'fresh read recovers without another native request')
   state.invalid=true
   assert.deepEqual(await step(),[])
   state.invalid=false; state.revision='153'

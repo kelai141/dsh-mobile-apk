@@ -492,7 +492,12 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     val deadline = minOf(deadlineMs, now + 4_000L)
     // No capture, editor query, text or coordinate gesture probe here.
     val window = NativeShizukuTree.virtualWindowCapabilities(displayId, minOf(deadline, now + 2_000L))
-    val capture = if (NativeShizukuCapture.available(displayId, alias, deadline)) 8 else 0
+    // No reader yet: a SF token cannot make a CUA app tree valid. Save that budget
+    // for the next bounded metadata observation. A screenshot probe must not erase
+    // a rooted tree by exhausting the whole reply budget.
+    val captureDeadline = deadline - 120L
+    val capture = if (window and 2 != 0 && SystemClock.elapsedRealtime() < captureDeadline &&
+      NativeShizukuCapture.available(displayId, alias, captureDeadline)) 8 else 0
     return window or capture
   }
 
