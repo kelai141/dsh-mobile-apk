@@ -64,3 +64,38 @@ internal object PhoneControlCua {
     return new.wire
   }
 }
+
+/** A user-opened, inert sample on the app's own virtual display. Never starts or moves an Activity. */
+internal object CuaReviewPage {
+  // Only weak refs; Android owns the shown window. Always recheck consent/actual target on the UI thread.
+  private var last = java.lang.ref.WeakReference<android.app.Presentation>(null)
+  private var owner = java.lang.ref.WeakReference<android.app.Activity>(null)
+  fun close(activity: android.app.Activity) {
+    if (owner.get() !== activity) return
+    runCatching { last.get()?.dismiss() }; last.clear(); owner.clear()
+  }
+  fun show(activity: android.app.Activity) {
+    try { showOwned(activity) } catch (_: RuntimeException) { /* invalid/removed secondary window; no fallback */ }
+  }
+  private fun showOwned(activity: android.app.Activity) {
+    if (!PhoneControlCua.status(activity).let { it.enabled && it.connectorReady }) return
+    val slot = VdisplayController.nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" } ?: return
+    if (slot.display.displayId <= 0 || !slot.display.isValid || last.get()?.isShowing == true) return
+    val panel = android.app.Presentation(activity, slot.display)
+    val c = panel.context
+    val box = android.widget.LinearLayout(c).apply {
+      orientation = android.widget.LinearLayout.VERTICAL
+      val pad = (20*c.resources.displayMetrics.density).toInt();setPadding(pad,pad,pad,pad)
+    }
+    val value = android.widget.EditText(c).apply { hint = "输入测试文本"; isSingleLine = true }
+    val message = android.widget.TextView(c).apply { text = "尚未点击" }
+    box.addView(android.widget.TextView(c).apply { text = "CUA 本地测试页"; textSize = 22f })
+    box.addView(value);box.addView(android.widget.Button(c).apply {
+      text = "测试点击";setOnClickListener { message.text = "已点击" }
+    });box.addView(message)
+    box.addView(android.widget.Button(c).apply { text = "关闭测试页";setOnClickListener { panel.dismiss() } })
+    panel.setContentView(box)
+    // Never retry a failed secondary window on display 0.
+    panel.show();last = java.lang.ref.WeakReference(panel);owner = java.lang.ref.WeakReference(activity)
+  }
+}

@@ -94,9 +94,9 @@ class NativeControlDispatcherTest {
   }
 
   @Test fun managedBoundCallRequiresBothTokensAndDoesNotLeakOrReplayAfterRevocation() {
-    val r = request().put("expectedRevision", "8")
+    val r = request().put("expectedRevision", "8").put("screenId", "virtual-1")
     for (scenario in listOf("missing", "off", "no-channel", "old", "gate", "after", "ok")) {
-      val f = Fixture().apply { plan.put("revision", "8"); dispatchRevision = "8" }
+      val f = Fixture().apply { plan.put("revision", "8").put("screenId", "virtual-1").put("displayId", 9); dispatchRevision = "8" }
       val d = NativeControlDispatcher(f.core, { JSONObject() }, f.platform) {
         val stale = scenario == "old" || scenario == "gate" && "validateDispatch" in f.calls ||
           scenario == "after" && f.sdkCalls > 0
@@ -112,6 +112,33 @@ class NativeControlDispatcherTest {
         assertFalse(result.has("data")); assertFalse(result.has("receipt"))
       }
       assertFalse("fallbackUnavailableA11y" in f.calls)
+    }
+  }
+
+  @Test fun managedSocketRejectsOldPhoneRoutesButNotIndependentBrowserAdmission() {
+    for (enabled in listOf(false, true)) {
+      val f = Fixture()
+      val d = NativeControlDispatcher(f.core, { JSONObject() }, f.platform) { CuaRuntimeStatus(enabled, true, "11") }
+      for (raw in listOf(request(), request().put("operation", "vdCreate"), request().put("screenId", "virtual-1"),
+        request().put("expectedRevision", "8").put("cuaRevision", "11"))) {
+        val out = d.handle(raw, NativeControlSocketServer.Cancellation())
+        assertEquals("cua-unavailable", out.getString("code"));assertEquals("no", out.getString("executed"))
+      }
+      assertTrue(f.calls.isEmpty());assertEquals(0, f.sdkCalls)
+      d.handle(request().put("operation", "browserCaps"), NativeControlSocketServer.Cancellation())
+      assertTrue("prepare" in f.calls)
+    }
+  }
+
+  @Test fun managedReceiptCannotRecoverScreenPayloadWithoutCurrentObservation() {
+    for (enabled in listOf(false,true)) {
+      val f = Fixture()
+      val d = NativeControlDispatcher({ req ->
+        assertEquals("operationStatus", req.getString("kind"))
+        json("""{"ok":true,"executed":"yes","screenId":"virtual-1","receipt":{"data":{"tree":{"snapshotId":"private"}}}}""")
+      }, { error("not reading facts") }, f.platform) { CuaRuntimeStatus(enabled,true,"8") }
+      val out = d.handle(json("""{"protocolVersion":1,"method":"status","callId":"previous"}"""), NativeControlSocketServer.Cancellation())
+      assertEquals("yes", out.getString("executed"));assertFalse(out.has("receipt"));assertFalse(out.has("tree"));assertFalse(out.has("data"))
     }
   }
 

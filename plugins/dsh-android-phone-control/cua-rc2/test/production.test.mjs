@@ -4,6 +4,7 @@ import net from 'node:net'
 import { syncBuiltinESMExports } from 'node:module'
 import { Duplex } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
+import { createCuaApi } from '@deepseek-ai/dsh-cua/api'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
@@ -25,7 +26,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const dir = '/data/user/0/org.dsh.fixture/files'
   const previous = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
-  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, actions: [], reads: 0 }
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, actions: [], reads: 0, text:'initial' }
   const wire = t.mock.method(net, 'createConnection', ({path}) => {
     assert.equal(path, dir + '/.native-control/control-v1.sock')
     const socket = new Duplex({read() {}, write(buf, _, done) {
@@ -47,7 +48,15 @@ test('standard RC2 model request declares one official CUA after enable, none af
           shizuku:{...measured, installed:'yes', running:'yes', granted:'yes', bound:'yes', functionalReady:'yes', serverUid:{kind:'shell2000'}} } }
       } else if (req.method === 'execute') {
         state.actions.push(req)
-        body = { ...base, ok:false, code:'stale-target', executed:'no', screenId:req.screenId, callId:req.callId }
+        assert.equal(req.cuaRevision,state.revision)
+        assert.equal(req.expectedRevision,'77')
+        assert.equal(req.screenId,'virtual-1')
+        body = { ...base, code:'performed', executed:'yes', screenId:req.screenId, callId:req.callId }
+        if (req.operation === 'snapshot') body.tree = { screenId:'virtual-1', epoch:'4', generation:'1', displayId:8,
+          logicalWidth:400, logicalHeight:800, complete:true, snapshotId:'5', nodeCount:1, nodeDefaults:{visible:true,enabled:true},
+          nodes:[{ref:'e4:g1:s5:n1',role:'input',clickable:true,editable:true,readOnly:false,text:state.text}] }
+        else if (req.operation === 'setText') state.text=req.args.text
+        else assert.equal(req.operation,'click')
       } else throw Error('unexpected native frame '+req.method)
       const bytes=Buffer.from(JSON.stringify(body)), header=Buffer.alloc(4)
       header.writeUInt32BE(bytes.length)
@@ -66,6 +75,8 @@ test('standard RC2 model request declares one official CUA after enable, none af
   ctx.provide('agents', new Map([[agent.id,agent]]))
   ctx.provide('sessions', new Map([[session.id, session]]))
   ctx.provide('sandboxPolicy', {resolve: () => ({mode:'danger-full-access'})})
+  ctx.provide('userQuestions',{async ask({questions}){assert.match(questions[0].question,/virtual-1/)
+    return {answers:[{id:questions[0].id,selected:['Allow for this session']}]}}})
   const sections=new Set()
   let offer
   ctx.provide('systemPrompt',{tools(fn){offer=fn;return ()=>{}}, getSectionOrder:()=>1,
@@ -102,6 +113,17 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await step(),['cua'])
   assert.notEqual(ctx.tools.get('cua',agent),initial)
   assert.equal((await call('getCapabilities')).permissions.accessibility,true)
+  const api=createCuaApi(({method,params})=>call(method,params))
+  const select=async()=>{const app=await api.getApp('virtual-1');return app.getWindow((await app.getWindows())[0].windowId)}
+  const window=await select()
+  assert.match(await window.getAccessibilityTree(),/initial/)
+  await window.invoke('e4:g1:s5:n1')
+  await assert.rejects(window.invoke('e4:g1:s5:n1'),/STALE_SNAPSHOT/)
+  await window.getAccessibilityTree()
+  await window.setValue('e4:g1:s5:n1','single-write')
+  assert.match(await window.getAccessibilityTree(),/single-write/)
+  const expectedOps=['snapshot','click','snapshot','setText','snapshot']
+  assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
   state.invalid=true
   assert.deepEqual(await step(),[])
   state.invalid=false; state.revision='153'
@@ -110,7 +132,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await step(),[])
   state.connector=false
   assert.deepEqual(await step(),[])
-  assert.deepEqual(state.actions,[])
+  assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
   assert.equal(session.modelState,'preserved')
   await provider.dispose()
   assert.deepEqual(names(),[])

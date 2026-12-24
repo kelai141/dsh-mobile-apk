@@ -163,6 +163,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
       if (probe !== 'ready') expect(shizuku.textContent).not.toContain('已就绪')
       const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
       expect(gate.disabled).toBe(true)
+      expect(gate.getAttribute('aria-label')).toBe('实验性手机操控')
       expect(gate.getAttribute('aria-checked')).toBe('false')
       gate.click()
     }
@@ -201,8 +202,9 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const state = () => JSON.stringify({ managed: true, enabled, connectorReady: true, accessibility: false, shell: true })
     const display = () => JSON.stringify({ state: active ? 'active' : 'ready', ok: true })
     const create = vi.fn(() => { active = true; return display() })
+    const openPage = vi.fn(() => JSON.stringify({requested: true}))
     const el = await render({ getPhoneControlStatus: state, setPhoneControlStatus: state, getScreenScope: () => 'virtual-only',
-      vdisplayStatus: display, vdisplayCreate: create })
+      vdisplayStatus: display, vdisplayCreate: create, vdisplayReviewPage: openPage })
     const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
     await act(async () => { gate.click() })
     expect(gate.getAttribute('aria-checked')).toBe('false')
@@ -215,7 +217,36 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(button).toBeTruthy()
     await act(async () => { button!.click() })
     expect(create).toHaveBeenCalledTimes(1)
+    expect(openPage).not.toHaveBeenCalled()
+    const sample = [...el.querySelectorAll('button')].find(b => b.textContent === '打开测试页')
+    expect(sample).toBeTruthy()
+    await act(async () => { sample!.click() })
+    expect(openPage).toHaveBeenCalledTimes(1)
+    expect(el.textContent).toContain('已请求打开本地测试页')
     expect(el.textContent).not.toContain('创建虚拟屏')
+  })
+
+  it.each(['real-only', 'all'] as const)('托管 CUA 不在范围 %s 下暗示已可控制', async (scope) => {
+    const setScreenScope = vi.fn()
+    const status = () => JSON.stringify({ managed: true, enabled: true, connectorReady: false, accessibility: false, shell: true })
+    const el = await render({ getPhoneControlStatus: status, setPhoneControlStatus: status, getScreenScope: () => scope, setScreenScope })
+    expect(el.textContent).toContain('当前范围不加载 CUA')
+    expect(el.textContent).toContain('CUA 不会读取或控制任何屏幕')
+    expect(el.textContent).not.toContain('都可被模型读取和控制')
+    await enter(el, '高级设置与诊断')
+    expect(el.textContent).toContain('选择其他范围会停止 CUA，不会开放真实屏幕')
+    expect(setScreenScope).not.toHaveBeenCalled()
+  })
+
+  it('仅有无障碍且无已创建的虚拟屏时，解释冷启动限制且不自动建屏', async () => {
+    const state = () => JSON.stringify({managed: true, enabled: true, connectorReady: true, accessibility: true, shell: false})
+    const create = vi.fn()
+    const el = await render({getPhoneControlStatus: state, setPhoneControlStatus: state, getScreenScope: () => 'virtual-only',
+      vdisplayStatus: () => JSON.stringify({state: 'blocked'}), vdisplayCreate: create})
+    expect(el.textContent).toContain('新建虚拟屏需另有可用的 Shizuku 或 su')
+    await enter(el, '虚拟屏设置')
+    expect(el.textContent).not.toContain('创建虚拟屏')
+    expect(create).not.toHaveBeenCalled()
   })
 
   it('探测失败后不复述上一次就绪提示', async () => {

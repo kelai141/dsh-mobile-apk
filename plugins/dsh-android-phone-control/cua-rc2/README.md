@@ -6,6 +6,13 @@ The production entry `lib/android-cua-production.mjs` replaces the legacy model-
 
 Discovery is not screen access. This candidate targets **virtual-1 only**. Create the virtual screen explicitly in Android settings if it does not exist. A measured Shizuku shell reader can return a tree but not screenshots, clicks or input. Action availability still depends on the active Android channel, target, permission, full-access session and measurement. A master/connector lifecycle revision and the separate native policy revision both bind dispatch; recovery requires new handles.
 
+### On-device acceptance (managed candidate; not evidence of a device pass)
+
+1. In 手机控制 retain/select 仅虚拟屏幕 and explicitly turn on 手机控制. The ordinary chat should declare one official `cua`, not the legacy Android phone tools. Discovery does not grant permission to act: the existing DSH session permission must allow `danger-full-access`. Real-only or all-screen preferences are preserved but this candidate does not enable CUA for those scopes.
+2. If there is no existing target, explicitly create it in 虚拟屏设置. Cold creation needs the existing Shizuku or root allocation path; accessibility alone does not create a display. Select 打开测试页 after virtual-1 is active. This opens an app-owned sample with an input and a button on that display only, not a third-party app launcher. There is no automatic creation, launch, pairing or retry. An already authorized but disconnected Shizuku service may need Shizuku 授权 → 刷新状态.
+3. In a standard session, ask for the test page's current text. Shizuku-only can inspect a verified tree; it cannot click, type or take a screenshot. With measured accessibility support, ask to press 测试点击 once and verify 已点击; then enter unique text once and read it back without resubmitting. If capture is offered, check both the model image and the normal preview from the same call.
+4. Leave settings for more than a minute, then check the same session's tool list again. Disable the master, remove the last connector, or change scope: `cua` should disappear on the next step without restarting the engine. After reconnecting or recreating the display, require new handles; an in-flight receipt may be unknown, never replay it. The independent browser/shell tools and Android authorizations are not phone-control tools and are not revoked by this switch.
+
 ## Earlier isolated diagnostic (code 91)
 
 Stacked on #2054. This is an opt-in replacement rehearsal, not a default

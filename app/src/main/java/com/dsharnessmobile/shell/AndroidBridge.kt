@@ -87,6 +87,7 @@ class AndroidBridge(
   private val onBrowserHostIdentity: (String) -> String = { _ -> """{"ok":false,"reason":"browser-host-not-wired"}""" },
   /** VirtualDisplay lifecycle is owned by the trusted Files-sidebar panel; no generic shell is exposed. */
   private val onVdisplayStatus: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
+  private val onVdisplayReviewPage: () -> String = { """{"ok":false}""" },
   private val onVdisplayCreate: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
   private val onVdisplayDestroy: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
   private val onVdisplayBounds: (String) -> String = { _ -> """{"ok":false,"code":"vdisplay-not-wired"}""" },
@@ -566,6 +567,9 @@ class AndroidBridge(
   /** Virtual-display state/actions for the trusted Files-sidebar panel. */
   @JavascriptInterface
   fun vdisplayStatus(): String = trusted { onVdisplayStatus() }
+
+  @JavascriptInterface
+  fun vdisplayReviewPage(): String = trusted { onVdisplayReviewPage() }
 
   @JavascriptInterface
   fun vdisplayCreate(): String = trusted { onVdisplayCreate() }

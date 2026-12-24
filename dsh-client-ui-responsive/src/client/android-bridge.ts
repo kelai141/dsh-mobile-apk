@@ -199,6 +199,7 @@ export interface AndroidShellBridge {
   browserHostIdentity?: (payload: string) => string
   /** VirtualDisplay state/actions, exposed only to the trusted Files-sidebar UI. */
   vdisplayStatus?: () => string
+  vdisplayReviewPage?: () => string
   vdisplayCreate?: () => string
   vdisplayDestroy?: () => string
   vdisplayBounds?: (bounds: string) => string

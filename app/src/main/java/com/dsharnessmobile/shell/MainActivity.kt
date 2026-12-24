@@ -1308,7 +1308,7 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
-    attachmentDownloads?.close()
+    CuaReviewPage.close(this); attachmentDownloads?.close()
     // 视频必须与播放器一起在这里终结；否则 Activity 重建后播放器仍在后台解码。
     finishSplash("destroy", animate = false)
     splashOverlay = null
@@ -2018,6 +2018,12 @@ class MainActivity : ComponentActivity() {
         onBrowserHostClose = { browserHost.close() },
         onBrowserHostIdentity = { payload -> browserHost.identity(payload) },
         onVdisplayStatus = { VdisplayController.status(this).toString() },
+        onVdisplayReviewPage = {
+          val accepted = PhoneControlCua.status(this).let { it.enabled && it.connectorReady } &&
+            VdisplayController.nativeDisplayAllocations().any { it.alias == "virtual-1" && it.display.displayId > 0 }
+          if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
+          org.json.JSONObject().put("requested", accepted).toString()
+        },
         onVdisplayCreate = { VdisplayController.create(this).toString() },
         onVdisplayDestroy = { VdisplayController.destroy(this).toString() },
         onVdisplayBounds = { bounds -> vdisplayHost.setStageBounds(bounds) },
