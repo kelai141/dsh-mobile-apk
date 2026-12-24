@@ -76,6 +76,16 @@ internal class NativeShizukuFacts(
     if (shellReady(now))
       "$currentGeneration:$epoch:$cuaFactEpoch" else null
   }
+  /** Managed discovery needs the live binding's acknowledged app owner as well as fresh
+   * functional/UID facts: another status or identity path can publish those before configure. */
+  fun cuaShellIdentityForBinding(generation: Long, servicePresent: Boolean, connectedAge: Long,
+    ownerAckAge: Long): String? = synchronized(lock) {
+    if (!servicePresent || connectedAge <= 0 || ownerAckAge != connectedAge || currentGeneration != generation)
+      return@synchronized null
+    val now = clock()
+    if (shellReady(now)) "$currentGeneration:$epoch:$cuaFactEpoch" else null
+  }
+
   // Detect a period of expired evidence even if the next poll sees only a refreshed yes.
   private fun <T> changed(old: Timed<T>?, value: T?, now: Long) =
     old != null && (old.value != value || !fresh(old.atMs, now))

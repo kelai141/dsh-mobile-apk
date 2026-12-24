@@ -102,6 +102,43 @@ class NativeShizukuFactsTest {
     assertFalse(observer.contains("configureIfNeeded("))
   }
 
+  @Test fun managedStatusCannotAdvertiseShellFromEarlierUnacknowledgedPhysicalFacts() {
+    val old = healthy()
+    // Model the independent ordinary status/probe/identity publication: all physical facts
+    // already say yes and uid is 2000, but the caller's actual owner ack has not landed.
+    val physical = facts.cuaShellIdentity()
+    assertTrue(physical != null)
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,100,-1))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,100,99))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,false,100,100))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,0,0))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation+1,true,100,100))
+    assertEquals(physical,facts.cuaShellIdentityForBinding(old.generation,true,100,100))
+    // New Binder age/generation cannot inherit the previous acknowledgement.
+    now += 1
+    facts.onBindStarted(old.generation+1)
+    val current = healthy(old.generation+1)
+    assertTrue(facts.cuaShellIdentity() != null)
+    assertNull(facts.cuaShellIdentityForBinding(current.generation,true,101,100))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,100,100))
+    val accepted = facts.cuaShellIdentityForBinding(current.generation,true,101,101)
+    assertTrue(accepted != null && accepted != physical)
+    now += NativeShizukuFacts.DEFAULT_TTL_MS + 1
+    assertNull(facts.cuaShellIdentityForBinding(current.generation,true,101,101))
+
+    val base = "app/src/main/java/com/dsharnessmobile/shell/"
+    val read = repoFile(base+"PhoneControlCua.kt").readText().substringAfter("private fun read(")
+      .substringBefore("private fun Binding.ready(")
+    assertTrue(read.contains("val shell = ShizukuTransport.cachedCuaShellIdentity()"))
+    assertFalse(read.contains("NativeShizukuFacts.shared.cuaShellIdentity()"))
+    val snapshot = repoFile(base+"ShizukuTransport.kt").readText().substringAfter("internal fun cachedCuaShellIdentity(")
+      .substringBefore("internal fun cuaAlreadyAuthorizedShell(")
+    assertTrue(snapshot.contains("synchronized(lock)"))
+    assertTrue(snapshot.contains("bindState.currentGeneration, service != null, connectedAt, configuredForAge"))
+    for (forbidden in listOf("pingBinder(", "ensureBound(", "configureIfNeeded(", "requestPermission(", "remote.uid("))
+      assertFalse("managed identity getter must not: "+forbidden, snapshot.contains(forbidden))
+  }
+
   @Test fun cuaDiscoveryRequiresFreshShellAndDoesNotReuseLeaseAfterProbeFailureOrUidChange() {
     assertNull(facts.cuaShellIdentity())
     val t = healthy()
