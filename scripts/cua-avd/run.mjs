@@ -224,7 +224,10 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
   const prompt='cua'+randomBytes(8).toString('hex')
   const answer='reply'+randomBytes(8).toString('hex')
   const sc=begin(label,prompt,expect,reader,answer,action)
-  if(await device.evaluate(point,'selected')!==sid)throw Error('session changed')
+  // After first send, the official workspace chip is absent. The HTML session
+  // marker is the same official ID used by exercise() durable history and the
+  // guarded send click below. Do not navigate or fall back to another session.
+  await waitFor('exact mounted official session',()=>device.evaluate(expected=>document.documentElement.getAttribute('data-dsh-session-id')===expected,sid),15)
   await waitFor('visible editor',()=>clickDom(device,'editor'))
   await shell('input','text',prompt)
   await waitFor('exact scenario draft',()=>device.evaluate(m=>[...document.querySelectorAll('[data-composer-card] [contenteditable=true],[data-composer-card] textarea')].some(e=>(e.value??e.innerText??'').trim()===m),prompt))

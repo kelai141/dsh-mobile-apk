@@ -1,0 +1,64 @@
+name: Managed CUA exact APK smoke recovery
+on:
+  push:
+    branches: [native/cua93-avd-validation]
+    paths: ['ci/candidates/rc2-x86-managed-avd-smoke2.request']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IMAGE: modern
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Isolated test harness negative controls
+        run: |
+          set -eu
+          python3 scripts/cua-avd/verify_test.py
+          python3 scripts/cua-avd/reuse_test.py
+          node --test scripts/cua-avd/provider.test.mjs
+      - name: Download exact immutable original build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p .deploy-tmp/avd
+          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17772338310"
+          curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" "$endpoint" > .deploy-tmp/avd/artifact.json
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$endpoint/zip" > .deploy-tmp/avd/source.zip
+      - name: Verify fixed source tree and exact original candidate ZIP/APK/Manifest
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/cua-avd/verify-reuse.py
+      - name: Real Android APK, private channels and official CUA turn
+        run: bash scripts/cua-avd/emulator.sh
+      - name: Save bounded evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-avd-evidence-${{ github.run_id }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7

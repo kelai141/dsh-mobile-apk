@@ -29,6 +29,9 @@ def main():
             and os.environ['GITHUB_REF']=='refs/heads/native/cua93-avd-validation'
             and os.environ['GITHUB_EVENT_NAME']=='push' and re.fullmatch('[a-f0-9]{40}',sha)
             and subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()==sha,'wrong isolated source')
+    verify_artifact(sha,os.environ['GITHUB_RUN_ID'])
+
+def verify_artifact(sha,run_id):
     folder=ROOT/'.deploy-tmp/avd'
     source=folder/'input'
     files=['dsh-mobile-apk-v0.15.0-preview-cua-avd93-x86_64.apk','rc1-proof.json','SHA256SUMS']
@@ -46,6 +49,6 @@ def main():
     shutil.copyfile(apk,folder/'candidate.apk')
     evidence=folder/'evidence';evidence.mkdir(exist_ok=False)
     (evidence/'identity.json').write_text(json.dumps(dict(commit=sha,abi='x86_64',apkSha256=digest,
-        version='0.3.0-rc.2',versionCode=93,versionName='0.15.0-preview-cua-avd93',workflowRun=os.environ['GITHUB_RUN_ID'])))
+        version='0.3.0-rc.2',versionCode=93,versionName='0.15.0-preview-cua-avd93',workflowRun=run_id)))
     print('Verified same-run x86_64 managed AVD APK SHA256 and embedded runtime:',digest)
 if __name__=='__main__':main()
