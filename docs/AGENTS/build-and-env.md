@@ -550,3 +550,7 @@ node scripts/source-build/prepare-harness-rc1.mjs --abi x86_64 --out "$candidate
 仅在 main 通过专用 workflow 触发，首次添加 `ci/candidates/rc2-arm64-cua-v92.request`（固定内容 `rc2-arm64-managed-code92`）或提供实际完整 main SHA 手动重跑。code92 使用 `managed-rc2` 产品入口而非 code91 的隔离入口；保持旧版本构建路径与历史签名。产物门禁检查两个 profile、实际包入口与 RC2 官方依赖；这不代表真机升级/会话注册和交互已验收，需另测。仅上传候选 APK、证明和 SHA256SUMS，不发布。
 
 Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/actions/runs/51576492538) 在完整插件单测门禁发现旧四方法断言未涵盖私有只读 `cuaStatus`，未生成 APK。修复并合入以后，独立恢复入口仅接受新增一次 `ci/candidates/rc2-arm64-cua-v92-recovery-51576492538.request`（内容 `rc2-arm64-managed-code92-recovery-51576492538`），要求首次请求已经存在、当前 main 的触发提交只新增这个请求，禁止原请求重放；其余出包验证、历史签名、ABI、安装号不变。
+
+### RC2 ARM64 managed CUA code93 候选
+
+仅在最终 main 首次单独新增 `ci/candidates/rc2-arm64-cua-v93.request`（固定一行 `rc2-arm64-managed-code93`）时触发。前置检查必须在 LFS 之前确认实际 checkout SHA、main 推送、前一提交为第一父提交、无历史请求、无其他文件改动；拒绝其他安装号/后缀/ABI/引擎或混用 code91/92 参数，也不开放手动重放。本次使用 `0.15.0-preview-cua-test93` / code93 / ARM64、RC2 managed 入口及历史 v1/v2/v3 签名；最终 APK 验证真实 Manifest typed bool、两个打包 profile、实际包入口与官方依赖。仅上传 APK、证明、SHA256SUMS；不发 Release。包内证明不等价于 ARM64 真机验收。
