@@ -97,6 +97,35 @@ class NativeVirtualDisplayDeviceTest {
     }
   }
 
+  /** Isolated public API35 negative control: the old allocation omitted PRESENTATION.
+   * No real screen, other app or system overlay is read or manipulated. */
+  @Test fun oldManagedFlagsCannotHostPresentationOnApi35() {
+    val instr = InstrumentationRegistry.getInstrumentation()
+    assumeTrue("Dedicated API35 managed AVD only",
+      InstrumentationRegistry.getArguments().getString("managedCuaTest") == "yes" && android.os.Build.VERSION.SDK_INT == 35)
+    val ctx = instr.targetContext
+    val dm = ctx.getSystemService(android.hardware.display.DisplayManager::class.java)
+    val reader = android.media.ImageReader.newInstance(160,240,android.graphics.PixelFormat.RGBA_8888,2)
+    val oldFlags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+      android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or (1 shl 6) or (1 shl 8) or (1 shl 7)
+    val control = checkNotNull(dm.createVirtualDisplay("DSH isolated presentation negative",160,240,160,reader.surface,oldFlags))
+    try {
+      val target = control.display
+      assertTrue(target.displayId > 0)
+      assertEquals(0,target.flags and android.view.Display.FLAG_PRESENTATION)
+      var rejected = false
+      instr.runOnMainSync {
+        try {
+          val panel = android.app.Presentation(ctx,target)
+          panel.setContentView(android.widget.TextView(panel.context).apply { text="isolated negative control" })
+          try { panel.show() } finally { runCatching { panel.dismiss() } }
+        } catch (_: android.view.WindowManager.InvalidDisplayException) { rejected=true }
+      }
+      android.util.Log.i("dsh-native-device-test","negative presentation displayId=${target.displayId} rejected=$rejected")
+      assertTrue("API35 must reject a public display without the presentation category",rejected)
+    } finally { control.release();reader.close() }
+  }
+
   @Test fun managedColdStartUsesRealOwnDisplayAllocationAndRejectsStaleLease() {
     val args = InstrumentationRegistry.getArguments()
     assumeTrue("Dedicated managed AVD only", args.getString("managedCuaTest") == "yes")
@@ -129,6 +158,10 @@ class NativeVirtualDisplayDeviceTest {
         val slot = VdisplayController.nativeDisplayAllocations().single()
         assertTrue(slot.display.displayId > 0)
         assertTrue(slot.display.isValid)
+        assertTrue("managed display must have the public presentation category",
+          slot.display.flags and android.view.Display.FLAG_PRESENTATION != 0)
+        android.util.Log.i("dsh-native-device-test",
+          "managed displayId=${slot.display.displayId} flags=${slot.display.flags} private=${slot.display.flags and android.view.Display.FLAG_PRIVATE != 0}")
         val reused = prepare(status().getString("revision"))
         assertEquals(reused.toString(),"cua-virtual-reused",reused.optString("code"))
         assertEquals(slot.allocationId,VdisplayController.nativeDisplayAllocations().single().allocationId)
@@ -153,6 +186,10 @@ class NativeVirtualDisplayDeviceTest {
           .put("args",JSONObject()))
         assertTrue(snapshot.toString(),snapshot.optBoolean("ok"))
         assertEquals("virtual-1",snapshot.getJSONObject("tree").getString("screenId"))
+        assertEquals(slot.display.displayId,snapshot.getJSONObject("tree").getInt("displayId"))
+        assertTrue("actual starter node was not rooted on the owned display",
+          snapshot.getJSONObject("tree").toString().contains("DeepCode 虚拟屏") ||
+            snapshot.getJSONObject("tree").toString().contains("DeepCode virtual screen"))
         VdisplayController.destroy(ctx, JSONObject().put("target","virtual-1"))
         assertNull(screen(caps(),"virtual-1"))
         assertTrue(prepare(status().getString("revision")).optBoolean("ok"))

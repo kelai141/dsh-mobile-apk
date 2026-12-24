@@ -62,7 +62,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const dir = '/data/user/0/org.dsh.fixture/files'
   const previous = process.env.DSH_FILES_DIR
   process.env.DSH_FILES_DIR = dir
-  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, a11yConnected:false, virtual: false, prepareCalls: 0, prepareUnknown:false, noTree:false, starterPending:null, starterUnknown:false, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, a11y: false, a11yConnected:false, virtual: false, prepareCalls: 0, prepareUnknown:false, noTree:false, delayedTreeSamples:0, starterPending:null, starterUnknown:false, starterRefuse:false, mode:'workspace-write', actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
   const wire = t.mock.method(net, 'createConnection', ({path}) => {
     assert.equal(path, dir + '/.native-control/control-v1.sock')
     const socket = new Duplex({read() {}, write(buf, _, done) {
@@ -79,7 +79,9 @@ test('standard RC2 model request declares one official CUA after enable, none af
           revision: state.invalid ? {} : state.revision }
       } else if (req.method === 'capabilities') {
         state.reads++
-        const ops = state.noTree ? [] : ['snapshot','nodeText','click','setText','screenshot']
+        const awaitingWindow = state.delayedTreeSamples > 0
+        if (awaitingWindow) state.delayedTreeSamples--
+        const ops = state.noTree || awaitingWindow ? [] : ['snapshot','nodeText','click','setText','screenshot']
         const measured = active => ({ displaySupport: {state: 'known', values: {8:active}}, supportedOps: {state:'known', ops:active?ops:[]}, displayOperations: {8:active?ops:[]} })
         body = { ...base, code: 'capabilities', scope: 'virtual-only', epoch:'4', revision:'77', operations:state.virtual?ops:[],
           screens: state.virtual ? [{ screenId:'virtual-1', generation:'1', displayId:8, rotation:0, width:400, height:800 }] : [],
@@ -93,6 +95,10 @@ test('standard RC2 model request declares one official CUA after enable, none af
         if (req.cuaStarter) {
           assert.equal(state.virtual,true,'resume never allocates')
           if (state.starterUnknown) body={...base,ok:false,code:'cua-starter-unknown',executed:'unknown'}
+          else if (state.starterRefuse) {
+            body={...base,ok:false,code:typeof state.starterRefuse==='string'?state.starterRefuse:'cua-starter-not-pending',executed:'no',screenId:null}
+            if(state.starterRefuse==='cua-starter-invalid-display') state.starterPending=null
+          }
           else {
             state.noTree=false;state.starterPending=null
             body={...base,code:'cua-starter-shown',executed:'yes',screenId:'virtual-1'}
@@ -100,6 +106,9 @@ test('standard RC2 model request declares one official CUA after enable, none af
         } else if (state.prepareUnknown) body={...base,ok:false,code:'cua-prepare-unknown',executed:'unknown'}
         else {
           state.virtual=true
+          // Real Android window publication may lag the allocation receipt.
+          // Only the initial fixture holds the first two read-only samples.
+          if (state.prepareCalls===1) state.delayedTreeSamples=2
           body={...base,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
         }
       } else if (req.method === 'execute') {
@@ -186,7 +195,10 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await step(),['cua'])
   const initial=ctx.tools.get('cua',agent)
   assert.equal(ctx.computerUse.providerName,'dsh-cua')
+  const beforeColdReads=state.reads
   const shellCaps=await call('getCapabilities')
+  assert.ok(state.reads>=beforeColdReads+4,'missing allocation, two delayed-window reads, then verified tree')
+  assert.equal(state.delayedTreeSamples,0)
   assert.equal(shellCaps.permissions.accessibility,false)
   assert.deepEqual(shellCaps.android,{screenId:'virtual-1',reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
   assert.equal(state.prepareCalls,1,'lazy preparation occurs once after explicit Android scope/master')
@@ -311,6 +323,20 @@ test('standard RC2 model request declares one official CUA after enable, none af
   state.starterPending='8:72';state.starterUnknown=false
   assert.equal((await call('getCapabilities')).android.treeRead,true)
   assert.equal(state.prepareCalls,beforePrepare+4)
+  // A complete known-no refusal carries explicit null screenId, so the
+  // private wire parser does not misclassify it as an unknown side effect.
+  // Only a subsequent trusted pending observation permits another attempt.
+  state.starterPending='8:73';state.noTree=true;state.starterRefuse=true
+  await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PREPARATION_REFUSED/)
+  assert.equal(state.prepareCalls,beforePrepare+5)
+  state.starterRefuse=false
+  assert.equal((await call('getCapabilities')).android.treeRead,true)
+  assert.equal(state.prepareCalls,beforePrepare+6)
+  state.starterPending='8:74';state.noTree=true;state.starterRefuse='cua-starter-invalid-display'
+  await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE/)
+  assert.equal((await call('getCapabilities')).android.treeRead,false)
+  assert.equal(state.prepareCalls,beforePrepare+7,'native presentation refusal is not permission to retry')
+  state.noTree=false;state.starterRefuse=false
   state.invalid=true
   assert.deepEqual(await step(),[])
   state.invalid=false; state.revision='153'

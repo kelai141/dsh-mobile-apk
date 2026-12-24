@@ -518,9 +518,10 @@ object VdisplayController {
         //      即：不带该 flag，系统按「屏幕共享/镜像」处理，而镜像需要投屏权限（我们没有）。
         //      该 flag 是**非系统应用创建虚拟屏的必备条件**，故必须保留。
         //
-        // 实测 dumpsys 的最终形态：`FLAG_ROTATES_WITH_CONTENT, FLAG_OWN_CONTENT_ONLY,
-        // FLAG_DESTROY_CONTENT_ON_REMOVAL`（**没有 FLAG_PUBLIC**——Android 13+ 起 PUBLIC 只对系统应用生效，
-        // 应用自建的虚拟屏一律为 private，只能显示 owner 自己的窗口）。
+        // DisplayManager 请求 flags 与 DisplayInfo 的结果不是同一命名空间；是否为
+        // private 只能看返回 Display.FLAG_PRIVATE，不能以 dumpsys 未列 FLAG_PUBLIC 推断。
+        // Android 15 对 PUBLIC 加 AUTO_MIRROR，再由 OWN_CONTENT_ONLY 清掉 AUTO_MIRROR；
+        // 保留原非镜像路径，托管模式仅增加公开 presentation category。
         //
         // 这条结论的直接后果见 launchApp()。**2026-09-19 判定性实测更正**：原文写「private 屏上
         // **无法把第三方应用拉进来**（SafeActivityOptions.checkPermissions 拒；已验证 uid 2000 与
@@ -528,8 +529,11 @@ object VdisplayController {
         // `com.endday.game` 经 `am start --display 2` 成功落在 display 2（普通 adb shell uid 2000
         // 与壳侧 UserService 两条路都试过）。故按实测改写为：**本机型成立、其它 ROM 待复核**；
         // 判定落点不靠这条前提，而由 launchApp 的落点回读（displaysRunning）如实回报。
-        val flags = FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
-          FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_ROTATES_WITH_CONTENT
+        val flags = (FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+          FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_ROTATES_WITH_CONTENT) or
+          // Android's public Presentation API requires the target Display.FLAG_PRESENTATION.
+          // This is a display category, not permission to mirror, trust or capture another display.
+          (if (appOwnedCua) DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION else 0)
         val manager = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         // 序号分配（0.14.0 用户实报修正）：**复用已释放的序号**，而不是单调递增。
         //
