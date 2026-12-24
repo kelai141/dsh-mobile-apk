@@ -250,8 +250,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
       }
     }
     if(sc.pending?.method==='invoke'&&sc.action==='deny'&&!sc.denied){
-      const visible=await device.evaluate(()=>/approval|permission|授权|审批|权限/i.test(document.body.innerText)&&
-        /CUA|virtual-1|Android/i.test(document.body.innerText))
+      const visible=await device.evaluate(()=>/Allow this one node click on the authorized Android virtual screen\? The session remains read-only\./.test(document.body.innerText))
       if(visible)for(const label of ['Deny','Reject','拒绝','不允许']){
         if(await clickDom(device,'label',label)){sc.denied=true;break}
       }

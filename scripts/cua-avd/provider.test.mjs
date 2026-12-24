@@ -40,7 +40,7 @@ test('getCapabilities, getApp, listWindows, getState consume actual IDs and seed
   const history=[user('cua123')]
   let next=await request(f,history,schema)
   assert.equal(next.params.method,'getCapabilities')
-  history.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:'a11y',treeRead:true},permissions:{accessibility:true}}))
+  history.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:'a11y',treeRead:true,sessionMode:'workspace-write',actionApprovalRequired:false},permissions:{accessibility:true}}))
   next=await request(f,history,schema)
   assert.deepEqual(next.params,{method:'getApp',params:{selector:'virtual-1'}})
   history.push(actual(next.id,{appHandle:'actual-h',running:true}))
@@ -70,7 +70,7 @@ async function throughReviewPage(f, action){
   f.begin('action','cua123','success','a11y','done',action)
   const h=[user('cua123')]
   let next=await request(f,h,schema)
-  h.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:'a11y',treeRead:true,nodeClick:true},permissions:{accessibility:true}}))
+  h.push(actual(next.id,{platform:'android',android:{screenId:'virtual-1',reader:'a11y',treeRead:true,nodeClick:true,sessionMode:'workspace-write',actionApprovalRequired:false},permissions:{accessibility:true}}))
   next=await request(f,h,schema)
   h.push(actual(next.id,{running:true,appHandle:'h'}))
   next=await request(f,h,schema)
@@ -97,7 +97,7 @@ test('read-only denial needs genuine approval interaction and unchanged fixture'
   const f=modelFixture('main','ok')
   const {h,next}=await throughReviewPage(f,'deny')
   f.state.scenario.denied=true
-  h.push(actual(next.id,{error:'rejected'},true))
+  h.push(actual(next.id,{error:'ANDROID_ACTION_APPROVAL_DENIED'},true))
   const read=await request(f,h,schema)
   h.push(actual(read.id,{appHandle:'h',windowId:'w',truncated:false,tree:JSON.stringify([{text:'CUA 本地测试页'},{text:'尚未点击'}])}))
   assert.deepEqual(await request(f,h,schema),{text:'done'})

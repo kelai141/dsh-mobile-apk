@@ -81,7 +81,7 @@ export function modelFixture(marker, reply) {
     }
     if(block.is_error && op.method==='invoke' && sc.action==='deny'){
       assert.ok(sc.denied===true,'no genuine approval denial click received')
-      assert.ok(/denied|reject|refused|not allowed|拒绝|不允许/i.test(JSON.stringify(block.content)), 'invoke did not receive approval denial')
+      assert.ok(/ANDROID_ACTION_APPROVAL_DENIED|read-only session requires official approval/.test(JSON.stringify(block.content)), 'invoke did not receive approval denial')
       sc.actionResult='denied-no-readback-yet'
       return next(sc,'getState',{appHandle:sc.appHandle,windowId:sc.windowId})
     }
@@ -102,8 +102,11 @@ export function modelFixture(marker, reply) {
       assert.equal(val.android?.screenId,'virtual-1')
       assert.equal(val.android?.reader,sc.reader)
       assert.equal(val.android?.treeRead,true)
+      const mode=sc.label.startsWith('read-only')?'read-only':'workspace-write'
+      assert.equal(val.android?.sessionMode,mode,'actual session permission mode mismatch')
+      assert.equal(val.android?.actionApprovalRequired,mode==='read-only')
       assert.equal(val.permissions?.accessibility,sc.reader==='a11y')
-      sc.capabilities={reader:val.android.reader,treeRead:val.android.treeRead,
+      sc.capabilities={reader:val.android.reader,treeRead:val.android.treeRead,sessionMode:val.android.sessionMode,actionApprovalRequired:val.android.actionApprovalRequired,
         nodeClick:val.android.nodeClick===true,nodeText:val.android.nodeText===true,
         screenRecording:val.permissions?.screenRecording===true}
       return next(sc,'getApp',{selector:'virtual-1'})
