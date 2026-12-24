@@ -20,6 +20,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal object NativeShizukuTree {
   private val busy = AtomicBoolean(false)
+  // Access only inside ShellUiAutomation's lock. No per-heartbeat cache reset.
+  private var lastManagedUi = java.lang.ref.WeakReference<UiAutomation>(null)
+  private var lastManagedDisplayId = -1
 
   /** Window metadata only. Never borrow another display's in-flight read as positive evidence. */
   fun virtualWindowPresent(displayId: Int, deadline: Long): Boolean {
@@ -27,6 +30,24 @@ internal object NativeShizukuTree {
     return ShellUiAutomation.withConnection(deadline) { ui ->
       selectWindow(ui, displayId) != null
     } == true
+  }
+
+  /** Exact-window tree/node metadata, no text or screenshots. Same root anchors the two bits. */
+  fun virtualWindowCapabilities(displayId: Int, deadline: Long): Int {
+    if (displayId <= 0 || !ShellUiAutomation.supported() || SystemClock.elapsedRealtime() >= deadline) return 0
+    return ShellUiAutomation.withConnection(deadline) { ui ->
+      // The shared connection may have cached the window list before the owned display existed.
+      // Public API34 clears only its accessibility cache once per new actual target/connection.
+      if (Build.VERSION.SDK_INT >= 34 && (lastManagedUi.get() !== ui || lastManagedDisplayId != displayId)) {
+        lastManagedUi = java.lang.ref.WeakReference(ui)
+        lastManagedDisplayId = displayId
+        runCatching { ui.clearCache() }
+      }
+      val selected = selectWindow(ui, displayId) ?: return@withConnection 0
+      if (selected.displayId != displayId) return@withConnection 0
+      val root = selected.root ?: return@withConnection 0
+      try { if (root.childCount >= 0) 2 or 4 else 0 } finally { recycle(root) }
+    } ?: 0
   }
 
   fun interface Cancellation {
@@ -160,6 +181,19 @@ internal object NativeShizukuTree {
       if (displayId == 0) windows.firstOrNull { it.isActive } ?: windows.firstOrNull { it.isFocused }
       else windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.let { apps ->
         apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: apps.singleOrNull()
+          ?: if (BuildConfig.PHONE_CONTROL_CUA && displayId > 0) {
+            // A Presentation is classified as a system window on some Android releases.
+            // Presentation titles are not reliably exposed. Require an exact display
+            // and a unique window whose root package is our own (metadata only).
+            windows.singleOrNull { w ->
+              if (w.displayId != displayId) false
+              else {
+                val root = w.root
+                try { root?.packageName?.toString() == BuildConfig.APPLICATION_ID }
+                finally { recycle(root) }
+              }
+            }
+          } else null
       }
     }
   } catch (_: Throwable) {

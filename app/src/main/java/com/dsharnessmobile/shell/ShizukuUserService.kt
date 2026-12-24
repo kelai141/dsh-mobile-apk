@@ -484,6 +484,23 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     return NativeShizukuTree.virtualWindowPresent(displayId, minOf(deadlineMs, now + 2_000L))
   }
 
+  /** Managed read-only handshake only: actual rooted node window and exact SurfaceFlinger token. */
+  override fun cuaVirtualCapabilities(displayId: Int, alias: String, deadlineMs: Long): Int {
+    if (!nativeInputCallerAllowed() || displayId <= 0 || alias != "virtual-1") return 0
+    val now = SystemClock.elapsedRealtime()
+    if (deadlineMs <= now) return 0
+    val deadline = minOf(deadlineMs, now + 4_000L)
+    // No capture, editor query, text or coordinate gesture probe here.
+    val window = NativeShizukuTree.virtualWindowCapabilities(displayId, minOf(deadline, now + 2_000L))
+    // No reader yet: a SF token cannot make a CUA app tree valid. Save that budget
+    // for the next bounded metadata observation. A screenshot probe must not erase
+    // a rooted tree by exhausting the whole reply budget.
+    val captureDeadline = deadline - 120L
+    val capture = if (window and 2 != 0 && SystemClock.elapsedRealtime() < captureDeadline &&
+      NativeShizukuCapture.available(displayId, alias, captureDeadline)) 8 else 0
+    return window or capture
+  }
+
   override fun nativeDisplayCapabilities(displayId: Int, alias: String): Int {
     if (!nativeInputCallerAllowed() || displayId < 0) return 0
     if (displayId == 0) return nativeInputCapabilities()

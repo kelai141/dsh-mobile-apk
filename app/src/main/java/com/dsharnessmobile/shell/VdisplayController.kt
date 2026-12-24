@@ -75,6 +75,8 @@ object VdisplayController {
     val owner: String? = null,
     /** 最近一次被本会话使用（创建/选择/启动/取树）的时间戳，供空闲回收判定。 */
     val usage: IdleUse = IdleUse(allocationId, android.os.SystemClock.elapsedRealtime()),
+    val cuaStarter: com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress =
+      com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(false),
   )
 
   private val lock = Any()
@@ -299,8 +301,11 @@ object VdisplayController {
     // 读路径解耦（0.14.0 缺陷修复）：设置页「刷新 Shizuku 状态」与面板轮询都走这里。
     // 若已授权但 UserService 尚未绑定，触发一次**后台**绑定并立即返回当前状态——下一次
     // 轮询（2s）即收敛为 ready。绝不在此阻塞等待（本函数在 UI/控制队列高频路径上）。
-    ShizukuTransport.kickBind(appContext)
-    val privileged = ShizukuTransport.status(appContext)
+    val managed = BuildConfig.PHONE_CONTROL_CUA
+    val privileged = if (managed) JSONObject() else {
+      ShizukuTransport.kickBind(appContext)
+      ShizukuTransport.status(appContext)
+    }
     val active = synchronized(lock) { records.values.toList() }
     val selected = synchronized(lock) { selectedAlias }
     val out = JSONObject()
@@ -322,6 +327,15 @@ object VdisplayController {
         .put("displayId", first.displayId)
         .put("aliases", JSONArray(active.map { it.alias }))
         .put("guidance", "虚拟屏幕 ${first.alias.removePrefix("virtual-")} 已激活（Android displayId=${first.displayId}）。")
+    }
+    if (managed) {
+      val canPrepare = PhoneControlCua.status(appContext).let { it.enabled && it.connectorReady }
+      return out.put("ok", canPrepare).put("state", if (canPrepare) "ready" else "blocked")
+        .put("code", if (canPrepare) "vdisplay-ready" else "cua-unavailable")
+        .put("guidance", if (canPrepare) UiText.t(context, "可尝试由应用自身创建虚拟屏，仍取决于系统允许的显示能力。",
+          "The app may create its own virtual screen if Android permits it.")
+          else UiText.t(context, "请启用手机控制、选择仅虚拟屏幕，并连接已授权的通道。",
+            "Enable phone control, select Virtual only, and connect an authorized channel."))
     }
     if (privileged.optBoolean("ok")) {
       val shizukuIsRoot = privileged.optInt("uid", -1) == RootGrant.ROOT_UID
@@ -394,8 +408,11 @@ object VdisplayController {
     args: JSONObject? = null,
     authorize: (() -> Boolean)? = null,
     backend: String? = null,
+    appOwnedCua: Boolean = false,
+    autoStarter: Boolean = false,
   ): JSONObject {
     val appContext = context.applicationContext
+    if (appOwnedCua && (!BuildConfig.PHONE_CONTROL_CUA || authorize == null || !authorize())) return nativeDenied()
     val session = args?.optString("session", "")?.takeIf { it.isNotBlank() }
     // 0.14.0 用户口径修正：**隔离「可见性/操作」，但共享「物理资源」**。
     //
@@ -410,9 +427,21 @@ object VdisplayController {
     //   - 销毁：任何会话都能关（用户明确要求，否则创建者消失后没人能关）。
     //
     // 因此幂等判断回到「本机是否已有屏」——存在即复用，无论它当初由谁创建。
+    fun prepared(reused: Boolean): JSONObject {
+      val slot = nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" }
+        ?: return JSONObject().put("ok", false).put("code", "cua-virtual-target-missing").put("executed", "no")
+      return JSONObject().put("ok", true).put("state", "active").put("screenId", slot.alias)
+        .put("code", if (reused) "cua-virtual-reused" else "cua-virtual-created")
+        .put("executed", if (reused) "no" else "yes")
+        .put("starterAllocation", starterToken(slot.display.displayId, slot.allocationId))
+    }
     val existing = synchronized(lock) { records.size }
-    if (existing > 0) return if (authorize == null || authorize()) status(appContext) else nativeDenied()
-    when (backend) {
+    if (existing > 0) return if (authorize == null || authorize()) {
+      if (appOwnedCua) prepared(true) else status(appContext)
+    } else nativeDenied()
+    // Managed phone control uses public own-content-only DisplayManager. No Shizuku/su call
+    // is involved in allocating this app's own surface; legacy privileged paths stay unchanged.
+    if (!appOwnedCua) when (backend) {
       "root" -> {
         if (!RootGrant.isGranted(appContext)) {
           return status(appContext).put("ok", false).put("executed", "no")
@@ -461,8 +490,14 @@ object VdisplayController {
       ?: Math.round(real.heightPixels * scale).toInt().coerceIn(MIN_EDGE, MAX_EDGE)
 
     synchronized(lock) {
+      // UI and socket preparations may race. Never create a second screen or silently choose another.
+      if (records.isNotEmpty()) return if (authorize == null || authorize()) {
+        if (appOwnedCua) prepared(true) else status(appContext)
+      } else nativeDenied()
       var nextReader: ImageReader? = null
       var nextThread: HandlerThread? = null
+      var attemptedCreate = false
+      var nextDisplay: VirtualDisplay? = null
       try {
         val dpi = (args?.optInt("densityDpi", 0) ?: 0).takeIf { it > 0 }?.coerceIn(120, 640)
           ?: Math.round(real.densityDpi * scale).toInt().coerceIn(120, 640)
@@ -483,9 +518,10 @@ object VdisplayController {
         //      即：不带该 flag，系统按「屏幕共享/镜像」处理，而镜像需要投屏权限（我们没有）。
         //      该 flag 是**非系统应用创建虚拟屏的必备条件**，故必须保留。
         //
-        // 实测 dumpsys 的最终形态：`FLAG_ROTATES_WITH_CONTENT, FLAG_OWN_CONTENT_ONLY,
-        // FLAG_DESTROY_CONTENT_ON_REMOVAL`（**没有 FLAG_PUBLIC**——Android 13+ 起 PUBLIC 只对系统应用生效，
-        // 应用自建的虚拟屏一律为 private，只能显示 owner 自己的窗口）。
+        // DisplayManager 请求 flags 与 DisplayInfo 的结果不是同一命名空间；是否为
+        // private 只能看返回 Display.FLAG_PRIVATE，不能以 dumpsys 未列 FLAG_PUBLIC 推断。
+        // Android 15 对 PUBLIC 加 AUTO_MIRROR，再由 OWN_CONTENT_ONLY 清掉 AUTO_MIRROR；
+        // 保留原非镜像路径，托管模式仅增加公开 presentation category。
         //
         // 这条结论的直接后果见 launchApp()。**2026-09-19 判定性实测更正**：原文写「private 屏上
         // **无法把第三方应用拉进来**（SafeActivityOptions.checkPermissions 拒；已验证 uid 2000 与
@@ -493,8 +529,11 @@ object VdisplayController {
         // `com.endday.game` 经 `am start --display 2` 成功落在 display 2（普通 adb shell uid 2000
         // 与壳侧 UserService 两条路都试过）。故按实测改写为：**本机型成立、其它 ROM 待复核**；
         // 判定落点不靠这条前提，而由 launchApp 的落点回读（displaysRunning）如实回报。
-        val flags = FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
-          FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_ROTATES_WITH_CONTENT
+        val flags = (FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+          FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_ROTATES_WITH_CONTENT) or
+          // Android's public Presentation API requires the target Display.FLAG_PRESENTATION.
+          // This is a display category, not permission to mirror, trust or capture another display.
+          (if (appOwnedCua) DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION else 0)
         val manager = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         // 序号分配（0.14.0 用户实报修正）：**复用已释放的序号**，而不是单调递增。
         //
@@ -515,6 +554,7 @@ object VdisplayController {
           nextReader.close(); nextThread.quitSafely()
           return nativeDenied()
         }
+        attemptedCreate = true
         val created = manager.createVirtualDisplay(
           "DSH $alias",
           width,
@@ -523,21 +563,30 @@ object VdisplayController {
           nextReader.surface,
           flags,
         ) ?: throw IllegalStateException("DisplayManager returned null VirtualDisplay")
+        nextDisplay = created
+        if (appOwnedCua && (created.display.displayId <= 0 || !created.display.isValid || authorize?.invoke() != true)) {
+          created.release(); nextReader.close(); nextThread.quitSafely()
+          return JSONObject().put("ok", false).put("code", "cua-virtual-authorization-changed").put("executed", "unknown")
+        }
         records[alias] = Record(alias, created, ++lastAllocationId, nextReader, nextThread, width, height, dpi,
-          owner = session)
+          owner = session, cuaStarter = com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(appOwnedCua && autoStarter))
         if (selectedAlias == null) selectedAlias = alias
         if (ownerSessionId == null && session != null) ownerSessionId = session
         generation += 1
         lastCode = "vdisplay-active"
         lastGuidance = "$alias 已创建。"
         Log.i(TAG, "created alias=$alias displayId=${created.display.displayId} size=${width}x$height dpi=$dpi generation=$generation")
-        return status(appContext)
+        return if (appOwnedCua) prepared(false) else status(appContext)
       } catch (t: Throwable) {
+        if (appOwnedCua) runCatching { nextDisplay?.release() }
         runCatching { nextReader?.close() }
         runCatching { nextThread?.quitSafely() }
         lastCode = if (t is SecurityException) "vd-denied-flags" else "vd-create-failed"
         lastGuidance = t.javaClass.simpleName + ": " + (t.message ?: "")
         Log.w(TAG, "create failed $lastGuidance")
+        if (appOwnedCua) return JSONObject().put("ok", false)
+          .put("code", if (t is SecurityException) "cua-virtual-android-denied" else "cua-virtual-create-failed")
+          .put("executed", if (t is SecurityException || !attemptedCreate) "no" else "unknown")
         return status(appContext).put("code", lastCode).put("guidance", lastGuidance)
       }
     }
@@ -1331,6 +1380,42 @@ object VdisplayController {
     }
   }
   /** Verify a passive observation against the same allocation, without renewing its idle lease. */
+  private fun starterToken(id: Int, allocation: Long) = "$id:$allocation"
+
+  /** Caller owns lock; compare both identity parts and actual current display without touching idle. */
+  private fun starterRecord(token: String): Record? {
+    val record = records["virtual-1"] ?: return null
+    val display = record.display.display ?: return null
+    return record.takeIf { display.isValid && display.displayId > 0 &&
+      starterToken(display.displayId, record.allocationId) == token }
+  }
+
+  internal fun cuaStarterPending(id: Int, allocation: Long): String? = synchronized(lock) {
+    val token = starterToken(id, allocation)
+    token.takeIf { starterRecord(token)?.cuaStarter?.pending() == true }
+  }
+
+  internal data class StarterAttempt(val token: String, val attempt: Int, val display: Display)
+
+  internal fun claimCuaStarter(token: String): StarterAttempt? = synchronized(lock) {
+    val record = starterRecord(token) ?: return@synchronized null
+    val attempt = record.cuaStarter.claim() ?: return@synchronized null
+    StarterAttempt(token, attempt, record.display.display)
+  }
+
+  internal fun enterCuaStarterShow(claim: StarterAttempt): Boolean = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.enterShow(claim.attempt) == true
+  }
+
+  /** Read-only exact identity check for the actual Presentation before/after show. */
+  internal fun isCuaStarterCurrent(claim: StarterAttempt): Boolean = synchronized(lock) {
+    starterRecord(claim.token) != null
+  }
+
+  internal fun finishCuaStarter(claim: StarterAttempt) = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.finish(claim.attempt)
+  }
+
   internal fun isNativeDisplayAllocationCurrent(alias: String, displayId: Int, allocationId: Long): Boolean = synchronized(lock) {
     val record = records[alias] ?: return@synchronized false
     val display = record.display.display ?: return@synchronized false

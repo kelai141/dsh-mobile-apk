@@ -220,7 +220,15 @@ internal class NativeAccessibilityPlatform(
    */
   fun pointGesturesSupported(displayId: Int): Boolean = guardGesture(displayId) == null
   fun screenshotsSupported(displayId: Int): Boolean = guardCapture(displayId) == null
-  fun windowContentSupported(displayId: Int): Boolean = guardContent(displayId) == null
+  fun windowContentSupported(displayId: Int): Boolean {
+    if (guardContent(displayId) != null) return false
+    if (!com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA || displayId <= 0) return true
+    if (Build.VERSION.SDK_INT < 30) return false
+    return when (val selected = selectDisplayRoot(displayId,null)) {
+      is RootResult.Ok -> { recycle(selected.root); true }
+      is RootResult.Rejected -> false
+    }
+  }
   fun globalActionsSupported(displayId: Int): Boolean = guardGlobal(displayId) == null
 
   fun capabilities(displayId: Int): RawCapabilities {
@@ -749,17 +757,21 @@ internal class NativeAccessibilityPlatform(
       return RootResult.Ok(root, windowId)
     }
 
+    return selectDisplayRoot(target.displayId,expectedWindowId)
+  }
+
+  private fun selectDisplayRoot(displayId: Int, expectedWindowId: Int?): RootResult {
     val byDisplay = try {
       service.windowsOnAllDisplays
     } catch (t: Throwable) {
       return RootResult.Rejected("windows-api-failed", describe(t))
     }
-    val windows = byDisplay.get(target.displayId)
-      ?: return RootResult.Rejected("no-window-on-display", "displayId=" + target.displayId)
+    val windows = byDisplay.get(displayId)
+      ?: return RootResult.Rejected("no-window-on-display", "displayId=" + displayId)
     if (expectedWindowId != null) {
       for (window in windows) {
         val chosen = try {
-          if (window.displayId == target.displayId && window.id == expectedWindowId) window.root else null
+          if (window.displayId == displayId && window.id == expectedWindowId) window.root else null
         } catch (_: Throwable) {
           null
         }
@@ -767,17 +779,21 @@ internal class NativeAccessibilityPlatform(
       }
       return RootResult.Rejected(
         "window-mismatch",
-        "expected=" + expectedWindowId + ", displayId=" + target.displayId + ", windows=" + windows.size,
+        "expected=" + expectedWindowId + ", displayId=" + displayId + ", windows=" + windows.size,
       )
     }
     val candidates = ArrayList<Candidate>(windows.size)
     for (window in windows) {
       try {
-        if (window.displayId != target.displayId) continue
+        if (window.displayId != displayId) continue
         val active = window.isActive
         val focused = window.isFocused
-        if (!active && !focused) continue
+        val canCheckOwnWindow = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA && displayId > 0
+        if (!active && !focused && !canCheckOwnWindow) continue
         val root = window.root ?: continue
+        if (!active && !focused && root.packageName?.toString() != service.packageName) {
+          recycle(root); continue
+        }
         candidates.add(Candidate(window.id, active, focused, root))
       } catch (_: Throwable) {
         // 单个窗口读失败不影响其它窗口；全部失败时由下方给出结构化原因。
@@ -786,14 +802,21 @@ internal class NativeAccessibilityPlatform(
     if (candidates.isEmpty()) {
       return RootResult.Rejected(
         "no-active-window",
-        "displayId=" + target.displayId + ", windows=" + windows.size + ", activeOrFocused=0",
+        "displayId=" + displayId + ", windows=" + windows.size + ", activeOrFocused=0",
       )
     }
     // 与共享 WindowPick 相同的顺序：active > focused > 第一个可用窗口。
     // 该对象是 DeviceControlService 的 internal 嵌套成员，跨文件不可见，故此处按同一规则实现。
     val selected = candidates.firstOrNull { it.active }
       ?: candidates.firstOrNull { it.focused }
-      ?: candidates.first()
+      // The Presentation title is not reliably exposed by Android. Inactive roots may
+      // be observed only on this owned display and only if their verified package is
+      // ours and the candidate is unique; never guess between multiple inactive windows.
+      ?: candidates.singleOrNull()
+    if (selected == null) {
+      for (candidate in candidates) recycle(candidate.root)
+      return RootResult.Rejected("ambiguous-owned-window", "displayId=$displayId")
+    }
     for (candidate in candidates) {
       if (candidate !== selected) recycle(candidate.root)
     }

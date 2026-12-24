@@ -161,7 +161,7 @@ test('execute preserves Unicode and u64 boundary strings without Number conversi
   assert.equal(result.response.screenId, 'virtual-1')
 })
 
-test('execute does not mutate input and private client exposes exactly five methods', async () => {
+test('execute does not mutate input and private client exposes exactly six methods', async () => {
   const socket = new ScriptedSocket()
   socket.script = (s) => reply(s, frame(success()))
   const client = clientWith(socket)
@@ -170,7 +170,7 @@ test('execute does not mutate input and private client exposes exactly five meth
   await client.execute(request)
   assert.deepEqual(request, snapshot)
   assert.equal('expectedRevision' in sentRequest(socket), false)
-  assert.deepEqual(Object.keys(client).sort(), ['cancel', 'capabilities', 'cuaStatus', 'execute', 'status'])
+  assert.deepEqual(Object.keys(client).sort(), ['cancel', 'capabilities', 'cuaPrepareVirtual', 'cuaStatus', 'execute', 'status'])
 })
 
 test('host-only cuaStatus sends no content, action, screen or authorization fields', async () => {
@@ -184,6 +184,40 @@ test('host-only cuaStatus sends no content, action, screen or authorization fiel
   assert.equal(result.executed, 'no')
   assert.deepEqual(result.response, facts)
   assert.equal(socket.destroyed, true)
+})
+
+test('managed preparation is private, revision-bound and accepts no arbitrary target', async () => {
+  const socket=new ScriptedSocket()
+  const receipt={protocolVersion:1,ok:true,code:'cua-virtual-created',executed:'yes',screenId:'virtual-1'}
+  socket.script=s=>reply(s,frame(receipt))
+  const result=await clientWith(socket).cuaPrepareVirtual('150',{screenId:'real',args:{}})
+  assert.deepEqual(sentRequest(socket),{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:'150'})
+  assert.deepEqual(result.response,receipt)
+  const resume=new ScriptedSocket()
+  resume.script=s=>reply(s,frame(receipt))
+  await clientWith(resume).cuaPrepareVirtual('150',{},'8:71')
+  assert.deepEqual(sentRequest(resume),{protocolVersion:1,method:'cuaPrepareVirtual',cuaRevision:'150',cuaStarter:'8:71'})
+  for(const bad of ['0:71','8:0','real','8:9223372036854775808','2147483648:71']) {
+    const denied=new ScriptedSocket()
+    assert.equal((await clientWith(denied).cuaPrepareVirtual('150',{},bad)).ok,false)
+    assert.equal(denied.writes.length,0)
+  }
+  const invalid=new ScriptedSocket()
+  assert.equal((await clientWith(invalid).cuaPrepareVirtual('bad')).ok,false)
+  assert.equal(invalid.writes.length,0)
+})
+
+test('managed execute serializes only the bound reader; no unbound or invalid reader', async () => {
+  const base={callId:'call-1',epoch:'1',operation:'click',cuaRevision:'150',expectedRevision:'77',args:{}}
+  const socket=new ScriptedSocket()
+  socket.script=s=>reply(s, frame(success()))
+  await clientWith(socket).execute({...base,cuaReader:'shizuku'})
+  assert.equal(sentRequest(socket).cuaReader,'shizuku')
+  for (const req of [{...base,cuaReader:'root'}, {...base,cuaReader:'a11y',expectedRevision:undefined}, {...base,cuaReader:'a11y',cuaRevision:undefined}]) {
+    const invalid=new ScriptedSocket()
+    assert.equal((await clientWith(invalid).execute(req)).ok,false)
+    assert.equal(invalid.writes.length,0)
+  }
 })
 
 test('internal fields are never serialized into the request', async () => {

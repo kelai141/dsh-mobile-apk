@@ -49,6 +49,16 @@ export interface NativeCuaStatusRequest {
   method: 'cuaStatus'
 }
 
+// Explicit, lifecycle-bound request to ensure the app's own virtual display.
+// It is not an execute frame, accepts no target/argv from the model, and never
+// requests an Android grant or creates a real-screen fallback.
+export interface NativeCuaPrepareVirtualRequest {
+  method: 'cuaPrepareVirtual'
+  cuaRevision: string
+  /** Trusted pending starter token; excludes new allocation or retargeting. */
+  cuaStarter?: string
+}
+
 export interface NativeExecuteRequest {
   method: 'execute'
   callId: string
@@ -60,6 +70,7 @@ export interface NativeExecuteRequest {
   generation?: string
   expectedRevision?: string
   cuaRevision?: string
+  cuaReader?: 'a11y' | 'shizuku'
   timeoutMs?: number
   args?: Record<string, unknown>
 }
@@ -78,6 +89,7 @@ export interface NativeCancelRequest {
 export type NativeRequest =
   | NativeCapabilitiesRequest
   | NativeCuaStatusRequest
+  | NativeCuaPrepareVirtualRequest
   | NativeExecuteRequest
   | NativeStatusRequest
   | NativeCancelRequest
@@ -151,12 +163,14 @@ export interface NativeExecuteInput {
   generation?: string
   expectedRevision?: string
   cuaRevision?: string
+  cuaReader?: 'a11y' | 'shizuku'
   timeoutMs?: number
   args?: Record<string, unknown>
 }
 
 export interface NativeClient {
   cuaStatus(options?: NativeRpcOptions): Promise<NativeTransportResult>
+  cuaPrepareVirtual(cuaRevision: string, options?: NativeRpcOptions, cuaStarter?: string): Promise<NativeTransportResult>
   capabilities(options?: NativeRpcOptions): Promise<NativeTransportResult>
   execute(request: NativeExecuteInput, options?: NativeRpcOptions): Promise<NativeTransportResult>
   cancel(callId: string, options?: NativeRpcOptions): Promise<NativeTransportResult>
@@ -170,6 +184,12 @@ const OPERATION = /^[A-Za-z][A-Za-z0-9]{0,63}$/
 const UNSIGNED = /^(?:[0-9]{1,20}|0[xX][0-9A-Fa-f]{1,16})$/
 const U64_MAX_DECIMAL = '18446744073709551615'
 
+function isCuaStarterToken(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,9}:[1-9][0-9]{0,18}$/.test(value)) return false
+  const [displayId, allocationId] = value.split(':')
+  return Number(displayId) <= 2147483647 && BigInt(allocationId) <= 9223372036854775807n
+}
+
 export function createNativeClient(options: NativeClientOptions): NativeClient {
   let endpoint: string
   try {
@@ -182,6 +202,14 @@ export function createNativeClient(options: NativeClientOptions): NativeClient {
   return {
     cuaStatus: (rpc = {}) =>
       rpcCall(connector, endpoint, { method: 'cuaStatus' }, rpc),
+    cuaPrepareVirtual: (cuaRevision, rpc = {}, cuaStarter) => {
+      if (typeof cuaRevision !== 'string' || !isUnsignedU64(cuaRevision))
+        return Promise.resolve(requestFailure('cuaRevision must be an opaque u64 string'))
+      if (cuaStarter !== undefined && !isCuaStarterToken(cuaStarter))
+        return Promise.resolve(requestFailure('cuaStarter must identify one exact pending native allocation'))
+      return rpcCall(connector, endpoint, { method: 'cuaPrepareVirtual', cuaRevision,
+        ...(cuaStarter === undefined ? {} : { cuaStarter }) }, rpc)
+    },
     capabilities: (rpc = {}) =>
       rpcCall(connector, endpoint, { method: 'capabilities' }, rpc),
     execute: (request, rpc = {}) => {
@@ -205,6 +233,7 @@ function invalidClient(code: 'endpoint-invalid', message: string): NativeClient 
     Promise.resolve(configurationFailure(code, message))
   return {
     cuaStatus: result,
+    cuaPrepareVirtual: result,
     capabilities: result,
     execute: result,
     cancel: result,
@@ -244,6 +273,11 @@ function executeRequest(
       (request.expectedRevision === undefined || typeof request.cuaRevision !== 'string' || !isUnsignedU64(request.cuaRevision))) {
     return { error: requestFailure('cuaRevision requires expectedRevision and an opaque u64 string') }
   }
+  if (request.cuaReader !== undefined &&
+      (request.cuaRevision === undefined || request.expectedRevision === undefined ||
+       (request.cuaReader !== 'a11y' && request.cuaReader !== 'shizuku'))) {
+    return { error: requestFailure('cuaReader requires both revisions and an exact native reader') }
+  }
   if (request.timeoutMs !== undefined &&
     (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > 30_000)) {
     return { error: requestFailure('timeoutMs must be an integer from 1 to 30000') }
@@ -263,6 +297,7 @@ function executeRequest(
       ...(request.generation === undefined ? {} : { generation: request.generation }),
       ...(request.expectedRevision === undefined ? {} : { expectedRevision: request.expectedRevision }),
       ...(request.cuaRevision === undefined ? {} : { cuaRevision: request.cuaRevision }),
+      ...(request.cuaReader === undefined ? {} : { cuaReader: request.cuaReader }),
       ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
       ...(args === undefined ? {} : { args }),
     },

@@ -17,6 +17,8 @@ class NativeControlDispatcherTest {
     var durable: JSONObject? = null
     var denySettlement = false
     var dispatchRevision: String? = null
+    var dispatchBackend: String? = null
+    var duringValidation: () -> Unit = {}
     var valid = true
     var supported = true
     var sdkCalls = 0
@@ -42,9 +44,12 @@ class NativeControlDispatcherTest {
           .put("callId", req.getString("callId")).put("dispatch", "permitted")
           .put("plan", withArgs(plan).put("backend", "shizuku")) else JSONObject().put("ok", false)
         // ok=false is intentional: only valid+dispatch carry execution authority.
-        "validateDispatch" -> JSONObject().put("ok", false).put("valid", valid)
+        "validateDispatch" -> JSONObject().also { duringValidation() }.put("ok", false).put("valid", valid)
           .put("dispatch", if (valid) "permitted" else "forbidden")
-          .put("plan", JSONObject().also { if (dispatchRevision != null) it.put("revision", dispatchRevision) })
+          .put("plan", JSONObject().also {
+            if (dispatchRevision != null) it.put("revision", dispatchRevision)
+            it.put("backend", dispatchBackend ?: plan.optString("backend"))
+          })
           .also { if (!valid) it.put("settleHint", JSONObject("""{"ok":false,"code":"scope-generation-mismatch","executed":"no","screenId":"real"}""")) }
         "settle" -> {
           val receipt = req.getJSONObject("receipt")
@@ -102,8 +107,9 @@ class NativeControlDispatcherTest {
           scenario == "after" && f.sdkCalls > 0
         CuaRuntimeStatus(scenario != "off", scenario != "no-channel", if (stale) "12" else "11")
       }
-      val input = JSONObject(r.toString())
+      val input = JSONObject(r.toString()).put("cuaReader", "a11y")
       if (scenario != "missing") input.put("cuaRevision", "11")
+      else input.remove("cuaReader")
       val result = d.handle(input, NativeControlSocketServer.Cancellation())
       assertEquals(scenario, scenario == "ok", result.getBoolean("ok"))
       assertEquals(scenario, if (scenario in listOf("after","ok")) 1 else 0, f.sdkCalls)
@@ -139,6 +145,257 @@ class NativeControlDispatcherTest {
       }, { error("not reading facts") }, f.platform) { CuaRuntimeStatus(enabled,true,"8") }
       val out = d.handle(json("""{"protocolVersion":1,"method":"status","callId":"previous"}"""), NativeControlSocketServer.Cancellation())
       assertEquals("yes", out.getString("executed"));assertFalse(out.has("receipt"));assertFalse(out.has("tree"));assertFalse(out.has("data"))
+    }
+  }
+
+  @Test fun cancellationOrDeadlineDuringFinalRustValidationDeniesSdkPermit() {
+    for (timeout in listOf(false,true)) {
+      val fixture = Fixture()
+      val cancel = NativeControlSocketServer.Cancellation()
+      fixture.duringValidation = { if (timeout) Thread.sleep(160L) else cancel.cancel() }
+      val req = request().put("timeoutMs", 100)
+      fixture.dispatcher.handle(req,cancel)
+      assertTrue("validateDispatch" in fixture.calls)
+      assertEquals(0,fixture.sdkCalls)
+    }
+  }
+
+  @Test fun managedPeerCancellationBeforePrepareOrFinalGateCannotBeReplayed() {
+    for (dropAtGate in listOf(false, true)) {
+      val fixture = Fixture()
+      val cancel = NativeControlSocketServer.Cancellation()
+      var gone = false
+      cancel.observePeer {
+        // Model a real peer close before admission, or during a prepared mutation.
+        gone = gone || if (dropAtGate) "commit" in fixture.calls else true
+        gone
+      }
+      fixture.dispatcher.handle(request(),cancel)
+      assertTrue(cancel.isCancelled())
+      assertEquals(0,fixture.sdkCalls)
+      if (!dropAtGate) assertFalse("prepare" in fixture.calls)
+      gone = false
+      assertTrue(cancel.isCancelled())
+    }
+  }
+
+  @Test fun managedMixedReaderDoesNotAdvertiseA11yCaptureWithoutItsOwnTree() {
+    assertEquals(emptyList<String>(), a11yOperations(true,true,true,false,false))
+    assertEquals(listOf("screenshot","readRegion","snapshot","click","longClick","scroll","setText","nodeText"),
+      a11yOperations(true,true,true,false,true))
+    // Real screens and legacy adapters retain standalone screenshot support.
+    assertTrue("screenshot" in a11yOperations(false,false,true,false,false))
+    assertFalse("snapshot" in a11yOperations(false,false,true,false,false))
+  }
+
+  @Test fun managedReaderCannotBeSilentlySwitchedAfterPinning() {
+    val req = request().put("screenId","virtual-1").put("expectedRevision","8")
+      .put("cuaRevision","11").put("cuaReader","shizuku")
+    for (phase in listOf("prepare", "final", "ok")) {
+      val f = Fixture().apply {
+        plan.put("revision","8").put("screenId","virtual-1").put("displayId",9)
+          .put("backend", if (phase == "prepare") "a11y" else "shizuku")
+        dispatchRevision = "8"
+        if (phase == "final") dispatchBackend = "a11y"
+      }
+      val d = NativeControlDispatcher(f.core,{JSONObject()},f.platform){ CuaRuntimeStatus(true,true,"11") }
+      val result = d.handle(req,NativeControlSocketServer.Cancellation())
+      assertEquals(phase, phase == "ok", result.optBoolean("ok"))
+      assertEquals(phase, if (phase == "ok") 1 else 0, f.sdkCalls)
+      if (phase == "prepare") assertFalse("commit" in f.calls)
+      assertFalse("fallbackUnavailableA11y" in f.calls)
+    }
+  }
+
+  @Test fun starterAllocationAndMainThreadShareOneAbsoluteFiveSecondBudget() {
+    var now = 1_000L
+    val budget = CuaPrepareDeadline { now }
+    assertEquals(5_000L,budget.remainingMs())
+    now += 1_200 // allocation time is not a second independent timeout
+    assertEquals(3_800L,budget.remainingMs())
+    assertTrue(budget.permits { true })
+    val terminal = CuaStarterTerminal(budget)
+    now += 1_400 // show takes longer than the old fixed 1.2s wait
+    assertTrue(terminal.enterShow())
+    now += 2_000
+    assertTrue(terminal.completeShown(true))
+    // Optional cache clearing or waiter scheduling time cannot turn success back into unknown.
+    now += 1_000
+    assertEquals(CuaStarterOutcome("yes","cua-starter-shown"),terminal.close())
+    assertFalse(terminal.completeShown(true))
+  }
+
+  @Test fun starterTimeoutAfterEntryCannotBeUpgradedByLateShowAndDeadlineNeverExtends() {
+    var now = 1_000L
+    val budget = CuaPrepareDeadline { now }
+    val terminal = CuaStarterTerminal(budget)
+    val progress = CuaStarterProgress(true)
+    val attempt = requireNotNull(progress.claim())
+    assertTrue(progress.enterShow(attempt))
+    assertTrue(terminal.enterShow())
+    now += 5_000
+    assertEquals(0L,budget.remainingMs())
+    val sent = terminal.close()
+    assertEquals(CuaStarterOutcome("unknown","cua-starter-unconfirmed"),sent)
+    assertFalse(terminal.completeShown(true))
+    assertFalse(terminal.rejectKnown("cua-starter-invalid-display"))
+    assertEquals(sent,terminal.close())
+    progress.finish(attempt)
+    assertNull(progress.claim()) // neither late completion nor expired waiter can reopen
+  }
+
+  @Test fun starterPreEntryExpiryAndRevocationRemainFailClosed() {
+    var now = 1_000L
+    val budget = CuaPrepareDeadline { now }
+    val near = CuaStarterTerminal(budget)
+    now += 4_900
+    // A blocking authorization check can itself consume the remaining deadline.
+    assertFalse(budget.permits { now += 100; true })
+    assertFalse(near.enterShow())
+    assertEquals(CuaStarterOutcome("no","cua-starter-not-shown"),near.close())
+
+    val fresh = CuaPrepareDeadline { now }
+    val revoked = CuaStarterTerminal(fresh)
+    assertTrue(revoked.enterShow())
+    assertFalse(revoked.completeShown(false))
+    assertEquals("unknown",revoked.close().executed)
+    assertFalse(revoked.completeShown(true))
+
+    val rejected = CuaStarterTerminal(fresh)
+    assertTrue(rejected.enterShow())
+    assertTrue(rejected.rejectKnown("cua-starter-invalid-display"))
+    assertEquals(CuaStarterOutcome("no","cua-starter-invalid-display"),rejected.close())
+    assertFalse(rejected.completeShown(true))
+  }
+
+  @Test fun starterWaiterAndMainThreadHaveExactlyOneTerminalWinner() {
+    repeat(50) {
+      val terminal = CuaStarterTerminal(CuaPrepareDeadline { 1_000L })
+      assertTrue(terminal.enterShow())
+      val start = java.util.concurrent.CountDownLatch(1)
+      val kept = java.util.concurrent.atomic.AtomicBoolean(false)
+      val receipt = java.util.concurrent.atomic.AtomicReference<CuaStarterOutcome>()
+      val renderer = Thread { start.await(); kept.set(terminal.completeShown(true)) }
+      val waiter = Thread { start.await(); receipt.set(terminal.close()) }
+      renderer.start();waiter.start();start.countDown();renderer.join();waiter.join()
+      assertEquals(kept.get(),receipt.get().executed=="yes")
+      assertEquals(receipt.get(),terminal.close())
+      assertFalse(terminal.completeShown(true))
+    }
+  }
+
+  @Test fun starterWaiterUsesOnlyRawSocketCancellationWithoutPollingFullAuthorization() {
+    var peer = false
+    var current = true
+    var checks = 0
+    val cancel = CuaPrepareCancellation({peer},{checks++;current})
+    assertFalse(cancel.peerGone())
+    assertEquals(0,checks)
+    assertFalse(cancel())
+    assertEquals(1,checks)
+    current = false
+    assertTrue(cancel()) // the generic dispatcher callback still includes revision loss
+    assertFalse(cancel.peerGone())
+    assertEquals(2,checks)
+    peer = true
+    assertTrue(cancel.peerGone())
+    assertTrue(cancel())
+    assertEquals(2,checks)
+  }
+
+  @Test fun starterProductionUsesSharedDeadlineExactAllocationAndLateDismissal() {
+    val relative = "main/java/com/dsharnessmobile/shell/PhoneControlCua.kt"
+    val source = listOf(java.io.File("src/$relative"),java.io.File("app/src/$relative"))
+      .first { it.isFile }.readText()
+    val prepare = source.substringAfter("fun prepareVirtual(").substringBefore("fun pendingStarter(")
+    assertTrue(prepare.contains("if (autoStarter || starter != null)"))
+    assertTrue(prepare.contains("budget?.permits(liveAllowed) ?: liveAllowed()"))
+    assertTrue(prepare.contains("VdisplayController.create(c.applicationContext, authorize = allowed"))
+    val seed = source.substringAfter("internal object CuaVirtualSeed")
+    assertTrue(seed.contains("while (terminal.isOpen() && !waitingCancelled())"))
+    assertTrue(seed.contains("done.await(minOf(remaining, 200L), java.util.concurrent.TimeUnit.MILLISECONDS)"))
+    assertTrue(prepare.contains("val waitingCancelled = { peerCancelled() || observationEpoch(c) != consent }"))
+    assertTrue(prepare.contains("val liveAllowed = { !waitingCancelled() && admitsPrepare(c, expected) }"))
+    assertFalse(seed.contains("done.await(1200"))
+    assertTrue(seed.contains("if (!terminal.enterShow()) return@Runnable"))
+    assertTrue(seed.contains("if (!terminal.isOpen() || !allowed() || !VdisplayController.isCuaStarterCurrent(claim)) return@Runnable"))
+    assertTrue(seed.contains("confirmed = terminal.isOpen() && allowed() && VdisplayController.isCuaStarterCurrent(claim) && panel.isShowing"))
+    val show = seed.indexOf("panel.show()")
+    val complete = seed.indexOf("terminal.completeShown(confirmed)")
+    val release = seed.indexOf("done.countDown()",complete)
+    val cache = seed.indexOf(".clearCache()",release)
+    assertTrue(show >= 0 && complete > show && release > complete && cache > release)
+    assertTrue(seed.contains("if (!keepWindow) runCatching { presentation?.dismiss() }"))
+    assertTrue(seed.contains("outcome = terminal.close()"))
+    assertTrue(seed.contains("PhoneControlCua.observationEpoch(app) == cacheConsent"))
+    assertTrue(prepare.contains("""if (!allowed()) return receipt.put("ok", false).put("code", "cua-starter-not-shown").put("executed", "yes")"""))
+
+  }
+
+  @Test fun starterCanResumeOnlyKnownPreShowFailureAndNeverReopenAfterShowEntered() {
+    val progress = CuaStarterProgress(true)
+    assertTrue(progress.pending())
+    val first = requireNotNull(progress.claim())
+    assertFalse(progress.pending()); assertNull(progress.claim())
+    progress.finish(first)
+    assertTrue(progress.pending())
+    val second = requireNotNull(progress.claim())
+    assertFalse(progress.enterShow(first))
+    assertTrue(progress.enterShow(second))
+    progress.finish(second)
+    assertFalse(progress.pending()); assertNull(progress.claim())
+    assertFalse(CuaStarterProgress(false).pending())
+  }
+
+  @Test fun starterResumeTokenReachesOnlyManagedPrepareHandler() {
+    val f=Fixture()
+    var seen:String? = null
+    val d = NativeControlDispatcher(f.core,{error("not a legacy request")},f.platform,
+      cuaPrepareVirtual={_,token,_ ->
+        seen=token
+        json("""{"ok":false,"code":"cua-starter-not-pending","executed":"no"}""")
+      }){CuaRuntimeStatus(true,true,"7")}
+    val req=json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7","cuaStarter":"42:9"}""")
+    assertEquals("cua-starter-not-pending",d.handle(req,NativeControlSocketServer.Cancellation()).optString("code"))
+    assertEquals("42:9",seen)
+    assertTrue(f.calls.isEmpty())
+    assertThrows(NativeControlFrames.WireException::class.java) {
+      d.handle(req.put("cuaStarter","0:9"),NativeControlSocketServer.Cancellation())
+    }
+  }
+
+  @Test fun managedPrepareRefusalWithoutTargetIsAWellFormedKnownNo() {
+    val f = Fixture()
+    val d = NativeControlDispatcher(f.core,{JSONObject()},f.platform,
+      cuaPrepareVirtual = { _,_,_ -> json("""{"ok":false,"executed":"no","code":"cua-starter-not-pending"}""") }
+    ) { CuaRuntimeStatus(true,true,"7") }
+    val response = d.handle(json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}"""),
+      NativeControlSocketServer.Cancellation())
+    assertEquals("no",response.getString("executed"))
+    assertTrue(response.has("screenId"));assertTrue(response.isNull("screenId"))
+  }
+
+  @Test fun managedPrepareVirtualRequiresCurrentLeaseAndNeverUsesLegacyJournalOrDispatch() {
+    val f = Fixture()
+    var enabled = false
+    var revision = "7"
+    var calls = 0
+    val d = NativeControlDispatcher(f.core, { error("prepare must use app-owned virtual registry") }, f.platform,
+      cuaPrepareVirtual = { _, _, cancelled ->
+        calls++
+        assertFalse(cancelled())
+        json("""{"ok":true,"code":"cua-virtual-created","screenId":"virtual-1","executed":"yes"}""")
+      }) { CuaRuntimeStatus(enabled,true,revision) }
+    val req = json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}""")
+    assertFalse(d.handle(req, NativeControlSocketServer.Cancellation()).getBoolean("ok"))
+    enabled = true; revision = "8"
+    assertFalse(d.handle(req, NativeControlSocketServer.Cancellation()).getBoolean("ok"))
+    assertEquals(0,calls)
+    revision = "7"
+    assertEquals("cua-virtual-created",d.handle(req, NativeControlSocketServer.Cancellation()).getString("code"))
+    assertEquals(1,calls);assertTrue(f.calls.isEmpty())
+    assertThrows(NativeControlFrames.WireException::class.java) {
+      d.handle(req.put("screenId","real"), NativeControlSocketServer.Cancellation())
     }
   }
 

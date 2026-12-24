@@ -24,15 +24,18 @@ export type NativeControlOperation = (typeof NATIVE_CONTROL_OPERATIONS)[number]
 export type NativeControlReply = Record<string, unknown>
 
 /** 与 phone-control index.ts 现有 Bridge 同形，apply 可直接把返回值当 androidPrivilege 面使用。 */
+export type ManagedCuaPermit = (operation: 'capabilities' | 'prepare' | NativeControlOperation) => boolean
+
 export interface PhoneControlBridge {
-  nativeControlCapabilities(session: unknown, signal?: AbortSignal): Promise<NativeControlReply>
+  nativeControlCapabilities(session: unknown, signal?: AbortSignal, permit?: ManagedCuaPermit): Promise<NativeControlReply>
+  nativeControlPrepareVirtual(session: unknown, signal?: AbortSignal, permit?: ManagedCuaPermit, cuaStarter?: string): Promise<NativeControlReply>
   nativeControlExecute(
     operation: NativeControlOperation,
     screenId: string,
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
-    expected?: { epoch: string; revision?: string; invalidateOnPreflightLoss?: () => void; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
+    expected?: { permit?: ManagedCuaPermit; reader?: 'a11y' | 'shizuku'; epoch: string; revision?: string; invalidateOnPreflightLoss?: () => void; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
   ): Promise<NativeControlReply>
 }
 
@@ -143,14 +146,19 @@ export function createPhoneControlBridge(
     }
   }
 
-  /** 可信会话：身份必须来自 sessions 服务，且 resolve 出的档位为完全权限。 */
-  function allowed(session: unknown): boolean {
+  // Legacy/isolated entry keeps its historical full-access gate. Managed CUA
+  // uses the exact official session policy and a dispatch-scoped host permit;
+  // its app/display consent is separate from the DSH file-sandbox mode.
+  function allowed(session: unknown, operation: Parameters<ManagedCuaPermit>[0], permit?: ManagedCuaPermit): boolean {
     if (session === null || typeof session !== 'object' || sessions === undefined) return false
     const id = (session as { id?: unknown }).id
     if (typeof id !== 'string' || id.length === 0) return false
     try {
       if (sessions.get(id) !== session) return false
-      return sandboxPolicy?.resolve({ session })?.mode === 'danger-full-access'
+      const mode = sandboxPolicy?.resolve({ session })?.mode
+      if (options.cuaRevision === undefined) return mode === 'danger-full-access'
+      return (mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access') &&
+        typeof permit === 'function' && permit(operation) === true
     } catch {
       return false
     }
@@ -161,16 +169,27 @@ export function createPhoneControlBridge(
   }
 
   return {
-    async nativeControlCapabilities(session, signal) {
+    async nativeControlCapabilities(session, signal, permit) {
       if (client === undefined) return unavailable(clientError ?? 'native-control-unavailable')
-      if (!allowed(session)) return unavailable('session-permission-denied')
-      const facts = await client.capabilities({ signal })
+      if (!allowed(session, 'capabilities', permit)) return unavailable('session-permission-denied')
+      const facts = await client.capabilities({ signal, ...(options.cuaRevision === undefined ? {} : { timeoutMs: 2000 }) })
       if (signal?.aborted) return unavailable('operation-aborted')
-      if (!allowed(session)) return unavailable('session-permission-revoked')
+      if (!allowed(session, 'capabilities', permit)) return unavailable('session-permission-revoked')
       if (!facts.ok || !facts.response?.ok) {
         return unavailable(facts.response?.code ?? facts.error?.code ?? 'native-facts-unavailable')
       }
       return facts.response as NativeControlReply
+    },
+
+    async nativeControlPrepareVirtual(session, signal, permit, cuaStarter) {
+      if (client === undefined) return unavailable(clientError ?? 'native-control-unavailable')
+      if (!isU64(options.cuaRevision) || typeof client.cuaPrepareVirtual !== 'function')
+        return unavailable('cua-prepare-unavailable')
+      if (signal?.aborted || !allowed(session, 'prepare', permit)) return unavailable('session-permission-denied')
+      const result = await client.cuaPrepareVirtual(options.cuaRevision!, { signal, timeoutMs: 6000 }, cuaStarter)
+      if (signal?.aborted || !allowed(session, 'prepare', permit))
+        return { ok: false, code: 'session-permission-revoked', executed: result.executed }
+      return result.response ?? { ok: false, code: result.error?.code ?? 'native-result-unavailable', executed: result.executed }
     },
 
     async nativeControlExecute(operation, screenId, args, session, signal, expected) {
@@ -178,7 +197,8 @@ export function createPhoneControlBridge(
       const reject = (code: string, executed = 'no') =>
         ({ ok: false, code, executed, screenId })
       if (client === undefined) return reject(clientError ?? 'native-control-unavailable')
-      if (options.cuaRevision !== undefined && (!isU64(options.cuaRevision) || !isU64(expected?.revision)))
+      if (options.cuaRevision !== undefined && (!isU64(options.cuaRevision) || !isU64(expected?.revision) ||
+          (expected?.reader !== 'a11y' && expected?.reader !== 'shizuku')))
         return reject('cua-lifecycle-unbound')
       if (typeof operation !== 'string' || !OPERATION_SET.has(operation)) {
         return reject('operation-unsupported')
@@ -188,12 +208,12 @@ export function createPhoneControlBridge(
       if (shared && screenId !== '') return reject('screen-id-invalid')
       if (!shared && (typeof screenId !== 'string' || screenId.length === 0)) return reject('screen-id-invalid')
       if (args === null || typeof args !== 'object' || Array.isArray(args)) return reject('args-invalid')
-      if (!allowed(session)) return reject('session-permission-denied')
+      if (!allowed(session, operation, expected?.permit)) return reject('session-permission-denied')
 
       const preflightStart = performance.now()
       // An unavailable capability read is a lost binding, not an ordinary action refusal.
       // The callback is local to this CUA channel and is never serialized to native IPC.
-      const facts = await client.capabilities({ signal }).catch((error: unknown) => {
+      const facts = await client.capabilities({ signal, ...(options.cuaRevision === undefined ? {} : { timeoutMs: 2000 }) }).catch((error: unknown) => {
         if (!signal?.aborted) expected?.invalidateOnPreflightLoss?.()
         throw error
       }).finally(() => trace?.('bridge-preflight', preflightStart))
@@ -230,7 +250,7 @@ export function createPhoneControlBridge(
         }
       }
       if (signal?.aborted) return reject('operation-aborted')
-      if (!allowed(session)) return reject('session-permission-denied')
+      if (!allowed(session, operation, expected?.permit)) return reject('session-permission-denied')
 
       const sessionId = (session as { id: string }).id
       const payload = operation.startsWith('vd') ? { ...args, session: sessionId } : args
@@ -239,13 +259,20 @@ export function createPhoneControlBridge(
       const dispatchStart = performance.now()
       const result = await client.execute({
         callId, operation, epoch, ...(expected?.revision === undefined ? {} : { expectedRevision: expected.revision }),
-        ...(options.cuaRevision === undefined ? {} : { cuaRevision: options.cuaRevision }),
+        ...(options.cuaRevision === undefined ? {} : { cuaRevision: options.cuaRevision, cuaReader: expected!.reader }),
         ...(!shared ? { screenId } : {}),
         ...(!newVirtual && !shared && screen ? { generation: screen.generation as string } : {}), args: payload,
         ...(shell ? { timeoutMs: 25_000 } : {}),
       }, { signal, ...(shell ? { timeoutMs: 27_000 } : {}) })
         .finally(() => trace?.('dispatch-receipt', dispatchStart, callId))
-      if (!allowed(session)) return reject('session-permission-revoked', result.executed)
+      // Closing an IPC socket is not an assertion that its side effect never
+      // ran. On managed authority loss, withdraw this exact in-flight request
+      // through the existing core receipt protocol; never resubmit it.
+      if (options.cuaRevision !== undefined && signal?.aborted &&
+          result.executed === 'unknown' && typeof client.cancel === 'function') {
+        await client.cancel(callId, { timeoutMs: 750 }).catch(() => undefined)
+      }
+      if (!allowed(session, operation, expected?.permit)) return reject('session-permission-revoked', result.executed)
       return result.response ?? reject(result.error?.code ?? 'native-result-unavailable', result.executed)
     },
   }

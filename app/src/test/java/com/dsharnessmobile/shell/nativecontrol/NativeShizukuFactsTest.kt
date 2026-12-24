@@ -61,6 +61,85 @@ class NativeShizukuFactsTest {
     now += 10_000L; tick(); assertEquals(stable, state.currentGeneration)
   }
 
+  @Test fun managedExistingGrantWaitsForOwnerAckAndCanRecoverSameBinding() {
+    facts.onBindStarted(1)
+    val t = facts.tokenAt(1)
+    var ack = false
+    var permission = true
+    var identity = 2000
+    var reads = 0
+    fun observe(ticket: LinkToken) = refreshBoundCua(facts,ticket,
+      current = { facts.token().sameConnectionAs(ticket) },
+      running = { true }, granted = { permission }, bound = { true },
+      protocol = { ack }, uid = { identity },
+      windows = { reads++; mapOf(42 to DisplayCapabilities("virtual-1",14,7L)) })
+    observe(t)
+    assertNull(facts.cuaShellIdentity())
+    assertEquals(0,reads)
+    // Same authorized binding; a later real owner handoff succeeds without a settings visit.
+    now += 10_000L; ack = true; observe(facts.token())
+    assertTrue(facts.cuaShellIdentity() != null)
+    assertEquals(1,reads)
+    assertEquals(t.generation,facts.generation())
+    // An old callback cannot restore the lease after revocation or bind replacement.
+    permission = false; observe(facts.token()); assertNull(facts.cuaShellIdentity())
+    permission = true; observe(t); assertNull(facts.cuaShellIdentity())
+    identity = 0; observe(facts.token()); assertNull(facts.cuaShellIdentity())
+    assertEquals(1,reads)
+    val source = repoFile("app/src/main/java/com/dsharnessmobile/shell/ShizukuTransport.kt").readText()
+    val reconnect = source.substringAfter("internal fun ensureCuaAuthorizedConnection(").substringBefore("/** 用户主动重置")
+    assertTrue(reconnect.contains("if (configuredForAge != connectedAt) prepareCuaBoundOwner(app)"))
+    assertTrue(reconnect.contains("!running() || !eligible"))
+    val handoff = source.substringAfter("internal fun prepareCuaBoundOwner(").substringBefore("internal fun observeBoundCua(")
+    assertTrue(handoff.contains("PhoneControlCua.observationEpoch(app) == consent"))
+    assertTrue(handoff.contains("Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED"))
+    assertTrue(handoff.contains("remote.uid() == 2000 && !cuaOwnerAcknowledged(remote, ticket)"))
+    assertTrue(handoff.contains("configureIfNeeded(app, remote)"))
+    assertTrue(handoff.contains("cuaOwnerAcknowledged(remote, ticket) &&"))
+    val observer = source.substringAfter("internal fun observeBoundCua(").substringBefore("private class NativeInputObservation")
+    assertTrue(observer.contains("protocol = { runCatching {"))
+    assertTrue(observer.contains("cuaOwnerAcknowledged(remote, ticket) &&"))
+    assertFalse(observer.contains("configureIfNeeded("))
+  }
+
+  @Test fun managedStatusCannotAdvertiseShellFromEarlierUnacknowledgedPhysicalFacts() {
+    val old = healthy()
+    // Model the independent ordinary status/probe/identity publication: all physical facts
+    // already say yes and uid is 2000, but the caller's actual owner ack has not landed.
+    val physical = facts.cuaShellIdentity()
+    assertTrue(physical != null)
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,100,-1))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,100,99))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,false,100,100))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,0,0))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation+1,true,100,100))
+    assertEquals(physical,facts.cuaShellIdentityForBinding(old.generation,true,100,100))
+    // New Binder age/generation cannot inherit the previous acknowledgement.
+    now += 1
+    facts.onBindStarted(old.generation+1)
+    val current = healthy(old.generation+1)
+    assertTrue(facts.cuaShellIdentity() != null)
+    assertNull(facts.cuaShellIdentityForBinding(current.generation,true,101,100))
+    assertNull(facts.cuaShellIdentityForBinding(old.generation,true,100,100))
+    val accepted = facts.cuaShellIdentityForBinding(current.generation,true,101,101)
+    assertTrue(accepted != null && accepted != physical)
+    now += NativeShizukuFacts.DEFAULT_TTL_MS + 1
+    assertNull(facts.cuaShellIdentityForBinding(current.generation,true,101,101))
+
+    val base = "app/src/main/java/com/dsharnessmobile/shell/"
+    val read = repoFile(base+"PhoneControlCua.kt").readText().substringAfter("private fun read(")
+      .substringBefore("private fun Binding.ready(")
+    assertTrue(read.contains("val shell = ShizukuTransport.cachedCuaShellIdentity()"))
+    assertFalse(read.contains("NativeShizukuFacts.shared.cuaShellIdentity()"))
+    val snapshot = repoFile(base+"ShizukuTransport.kt").readText().substringAfter("internal fun cachedCuaShellIdentity(")
+      .substringBefore("internal fun cuaAlreadyAuthorizedShell(")
+    assertTrue(snapshot.contains("synchronized(lock)"))
+    assertTrue(snapshot.contains("if (service == null) return null"))
+    assertTrue(snapshot.contains("bindState.currentGeneration, service != null, connectedAt, configuredForAge"))
+    for (forbidden in listOf("pingBinder(", "ensureBound(", "configureIfNeeded(", "requestPermission(", "remote.uid("))
+      assertFalse("managed identity getter must not: "+forbidden, snapshot.contains(forbidden))
+  }
+
   @Test fun cuaDiscoveryRequiresFreshShellAndDoesNotReuseLeaseAfterProbeFailureOrUidChange() {
     assertNull(facts.cuaShellIdentity())
     val t = healthy()
@@ -107,13 +186,16 @@ class NativeShizukuFactsTest {
     val idle = com.dsharnessmobile.shell.VdisplayController.IdleUse(7L, now)
     val initial = now
     // A full idle interval of the same managed observation sequence, no model calls.
-    val observed = mapOf(42 to DisplayCapabilities("virtual-1", 2, 7L))
+    val observed = mapOf(42 to DisplayCapabilities("virtual-1", cuaPassiveDisplayBits(2 or 4 or 8), 7L))
     val owned = mapOf(42 to ("virtual-1" to 7L))
     repeat(60) {
       now += 10_000L
       val t = facts.token()
       refreshBoundCua(facts, t, { true }, { true }, { true }, { true }, { true }, { 2000 }, { observed })
-      assertTrue(facts.snapshotForAllocations(owned).has("displayOperations"))
+      val ops = facts.snapshotForAllocations(owned).getJSONObject("displayOperations").getJSONArray("42")
+      val names = (0 until ops.length()).map { ops.getString(it) }
+      assertTrue(names.containsAll(listOf("snapshot","click","nodeText","setText","screenshot")))
+      assertFalse(facts.permitsCoordinateGesture(t,42,"virtual-1"))
       assertEquals(initial, idle.lastUsedAt)
     }
     assertTrue(idle.expired(now))
@@ -130,6 +212,147 @@ class NativeShizukuFactsTest {
     assertFalse(facts.snapshotForAllocations(owned).has("displayOperations"))
   }
 
+  @Test fun firstWindowConvergesOnRealMetadataWithoutWaitingForHeartbeatOrRenewingIdle() {
+    val ticket = healthy()
+    val owned = mapOf(42 to ("virtual-1" to 7L))
+    val idle = com.dsharnessmobile.shell.VdisplayController.IdleUse(7L,now)
+    val initial = now
+    var attempts = 0
+    fun actualProbe(deadline: Long): Boolean {
+      assertTrue(deadline in (now + 1)..(initial + CUA_FIRST_WINDOW_BUDGET_MS))
+      // Initial window list may lack the new root. The real observer records only measured bits.
+      attempts++
+      val measured = if (attempts == 3) 14 else 0
+      val t = facts.token()
+      refreshBoundCua(facts,t,{true},{true},{true},{true},{true},{2000},
+        { mapOf(42 to DisplayCapabilities("virtual-1",measured,7L)) })
+      return facts.permitsDisplay(ticket,42,"virtual-1","snapshot")
+    }
+    assertTrue(refreshPreparedCuaReadiness({now},{true},{now += it},::actualProbe))
+    assertEquals(3,attempts)
+    assertTrue(now - initial < 1_000L)
+    assertEquals(initial,idle.lastUsedAt)
+    assertTrue(facts.snapshotForAllocations(owned).getJSONObject("displayOperations").has("42"))
+    assertFalse(facts.snapshotForAllocations(mapOf(42 to ("virtual-1" to 8L))).has("displayOperations"))
+  }
+
+  @Test fun firstWindowReadinessIsBoundedAndNeverAcceptsLateOrCancelledEvidence() {
+    var attempts = 0
+    val start = now
+    assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{
+      attempts++; false
+    }))
+    assertEquals(4,attempts)
+    assertTrue(now - start < CUA_FIRST_WINDOW_BUDGET_MS)
+    // A queued request that starts after its original deadline performs no work.
+    assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{attempts++; true},finish=now))
+    assertEquals(4,attempts)
+    // A positive probe arriving at its deadline cannot become a positive readiness assertion.
+    val lateAt = now
+    assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{deadline ->
+      now = deadline; true
+    },finish=lateAt + 1_000L))
+    // Revoke, master off, stale allocation and reconnect are all a false existing-lease predicate.
+    repeat(4) {
+      var allowed = true
+      var calls = 0
+      assertFalse(refreshPreparedCuaReadiness({now},{allowed},{now += it},{_ ->
+        calls++; allowed=false; true
+      }))
+      assertEquals(1,calls)
+    }
+  }
+
+  @Test fun firstWindowDeduplicatesConcurrentRequestsAndRejectsSupersededAllocation() {
+    val state = PreparedCuaObservation()
+    val old = PreparedCuaTarget(42,7,1,1,1)
+    val began = java.util.concurrent.atomic.AtomicInteger()
+    val launch = java.util.concurrent.CountDownLatch(1)
+    val threads = (1..12).map { Thread { launch.await(); if (state.begin(old)) began.incrementAndGet() }.apply { start() } }
+    launch.countDown()
+    threads.forEach { it.join() }
+    assertEquals(1,began.get())
+    assertTrue(state.current(old))
+    val recreated = old.copy(displayId=43,allocationId=8)
+    assertTrue(state.begin(recreated))
+    assertFalse(state.current(old)); assertFalse(state.begin(old))
+    val reconnect = recreated.copy(epoch=2,generation=2)
+    assertTrue(state.begin(reconnect)); assertFalse(state.begin(recreated))
+    val changedMaster = reconnect.copy(consent=2)
+    assertTrue(state.begin(changedMaster)); assertFalse(state.begin(reconnect))
+    val restarted = changedMaster.copy(readinessEpoch=1)
+    assertTrue(state.begin(restarted)); assertFalse(state.begin(changedMaster))
+    assertFalse(state.begin(restarted.copy(displayId=0)))
+    assertFalse(state.begin(changedMaster.copy(allocationId=0)))
+  }
+
+  @Test fun firstWindowProductionUsesOneExactMetadataProducerAndNoSeedReplay() {
+    val root = "app/src/main/java/com/dsharnessmobile/shell/"
+    val shell = repoFile(root+"ShizukuTransport.kt").readText()
+    val initial = shell.substringAfter("internal fun refreshPreparedCua(")
+      .substringBefore("internal fun observeBoundCua(")
+    assertTrue(initial.contains("synchronized(cuaPrepared)"))
+    assertTrue(initial.contains("cuaPrepared.begin(target)"))
+    assertTrue(initial.contains("VdisplayController.isNativeDisplayAllocationCurrent(\"virtual-1\", id, allocation)"))
+    assertTrue(initial.contains("cuaBindingAllowed(app, consent)"))
+    assertTrue(initial.contains("CUA_FIRST_WINDOW_BUDGET_MS"))
+    assertTrue(initial.contains("cuaReadinessEpoch.get() == readinessEpoch"))
+    val stopped = shell.substringAfter("internal fun stopCuaPending(").substringBefore("internal fun ensureCuaAuthorizedConnection(")
+    assertTrue(stopped.contains("cuaReadinessEpoch.incrementAndGet()"))
+    assertTrue(stopped.contains("cuaPreparedWorker.queue.clear()"))
+    assertTrue(initial.contains("observeBoundCua(app, target, deadline)"))
+    val observer = shell.substringAfter("private fun observeBoundCua(").substringBefore("private class NativeInputObservation")
+    assertTrue(observer.contains("if (preparationDeadline == null) cuaObservationLock.tryLock()"))
+    assertTrue(observer.contains("(preparationDeadline - SystemClock.elapsedRealtime()).coerceIn(0L, 400L)"))
+    assertTrue(observer.contains("cuaObservationLock.tryLock(waitMs, TimeUnit.MILLISECONDS)"))
+    assertTrue(observer.contains("if (!locked) return null"))
+    assertTrue(observer.contains("target.allocationId != allocation.allocationId"))
+    assertTrue(observer.contains("target.readinessEpoch == cuaReadinessEpoch.get()"))
+    assertTrue(observer.contains("NativeShizukuFacts.shared.onGranted(ticket, null)"))
+    assertTrue(observer.contains("finally { cuaObservationLock.unlock() }"))
+    for (forbidden in listOf("displayIdForAlias(", "aliasForDisplayId(", "touch(", "nativeUseReceipt(", "VdisplayController.create(",
+        "ensureBound(", "requestPermission(", "NativeShizukuEditor.", "NativeShizukuCapture.capture("))
+      assertFalse("initial observation must not: "+forbidden,(initial+observer).contains(forbidden))
+    val phone = repoFile(root+"PhoneControlCua.kt").readText().substringAfter("fun prepareVirtual(").substringBefore("fun pendingStarter(")
+    assertTrue(phone.contains("starterResult?.executed == \"yes\" && liveAllowed()"))
+    assertTrue(phone.contains("refreshPreparedCua(c.applicationContext, token)"))
+    val tree = repoFile(root+"NativeShizukuTree.kt").readText().substringAfter("fun virtualWindowCapabilities(")
+      .substringBefore("fun interface Cancellation")
+    assertTrue(tree.contains("Build.VERSION.SDK_INT >= 34 && (lastManagedUi.get() !== ui || lastManagedDisplayId != displayId)"))
+    assertTrue(tree.contains("ui.clearCache()"))
+    assertTrue(tree.contains("val selected = selectWindow(ui, displayId)"))
+  }
+
+  @Test fun passiveProbeAdvertisesOnlyRealKnownCapabilitiesAndNarrowLegacyFallback() {
+    assertEquals(14,cuaPassiveDisplayBits(2 or 4 or 8))
+    assertEquals(14,cuaPassiveDisplayBits(1 or 2 or 4 or 8 or 16))
+    assertEquals(8,cuaPassiveDisplayBits(4 or 8)) // no rooted tree means no node action
+    assertEquals(0,cuaPassiveDisplayBits(-1))
+    var oldCalls = 0
+    fun probe(modern: () -> Int, unsupported: Boolean, legacyResult: Boolean = true) =
+      probeCuaPassiveCapabilities(modern, { oldCalls++; legacyResult }, { unsupported })
+    assertEquals(14,probe({ 14 },false))
+    assertEquals(0,probe({ 0 },true)) // a current probe returned no window, not missing transaction
+    assertEquals(0,probe({ throw IllegalStateException("binder unknown") },false))
+    assertEquals(0,oldCalls)
+    assertEquals(2,probe({ throw IllegalStateException("legacy unimplemented") },true))
+    assertEquals(0,probe({ throw IllegalStateException("legacy unimplemented") },true,false))
+    assertEquals(2,oldCalls)
+  }
+
+  @Test fun passiveProbeNeverRunsWindowReadForRevokedOrWrongIdentity() {
+    var reads = 0
+    for ((grant,uid) in listOf(false to 2000,true to 0,true to null)) {
+      val f = NativeShizukuFacts(clock = { now })
+      val t = f.tokenAt(1)
+      refreshBoundCua(f,t,{true},{true},{grant},{true},{true},{uid},
+        { reads++; mapOf(42 to DisplayCapabilities("virtual-1",14,7L)) })
+      assertEquals(0,reads)
+      assertNull(f.cuaShellIdentity())
+      assertFalse(f.snapshotForAllocations(mapOf(42 to ("virtual-1" to 7L))).has("displayOperations"))
+    }
+  }
+
   @Test fun passiveObserverUsesOnlyNoTouchExactAllocationQuery() {
     val root = "app/src/main/java/com/dsharnessmobile/shell/"
     val source = repoFile(root + "ShizukuTransport.kt").readText()
@@ -138,7 +361,35 @@ class NativeShizukuFactsTest {
       .substringBefore("private class NativeInputObservation")
       .substringAfter("windows = {")
     assertTrue(windowLoop.contains("isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId)"))
-    assertTrue(windowLoop.contains("DisplayCapabilities(allocation.alias, if (readable) 2 else 0, allocation.allocationId)"))
+    assertTrue(windowLoop.contains("probeCuaPassiveCapabilities("))
+    assertTrue(windowLoop.contains("val allowed = { current() && SystemClock.elapsedRealtime() < deadline && cuaBindingAllowed(app, consent) }"))
+    assertTrue(windowLoop.contains("modern = { if (allowed()) remote.cuaVirtualCapabilities(id, allocation.alias, deadline) else 0 }"))
+    assertTrue(windowLoop.contains("legacy = { allowed() && remote.cuaVirtualWindowAvailable(id, deadline) }"))
+    assertTrue(windowLoop.contains("it is android.os.RemoteException && it.message == \"Method cuaVirtualCapabilities is unimplemented.\""))
+    assertTrue(windowLoop.contains("if (!current() || id <= 0) continue"))
+    assertTrue(windowLoop.contains("if (current() && SystemClock.elapsedRealtime() < deadline &&"))
+    assertTrue(windowLoop.contains("DisplayCapabilities(allocation.alias, bits, allocation.allocationId)"))
+    val passive = repoFile(root + "ShizukuUserService.kt").readText()
+      .substringAfter("override fun cuaVirtualCapabilities(").substringBefore("override fun nativeDisplayCapabilities(")
+    assertTrue(passive.contains("if (!nativeInputCallerAllowed() || displayId <= 0 || alias != \"virtual-1\") return 0"))
+    assertTrue(passive.contains("if (deadlineMs <= now) return 0"))
+    assertTrue(passive.contains("NativeShizukuTree.virtualWindowCapabilities(displayId, minOf(deadline, now + 2_000L))"))
+    assertTrue(passive.contains("val captureDeadline = deadline - 120L"))
+    assertTrue(passive.contains("window and 2 != 0 && SystemClock.elapsedRealtime() < captureDeadline"))
+    assertTrue(passive.contains("NativeShizukuCapture.available(displayId, alias, captureDeadline)"))
+    for (forbidden in listOf("NativeShizukuEditor.", "NativeShizukuCapture.capture(", "NativeShizukuNode.execute(", "nativeMotionDisplay("))
+      assertFalse("passive capability probe must not: " + forbidden, passive.contains(forbidden))
+    val tree = repoFile(root + "NativeShizukuTree.kt").readText().substringAfter("fun virtualWindowCapabilities(")
+      .substringBefore("fun interface Cancellation")
+    assertTrue(tree.contains("if (selected.displayId != displayId) return@withConnection 0"))
+    assertTrue(tree.contains("val root = selected.root ?: return@withConnection 0"))
+    assertTrue(tree.contains("root.childCount >= 0"))
+    assertFalse(tree.contains(".text")); assertFalse(tree.contains("performAction("))
+    val capture = repoFile(root + "NativeShizukuCapture.kt").readText()
+      .substringAfter("fun available(displayId: Int, alias: String, deadlineMs: Long)")
+      .substringBefore("fun capture(")
+    assertTrue(capture.contains("resolveToken(alias, deadlineMs) != null"))
+    assertFalse(capture.contains("capture("))
     for (forbidden in listOf("displayIdForAlias(", "aliasForDisplayId(", "touch(", "nativeUseReceipt(", "VdisplayController.create("))
       assertFalse("idle heartbeat must not: " + forbidden, windowLoop.contains(forbidden))
     val controller = repoFile(root + "VdisplayController.kt").readText()

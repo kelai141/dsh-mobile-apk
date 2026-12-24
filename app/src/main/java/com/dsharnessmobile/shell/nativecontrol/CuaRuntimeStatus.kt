@@ -44,3 +44,146 @@ internal fun refreshBoundCua(
 /** Shared cold-start/reconnect predicate: neither a saved preference nor an installed manager grants access. */
 internal fun cuaCanBegin(allowed: Boolean, systemGranted: Boolean, bound: Boolean, pending: Boolean, retryDue: Boolean) =
   allowed && systemGranted && !bound && !pending && retryDue
+
+/** A managed CUA target binds all package operations to one verified tree reader. */
+internal fun a11yOperations(managedVirtual: Boolean, gestures: Boolean, screenshots: Boolean,
+  global: Boolean, tree: Boolean): List<String> = buildList {
+  if (!managedVirtual && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
+  // No valid A11y tree = shell may own the entire bound target. A free-standing A11y
+  // screenshot would win Rust's A11yPreferred selection and violate the shell reader.
+  if (screenshots && (!managedVirtual || tree)) addAll(listOf("screenshot", "readRegion"))
+  if (global && (!managedVirtual || tree)) add("global")
+  if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
+}
+
+/** Managed heartbeat cannot advertise editor/coordinate input. Node actions need the same rooted tree. */
+internal fun cuaPassiveDisplayBits(raw: Int): Int {
+  if (raw < 0) return 0
+  val allowed = raw and (2 or 4 or 8)
+  return if (allowed and 2 == 0) allowed and 4.inv() else allowed
+}
+
+/** Old v6 transactions may lack the newer handshake. Only a known unimplemented method
+ * may fall back to its narrower window observation; other failures remain unavailable. */
+internal fun probeCuaPassiveCapabilities(
+  modern: () -> Int, legacy: () -> Boolean, unimplemented: (Exception) -> Boolean
+): Int = try {
+  cuaPassiveDisplayBits(modern())
+} catch (failure: Exception) {
+  if (unimplemented(failure) && runCatching(legacy).getOrDefault(false)) 2 else 0
+}
+
+/** One bounded metadata convergence for an observed owned display and an exact consent/connection. */
+internal data class PreparedCuaTarget(
+  val displayId: Int, val allocationId: Long, val consent: Long, val generation: Long, val epoch: Long,
+  val readinessEpoch: Long = 0L,
+)
+
+/** Deduplicate concurrent initial readiness requests. A late old target cannot replace a new allocation. */
+internal class PreparedCuaObservation {
+  private val latest = java.util.concurrent.atomic.AtomicReference<PreparedCuaTarget?>()
+  fun begin(target: PreparedCuaTarget): Boolean {
+    if (target.displayId <= 0 || target.allocationId <= 0) return false
+    while (true) {
+      val previous = latest.get()
+      if (previous == target || previous != null && (target.allocationId < previous.allocationId ||
+          target.consent < previous.consent || target.generation < previous.generation || target.epoch < previous.epoch ||
+          target.readinessEpoch < previous.readinessEpoch)) return false
+      if (latest.compareAndSet(previous, target)) return true
+    }
+  }
+  fun current(target: PreparedCuaTarget) = latest.get() == target
+}
+
+/** Do not wait for the 10s steady heartbeat after showing a new window. This loop is
+ * metadata-only, never reopens the starter, grants permission, or dispatches input.
+ * Its absolute deadline applies to every retry; late evidence cannot escape. */
+internal const val CUA_FIRST_WINDOW_BUDGET_MS = 3_500L
+internal fun refreshPreparedCuaReadiness(
+  now: () -> Long, current: () -> Boolean, pause: (Long) -> Unit, probe: (Long) -> Boolean,
+  finish: Long = now() + CUA_FIRST_WINDOW_BUDGET_MS,
+): Boolean {
+  for (delay in listOf(0L, 150L, 400L, 800L)) {
+    if (!current() || finish - now() <= delay) return false
+    if (delay > 0) pause(delay)
+    if (!current() || now() >= finish) return false
+    val deadline = minOf(finish, now() + 2_250L)
+    if (probe(deadline) && current() && now() < deadline) return true
+  }
+  return false
+}
+
+/** The generic prepare handler retains its combined cancellation/lease check.
+ * The actual PhoneControl handler independently checks live consent, and can
+ * poll only this raw peer signal while waiting for the UI thread. */
+internal class CuaPrepareCancellation(private val peer: () -> Boolean, private val current: () -> Boolean) : () -> Boolean {
+  override fun invoke() = peer() || !current()
+  fun peerGone() = peer()
+}
+
+/** First-window UI work shares one absolute budget with display allocation.
+ * The private bridge waits 6s, leaving 1s for its verdict and response. */
+internal const val CUA_PREPARE_BUDGET_MS = 5_000L
+internal class CuaPrepareDeadline(private val now: () -> Long) {
+  private val start = now()
+  private val finish = start + CUA_PREPARE_BUDGET_MS
+  fun remainingMs(): Long = (finish - now()).coerceAtLeast(0)
+  fun elapsedMs(): Long = (now() - start).coerceAtLeast(0)
+  fun permits(check: () -> Boolean): Boolean = remainingMs() > 0 && check() && remainingMs() > 0
+}
+
+internal data class CuaStarterOutcome(val executed: String, val code: String)
+
+/** Exactly one terminal decision between the main-thread Presentation and its socket waiter.
+ * Never hold this lock across Android/Binder calls. A timeout/cancellation closes the result;
+ * a late show must be dismissed, and cannot upgrade an unknown receipt to success. */
+internal class CuaStarterTerminal(private val budget: CuaPrepareDeadline) {
+  private var closed = false
+  private var entered = false
+  private var outcome = CuaStarterOutcome("no", "cua-starter-not-shown")
+
+  @Synchronized fun isOpen() = !closed && budget.remainingMs() > 0
+  @Synchronized fun enterShow(): Boolean {
+    if (!isOpen() || entered) return false
+    entered = true
+    outcome = CuaStarterOutcome("unknown", "cua-starter-unconfirmed")
+    return true
+  }
+  @Synchronized fun completeShown(current: Boolean): Boolean {
+    if (!entered || !current || !isOpen()) return false
+    outcome = CuaStarterOutcome("yes", "cua-starter-shown")
+    closed = true
+    return true
+  }
+  @Synchronized fun rejectKnown(code: String): Boolean {
+    if (!isOpen()) return false
+    outcome = CuaStarterOutcome("no", code)
+    closed = true
+    return true
+  }
+  @Synchronized fun close(): CuaStarterOutcome {
+    closed = true
+    return outcome
+  }
+}
+
+/** Exact owned allocation's starter lifecycle. A call reaching show() is never retried. */
+internal class CuaStarterProgress(private val automatic: Boolean) {
+  private var attempts = 0
+  private var inFlight: Int? = null
+  private var enteredShow = false
+  fun pending() = automatic && !enteredShow && inFlight == null && attempts < 2
+  fun claim(): Int? {
+    if (!pending()) return null
+    attempts++
+    return attempts.also { inFlight = it }
+  }
+  fun enterShow(attempt: Int): Boolean {
+    if (inFlight != attempt || enteredShow) return false
+    enteredShow = true
+    return true
+  }
+  fun finish(attempt: Int) {
+    if (inFlight == attempt) inFlight = null
+  }
+}

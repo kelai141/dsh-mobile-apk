@@ -2,7 +2,10 @@ package com.dsharnessmobile.shell
 
 import android.content.Context
 import com.dsharnessmobile.shell.nativecontrol.CuaRuntimeStatus
-import com.dsharnessmobile.shell.nativecontrol.NativeShizukuFacts
+import com.dsharnessmobile.shell.nativecontrol.CuaPrepareDeadline
+import com.dsharnessmobile.shell.nativecontrol.CuaPrepareCancellation
+import com.dsharnessmobile.shell.nativecontrol.CuaStarterOutcome
+import com.dsharnessmobile.shell.nativecontrol.CuaStarterTerminal
 import org.json.JSONObject
 import java.security.SecureRandom
 
@@ -20,7 +23,7 @@ internal object PhoneControlCua {
     val generation = DeviceControlService.bindingGeneration()
     val connected = DeviceControlService.connected()
     val a11y = generation.takeIf { system == true && connected && generation == DeviceControlService.bindingGeneration() }
-    val shell = NativeShizukuFacts.shared.cuaShellIdentity().takeIf { !connected || system != null }
+    val shell = ShizukuTransport.cachedCuaShellIdentity()
     val binding = Binding(prefs(c).getBoolean(KEY, false), ScreenScopePrefs.current(c), a11y, shell)
     if (previous != binding) { revision++; previous = binding }
     return binding
@@ -39,6 +42,70 @@ internal object PhoneControlCua {
     if (!enabled(c)) return CuaRuntimeStatus(false, false, revision.toULong().toString())
     val state = read(c)
     return CuaRuntimeStatus(state.enabled, state.ready(), revision.toULong().toString())
+  }
+
+  /** Final live consent at public DisplayManager entry; a cached privilege is not a grant. */
+  fun admitsPrepare(c: Context, expected: String): Boolean {
+    if (!status(c).admits(expected)) return false
+    val a11y = systemAccessibilityEnabled(c) == true && DeviceControlService.connected()
+    return a11y || ShizukuTransport.cuaAlreadyAuthorizedShell(c)
+  }
+
+  fun prepareVirtual(c: Context, expected: String, starter: String? = null, autoStarter: Boolean = true, cancelled: () -> Boolean): JSONObject {
+    // The first Presentation and its allocation share one 5s absolute budget inside
+    // the established 6s private prepare RPC. The manual create-only UI is unchanged.
+    val budget = if (autoStarter || starter != null)
+      CuaPrepareDeadline { android.os.SystemClock.elapsedRealtime() } else null
+    fun unavailable(code: String) = JSONObject().put("ok", false).put("code", code).put("executed", "no")
+    val consent = observationEpoch(c) ?: return unavailable("cua-connector-unavailable")
+    // The waiter's check is only local master/scope epoch and raw socket peer.
+    // Full revision + live Android/Shizuku grant is checked before/after actual work.
+    val peerCancelled = if (cancelled is CuaPrepareCancellation) cancelled::peerGone else cancelled
+    val waitingCancelled = { peerCancelled() || observationEpoch(c) != consent }
+    val liveAllowed = { !waitingCancelled() && admitsPrepare(c, expected) }
+    val allowed = { budget?.permits(liveAllowed) ?: liveAllowed() }
+    if (!allowed()) return unavailable("cua-connector-unavailable")
+    if (starter != null) {
+      // Resume only the verified pending allocation named by the previous capability frame.
+      // Never retarget, recreate, or restart a starter already entered.
+      val claim = VdisplayController.claimCuaStarter(starter) ?: return unavailable("cua-starter-not-pending")
+      val result = CuaVirtualSeed.show(c.applicationContext, claim, requireNotNull(budget), waitingCancelled, allowed)
+      if (result.executed == "yes" && liveAllowed()) ShizukuTransport.refreshPreparedCua(c.applicationContext, starter)
+      return JSONObject().put("ok", result.executed == "yes").put("screenId", "virtual-1")
+        .put("code", if (result.executed == "yes") "cua-virtual-reused" else result.code).put("executed", result.executed)
+    }
+    val receipt = VdisplayController.create(c.applicationContext, authorize = allowed, appOwnedCua = true, autoStarter = autoStarter)
+    val token = receipt.opt("starterAllocation") as? String
+    receipt.remove("starterAllocation") // allocation identity stays native, except the bounded pending token
+    if (receipt.optString("code") == "cua-virtual-created" && token != null && autoStarter) {
+      if (!allowed()) return receipt.put("ok", false).put("code", "cua-starter-not-shown").put("executed", "yes")
+      val starterResult = VdisplayController.claimCuaStarter(token)?.let { CuaVirtualSeed.show(c.applicationContext,it,requireNotNull(budget),waitingCancelled,allowed) }
+      if (starterResult != null && starterResult.executed != "yes") {
+        // The allocation was created but no working starter was confirmed. Never pass off a
+        // failed/unknown show as a functioning display; callers can inspect fresh native facts.
+        return receipt.put("ok", false).put("code", starterResult.code)
+          .put("executed", if (starterResult.executed == "unknown") "unknown" else "yes")
+      }
+      if (starterResult?.executed == "yes" && liveAllowed()) ShizukuTransport.refreshPreparedCua(c.applicationContext, token)
+    } else if (receipt.optString("code") == "cua-virtual-reused" && token != null && autoStarter && allowed()) {
+      // Reuse an already-owned allocation; metadata only, no re-seed or display creation.
+      ShizukuTransport.refreshPreparedCua(c.applicationContext, token)
+    }
+    return receipt
+  }
+
+  /** A capability reply can only advertise a pending marker from the exact published allocation. */
+  fun pendingStarter(c: Context, observed: JSONObject, response: JSONObject): String? {
+    if (!status(c).let { it.enabled && it.connectorReady } || observed.optString("scope") != "virtual-only" ||
+      response.optString("scope") != "virtual-only" || !response.optBoolean("ok")) return null
+    val slot = observed.optJSONObject("screens")?.optJSONObject("virtual-1") ?: return null
+    val id = slot.optInt("displayId",0)
+    val allocation = slot.optString("allocationId").toLongOrNull() ?: return null
+    val rows = response.optJSONArray("screens") ?: return null
+    val matches = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+      .count { it.optString("screenId") == "virtual-1" && it.optInt("displayId") == id }
+    if (id <= 0 || matches != 1) return null
+    return VdisplayController.cuaStarterPending(id,allocation)
   }
 
   @Synchronized fun settings(c: Context): String {
@@ -102,5 +169,112 @@ internal object CuaReviewPage {
     panel.setContentView(box)
     // Never retry a failed secondary window on display 0.
     panel.show();last = java.lang.ref.WeakReference(panel);owner = java.lang.ref.WeakReference(activity)
+    if (panel.isShowing) ShizukuTransport.refreshPreparedCua(activity.applicationContext,
+      "${slot.display.displayId}:${slot.allocationId}")
+  }
+}
+
+/** An empty owned display has no Android window tree. Show only our own isolated starter window. */
+internal object CuaVirtualSeed {
+  const val TITLE = "DeepCode CUA owned starter"
+  fun show(app: Context, claim: VdisplayController.StarterAttempt,
+    budget: CuaPrepareDeadline, waitingCancelled: () -> Boolean, allowed: () -> Boolean): CuaStarterOutcome {
+    val cacheConsent = PhoneControlCua.observationEpoch(app)
+    val done = java.util.concurrent.CountDownLatch(1)
+    val terminal = CuaStarterTerminal(budget)
+    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    val phase = java.util.concurrent.atomic.AtomicReference("queued")
+    fun advance(name: String) {
+      phase.set(name)
+      android.util.Log.i("dsh-cua-starter", "phase=$name displayId=${claim.display.displayId} elapsedMs=${budget.elapsedMs()}")
+    }
+    val work = Runnable {
+      var presentation: android.app.Presentation? = null
+      var keepWindow = false
+      try {
+        advance("handler")
+        if (!terminal.isOpen() || !allowed() || !claim.display.isValid || claim.display.displayId <= 0) return@Runnable
+        val presentationFlag = claim.display.flags and android.view.Display.FLAG_PRESENTATION != 0
+        val privateFlag = claim.display.flags and android.view.Display.FLAG_PRIVATE != 0
+        android.util.Log.i("dsh-cua-starter", "allocated displayId=${claim.display.displayId} presentation=$presentationFlag private=$privateFlag")
+        if (!presentationFlag) {
+          terminal.rejectKnown("cua-starter-presentation-flag-missing")
+          return@Runnable
+        }
+        val panel = android.app.Presentation(app, claim.display)
+        presentation = panel
+        val label = android.widget.TextView(panel.context).apply {
+          text = UiText.t(app, "DeepCode 虚拟屏", "DeepCode virtual screen")
+          setPadding(24,24,24,24)
+          textSize = 24f
+        }
+        panel.setTitle(TITLE)
+        val box = android.widget.LinearLayout(panel.context).apply {
+          orientation = android.widget.LinearLayout.VERTICAL
+          addView(label)
+          addView(android.widget.Button(context).apply {
+            text = UiText.t(app, "关闭起始页", "Close starter")
+            setOnClickListener { panel.dismiss() }
+          })
+        }
+        panel.setContentView(box)
+        advance("panel-built")
+        if (!terminal.isOpen() || !allowed() || !VdisplayController.enterCuaStarterShow(claim)) return@Runnable
+        // Once the allocation's barrier is consumed, no retry. Mark uncertainty before
+        // the final live check, so a concurrent waiter cannot report false known-no.
+        if (!terminal.enterShow()) return@Runnable
+        advance("entered")
+        if (!terminal.isOpen() || !allowed() || !VdisplayController.isCuaStarterCurrent(claim)) return@Runnable
+        advance("show-call")
+        panel.show()
+        advance("show-return")
+        val confirmed = terminal.isOpen() && allowed() && VdisplayController.isCuaStarterCurrent(claim) && panel.isShowing
+        // This final atomic publication may lose to the waiter/deadline. In that case
+        // finally dismisses the late window instead of silently changing an unknown receipt.
+        keepWindow = terminal.completeShown(confirmed)
+        if (keepWindow) {
+          // Publish first: optional cache clearing is not part of proving show().
+          // It must never delay or reverse an already confirmed receipt.
+          done.countDown()
+          android.util.Log.i("dsh-cua-starter",
+            "shown displayId=${claim.display.displayId} attached=${panel.window?.decorView?.isAttachedToWindow == true}")
+          if (android.os.Build.VERSION.SDK_INT >= 33 && cacheConsent != null &&
+            PhoneControlCua.observationEpoch(app) == cacheConsent)
+            runCatching { DeviceControlService.nativePlatformService()?.clearCache() }
+        }
+      } catch (_: android.view.WindowManager.InvalidDisplayException) {
+        // Only a real platform refusal before terminal closure is a known failure.
+        android.util.Log.w("dsh-cua-starter", "invalid-display")
+        terminal.rejectKnown("cua-starter-invalid-display")
+      } catch (failure: RuntimeException) {
+        // Preserve uncertainty after the show entry. Log only a bounded exception class.
+        android.util.Log.w("dsh-cua-starter", "show-failed ${failure.javaClass.simpleName}")
+      } finally {
+        if (!keepWindow) runCatching { presentation?.dismiss() }
+        VdisplayController.finishCuaStarter(claim)
+        done.countDown()
+      }
+    }
+    val outcome: CuaStarterOutcome
+    try {
+      if (budget.remainingMs() > 0) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work.run()
+        else if (handler.post(work)) {
+          while (terminal.isOpen() && !waitingCancelled()) {
+            val remaining = budget.remainingMs()
+            if (remaining <= 0L || done.await(minOf(remaining, 200L), java.util.concurrent.TimeUnit.MILLISECONDS)) break
+          }
+        }
+      }
+    } finally {
+      // Close before removing callbacks: an already running main-thread show either
+      // committed first or has an unknown result that can never become a late success.
+      outcome = terminal.close()
+      if (done.count != 0L) android.util.Log.w("dsh-cua-starter",
+        "wait-ended phase=${phase.get()} elapsedMs=${budget.elapsedMs()} executed=${outcome.executed}")
+      handler.removeCallbacks(work)
+      VdisplayController.finishCuaStarter(claim)
+    }
+    return outcome
   }
 }

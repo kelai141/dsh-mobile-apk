@@ -2024,7 +2024,17 @@ class MainActivity : ComponentActivity() {
           if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
           org.json.JSONObject().put("requested", accepted).toString()
         },
-        onVdisplayCreate = { VdisplayController.create(this).toString() },
+        onVdisplayCreate = {
+          if (BuildConfig.PHONE_CONTROL_CUA) {
+            val receipt = PhoneControlCua.prepareVirtual(this, PhoneControlCua.status(this).revision, autoStarter = false) { false }
+            // Trusted UI previously received the full virtual-screen registry, not the socket's
+            // narrow CUA receipt. Keep that contract while never turning a refusal into success.
+            val state = VdisplayController.status(this)
+            if (!receipt.optBoolean("ok")) state.put("ok", false).put("code", receipt.optString("code"))
+              .put("executed", receipt.optString("executed", "unknown"))
+            state.toString()
+          } else VdisplayController.create(this).toString()
+        },
         onVdisplayDestroy = { VdisplayController.destroy(this).toString() },
         onVdisplayBounds = { bounds -> vdisplayHost.setStageBounds(bounds) },
         onVdisplaySelect = { alias -> VdisplayController.select(this, alias).toString() },
