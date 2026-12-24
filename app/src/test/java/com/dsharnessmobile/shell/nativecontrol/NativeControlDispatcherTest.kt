@@ -239,6 +239,17 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun managedPrepareRefusalWithoutTargetIsAWellFormedKnownNo() {
+    val f = Fixture()
+    val d = NativeControlDispatcher(f.core,{JSONObject()},f.platform,
+      cuaPrepareVirtual = { _,_,_ -> json("""{"ok":false,"executed":"no","code":"cua-starter-not-pending"}""") }
+    ) { CuaRuntimeStatus(true,true,"7") }
+    val response = d.handle(json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}"""),
+      NativeControlSocketServer.Cancellation())
+    assertEquals("no",response.getString("executed"))
+    assertTrue(response.has("screenId"));assertTrue(response.isNull("screenId"))
+  }
+
   @Test fun managedPrepareVirtualRequiresCurrentLeaseAndNeverUsesLegacyJournalOrDispatch() {
     val f = Fixture()
     var enabled = false

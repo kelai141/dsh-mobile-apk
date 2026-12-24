@@ -58,14 +58,20 @@ internal object PhoneControlCua {
       val claim = VdisplayController.claimCuaStarter(starter) ?: return unavailable("cua-starter-not-pending")
       val result = CuaVirtualSeed.show(c.applicationContext, claim, allowed)
       if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
-      return JSONObject().put("ok", result == "yes").put("screenId", "virtual-1")
-        .put("code", if (result == "yes") "cua-virtual-reused" else "cua-starter-unconfirmed").put("executed", result)
+      return JSONObject().put("ok", result.executed == "yes").put("screenId", "virtual-1")
+        .put("code", if (result.executed == "yes") "cua-virtual-reused" else result.code).put("executed", result.executed)
     }
     val receipt = VdisplayController.create(c.applicationContext, authorize = allowed, appOwnedCua = true, autoStarter = autoStarter)
     val token = receipt.opt("starterAllocation") as? String
     receipt.remove("starterAllocation") // allocation identity stays native, except the bounded pending token
     if (receipt.optString("code") == "cua-virtual-created" && token != null && autoStarter && allowed()) {
-      VdisplayController.claimCuaStarter(token)?.let { CuaVirtualSeed.show(c.applicationContext,it,allowed) }
+      val starterResult = VdisplayController.claimCuaStarter(token)?.let { CuaVirtualSeed.show(c.applicationContext,it,allowed) }
+      if (starterResult != null && starterResult.executed != "yes") {
+        // The allocation was created but no working starter was confirmed. Never pass off a
+        // failed/unknown show as a functioning display; callers can inspect fresh native facts.
+        return receipt.put("ok", false).put("code", starterResult.code)
+          .put("executed", if (starterResult.executed == "unknown") "unknown" else "yes")
+      }
       if (allowed()) ShizukuTransport.observeBoundCua(c.applicationContext)
     }
     return receipt
@@ -152,14 +158,22 @@ internal object CuaReviewPage {
 /** An empty owned display has no Android window tree. Show only our own isolated starter window. */
 internal object CuaVirtualSeed {
   const val TITLE = "DeepCode CUA owned starter"
-  fun show(app: Context, claim: VdisplayController.StarterAttempt, allowed: () -> Boolean): String {
+  data class Outcome(val executed: String, val code: String)
+  fun show(app: Context, claim: VdisplayController.StarterAttempt, allowed: () -> Boolean): Outcome {
     val done = java.util.concurrent.CountDownLatch(1)
     val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-    val outcome = java.util.concurrent.atomic.AtomicReference("no")
+    val outcome = java.util.concurrent.atomic.AtomicReference(Outcome("no", "cua-starter-not-shown"))
     val handler = android.os.Handler(android.os.Looper.getMainLooper())
     val work = Runnable {
       try {
         if (finished.get() || !allowed() || !claim.display.isValid || claim.display.displayId <= 0) return@Runnable
+        val presentationFlag = claim.display.flags and android.view.Display.FLAG_PRESENTATION != 0
+        val privateFlag = claim.display.flags and android.view.Display.FLAG_PRIVATE != 0
+        android.util.Log.i("dsh-cua-starter", "allocated displayId=${claim.display.displayId} presentation=$presentationFlag private=$privateFlag")
+        if (!presentationFlag) {
+          outcome.set(Outcome("no", "cua-starter-presentation-flag-missing"))
+          return@Runnable
+        }
         val panel = android.app.Presentation(app, claim.display)
         val label = android.widget.TextView(panel.context).apply {
           text = UiText.t(app, "DeepCode 虚拟屏", "DeepCode virtual screen")
@@ -178,13 +192,26 @@ internal object CuaVirtualSeed {
         panel.setContentView(box)
         if (finished.get() || !allowed() || !VdisplayController.enterCuaStarterShow(claim)) return@Runnable
         // Once show is entered, failure is an unknown result; never reopen this starter.
-        outcome.set("unknown")
+        outcome.set(Outcome("unknown", "cua-starter-unconfirmed"))
         if (finished.get() || !allowed()) return@Runnable
         panel.show()
         if (finished.get() || !allowed()) panel.dismiss()
-        else outcome.set("yes")
-      } catch (_: RuntimeException) {
-        // No Android/ROM workaround, no fallback to the real display.
+        else if (panel.isShowing) {
+          android.util.Log.i("dsh-cua-starter",
+            "shown displayId=${claim.display.displayId} attached=${panel.window?.decorView?.isAttachedToWindow == true}")
+          // A new display/window may have appeared after the service cached the old window
+          // registry. Clear only our existing A11y service cache once, never at every poll.
+          if (android.os.Build.VERSION.SDK_INT >= 33 && allowed())
+            runCatching { DeviceControlService.nativePlatformService()?.clearCache() }
+          outcome.set(Outcome("yes", "cua-starter-shown"))
+        }
+      } catch (_: android.view.WindowManager.InvalidDisplayException) {
+        // Android explicitly rejected this target; no hidden API or real-display fallback.
+        android.util.Log.w("dsh-cua-starter", "invalid-display")
+        outcome.set(Outcome("no", "cua-starter-invalid-display"))
+      } catch (failure: RuntimeException) {
+        // Preserve uncertainty after the show entry. Log only a bounded exception class.
+        android.util.Log.w("dsh-cua-starter", "show-failed ${failure.javaClass.simpleName}")
       } finally {
         VdisplayController.finishCuaStarter(claim)
         done.countDown()

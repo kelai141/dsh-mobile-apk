@@ -423,6 +423,38 @@ jobs:
           set -euo pipefail
           node scripts/build-apk.mjs --abi "$ABI" --suffix "$SUFFIX"
 
+      - name: Build separate managed CUA Android instrumentation APK
+        if: env.DSH_RC2_CUA_AVD == 'true'
+        working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find out -type f -name '*.apk' | sort)
+          [[ "${#apks[@]}" == 1 ]]
+          product_sha=$(sha256sum "${apks[0]}")
+          ./gradlew :app:assembleDebugAndroidTest -PphoneControlCua=true --no-daemon --console=plain
+          [[ "$(sha256sum "${apks[0]}")" == "$product_sha" ]]
+          mapfile -t tests < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -type f -name '*.apk' | sort)
+          [[ "${#tests[@]}" == 1 ]]
+          destination="$GITHUB_WORKSPACE/cua-native-test-upload"
+          mkdir -p "$destination"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -1)
+          test -x "$apksigner"
+          "$apksigner" sign --ks keystore/debug.keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out "$destination/test.apk" "${tests[0]}"
+          node scripts/check-apk-signatures.mjs --apk "$destination/test.apk" --keystore keystore/debug.keystore --keystore-alias androiddebugkey --keystore-pass android
+          printf '%s\n' "$GITHUB_SHA" > "$destination/source.txt"
+          (cd "$destination" && sha256sum test.apk > SHA256SUMS)
+          [[ "$(sha256sum "${apks[0]}")" == "$product_sha" ]]
+      - name: Upload isolated Android instrumentation test APK
+        if: env.DSH_RC2_CUA_AVD == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-native-androidtest-x86_64
+          path: cua-native-test-upload/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: 上传前复核最终 APK 签名
         working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
         shell: bash

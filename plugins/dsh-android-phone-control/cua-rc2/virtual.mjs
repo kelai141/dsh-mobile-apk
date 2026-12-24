@@ -133,6 +133,11 @@ async function prepareOnce(bridge, session, signal, permit, starter) {
   requireFact(starter === pending.starter, 'ANDROID_VIRTUAL_PREPARATION_REFUSED')
   const result = await pending.request
   if (result.executed === 'unknown') throw new Refusal('ANDROID_VIRTUAL_PREPARATION_UNKNOWN')
+  if (result.ok !== true) {
+    if (['cua-starter-presentation-flag-missing','cua-starter-invalid-display'].includes(result.code))
+      throw new Refusal('ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE')
+    if (result.code === 'cua-starter-not-shown') throw new Refusal('ANDROID_VIRTUAL_STARTER_NOT_SHOWN')
+  }
   requireFact(result.ok === true && result.screenId === 'virtual-1' &&
     (result.executed === 'yes' || result.executed === 'no'), 'ANDROID_VIRTUAL_PREPARATION_REFUSED')
 }
@@ -375,6 +380,8 @@ export function channel(screenId, bridge, owner) {
         ANDROID_VIRTUAL_SCREEN_MISSING: 'The authorized virtual-1 display has not been allocated or has disappeared.',
         ANDROID_VIRTUAL_PREPARATION_UNKNOWN: 'Virtual-screen preparation was not confirmed. Check the actual virtual-screen status; do not retry the unknown allocation.',
         ANDROID_VIRTUAL_PREPARATION_REFUSED: 'Android refused to prepare the virtual screen. Verify phone control and an authorized connector.',
+        ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE: 'Android did not permit the starter window on this owned virtual display. Check the virtual-screen settings; there is no real-screen fallback.',
+        ANDROID_VIRTUAL_STARTER_NOT_SHOWN: 'The virtual display may exist but the starter window was not shown. Check the virtual-screen settings; only a newly verified pending allocation can resume.',
         ANDROID_TREE_UNAVAILABLE: 'Virtual-1 exists, but no verified readable window is available. Check the connector and manually open the virtual-display test page or an authorized app.',
         ANDROID_READER_UNAVAILABLE: 'Neither connector has a verified tree reader on this virtual display. Check channel readiness and refresh state.',
         ANDROID_BRIDGE_UNAVAILABLE: 'The Android private native bridge did not return current capabilities.',

@@ -173,10 +173,10 @@ internal object NativeShizukuTree {
         apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: apps.singleOrNull()
           ?: if (BuildConfig.PHONE_CONTROL_CUA && displayId > 0) {
             // A Presentation is classified as a system window on some Android releases.
-            // Only accept our own named starter on this exact owned display; verify its
-            // root package (metadata only), never enumerate arbitrary system-window content.
+            // Presentation titles are not reliably exposed. Require an exact display
+            // and a unique window whose root package is our own (metadata only).
             windows.singleOrNull { w ->
-              if (w.displayId != displayId || w.title?.toString() != CuaVirtualSeed.TITLE) false
+              if (w.displayId != displayId) false
               else {
                 val root = w.root
                 try { root?.packageName?.toString() == BuildConfig.APPLICATION_ID }

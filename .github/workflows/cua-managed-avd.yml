@@ -2,7 +2,7 @@ name: Managed CUA isolated Android AVD
 on:
   push:
     branches: [native/cua93-avd-validation]
-    paths: ['ci/candidates/rc2-x86-managed-avd.request', 'ci/candidates/rc2-x86-managed-avd-recovery1.request']
+    paths: ['ci/candidates/rc2-x86-managed-avd.request', 'ci/candidates/rc2-x86-managed-avd-recovery1.request', 'ci/candidates/rc2-x86-managed-avd-recovery2.request']
 permissions:
   contents: read
   actions: read
@@ -45,7 +45,7 @@ jobs:
         run: |
           set -eu
           python3 scripts/cua-avd/verify_test.py
-          node --test scripts/cua-avd/provider.test.mjs
+          node --test scripts/cua-avd/provider.test.mjs scripts/cua-avd/guarded-send.test.mjs scripts/cua-avd/official-prompt.test.mjs scripts/candidate-avd/session.test.mjs
       - uses: actions/download-artifact@v4
         with:
           name: dsh-mobile-apk-x86_64-cua-avd93
@@ -59,6 +59,52 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: managed-cua-avd-evidence-${{ github.run_id }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  native-smoke:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      IMAGE: modern
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsh-mobile-apk-x86_64-cua-avd93
+          path: .deploy-tmp/avd/input/
+      - uses: actions/download-artifact@v4
+        with:
+          name: managed-cua-native-androidtest-x86_64
+          path: .deploy-tmp/avd/native-input/
+      - name: Verify same-run unmodified APK and native test companion
+        run: python3 scripts/cua-avd/verify.py
+      - name: Genuine Android API35 owned-display presentation negative and exact root positive
+        run: bash scripts/cua-avd/native-instrument.sh
+      - name: Save native instrumentation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-native-evidence-${{ github.run_id }}
           path: .deploy-tmp/avd/evidence/
           if-no-files-found: warn
           retention-days: 7
