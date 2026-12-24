@@ -25,6 +25,37 @@ const {server,state,begin} = modelFixture(marker,reply)
 let socket, agent, firstPid, installed = false, liveEvaluate
 
 let step = 'setup', result = '', uid, targetPid, targetUrl, debugPort
+
+let exitDiagnosticPromise
+async function exitDiagnostics(phase) {
+  const reasons=['UNKNOWN','EXIT_SELF','SIGNALED','LOW_MEMORY','CRASH','CRASH_NATIVE','ANR','INITIALIZATION_FAILURE','PERMISSION_CHANGE','EXCESSIVE_RESOURCE_USAGE','USER_REQUESTED','USER_STOPPED','DEPENDENCY_DIED','OTHER','FREEZER','PACKAGE_STATE_CHANGE','PACKAGE_UPDATED']
+  const [exitInfo,systemLog,crashLog,kernelLog,mem]=await Promise.all([
+    shell('dumpsys','activity','exit-info',pkg).catch(()=>''),
+    adb('logcat','-d','-b','system','-v','brief','ActivityManager:I','ActivityTaskManager:I','lowmemorykiller:V','lmkd:V','*:S').then(x=>x.toString()).catch(()=>''),
+    adb('logcat','-d','-b','crash','-v','brief').then(x=>x.toString()).catch(()=>''),
+    adb('logcat','-d','-b','main','-v','brief','libc:F','DEBUG:F','AndroidRuntime:E','dsh-cua-starter:V','*:S').then(x=>x.toString()).catch(()=>''),
+    shell('cat','/proc/meminfo').catch(()=>'')
+  ])
+  // Record only enum values and bounded counts for the isolated target.
+  const rows=exitInfo.split(/(?=ApplicationExitInfo\s*#?\d*\s*:|ApplicationExitInfo\{)/).filter(s=>s.includes(pkg)||new RegExp('pid='+targetPid+'\\b').test(s))
+    .slice(0,10).map(s=>{const reason=s.match(/\breason=(\d+)\s*\(([^)]+)\)/i);return {
+      reasonCode:reason?Number(reason[1]):null,reason:reason&&reasons.includes(reason[2])?reason[2]:null,
+      pid:s.match(/\bpid=(\d+)/)?.[1]===targetPid?'target':'other',
+      status:Number(s.match(/\bstatus=(\d+)/)?.[1]??-1),
+      importance:Number(s.match(/\bimportance=(\d+)/)?.[1]??-1),
+      pssKiB:Number(s.match(/\bpss=(\d+)/)?.[1]??-1),
+      rssKiB:Number(s.match(/\brss=(\d+)/)?.[1]??-1)
+    }})
+  const own=l=>l.includes(pkg)||new RegExp('(?:\\bpid[=: ]+|\\b)'+targetPid+'\\b','i').test(l)
+  const cats=['Killing','kill process','has died','force-stop','Force stopping','low memory','lowmemorykiller','lmkd','am_crash','am_kill','called by','instrumentation','SIGKILL','SIGSEGV','SIGABRT','Fatal signal','FATAL EXCEPTION','OutOfMemoryError','ANR','security violation']
+  const lines=(systemLog+'\n'+crashLog+'\n'+kernelLog).split('\n')
+  const count=Object.fromEntries(cats.map(x=>[x,lines.filter(l=>own(l)&&l.toLowerCase().includes(x.toLowerCase())).length]))
+  const status={phase,step,exitInfoAvailable:!!exitInfo,reasonRows:rows,categories:count,
+    availableKiB:Number(mem.match(/MemAvailable:\s*(\d+)\s*kB/)?.[1]??-1),
+    targetProcessStillRunning:!!await shell('pidof',pkg).catch(()=>null),engineRunning:await engine(uid).catch(()=>false)}
+  const file=out+'process-exit-'+phase+'.json';writeFileSync(file,JSON.stringify(status,null,2));note(JSON.stringify(status))
+}
+
 function stage(name) {
   if (step !== name) note('Step: ' + name)
   step = name
@@ -482,7 +513,7 @@ async function main() {
   agent.stdout.on('data',d=>{ result += d })
   agent.stderr.resume()
   const completed = once(agent,'close').catch(()=>[null])
-  agent.on('close',code=>note(JSON.stringify({step,exit:code,...companionStatus(result)})))
+  agent.on('close',code=>{note(JSON.stringify({step,exit:code,...companionStatus(result)}));if(code!==0&&!state.done)exitDiagnosticPromise=exitDiagnostics('immediate').catch(()=>note('immediate bounded exit metadata unavailable'))})
   const evaluate = await connect()
   liveEvaluate=evaluate
   stage('instrument-composer')
@@ -630,6 +661,7 @@ async function main() {
 
 try { await main() } catch (error) {
   if (installed) {
+    try { await (exitDiagnosticPromise??Promise.resolve());await exitDiagnostics('final') } catch {}
     try { saveProgress() } catch {}
     try { await capture('failed') } catch {}
     if(step.startsWith('cua-')||step==='shizuku-startup')try{await diagnoseVirtualReader()}catch{note('bounded native display diagnostics unavailable')}

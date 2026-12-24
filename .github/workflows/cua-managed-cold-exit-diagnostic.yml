@@ -1,0 +1,61 @@
+name: Managed CUA cold Shizuku action and process exit diagnostic
+on:
+  push:
+    branches: [native/cua93-avd-validation]
+    paths: ['ci/candidates/rc2-x86-managed-avd-cold-exit-diagnostic.request']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  official-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IMAGE: modern
+      CUA_SHIZUKU_FOCUS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Download exact immutable corrected APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p .deploy-tmp/avd
+          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17790747060"
+          curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" "$endpoint" > .deploy-tmp/avd/artifact.json
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$endpoint/zip" > .deploy-tmp/avd/source.zip
+      - name: Exact source/ZIP/APK proof and native test-only diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          node --test scripts/cua-avd/grant-question.test.mjs scripts/cua-avd/provider.test.mjs scripts/cua-avd/official-prompt.test.mjs scripts/candidate-avd/session.test.mjs
+          python3 scripts/cua-avd/verify-cold-exit-reuse.py
+      - name: Real Android APK, actual official app grant and CUA turns
+        run: bash scripts/cua-avd/emulator.sh
+      - name: Save bounded official CUA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-cold-exit-diagnostic-${{ github.run_id }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7
