@@ -57,7 +57,8 @@ internal class NativeControlDispatcher(
       val prepare = cuaPrepareVirtual ?: return reply("cua-unmanaged", "no")
       if (revision == null || cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true)
         return reply("cua-unavailable", "no")
-      val result = prepare(revision, request.opt("cuaStarter") as? String) { cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true }
+      val result = prepare(revision, request.opt("cuaStarter") as? String, CuaPrepareCancellation(
+        peer = { cancellation.isCancelled() }, current = { cuaStatus?.invoke()?.admits(revision) == true }))
       if (cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true)
         return reply("cua-authorization-changed", result.optString("executed", "unknown"))
       if (!result.optBoolean("ok") && !result.has("screenId")) result.put("screenId", JSONObject.NULL)

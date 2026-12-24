@@ -207,6 +207,131 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun starterAllocationAndMainThreadShareOneAbsoluteFiveSecondBudget() {
+    var now = 1_000L
+    val budget = CuaPrepareDeadline { now }
+    assertEquals(5_000L,budget.remainingMs())
+    now += 1_200 // allocation time is not a second independent timeout
+    assertEquals(3_800L,budget.remainingMs())
+    assertTrue(budget.permits { true })
+    val terminal = CuaStarterTerminal(budget)
+    now += 1_400 // show takes longer than the old fixed 1.2s wait
+    assertTrue(terminal.enterShow())
+    now += 2_000
+    assertTrue(terminal.completeShown(true))
+    // Optional cache clearing or waiter scheduling time cannot turn success back into unknown.
+    now += 1_000
+    assertEquals(CuaStarterOutcome("yes","cua-starter-shown"),terminal.close())
+    assertFalse(terminal.completeShown(true))
+  }
+
+  @Test fun starterTimeoutAfterEntryCannotBeUpgradedByLateShowAndDeadlineNeverExtends() {
+    var now = 1_000L
+    val budget = CuaPrepareDeadline { now }
+    val terminal = CuaStarterTerminal(budget)
+    val progress = CuaStarterProgress(true)
+    val attempt = requireNotNull(progress.claim())
+    assertTrue(progress.enterShow(attempt))
+    assertTrue(terminal.enterShow())
+    now += 5_000
+    assertEquals(0L,budget.remainingMs())
+    val sent = terminal.close()
+    assertEquals(CuaStarterOutcome("unknown","cua-starter-unconfirmed"),sent)
+    assertFalse(terminal.completeShown(true))
+    assertFalse(terminal.rejectKnown("cua-starter-invalid-display"))
+    assertEquals(sent,terminal.close())
+    progress.finish(attempt)
+    assertNull(progress.claim()) // neither late completion nor expired waiter can reopen
+  }
+
+  @Test fun starterPreEntryExpiryAndRevocationRemainFailClosed() {
+    var now = 1_000L
+    val budget = CuaPrepareDeadline { now }
+    val near = CuaStarterTerminal(budget)
+    now += 4_900
+    // A blocking authorization check can itself consume the remaining deadline.
+    assertFalse(budget.permits { now += 100; true })
+    assertFalse(near.enterShow())
+    assertEquals(CuaStarterOutcome("no","cua-starter-not-shown"),near.close())
+
+    val fresh = CuaPrepareDeadline { now }
+    val revoked = CuaStarterTerminal(fresh)
+    assertTrue(revoked.enterShow())
+    assertFalse(revoked.completeShown(false))
+    assertEquals("unknown",revoked.close().executed)
+    assertFalse(revoked.completeShown(true))
+
+    val rejected = CuaStarterTerminal(fresh)
+    assertTrue(rejected.enterShow())
+    assertTrue(rejected.rejectKnown("cua-starter-invalid-display"))
+    assertEquals(CuaStarterOutcome("no","cua-starter-invalid-display"),rejected.close())
+    assertFalse(rejected.completeShown(true))
+  }
+
+  @Test fun starterWaiterAndMainThreadHaveExactlyOneTerminalWinner() {
+    repeat(50) {
+      val terminal = CuaStarterTerminal(CuaPrepareDeadline { 1_000L })
+      assertTrue(terminal.enterShow())
+      val start = java.util.concurrent.CountDownLatch(1)
+      val kept = java.util.concurrent.atomic.AtomicBoolean(false)
+      val receipt = java.util.concurrent.atomic.AtomicReference<CuaStarterOutcome>()
+      val renderer = Thread { start.await(); kept.set(terminal.completeShown(true)) }
+      val waiter = Thread { start.await(); receipt.set(terminal.close()) }
+      renderer.start();waiter.start();start.countDown();renderer.join();waiter.join()
+      assertEquals(kept.get(),receipt.get().executed=="yes")
+      assertEquals(receipt.get(),terminal.close())
+      assertFalse(terminal.completeShown(true))
+    }
+  }
+
+  @Test fun starterWaiterUsesOnlyRawSocketCancellationWithoutPollingFullAuthorization() {
+    var peer = false
+    var current = true
+    var checks = 0
+    val cancel = CuaPrepareCancellation({peer},{checks++;current})
+    assertFalse(cancel.peerGone())
+    assertEquals(0,checks)
+    assertFalse(cancel())
+    assertEquals(1,checks)
+    current = false
+    assertTrue(cancel()) // the generic dispatcher callback still includes revision loss
+    assertFalse(cancel.peerGone())
+    assertEquals(2,checks)
+    peer = true
+    assertTrue(cancel.peerGone())
+    assertTrue(cancel())
+    assertEquals(2,checks)
+  }
+
+  @Test fun starterProductionUsesSharedDeadlineExactAllocationAndLateDismissal() {
+    val relative = "main/java/com/dsharnessmobile/shell/PhoneControlCua.kt"
+    val source = listOf(java.io.File("src/$relative"),java.io.File("app/src/$relative"))
+      .first { it.isFile }.readText()
+    val prepare = source.substringAfter("fun prepareVirtual(").substringBefore("fun pendingStarter(")
+    assertTrue(prepare.contains("if (autoStarter || starter != null)"))
+    assertTrue(prepare.contains("budget?.permits(liveAllowed) ?: liveAllowed()"))
+    assertTrue(prepare.contains("VdisplayController.create(c.applicationContext, authorize = allowed"))
+    val seed = source.substringAfter("internal object CuaVirtualSeed")
+    assertTrue(seed.contains("while (terminal.isOpen() && !waitingCancelled())"))
+    assertTrue(seed.contains("done.await(minOf(remaining, 200L), java.util.concurrent.TimeUnit.MILLISECONDS)"))
+    assertTrue(prepare.contains("val waitingCancelled = { peerCancelled() || observationEpoch(c) != consent }"))
+    assertTrue(prepare.contains("val liveAllowed = { !waitingCancelled() && admitsPrepare(c, expected) }"))
+    assertFalse(seed.contains("done.await(1200"))
+    assertTrue(seed.contains("if (!terminal.enterShow()) return@Runnable"))
+    assertTrue(seed.contains("if (!terminal.isOpen() || !allowed() || !VdisplayController.isCuaStarterCurrent(claim)) return@Runnable"))
+    assertTrue(seed.contains("confirmed = terminal.isOpen() && allowed() && VdisplayController.isCuaStarterCurrent(claim) && panel.isShowing"))
+    val show = seed.indexOf("panel.show()")
+    val complete = seed.indexOf("terminal.completeShown(confirmed)")
+    val release = seed.indexOf("done.countDown()",complete)
+    val cache = seed.indexOf(".clearCache()",release)
+    assertTrue(show >= 0 && complete > show && release > complete && cache > release)
+    assertTrue(seed.contains("if (!keepWindow) runCatching { presentation?.dismiss() }"))
+    assertTrue(seed.contains("outcome = terminal.close()"))
+    assertTrue(seed.contains("PhoneControlCua.observationEpoch(app) == cacheConsent"))
+    assertTrue(prepare.contains("""if (!allowed()) return receipt.put("ok", false).put("code", "cua-starter-not-shown").put("executed", "yes")"""))
+
+  }
+
   @Test fun starterCanResumeOnlyKnownPreShowFailureAndNeverReopenAfterShowEntered() {
     val progress = CuaStarterProgress(true)
     assertTrue(progress.pending())

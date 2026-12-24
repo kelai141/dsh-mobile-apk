@@ -113,6 +113,60 @@ internal fun refreshPreparedCuaReadiness(
   return false
 }
 
+/** The generic prepare handler retains its combined cancellation/lease check.
+ * The actual PhoneControl handler independently checks live consent, and can
+ * poll only this raw peer signal while waiting for the UI thread. */
+internal class CuaPrepareCancellation(private val peer: () -> Boolean, private val current: () -> Boolean) : () -> Boolean {
+  override fun invoke() = peer() || !current()
+  fun peerGone() = peer()
+}
+
+/** First-window UI work shares one absolute budget with display allocation.
+ * The private bridge waits 6s, leaving 1s for its verdict and response. */
+internal const val CUA_PREPARE_BUDGET_MS = 5_000L
+internal class CuaPrepareDeadline(private val now: () -> Long) {
+  private val start = now()
+  private val finish = start + CUA_PREPARE_BUDGET_MS
+  fun remainingMs(): Long = (finish - now()).coerceAtLeast(0)
+  fun elapsedMs(): Long = (now() - start).coerceAtLeast(0)
+  fun permits(check: () -> Boolean): Boolean = remainingMs() > 0 && check() && remainingMs() > 0
+}
+
+internal data class CuaStarterOutcome(val executed: String, val code: String)
+
+/** Exactly one terminal decision between the main-thread Presentation and its socket waiter.
+ * Never hold this lock across Android/Binder calls. A timeout/cancellation closes the result;
+ * a late show must be dismissed, and cannot upgrade an unknown receipt to success. */
+internal class CuaStarterTerminal(private val budget: CuaPrepareDeadline) {
+  private var closed = false
+  private var entered = false
+  private var outcome = CuaStarterOutcome("no", "cua-starter-not-shown")
+
+  @Synchronized fun isOpen() = !closed && budget.remainingMs() > 0
+  @Synchronized fun enterShow(): Boolean {
+    if (!isOpen() || entered) return false
+    entered = true
+    outcome = CuaStarterOutcome("unknown", "cua-starter-unconfirmed")
+    return true
+  }
+  @Synchronized fun completeShown(current: Boolean): Boolean {
+    if (!entered || !current || !isOpen()) return false
+    outcome = CuaStarterOutcome("yes", "cua-starter-shown")
+    closed = true
+    return true
+  }
+  @Synchronized fun rejectKnown(code: String): Boolean {
+    if (!isOpen()) return false
+    outcome = CuaStarterOutcome("no", code)
+    closed = true
+    return true
+  }
+  @Synchronized fun close(): CuaStarterOutcome {
+    closed = true
+    return outcome
+  }
+}
+
 /** Exact owned allocation's starter lifecycle. A call reaching show() is never retried. */
 internal class CuaStarterProgress(private val automatic: Boolean) {
   private var attempts = 0

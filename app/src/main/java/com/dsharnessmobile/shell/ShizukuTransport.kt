@@ -1587,9 +1587,15 @@ object ShizukuTransport {
    * existing connection lock; no SDK call, ping, probe, rebind or authorization is done here.
    * Connection callbacks need only the non-synchronized PhoneControlCua observation predicate,
    * never its synchronized read/status methods (no reverse monitor acquisition). */
-  internal fun cachedCuaShellIdentity(): String? = synchronized(lock) {
-    NativeShizukuFacts.shared.cuaShellIdentityForBinding(
-      bindState.currentGeneration, service != null, connectedAt, configuredForAge)
+  internal fun cachedCuaShellIdentity(): String? {
+    // A11y-only reads need not wait for any unrelated Shizuku setup/status work.
+    // Only the volatile negative case is fast; a positive still requires the exact
+    // live owner snapshot under the connection lock.
+    if (service == null) return null
+    return synchronized(lock) {
+      NativeShizukuFacts.shared.cuaShellIdentityForBinding(
+        bindState.currentGeneration, service != null, connectedAt, configuredForAge)
+    }
   }
 
   /** Re-check the already granted and bound shell channel; never start or authorize it. */
