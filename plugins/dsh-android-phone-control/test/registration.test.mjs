@@ -42,6 +42,7 @@ test('DSH 注册一套手机工具，输入只转发一次原生 setText 并回�
     ok: false, code: 'stale-snapshot', executed: 'no', screenId, diagnostic: 'not for the model',
   }))
   const names = h.registrations.map(tool => tool.name)
+  assert.ok(!names.some(name => /cuaStatus|cua_status/i.test(name)))
   assert.equal(names.length, new Set(names).size)
   assert.deepEqual(names.filter(name => name.includes('input')), ['android_ui_input'])
   assert.ok(!names.includes('android_act_input'))

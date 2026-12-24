@@ -2,7 +2,7 @@ name: RC2 ARM64 官方 CUA 测试包 (92)
 on:
   push:
     branches: [main]
-    paths: ['ci/candidates/rc2-arm64-cua-v92.request']
+    paths: ['ci/candidates/rc2-arm64-cua-v92.request', 'ci/candidates/rc2-arm64-cua-v92-recovery-51576492538.request']
   workflow_dispatch:
     inputs:
       expected_main_sha:

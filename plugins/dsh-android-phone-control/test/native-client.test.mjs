@@ -161,7 +161,7 @@ test('execute preserves Unicode and u64 boundary strings without Number conversi
   assert.equal(result.response.screenId, 'virtual-1')
 })
 
-test('execute does not mutate input and exposes only the four public methods', async () => {
+test('execute does not mutate input and private client exposes exactly five methods', async () => {
   const socket = new ScriptedSocket()
   socket.script = (s) => reply(s, frame(success()))
   const client = clientWith(socket)
@@ -170,7 +170,20 @@ test('execute does not mutate input and exposes only the four public methods', a
   await client.execute(request)
   assert.deepEqual(request, snapshot)
   assert.equal('expectedRevision' in sentRequest(socket), false)
-  assert.deepEqual(Object.keys(client).sort(), ['cancel', 'capabilities', 'execute', 'status'])
+  assert.deepEqual(Object.keys(client).sort(), ['cancel', 'capabilities', 'cuaStatus', 'execute', 'status'])
+})
+
+test('host-only cuaStatus sends no content, action, screen or authorization fields', async () => {
+  const socket = new ScriptedSocket()
+  const facts = { protocolVersion: 1, ok: true, code: 'cua-status', executed: 'no',
+    screenId: null, enabled: true, connectorReady: true, revision: '18446744073709551615' }
+  socket.script = s => reply(s, frame(facts))
+  const result = await clientWith(socket).cuaStatus({ screenId: 'real', operation: 'click', args: { text: 'ignored' } })
+  assert.deepEqual(sentRequest(socket), { protocolVersion: 1, method: 'cuaStatus' })
+  assert.equal(result.ok, true)
+  assert.equal(result.executed, 'no')
+  assert.deepEqual(result.response, facts)
+  assert.equal(socket.destroyed, true)
 })
 
 test('internal fields are never serialized into the request', async () => {
