@@ -21,7 +21,7 @@ const note = message => console.log('[avd] ' + message)
 const identity = JSON.parse(readFileSync(out + 'identity.json'))
 const legacy = process.env.IMAGE === 'webview83'
 const {server,state,begin} = modelFixture(marker,reply)
-let socket, agent, firstPid, installed = false
+let socket, agent, firstPid, installed = false, liveEvaluate
 
 let step = 'setup', result = '', uid, targetPid, targetUrl, debugPort
 function stage(name) {
@@ -325,6 +325,50 @@ async function launchShizuku(device){
   }),45)
   await shell('am','start','-W','-n',pkg+'/.MainActivity')
 }
+async function diagnoseVirtualReader() {
+  if(!liveEvaluate)return
+  const samples=[]
+  // Read-only system metadata after actual CUA refusal. Never persist the
+  // full dumpsys, text tree, pixels, app data or raw device identifiers.
+  for(const label of ['immediate','after-2000ms']){
+    if(label!=='immediate')await new Promise(r=>setTimeout(r,2000))
+    const state=await checkState(liveEvaluate)
+    const owned=await liveEvaluate(()=>{
+      const v=JSON.parse(window.androidBridge.vdisplayStatus())
+      const row=v.screens?.find(x=>x.alias==='virtual-1')
+      return {state:v.state,displayId:Number.isSafeInteger(v.displayId)?v.displayId:null,
+        generation:Number.isSafeInteger(v.generation)?v.generation:null,
+        selected:v.selected==='virtual-1',aliases:Array.isArray(v.aliases)?v.aliases.filter(x=>x==='virtual-1'):[],
+        row:row?{displayId:row.displayId,kind:row.kind,state:row.state,selectable:row.selectable,width:row.width,height:row.height}:null}
+    })
+    const [display,windows,a11y,logs]=await Promise.all([
+      shell('dumpsys','display').catch(()=>''),shell('dumpsys','window','windows').catch(()=>''),
+      shell('dumpsys','accessibility').catch(()=>''),adb('logcat','--pid='+targetPid,'-d','-v','brief','dsh-vdisplay:I','*:S').then(x=>x.toString()).catch(()=>'' )
+    ])
+    const id=owned.displayId??owned.row?.displayId
+    const ownTitle=/DeepCode CUA owned starter|DeepCode virtual screen|DeepCode 虚拟屏/i
+    const flags=['FLAG_PRIVATE','FLAG_PRESENTATION','FLAG_OWN_CONTENT_ONLY','OWN_CONTENT_ONLY','FLAG_TRUSTED','FLAG_PUBLIC','FLAG_SECURE']
+    const drows=display.split('\n').filter(l=>/DeepCode|dsharnessmobile|virtual-1/i.test(l)&&/DisplayDeviceInfo|mDisplayId=|DisplayInfo|VirtualDisplay/i.test(l))
+    const winBlocks=windows.split(/(?=^\s*Window #\d+)/m).filter(l=>ownTitle.test(l)||(/Window #\d+[^\n]*com\.dsharnessmobile\.shell/.test(l)&&id!=null&&new RegExp('mDisplayId='+id+'\\b').test(l)))
+    const matchId=t=>id!=null&&new RegExp('(?:mDisplayId=|displayId[=: ]+|displayId: )'+id+'\\b','i').test(t)
+    const winInfo=winBlocks.slice(0,10).map(b=>({
+      ownedStarter:ownTitle.test(b),targetDisplay:matchId(b),
+      type:b.match(/\bty=(APPLICATION|APPLICATION_PANEL|APPLICATION_ATTACHED_DIALOG|PRESENTATION|PRIVATE_PRESENTATION|SYSTEM_DIALOG|BASE_APPLICATION)\b/)?.[1]??null,
+      hasSurface:/\bmHasSurface=true\b/.test(b),visible:/\bisVisible=true\b|\bmViewVisibility=0x0\b|\bmViewVisibility=0\b/.test(b)
+    }))
+    const alines=a11y.split('\n')
+    const aix=alines.filter(l=>ownTitle.test(l))
+    const ownA11y=aix.map(l=>({targetDisplay:matchId(l),active:/active=true|active: true/i.test(l),focused:/focused=true|focused: true/i.test(l),
+      type:l.match(/TYPE_(APPLICATION|INPUT_METHOD|SYSTEM|ACCESSIBILITY_OVERLAY|SPLIT_SCREEN_DIVIDER|WINDOW_MAGNIFICATION_OVERLAY)/)?.[1]??null}))
+    const create=logs.split('\n').map(l=>l.match(/created alias=virtual-1 displayId=(\d+) size=(\d+)x(\d+) dpi=(\d+) generation=(\d+)/)).filter(Boolean).map(m=>({displayId:Number(m[1]),width:Number(m[2]),height:Number(m[3]),density:Number(m[4]),generation:Number(m[5])}))
+    samples.push({label,state,owned,display:{available:!!display,ownedMetadataRows:drows.length,flags:flags.filter(f=>drows.some(l=>l.includes(f)))},
+      windows:{available:!!windows,ownedMatches:winInfo},accessibility:{available:!!a11y,serviceMention:a11y.includes(pkg+'.DeviceControlService'),
+        retrieveInteractiveWindows:a11y.includes('FLAG_RETRIEVE_INTERACTIVE_WINDOWS'),canRetrieveContent:a11y.includes('CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT'),
+        explicitTargetDisplayLines:alines.filter(l=>matchId(l)).length,ownedTitleMatches:ownA11y},create})
+  }
+  writeFileSync(out+'native-virtual-diagnostics.json',JSON.stringify(samples,null,2))
+  note('Saved bounded native display/accessibility metadata')
+}
 async function main() {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || ![await shell('getprop','ro.kernel.qemu'),await shell('getprop','ro.boot.qemu')].includes('1')
       || await shell('getprop','ro.product.cpu.abi') !== 'x86_64'
@@ -378,6 +422,7 @@ async function main() {
   const completed = once(agent,'close').catch(()=>[null])
   agent.on('close',code=>note(JSON.stringify({step,exit:code,...companionStatus(result)})))
   const evaluate = await connect()
+  liveEvaluate=evaluate
   stage('instrument-composer')
   await waitFor('engine and UI',async()=>await engine(uid) && evaluate(()=>!!document.querySelector('[data-composer-card]')),90)
   stage('plugin-inventory')
@@ -447,6 +492,7 @@ async function main() {
 try { await main() } catch (error) {
   if (installed) {
     try { await capture('failed') } catch {}
+    if(step.startsWith('cua-'))try{await diagnoseVirtualReader()}catch{note('bounded native display diagnostics unavailable')}
     if (!agent) {
       try { await coldDiagnostics() } catch {}
     }

@@ -18,7 +18,8 @@ MARKER = 'ci/candidates/rc2-x86-managed-avd-smoke2.request'
 MARKER3 = 'ci/candidates/rc2-x86-managed-avd-smoke3.request'
 MARKER4 = 'ci/candidates/rc2-x86-managed-avd-smoke4.request'
 MARKER5 = 'ci/candidates/rc2-x86-managed-avd-smoke5.request'
-ALLOWED = {MARKER,MARKER3,MARKER4,MARKER5,'.github/workflows/cua-managed-avd-smoke2.yml',
+MARKER6 = 'ci/candidates/rc2-x86-managed-avd-smoke6.request'
+ALLOWED = {MARKER,MARKER3,MARKER4,MARKER5,MARKER6,'.github/workflows/cua-managed-avd-smoke2.yml',
            'scripts/cua-avd/run.mjs','scripts/cua-avd/verify.py',
            'scripts/cua-avd/verify-reuse.py','scripts/cua-avd/reuse_test.py',
            'scripts/cua-avd/guarded-send.mjs','scripts/cua-avd/guarded-send.test.mjs','scripts/cua-avd/emulator.sh','scripts/cua-avd/official-prompt.mjs','scripts/cua-avd/official-prompt.test.mjs','scripts/cua-avd/provider.mjs','scripts/cua-avd/provider.test.mjs'}
@@ -39,14 +40,16 @@ def source_guard():
             and os.environ['GITHUB_EVENT_NAME']=='push' and git('rev-parse','HEAD')==head,
             'wrong isolated smoke branch')
     request=git('diff','--no-renames','--name-only',before,head)
-    require(request in (MARKER,MARKER3,MARKER4,MARKER5),'unknown smoke request')
-    if request in (MARKER3,MARKER4,MARKER5):
+    require(request in (MARKER,MARKER3,MARKER4,MARKER5,MARKER6),'unknown smoke request')
+    if request in (MARKER3,MARKER4,MARKER5,MARKER6):
         require(git('show',before+':'+MARKER)=='rc2-x86_64-managed-avd93-smoke2','prior smoke2 request absent')
-    if request in (MARKER4,MARKER5):
+    if request in (MARKER4,MARKER5,MARKER6):
         require(git('show',before+':'+MARKER3)=='rc2-x86_64-managed-avd93-smoke3','prior smoke3 request absent')
-    if request==MARKER5:
+    if request in (MARKER5,MARKER6):
         require(git('show',before+':'+MARKER4)=='rc2-x86_64-managed-avd93-smoke4','prior smoke4 request absent')
-    label={MARKER:'rc2-x86_64-managed-avd93-smoke2',MARKER3:'rc2-x86_64-managed-avd93-smoke3',MARKER4:'rc2-x86_64-managed-avd93-smoke4',MARKER5:'rc2-x86_64-managed-avd93-smoke5'}[request]
+    if request==MARKER6:
+        require(git('show',before+':'+MARKER5)=='rc2-x86_64-managed-avd93-smoke5','prior smoke5 request absent')
+    label={MARKER:'rc2-x86_64-managed-avd93-smoke2',MARKER3:'rc2-x86_64-managed-avd93-smoke3',MARKER4:'rc2-x86_64-managed-avd93-smoke4',MARKER5:'rc2-x86_64-managed-avd93-smoke5',MARKER6:'rc2-x86_64-managed-avd93-smoke6'}[request]
     require(git('rev-parse',head+'^')==before
             and git('diff','--no-renames','--diff-filter=A','--name-only',before,head)==request
             and not git('log','--first-parent','-1','--format=%H',before,'--',request)
