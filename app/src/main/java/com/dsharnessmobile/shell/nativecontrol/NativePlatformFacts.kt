@@ -62,7 +62,9 @@ internal class NativePlatformFacts(
       null -> "unknown"
     }
     val online = if (DeviceControlService.nativePlatformService() != null) "yes" else "no"
-    val shizukuFacts = shizuku.snapshot()
+    val shizukuFacts = if (com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
+      shizuku.snapshotForAllocations(allocations.associate { it.display.displayId to (it.alias to it.allocationId) })
+    else shizuku.snapshot()
     // per-display 事实只对「本应用此刻仍注册」的屏成立：真实屏恰好是 display 0，
     // 其余必须还在 VdisplayController 的分配表里。已销毁的屏立刻从事实面消失，
     // 不让上一轮的实测位残留到下一次派发。

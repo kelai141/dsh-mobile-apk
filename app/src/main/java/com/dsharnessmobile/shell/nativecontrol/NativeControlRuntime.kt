@@ -41,7 +41,11 @@ internal object NativeControlRuntime {
           observation = observer.scheduleWithFixedDelay({
             if (epoch == desiredEpoch.get()) runCatching {
               // Preparation is separate from the nonblocking facts reader and never prompts.
-              ShizukuTransport.observeNativeDisplays(app)
+              if (!com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA) ShizukuTransport.observeNativeDisplays(app)
+              else if (com.dsharnessmobile.shell.PhoneControlCua.observeAllowed(app)) {
+                ShizukuTransport.ensureCuaAuthorizedConnection(app) { epoch == desiredEpoch.get() }
+                ShizukuTransport.observeBoundCua(app)
+              }
             }
           }, 0L, 10L, TimeUnit.SECONDS)
           LogCollector.writeBootDiag(app, "native-control", "status=ready protocol=1")
@@ -59,6 +63,7 @@ internal object NativeControlRuntime {
     lifecycle.execute {
       observation?.cancel(true)
       observation = null
+      ShizukuTransport.stopCuaPending()
       host?.close()
       host = null
     }

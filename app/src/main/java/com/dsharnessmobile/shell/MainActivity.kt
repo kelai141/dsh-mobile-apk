@@ -1308,7 +1308,7 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
-    attachmentDownloads?.close()
+    CuaReviewPage.close(this); attachmentDownloads?.close()
     // 视频必须与播放器一起在这里终结；否则 Activity 重建后播放器仍在后台解码。
     finishSplash("destroy", animate = false)
     splashOverlay = null
@@ -2003,8 +2003,10 @@ class MainActivity : ComponentActivity() {
           OverlayV2.entryStyle(this)
         },
         // 0.14：开放屏幕范围由用户设置面独占写入；默认 virtual-only，模型工具只读并由壳侧执行面强制。
+        onGetPhoneControlStatus = { PhoneControlCua.settings(this) },
+        onSetPhoneControlStatus = { enabled -> PhoneControlCua.set(this, enabled) },
         onGetScreenScope = { ScreenScopePrefs.current(this).wire },
-        onSetScreenScope = { raw -> ScreenScopePrefs.set(this, raw).wire },
+        onSetScreenScope = { raw -> PhoneControlCua.setScope(this, raw) },
         onIncomingWorkspacePath = { FileIncoming.tmpWorkspace(this).absolutePath },
         onBrowserHostStatus = { browserHost.statusJson() },
         onBrowserHostCommand = { payload -> browserHost.command(payload) },
@@ -2016,6 +2018,12 @@ class MainActivity : ComponentActivity() {
         onBrowserHostClose = { browserHost.close() },
         onBrowserHostIdentity = { payload -> browserHost.identity(payload) },
         onVdisplayStatus = { VdisplayController.status(this).toString() },
+        onVdisplayReviewPage = {
+          val accepted = PhoneControlCua.status(this).let { it.enabled && it.connectorReady } &&
+            VdisplayController.nativeDisplayAllocations().any { it.alias == "virtual-1" && it.display.displayId > 0 }
+          if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
+          org.json.JSONObject().put("requested", accepted).toString()
+        },
         onVdisplayCreate = { VdisplayController.create(this).toString() },
         onVdisplayDestroy = { VdisplayController.destroy(this).toString() },
         onVdisplayBounds = { bounds -> vdisplayHost.setStageBounds(bounds) },

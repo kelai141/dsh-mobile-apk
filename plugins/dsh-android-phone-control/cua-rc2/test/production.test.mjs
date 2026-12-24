@@ -1,0 +1,331 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { syncBuiltinESMExports } from 'node:module'
+import { Duplex } from 'node:stream'
+import { Context } from '@deepseek-ai/cordis'
+import { createCuaApi } from '@deepseek-ai/dsh-cua/api'
+import { createScope } from '@deepseek-ai/dsh-scope'
+import ToolsService from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { build } from './stage-fixture.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { patchManagedAgentLoop, patchManagedAgentLoopSource } from '../stage.mjs'
+import { parse } from 'yaml'
+import { createPhoneControlBridge } from '../../lib/native-bridge.js'
+
+// Import the actual, locked RC2 loop class; only expose its otherwise private
+// prototype in a disposable test module, never alter the installed dependency.
+async function officialPreStep(t, managed) {
+  const input = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-agent-loop'))
+  const upstream = readFileSync(input, 'utf8')
+  let code = upstream
+  if (managed) {
+    const snapshot = mkdtempSync(join(dirname(input), '.managed-snapshot-'))
+    t.after(() => rmSync(snapshot,{recursive:true,force:true}))
+    const target = join(snapshot,'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-loop')
+    mkdirSync(join(target,'lib'),{recursive:true})
+    const manifest = join(target,'package.json')
+    writeFileSync(manifest,JSON.stringify({name:'@deepseek-ai/dsh-agent-loop',version:'0.3.0-rc.1'}))
+    const entry = join(target,'lib/index.js')
+    writeFileSync(entry,upstream)
+    assert.throws(()=>patchManagedAgentLoop(snapshot),/exact RC2/)
+    writeFileSync(manifest,readFileSync(join(dirname(input),'../package.json')))
+    patchManagedAgentLoop(snapshot)
+    code=readFileSync(entry,'utf8')
+    patchManagedAgentLoop(snapshot)
+    assert.equal(readFileSync(entry,'utf8'),code)
+    assert.equal(readFileSync(input,'utf8'),upstream)
+    assert.equal(patchManagedAgentLoopSource(code), code)
+    assert.throws(() => patchManagedAgentLoopSource(upstream.replace('ToolStep.capture(this.loopCtx.tools, this)', 'getTools()')), /anchor/)
+    assert.throws(() => patchManagedAgentLoopSource(code.replace('?.refresh()', '?.not_refresh()')), /partial/)
+  }
+  const path = join(dirname(input), '.managed-capture-' + randomUUID() + '.mjs')
+  writeFileSync(path, code + '\nexport { ReactLoopAgent as TestRC2Loop };\n', { flag: 'wx' })
+  t.after(() => rmSync(path, { force: true }))
+  return (await import(pathToFileURL(path))).TestRC2Loop.prototype.preStep
+}
+
+test('standard RC2 model request declares one official CUA after enable, none after disconnect/off; live agent need not restart', async t => {
+  const staged=build(t,false,true)
+  const production=await import(pathToFileURL(staged.entry))
+  // Optional end-to-end handoff from the JVM snapshot-upgrade fixture. Only
+  // ever point this at a synthetic profile, never a user's live machine.
+  const profile=process.env.DSH_MANAGED_CUA_FIXTURE_PROFILE
+  const mounted=profile ? parse(readFileSync(profile,'utf8')).flatMap(row=>row.insert??[])
+    .find(row=>row.id==='android-phone-control' && row.name==='@dsh-android/dsh-android-phone-control')?.config : staged.config
+  assert.equal(mounted?.androidCuaProfile,'managed-rc2')
+  const dir = '/data/user/0/org.dsh.fixture/files'
+  const previous = process.env.DSH_FILES_DIR
+  process.env.DSH_FILES_DIR = dir
+  const state = { on: false, connector: true, revision: '150', invalid: false, shizuku: true, actions: [], reads: 0, text:'initial', statusReads:0, noResponse:false, transportError:false }
+  const wire = t.mock.method(net, 'createConnection', ({path}) => {
+    assert.equal(path, dir + '/.native-control/control-v1.sock')
+    const socket = new Duplex({read() {}, write(buf, _, done) {
+      assert.equal(buf.readUInt32BE(0), buf.length - 4)
+      const req = JSON.parse(buf.subarray(4))
+      const base = { ok: true, protocolVersion: 1, executed: 'no', screenId: null }
+      let body
+      if (req.method === 'cuaStatus') {
+        assert.deepEqual(req, { protocolVersion: 1, method: 'cuaStatus' })
+        state.statusReads++
+        if (state.noResponse) { done(); return }
+        if (state.transportError) { done(); queueMicrotask(()=>socket.destroy(Error('fixture connection lost'))); return }
+        body = { ...base, code: 'cua-status', enabled: state.on, connectorReady: state.connector,
+          revision: state.invalid ? {} : state.revision }
+      } else if (req.method === 'capabilities') {
+        state.reads++
+        const ops = state.shizuku ? ['snapshot'] : ['snapshot', 'click', 'setText']
+        const measured = { displaySupport: {state: 'known', values: {8:true}}, supportedOps: {state:'known', ops}, displayOperations: {8:ops} }
+        body = { ...base, code: 'capabilities', scope: 'virtual-only', epoch:'4', revision:'77', operations:ops,
+          screens: [{ screenId:'virtual-1', generation:'1', displayId:8, rotation:0, width:400, height:800 }],
+          channels: { a11y: {...measured, enabled: state.shizuku ? 'no':'yes', online:state.shizuku ? 'no':'yes'},
+          shizuku:{...measured, installed:'yes', running:'yes', granted:'yes', bound:'yes', functionalReady:'yes', serverUid:{kind:'shell2000'}} } }
+      } else if (req.method === 'execute') {
+        state.actions.push(req)
+        assert.equal(req.cuaRevision,state.revision)
+        assert.equal(req.expectedRevision,'77')
+        assert.equal(req.screenId,'virtual-1')
+        body = { ...base, code:'performed', executed:'yes', screenId:req.screenId, callId:req.callId }
+        if (req.operation === 'snapshot') body.tree = { screenId:'virtual-1', epoch:'4', generation:'1', displayId:8,
+          logicalWidth:400, logicalHeight:800, complete:true, snapshotId:'5', nodeCount:1, nodeDefaults:{visible:true,enabled:true},
+          nodes:[{ref:'e4:g1:s5:n1',role:'input',clickable:true,editable:true,readOnly:false,text:state.text}] }
+        else if (req.operation === 'setText') state.text=req.args.text
+        else assert.equal(req.operation,'click')
+      } else throw Error('unexpected native frame '+req.method)
+      const bytes=Buffer.from(JSON.stringify(body)), header=Buffer.alloc(4)
+      header.writeUInt32BE(bytes.length)
+      socket.push(Buffer.concat([header,bytes])); socket.push(null); done()
+    }})
+    queueMicrotask(() => socket.emit('connect'))
+    return socket
+  })
+  syncBuiltinESMExports()
+  t.after(() => { wire.mock.restore(); syncBuiltinESMExports()
+    if (previous === undefined) delete process.env.DSH_FILES_DIR; else process.env.DSH_FILES_DIR = previous })
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const session = { id: 'stable-existing-session', modelState: 'preserved' }, agent={ id:session.id, session }
+  agent.ctx=createScope(ctx,agent).ctx
+  ctx.provide('agents', new Map([[agent.id,agent]]))
+  ctx.provide('sessions', new Map([[session.id, session]]))
+  ctx.provide('sandboxPolicy', {resolve: () => ({mode:'danger-full-access'})})
+  ctx.provide('userQuestions',{async ask({questions}){assert.match(questions[0].question,/virtual-1/)
+    return {answers:[{id:questions[0].id,selected:['Allow for this session']}]}}})
+  const sections=new Set()
+  let offer
+  ctx.provide('systemPrompt',{tools(fn){offer=fn;return ()=>{}}, getSectionOrder:()=>1,
+    section(s){sections.add(s.name);return ()=>sections.delete(s.name)},
+    async assemble(payload){return {contexts:[],schemas:offer(payload).schemas.map(s=>s.name)}}})
+  await ctx.plugin(ToolsService)
+  ctx.tools.setRoot(new NativeToolRegistry())
+  // Actual pinned ToolsService -> NativeToolRegistry -> ToolStep -> prompt schemas.
+  const names=()=>offer({scope:agent,toolStep:ToolStep.capture(ctx.tools,agent)}).schemas.map(s=>s.name)
+  const patchedPreStep=await officialPreStep(t,true)
+  const unmodifiedPreStep=await officialPreStep(t,false)
+  Object.assign(agent,{
+    loopCtx:ctx, phase:{kind:'running',abort:new AbortController()},
+    inbox:{claim:()=>[]}, model:{current:()=>({provider:'fixture',model:'fixture'})},
+    dispatch:{waterfall:(name,payload,next)=>ctx.waterfall(name,{agent,...payload},next)},
+    runtimeContext:{project:()=>undefined},
+  })
+  const step=async (preStep=patchedPreStep)=>
+    (await preStep.call(agent,'next-turn',{turn:1,step:1})).assembly.schemas
+  const awaitReady=async()=>{
+    const limit=performance.now()+8000
+    while(performance.now()<limit){
+      const result=await step()
+      if(result.includes('cua')) return result
+      assert.deepEqual(result,[])
+      await sleep(50)
+    }
+    throw Error('the retired provider did not become ready again')
+  }
+  const call=async (method,params={})=>{
+    const exec={agent,name:'cua',signal:new AbortController().signal}
+    const raw=ctx.tools.get('cua',agent)
+    assert.ok(raw)
+    return ctx.waterfall('tools/execute',exec,()=>raw.execute({method,params},exec))
+  }
+  assert.throws(()=>production.apply(ctx,{}),/missing managed-rc2/)
+  const provider=await ctx.plugin(production,mounted)
+  assert.deepEqual(names(),[]); assert.equal(ctx.get('computerUse'),undefined)
+  assert.deepEqual([...sections],[])
+  state.on=true
+  // The unmodified official RC2 captures the previous tool state; the exact
+  // staged patch refreshes before capture, even on the first immediate send.
+  assert.deepEqual(await step(unmodifiedPreStep),[])
+  assert.deepEqual(await step(),['cua'])
+  const initial=ctx.tools.get('cua',agent)
+  assert.equal(ctx.computerUse.providerName,'dsh-cua')
+  assert.equal((await call('getCapabilities')).permissions.accessibility,false)
+  assert.ok(sections.size>0)
+  state.connector=false; state.revision='151'
+  const reads=state.reads
+  await assert.rejects(call('getCapabilities'),/off or changed/)
+  assert.equal(state.reads,reads)
+  assert.deepEqual(await step(),[])
+  assert.equal(ctx.get('computerUse'),undefined)
+  assert.deepEqual([...sections],[])
+  state.connector=true; state.revision='152'; state.shizuku=false
+  // Normal first enable above is synchronous. During regrant, the old Cordis
+  // teardown may still own resources; no new provider until it actually drains.
+  assert.deepEqual(await awaitReady(),['cua'])
+  assert.notEqual(ctx.tools.get('cua',agent),initial)
+  assert.equal((await call('getCapabilities')).permissions.accessibility,true)
+  const api=createCuaApi(({method,params})=>call(method,params))
+  const select=async()=>{const app=await api.getApp('virtual-1');return app.getWindow((await app.getWindows())[0].windowId)}
+  const window=await select()
+  assert.match(await window.getAccessibilityTree(),/initial/)
+  await window.invoke('e4:g1:s5:n1')
+  await assert.rejects(window.invoke('e4:g1:s5:n1'),/STALE_SNAPSHOT/)
+  await window.getAccessibilityTree()
+  await window.setValue('e4:g1:s5:n1','single-write')
+  assert.match(await window.getAccessibilityTree(),/single-write/)
+  const expectedOps=['snapshot','click','snapshot','setText','snapshot']
+  assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
+  state.invalid=true
+  assert.deepEqual(await step(),[])
+  state.invalid=false; state.revision='153'
+  assert.deepEqual(await step(),[]) // invalid status is not a trusted negative
+  assert.deepEqual(await awaitReady(),['cua'])
+
+  // Benchmark the actual patched RC2 preStep, not a synthetic ToolStep-only
+  // loop: responsive transport uses one fresh status per capture.
+  let statusReads=state.statusReads, started=performance.now()
+  for(let i=0;i<300;i++) assert.deepEqual(await step(),['cua'])
+  const fastMs=performance.now()-started
+  const fastReads=state.statusReads-statusReads
+  assert.ok(fastReads>=300 && fastReads<310, `positive observations must not be cached: ${fastReads}`)
+  t.diagnostic(`responsive 300 RC2 captures: ${fastReads} status reads, ${fastMs.toFixed(2)} ms`)
+
+  // Mimic both workers/queue occupied: the actual native client socket gets no
+  // response. Concurrent captures join the same 1000ms timeout; subsequent
+  // captures remain ordinary chat, without a repeated status deadline.
+  const stale=ctx.tools.get('cua',agent)
+  state.noResponse=true
+  statusReads=state.statusReads; started=performance.now()
+  const parallel=await Promise.all(Array.from({length:6},()=>step()))
+  for(const schema of parallel) assert.deepEqual(schema,[])
+  for(let i=0;i<300;i++) assert.deepEqual(await step(),[])
+  const blockedMs=performance.now()-started
+  assert.equal(state.statusReads-statusReads,1,'one timeout even when all capture calls overlap')
+  t.diagnostic(`no-response 306 RC2 captures: 1 status read, ${blockedMs.toFixed(2)} ms`)
+  assert.ok(blockedMs<3000,'ordinary chat must not wait a full deadline per step')
+  await assert.rejects(ctx.waterfall('tools/execute',{agent,name:'cua',signal:new AbortController().signal},
+    ()=>stale.execute({method:'getCapabilities',params:{}},{agent,name:'cua',signal:new AbortController().signal})))
+  assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
+  state.noResponse=false
+  assert.deepEqual(await awaitReady(),['cua'])
+  // Also test immediate connection failure and negative backoff.
+  state.transportError=true
+  statusReads=state.statusReads
+  for(let i=0;i<300;i++) assert.deepEqual(await step(),[])
+  assert.equal(state.statusReads-statusReads,1)
+  state.transportError=false
+  state.on=false; state.revision='154'
+  assert.deepEqual(await step(),[])
+  state.connector=false
+  assert.deepEqual(await step(),[])
+  assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
+  assert.equal(session.modelState,'preserved')
+  await provider.dispose()
+  assert.deepEqual(names(),[])
+  // A missing or suppressed provider must not block an ordinary chat step.
+  assert.deepEqual(await step(),[])
+  // A Cordis-dependent fiber can delay actual retirement. The official
+  // patched capture masks only the retiring phone tool, not ordinary work.
+  const fixtureTool=name=>({name,description:name,parameters:{type:'object',properties:{}},output:{schema:{},render:()=>({content:[]})},execute:async()=>({})})
+  const removeOrdinary=ctx.tools.register(fixtureTool('ordinary'))
+  const removeHeld=ctx.tools.register(fixtureTool('cua'))
+  ctx.provide('androidCuaBeforeToolCapture',{refresh:async()=>false})
+  assert.deepEqual((await step(unmodifiedPreStep)).sort(),['cua','ordinary'])
+  assert.deepEqual(await step(),['ordinary'])
+  await removeHeld(); await removeOrdinary()
+})
+
+test('production action admission binds both revisions and never retries a refusal',async () => {
+  const calls=[], session={id:'f'}
+  const opts={sandboxPolicy:{resolve:()=>({mode:'danger-full-access'})}, sessions:new Map([['f',session]]),
+    client:{capabilities:async()=>({ok:true,response:{ok:true,scope:'virtual-only',epoch:'4',revision:'77',
+      operations:['click'],screens:[{screenId:'virtual-1',displayId:8,generation:'1',width:400,height:800,rotation:0}]}}),
+      execute:async req=>{calls.push(req);return {response:{ok:false,executed:'unknown'}}}}}
+  const target={epoch:'4',revision:'77',generation:'1',displayId:8,width:400,height:800,rotation:0}
+  const bridge=createPhoneControlBridge({}, {...opts,cuaRevision:'150'})
+  assert.equal((await bridge.nativeControlExecute('click','virtual-1',{},session)).code,'cua-lifecycle-unbound')
+  assert.equal((await bridge.nativeControlExecute('click','virtual-1',{},session,undefined,target)).executed,'unknown')
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].cuaRevision,'150'); assert.equal(calls[0].expectedRevision,'77')
+})
+
+// A provider must retire even when an agent is idle; a stale positive status
+// must never survive a slow disposal and register a new tool after switch-off.
+test('idle polling retires the old lease and rechecks before replacing a draining provider', async t => {
+  const {supervise}=await import('../production.mjs')
+  const ctx=new Context()
+  t.after(()=>ctx.fiber.dispose())
+  let revision='1', lease, installed=[]
+  const draining=Promise.withResolvers(), release=Promise.withResolvers()
+  const control=supervise(ctx,async()=>revision,(scope,current)=>{
+    lease=current; installed.push(current.revision)
+    scope.effect(()=>async()=>{draining.resolve(); await release.promise})
+  },10)
+  await control.refresh()
+  assert.equal(lease.active,true)
+  revision='2'
+  const watchdog=AbortSignal.timeout(2000)
+  const timeout=new Promise((_,reject)=>watchdog.addEventListener('abort',()=>reject(Error('refresh timed out')),{once:true}))
+  const tick=setTimeout(()=>{},2100)
+  t.after(()=>{clearTimeout(tick);release.resolve()})
+  await Promise.race([draining.promise,timeout])
+  assert.equal(lease.active,false)
+  // Dispose is deliberately held for an unrelated in-flight provider call.
+  // Capturing another chat must not await it or start a replacement.
+  const started=performance.now()
+  for(let i=0;i<300;i++) assert.equal(await control.fresh(),false)
+  assert.ok(performance.now()-started<250,'pending drain must not stall another chat')
+  revision=null; release.resolve()
+  await control.refresh()
+  assert.deepEqual(installed,['1'])
+})
+
+test('spaced ordinary captures never wait on a failed bridge background retry', async t => {
+  const {supervise}=await import('../production.mjs')
+  const ctx=new Context()
+  t.after(()=>ctx.fiber.dispose())
+  let now=0, reads=0, finish, revisions=[]
+  const control=supervise(ctx,()=>{reads++
+    if(reads===1) return undefined
+    const request=Promise.withResolvers();finish=request.resolve;return request.promise
+  },(_scope,lease)=>revisions.push(lease.revision),100_000,()=>now)
+  await control.refresh()
+  // Use the idle observer's entry point on a simulated clock; inter-step
+  // intervals intentionally exceed the first backoff and can coincide with a
+  // retry that would formerly block the next model step for another second.
+  let attempts=0
+  for(let i=0;i<300;i++){
+    now+= i%2 ? 5000 : 2000
+    const before=reads
+    const retry=control.refresh()
+    await Promise.resolve();await Promise.resolve()
+    const started=performance.now()
+    assert.equal(await control.fresh(),false)
+    assert.ok(performance.now()-started<100,'known failure capture must not wait on background IPC')
+    if(reads!==before){attempts++;finish(undefined)}
+    await retry
+  }
+  assert.ok(attempts>0 && attempts<300)
+  assert.deepEqual(revisions,[])
+  t.diagnostic(`simulated 300 captures spaced 2–5 s over ${now/1000}s: ${reads} background retries including first, no capture waits`)
+  now+=6000
+  const recovering=control.refresh()
+  await Promise.resolve();await Promise.resolve()
+  assert.equal(await control.fresh(),false)
+  finish('4')
+  await recovering
+  assert.deepEqual(revisions,['4'])
+})

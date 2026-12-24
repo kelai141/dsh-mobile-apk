@@ -4,10 +4,10 @@
  * 传输是应用私有 filesystem Unix socket 上的一帧：4 字节大端长度 +
  * 标准 UTF-8 JSON。每个请求单独一连接，不重试、不重新协商。
  *
- * 来源：逐字复制 coord/plugins/dsh-android-bridge/src/native-client.ts
+ * 来源：基于 coord/plugins/dsh-android-bridge/src/native-client.ts
  * （2026-11-14，bridge 0.2.4）。phone-control 有意的独立副本：新薄桥不依赖旧
  * androidPrivilege 服务，也不把 bridge 的其它模块带进新包。改动请在两个文件
- * 同步评审；此处只追加本段来源说明。
+ * 同步评审。仅 phone-control 增加 CUA 只读状态及生命周期绑定字段。
  */
 import { createConnection } from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -43,6 +43,12 @@ export interface NativeCapabilitiesRequest {
   method: 'capabilities'
 }
 
+// Host-only publication metadata. This frame carries no session, permission
+// override, screen contents or native operation.
+export interface NativeCuaStatusRequest {
+  method: 'cuaStatus'
+}
+
 export interface NativeExecuteRequest {
   method: 'execute'
   callId: string
@@ -53,6 +59,7 @@ export interface NativeExecuteRequest {
   /** opaque unsigned u64 字符串，原样序列化。 */
   generation?: string
   expectedRevision?: string
+  cuaRevision?: string
   timeoutMs?: number
   args?: Record<string, unknown>
 }
@@ -70,6 +77,7 @@ export interface NativeCancelRequest {
 
 export type NativeRequest =
   | NativeCapabilitiesRequest
+  | NativeCuaStatusRequest
   | NativeExecuteRequest
   | NativeStatusRequest
   | NativeCancelRequest
@@ -142,11 +150,13 @@ export interface NativeExecuteInput {
   screenId?: string
   generation?: string
   expectedRevision?: string
+  cuaRevision?: string
   timeoutMs?: number
   args?: Record<string, unknown>
 }
 
 export interface NativeClient {
+  cuaStatus(options?: NativeRpcOptions): Promise<NativeTransportResult>
   capabilities(options?: NativeRpcOptions): Promise<NativeTransportResult>
   execute(request: NativeExecuteInput, options?: NativeRpcOptions): Promise<NativeTransportResult>
   cancel(callId: string, options?: NativeRpcOptions): Promise<NativeTransportResult>
@@ -170,6 +180,8 @@ export function createNativeClient(options: NativeClientOptions): NativeClient {
   }
   const connector = options.connector ?? defaultConnector
   return {
+    cuaStatus: (rpc = {}) =>
+      rpcCall(connector, endpoint, { method: 'cuaStatus' }, rpc),
     capabilities: (rpc = {}) =>
       rpcCall(connector, endpoint, { method: 'capabilities' }, rpc),
     execute: (request, rpc = {}) => {
@@ -192,6 +204,7 @@ function invalidClient(code: 'endpoint-invalid', message: string): NativeClient 
   const result = (): Promise<NativeTransportResult> =>
     Promise.resolve(configurationFailure(code, message))
   return {
+    cuaStatus: result,
     capabilities: result,
     execute: result,
     cancel: result,
@@ -227,6 +240,10 @@ function executeRequest(
     (typeof request.expectedRevision !== 'string' || !isUnsignedU64(request.expectedRevision))) {
     return { error: requestFailure('expectedRevision must be an opaque unsigned u64 string') }
   }
+  if (request.cuaRevision !== undefined &&
+      (request.expectedRevision === undefined || typeof request.cuaRevision !== 'string' || !isUnsignedU64(request.cuaRevision))) {
+    return { error: requestFailure('cuaRevision requires expectedRevision and an opaque u64 string') }
+  }
   if (request.timeoutMs !== undefined &&
     (!Number.isInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > 30_000)) {
     return { error: requestFailure('timeoutMs must be an integer from 1 to 30000') }
@@ -245,6 +262,7 @@ function executeRequest(
       ...(request.screenId === undefined ? {} : { screenId: request.screenId }),
       ...(request.generation === undefined ? {} : { generation: request.generation }),
       ...(request.expectedRevision === undefined ? {} : { expectedRevision: request.expectedRevision }),
+      ...(request.cuaRevision === undefined ? {} : { cuaRevision: request.cuaRevision }),
       ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
       ...(args === undefined ? {} : { args }),
     },

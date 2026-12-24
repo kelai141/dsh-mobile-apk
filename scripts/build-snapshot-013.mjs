@@ -341,6 +341,11 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   // 施加后复查（防 exit 0 但补丁缺席的半成品；包含精确多文件 verifier）
   const checked = execSync(`node "${script}" "${stageRoot}" --check --scope engine`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   process.stdout.write(checked)
+  if (process.env.DSH_RC2_CUA92 === 'true') {
+    const { patchManagedAgentLoop } = await import('../plugins/dsh-android-phone-control/cua-rc2/stage.mjs')
+    patchManagedAgentLoop(stageRoot)
+    log('managed RC2 CUA pre-capture lifecycle seam verified')
+  }
   if (process.env.DSH_ANDROID_SESSION_FLOCK === '1') {
     installAndroidSessionFlock(stageRoot)
     log('Android 会话原生写锁加载器就位')

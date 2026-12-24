@@ -1,5 +1,20 @@
 # Android virtual display provider · RC2 integration candidate
 
+## Managed Android profile (code 92)
+
+The production entry `lib/android-cua-production.mjs` replaces the legacy model-tool entry; it does not load both and filter by name. Its host supervisor reads the private, content-free `cuaStatus` frame. With phone control on and a usable connector it registers the pinned official RC2 provider and prompt on the normal agent tool registry; otherwise it releases both. Opening an existing chat does not require a preset change. Code92 alone inserts a version-locked lifecycle refresh immediately before the actual RC2 loop captures ToolStep; the later official agent/pre-step hook cannot change an already captured declaration. The packaged hook is verified in the APK; unavailable status still fails closed with ordinary chat tools intact. Concurrent captures share one outstanding status read and never cache a positive authorization. Once a transport failure is known, only the idle observer retries (bounded 1.5/3/5-second backoff); ordinary captures no longer wait for that IPC. The whole initial capture check is bounded to 1100 ms. If Cordis still drains an already-admitted action, the capture masks only the stale raw CUA declaration and the old native lease is immediately inactive; physical registration cleanup completes before installing another provider. Unloading cannot cancel an input the OS already accepted; callers must not repeat it.
+
+Discovery is not screen access. This candidate targets **virtual-1 only**. Create the virtual screen explicitly in Android settings if it does not exist. A measured Shizuku shell reader can return a tree but not screenshots, clicks or input. Action availability still depends on the active Android channel, target, permission, full-access session and measurement. A master/connector lifecycle revision and the separate native policy revision both bind dispatch; recovery requires new handles.
+
+### On-device acceptance (managed candidate; not evidence of a device pass)
+
+1. In 手机控制 retain/select 仅虚拟屏幕 and explicitly turn on 手机控制. The ordinary chat should declare one official `cua`, not the legacy Android phone tools. Discovery does not grant permission to act: the existing DSH session permission must allow `danger-full-access`. Real-only or all-screen preferences are preserved but this candidate does not enable CUA for those scopes.
+2. If there is no existing target, explicitly create it in 虚拟屏设置. Cold creation needs the existing Shizuku or root allocation path; accessibility alone does not create a display. Select 打开测试页 after virtual-1 is active. This opens an app-owned sample with an input and a button on that display only, not a third-party app launcher. There is no automatic creation, launch, pairing or retry. An already authorized Shizuku service reconnects automatically with bounded backoff; an explicit refresh remains available.
+3. In a standard session, ask for the test page's current text. Shizuku-only can inspect a verified tree; it cannot click, type or take a screenshot. With measured accessibility support, ask to press 测试点击 once and verify 已点击; then enter unique text once and read it back without resubmitting. If capture is offered, check both the model image and the normal preview from the same call.
+4. Leave settings for more than a minute, then check the same session's tool list again. Disable the master, remove the last connector, or change scope: `cua` should disappear on the next step without restarting the engine. After reconnecting or recreating the display, require new handles; an in-flight receipt may be unknown, never replay it. The independent browser/shell tools and Android authorizations are not phone-control tools and are not revoked by this switch.
+
+## Earlier isolated diagnostic (code 91)
+
 Stacked on #2054. This is an opt-in replacement rehearsal, not a default
 APK change. Use a fresh, detached RC2 input tree prepared with
 DSH_CANDIDATE_VERSION=0.3.0-rc.2 and scripts/source-build/prepare-harness-rc1.mjs.

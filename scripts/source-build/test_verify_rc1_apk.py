@@ -289,7 +289,7 @@ class NativeInventoryTest(unittest.TestCase):
 
 class CuaInventoryTest(unittest.TestCase):
     def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False,
-              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale="", managed=False, packaged_managed=False):
+              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale="", managed=False, packaged_managed=False, bad_capture=""):
         base = "usr/lib/node_modules/@deepseek-ai/dsh/"
         home = "home/.dsh/profiles/"
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
@@ -325,6 +325,18 @@ class CuaInventoryTest(unittest.TestCase):
             for path in files:
                 add(tar, f"{base}node_modules/{path}", b"fixture")
             add(tar, base + "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml", b"upstream")
+            if packaged_managed and bad_capture != "missing":
+                code = (b'async preStep(target, position) {\n'
+                        b'// dsh-mobile managed CUA before tool capture (RC2)\n'
+                        b'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();\n'
+                        b'signal.throwIfAborted();\n'
+                        b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);\n'
+                        b'const assembly = await this.loopCtx.systemPrompt.assemble({});\n'
+                        b'this.dispatch.waterfall("agent/pre-step", {}); }')
+                if bad_capture == "late":
+                    before, tail = code.split(b'const toolStep', 1)
+                    code = before.split(b'// dsh-mobile managed')[0] + b'const toolStep' + tail + before[before.index(b'// dsh-mobile managed'):]
+                add(tar, base + "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js", code)
             if version == "0.3.0-rc.4":
                 for package, path, key in [("web-app", "presets/chat.patch.yml", "presets/chat.patch.yml"),
                                            ("tool-bash", "lib/index.js", "tool-bash/lib/index.js")]:
@@ -399,6 +411,9 @@ class CuaInventoryTest(unittest.TestCase):
     def test_managed_profile_distinct_from_isolated_candidate(self):
         args = dict(target="virtual-1", packaged="virtual-1", timings=False)
         self.assertEqual(self.check(**args, managed=True, packaged_managed=True)["androidCua"]["mode"], "managed-rc2")
+        for invalid in ("missing", "late"):
+            with self.subTest(bad_capture=invalid), self.assertRaises(ValueError):
+                self.check(**args, managed=True, packaged_managed=True, bad_capture=invalid)
         for modes in (dict(managed=True), dict(packaged_managed=True)):
             with self.assertRaises(ValueError):
                 self.check(**args, **modes)

@@ -1330,6 +1330,14 @@ object VdisplayController {
         .put("executed", "unknown").put("screenId", ScreenTargets.REAL)
     }
   }
+  /** Verify a passive observation against the same allocation, without renewing its idle lease. */
+  internal fun isNativeDisplayAllocationCurrent(alias: String, displayId: Int, allocationId: Long): Boolean = synchronized(lock) {
+    val record = records[alias] ?: return@synchronized false
+    val display = record.display.display ?: return@synchronized false
+    displayId > 0 && display.isValid && display.displayId == displayId && record.allocationId == allocationId
+  }
+
+
 }
 
 /** 虚拟屏分辨率档位（0.5 / 0.75 / 1.0，默认 0.75；densityDpi 同比例缩放）与退后台浮窗开关。

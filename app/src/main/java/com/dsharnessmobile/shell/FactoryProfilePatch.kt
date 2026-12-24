@@ -274,7 +274,9 @@ internal object FactoryProfilePatch {
     }
     val factoryBlocks = parseBlocks(factoryText)
     val responsive = migrateAndroidMount(normalized.text, factoryBlocks)
-    val live = responsive.text
+    val phone = migrateManagedPhone(responsive.text, factoryBlocks)
+    val live = phone.text
+    changes += phone.changes
     changes += responsive.changes
     removedIds += responsive.removedIds
     val factoryDisabled = LinkedHashMap<String, Boolean>()
@@ -877,6 +879,72 @@ internal object FactoryProfilePatch {
       }
     }
     return if (hasAction) block else null
+  }
+
+  /**
+   * Only a production factory profile can upgrade a previously shipped phone mount.
+   * Absence of a selector in the legacy or comparison APK is never an opt-in.
+   * The native master, connector grants and screen scope are not YAML migration data.
+   */
+  private fun migrateManagedPhone(live: String, factory: List<Block>): Result {
+    val unchanged = Result(live, emptyList())
+    if (factory.none { "androidCuaProfile: managed-rc2" in it.text }) return unchanged
+    val id = "android-phone-control"
+    val pkg = "@dsh-android/dsh-android-phone-control"
+    fun uniquePhone(blocks: List<Block>): Pair<Block, Entry>? {
+      // A same-id fork, duplicate mount or a second alias for our package is not a factory row.
+      val candidates = blocks.flatMap { b -> b.entries.filter { it.id == id || entryName(b, it) == pkg }.map { b to it } }
+      return candidates.singleOrNull()?.takeIf { (b, e) -> b.isInsert && e.id == id && entryName(b, e) == pkg }
+    }
+    fun shape(b: Block, e: Entry): List<Pair<Int, String>> {
+      val row = ArrayList<Pair<Int, String>>()
+      for (i in e.startLine + 1 until e.endLine) {
+        val raw = b.lines[i].trimEnd().substringBefore(" #").trimEnd()
+        if (raw.isBlank() || raw.trimStart().startsWith("#")) continue
+        if (!raw.startsWith(e.indent)) return emptyList()
+        row += i to raw.removePrefix(e.indent)
+      }
+      return row
+    }
+    val (fb, fe) = uniquePhone(factory) ?: return unchanged
+    val options = listOf("  config:", "    androidCuaProfile: managed-rc2", "    screenId: virtual-1")
+    fun isName(s: String) = s == "  name: '$pkg'" || s == "  name: \"$pkg\""
+    val wanted = shape(fb, fe).map { it.second }
+    if (wanted.size != 4 || !isName(wanted[0]) || wanted.drop(1) != options) return unchanged
+    for (desktop in listOf("ui-cua", "cua-runtime")) {
+      val match = factory.flatMap { b -> b.entries.filter { it.id == desktop }.map { b to it } }.singleOrNull() ?: return unchanged
+      if (match.first.isInsert || disabledOfEntry(match.first, match.second) != true) return unchanged
+    }
+    val blocks = parseBlocks(live)
+    val (block, entry) = uniquePhone(blocks) ?: return unchanged
+    val row = shape(block, entry)
+    val enabledKeys = row.filter { it.second == "  disabled: true" || it.second == "  disabled: false" }
+    if (enabledKeys.size > 1) return unchanged
+    if (enabledKeys.isNotEmpty()) {
+      val flagAt = row.indexOf(enabledKeys.single())
+      val configAt = row.indexOfFirst { it.second == "  config:" }
+      if (configAt >= 0 && flagAt > configAt && flagAt != row.lastIndex) return unchanged
+    }
+    val content = row.filterNot { it in enabledKeys }
+    if (content.isEmpty() || !isName(content[0].second)) return unchanged
+    val lines = block.lines.toMutableList()
+    val nameLine = content[0].first
+    val previous = options.map { it.replace("managed-rc2", "virtual-rc2") }
+    when (content.drop(1).map { it.second }) {
+      emptyList<String>() -> {
+        val name = lines[nameLine]
+        val nl = if (name.endsWith("\r\n") || (!name.endsWith("\n") && live.contains("\r\n"))) "\r\n" else "\n"
+        val insertion = options.joinToString(nl) { entry.indent + it }
+        lines[nameLine] = if (name.endsWith("\n")) name + insertion + nl else name + nl + insertion
+      }
+      previous -> {
+        val selectorLine = content[2].first
+        lines[selectorLine] = lines[selectorLine].replaceFirst("virtual-rc2", "managed-rc2")
+      }
+      else -> return unchanged // customized scope/options, malformed row or already migrated
+    }
+    return Result(blocks.joinToString("") { if (it === block) lines.joinToString("") else it.text },
+      listOf("升级工厂手机操控挂载至 managed-rc2（未修改授权）"))
   }
 
   /** 条目自身是否带 `config:`（任意缩进；用于拒绝误删用户配置过的工厂条目）。 */

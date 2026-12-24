@@ -13,18 +13,26 @@ export const inject = ['agents', 'tools', 'systemPrompt', 'sessions', 'sandboxPo
 
 export function apply(ctx, config) {
   if (config?.androidCuaProfile !== 'virtual-rc2') throw Error('Android CUA: missing isolated virtual-rc2 profile')
-  const require = createRequire(import.meta.url)
-  for (const pkg of ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']) {
-    if (require(pkg + '/package.json').version !== '0.3.0-rc.2') throw Error('Android CUA: wrong version of ' + pkg)
-  }
-  if (ctx.get('cuaEnabled') !== undefined || ctx.get('cuaAccess')) throw Error('Conflicting CUA provider')
-  if (ctx.get('computerUse') !== undefined) throw Error('Android CUA: conflicting provider registry')
-  new ComputerUseRegistry(ctx)
+  checkOfficialVersions()
+  installRegistry(ctx)
   installVirtualProvider(ctx, config.screenId, createPhoneControlBridge(ctx), config.traceTimings === true)
   if (ctx.computerUse?.providerName !== 'dsh-cua') throw Error('Android CUA: official provider missing')
 }
 
-export function installVirtualProvider(ctx, screenId, bridge, traceTimings = false) {
+export function checkOfficialVersions() {
+  const require = createRequire(import.meta.url)
+  for (const pkg of ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']) {
+    if (require(pkg + '/package.json').version !== '0.3.0-rc.2') throw Error('Android CUA: wrong version of ' + pkg)
+  }
+}
+
+export function installRegistry(ctx) {
+  if (ctx.get('cuaEnabled') !== undefined || ctx.get('cuaAccess')) throw Error('Conflicting CUA provider')
+  if (ctx.get('computerUse') !== undefined) throw Error('Android CUA: conflicting provider registry')
+  new ComputerUseRegistry(ctx)
+}
+
+export function installVirtualProvider(ctx, screenId, bridge, traceTimings = false, lifecycle) {
   if (typeof screenId !== 'string' || !/^virtual-[1-9]\d{0,19}$/.test(screenId) ||
       BigInt(screenId.slice(8)) > 0xffffffffffffffffn) throw Error('An explicit virtual display is required')
   if (ctx.get('cuaAccess') || ctx.get('cuaEnabled') !== undefined) throw Error('Conflicting CUA provider')
@@ -33,7 +41,7 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
   // agent and session to the awaited host execution, never to JSONL arguments.
   const settings = Config({ enabled: true, blockSystemInput: true })
   activate(ctx, settings)
-  const enabled = () => settings.enabled.get() === true && ctx.cuaEnabled === true &&
+  const enabled = () => (!lifecycle || lifecycle.active) && settings.enabled.get() === true && ctx.cuaEnabled === true &&
     ctx.cuaAccess != null && ctx.computerUse?.providerName === 'dsh-cua'
   ctx.on('tools/execute', async (exec, next) => {
     if (exec.name !== 'cua') return next()
@@ -48,9 +56,17 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
     if (!enabled() || !exec.agent?.session || ctx.agents.get(exec.agent.id) !== exec.agent) {
       throw Error('Android CUA runtime unavailable')
     }
+    if (lifecycle && !await lifecycle.check(exec.signal)) throw Error('Android phone control is off or changed; no operation dispatched')
+    if (!enabled() || ctx.agents.get(exec.agent.id) !== exec.agent) throw Error('Android CUA runtime unavailable')
     trace?.('tool-entry-authorization', started)
-    const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace }
-    try { return await active.run(current, next) } finally {
+    const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace,
+      ...(lifecycle ? { verifyDelivery: signal => lifecycle.check(signal) } : {}) }
+    try {
+      const result = await active.run(current, next)
+      if (lifecycle && !await lifecycle.check(exec.signal))
+        throw Error('Android phone control changed. Result withheld; operation may have run. Do not retry.')
+      return result
+    } finally {
       current.open = false
       trace?.('tool-return', started)
     }

@@ -85,6 +85,8 @@ class DeviceControlService : AccessibilityService() {
       )
     }
     @Volatile private var instance: DeviceControlService? = null
+    private val bindingEpoch = java.util.concurrent.atomic.AtomicLong()
+    internal fun bindingGeneration() = bindingEpoch.get()
     fun connected(): Boolean = instance != null
 
     /**
@@ -161,6 +163,7 @@ class DeviceControlService : AccessibilityService() {
 
   override fun onServiceConnected() {
     super.onServiceConnected()
+    bindingEpoch.incrementAndGet()
     instance = this
     setEnabledFlag(this, true)
     token(this)
@@ -180,6 +183,7 @@ class DeviceControlService : AccessibilityService() {
     // Android may call onDestroy after onUnbind, or after a newer binding.
     if (instance !== this) return
     instance = null
+    bindingEpoch.incrementAndGet()
     setEnabledFlag(this, false, disconnectReason = reason)
     LogCollector.log(TAG, "native accessibility platform disconnected: reason=$reason")
   }

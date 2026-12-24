@@ -33,6 +33,126 @@ class NativeShizukuFactsTest {
     return token
   }
 
+  @Test fun managedColdBootConnectsWithoutOpeningSettingsButOnlyWithAnExistingGrant() {
+    val state = com.dsharnessmobile.shell.ShizukuBindState(20_000L)
+    var master = false
+    var granted = true
+    var live = false
+    fun tick() {
+      if (cuaCanBegin(master, granted, live, state.binding, state.canAutoRetry(now))) state.beginAttempt(now)
+    }
+    tick(); assertFalse(state.binding)
+    master = true; granted = false; tick(); assertFalse(state.binding)
+    granted = true; tick(); assertTrue(state.binding)
+    val revoked = state.currentGeneration
+    tick(); assertEquals(revoked, state.currentGeneration)
+    // Off or revoke discards this generation, so an SDK callback cannot establish it later.
+    granted = false; assertTrue(state.onDisconnected(revoked))
+    assertFalse(state.onConnected(true, revoked, now))
+    tick(); assertFalse(state.binding)
+    // Permission reacquired without a settings screen → one automatic retry; failures are bounded.
+    granted = true; tick(); assertTrue(state.binding)
+    val failing = state.currentGeneration
+    assertTrue(state.onBindThrew("test", failing, now))
+    now += 10_000L; tick(); assertFalse(state.binding)
+    now += 10_000L; tick(); assertTrue(state.binding)
+    live = true; assertTrue(state.onConnected(live, state.currentGeneration, now))
+    val stable = state.currentGeneration
+    now += 10_000L; tick(); assertEquals(stable, state.currentGeneration)
+  }
+
+  @Test fun cuaDiscoveryRequiresFreshShellAndDoesNotReuseLeaseAfterProbeFailureOrUidChange() {
+    assertNull(facts.cuaShellIdentity())
+    val t = healthy()
+    val first = facts.cuaShellIdentity(); assertTrue(first != null)
+    facts.onProbe(t, true, now)
+    assertEquals(first, facts.cuaShellIdentity())
+    facts.onProbe(t, false, now); assertNull(facts.cuaShellIdentity())
+    facts.onProbe(t, true, now); val second = facts.cuaShellIdentity()
+    assertTrue(second != null && second != first)
+    facts.onServerUid(t, 0); assertNull(facts.cuaShellIdentity())
+    facts.onServerUid(t, 2000); assertTrue(second != facts.cuaShellIdentity())
+    now += 1_000_000
+    assertNull(facts.cuaShellIdentity())
+  }
+
+  @Test fun chatHeartbeatOutlivesTtlWithoutSettingsAndLosesOldTicketOnRevocation() {
+    val original = healthy()
+    val identity = facts.cuaShellIdentity()
+    var windowReads = 0
+    var allowed = true
+    var permission = true
+    fun observe(ticket: LinkToken) = refreshBoundCua(facts, ticket,
+      current = { allowed && facts.token().sameConnectionAs(ticket) },
+      running = { true }, granted = { permission }, bound = { true }, protocol = { true }, uid = { 2000 },
+      windows = { windowReads++; mapOf(42 to DisplayCapabilities("virtual-1", 2)) })
+    repeat(8) {
+      now += 10_000L
+      observe(facts.token())
+      assertEquals(identity, facts.cuaShellIdentity())
+      assertTrue(facts.permitsDisplay(original, 42, "virtual-1", "snapshot"))
+      assertFalse(facts.permitsDisplay(original, 42, "virtual-1", "click"))
+    }
+    assertEquals(8, windowReads)
+    permission = false; observe(facts.token()); assertNull(facts.cuaShellIdentity())
+    permission = true; observe(original); assertNull(facts.cuaShellIdentity())
+    allowed = false; observe(facts.token()); assertEquals(8, windowReads)
+    facts.onConnectionLost(original.generation + 1)
+    assertNull(facts.cuaShellIdentity())
+    assertFalse(facts.permitsDisplay(original, 42, "virtual-1", "snapshot"))
+  }
+
+  @Test fun passiveHeartbeatCannotKeepIdleVirtualDisplayAliveOrPublishItsReplacement() {
+    healthy()
+    val idle = com.dsharnessmobile.shell.VdisplayController.IdleUse(7L, now)
+    val initial = now
+    // A full idle interval of the same managed observation sequence, no model calls.
+    val observed = mapOf(42 to DisplayCapabilities("virtual-1", 2, 7L))
+    val owned = mapOf(42 to ("virtual-1" to 7L))
+    repeat(60) {
+      now += 10_000L
+      val t = facts.token()
+      refreshBoundCua(facts, t, { true }, { true }, { true }, { true }, { true }, { 2000 }, { observed })
+      assertTrue(facts.snapshotForAllocations(owned).has("displayOperations"))
+      assertEquals(initial, idle.lastUsedAt)
+    }
+    assertTrue(idle.expired(now))
+    for (changed in listOf(
+      emptyMap(), mapOf(42 to ("virtual-1" to 8L)), mapOf(43 to ("virtual-1" to 7L)),
+      mapOf(42 to ("virtual-2" to 7L)),
+    )) {
+      val result = facts.snapshotForAllocations(changed)
+      assertFalse(result.has("displayOperations"))
+      assertEquals("unknown", result.getJSONObject("supportedOps").getString("state"))
+    }
+    // Old unstamped measurements must not become managed observations.
+    facts.onDisplayCapabilities(facts.token(), mapOf(42 to DisplayCapabilities("virtual-1", 2)))
+    assertFalse(facts.snapshotForAllocations(owned).has("displayOperations"))
+  }
+
+  @Test fun passiveObserverUsesOnlyNoTouchExactAllocationQuery() {
+    val root = "app/src/main/java/com/dsharnessmobile/shell/"
+    val source = repoFile(root + "ShizukuTransport.kt").readText()
+    // Inspect the actual per-display heartbeat adapter (not the older active probe).
+    val windowLoop = source.substringAfter("internal fun observeBoundCua(")
+      .substringBefore("private class NativeInputObservation")
+      .substringAfter("windows = {")
+    assertTrue(windowLoop.contains("isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId)"))
+    assertTrue(windowLoop.contains("DisplayCapabilities(allocation.alias, if (readable) 2 else 0, allocation.allocationId)"))
+    for (forbidden in listOf("displayIdForAlias(", "aliasForDisplayId(", "touch(", "nativeUseReceipt(", "VdisplayController.create("))
+      assertFalse("idle heartbeat must not: " + forbidden, windowLoop.contains(forbidden))
+    val controller = repoFile(root + "VdisplayController.kt").readText()
+      .substringAfter("internal fun isNativeDisplayAllocationCurrent(")
+      .substringBefore("\n  }")
+    assertTrue(controller.contains("records[alias]"))
+    assertTrue(controller.contains("displayId > 0") && controller.contains("display.isValid"))
+    assertTrue(controller.contains("display.displayId == displayId"))
+    assertTrue(controller.contains("record.allocationId == allocationId"))
+    assertFalse(controller.contains("touch(")); assertFalse(controller.contains("usage"))
+    val platformFacts = repoFile(root + "nativecontrol/NativePlatformFacts.kt").readText()
+    assertTrue(platformFacts.contains("snapshotForAllocations(allocations.associate { it.display.displayId to (it.alias to it.allocationId) })"))
+  }
+
   @Test fun coldCacheReportsUnknownRatherThanNo() {
     val snapshot = snap()
     for (field in listOf("installed", "running", "granted", "bound", "functionalReady")) {

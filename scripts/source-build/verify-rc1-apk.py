@@ -120,6 +120,10 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
     files = {f"node_modules/{koffi}/{native}/koffi.node",
              "node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm"}
     files.update(pinned_files)
+    managed_loop = "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js"
+    if managed:
+        require(version == "0.3.0-rc.2", "managed capture hook requires RC2")
+        files.add(managed_loop)
     for key in assets:
         if key.startswith("package/lib/"):
             files.add("node_modules/@deepseek-ai/dsh-client-ui-react/" + key[len("package/"):])
@@ -195,6 +199,18 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
             pkg = json.load(stream)
             require((pkg["name"], pkg["version"]) == targets[relative], "wrong package: " + name)
             checked[relative] = pkg["version"]
+        elif managed and relative == managed_loop:
+            code = stream.read()
+            hook = b'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
+            capture = b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);'
+            marker = b"// dsh-mobile managed CUA before tool capture (RC2)"
+            require(code.count(marker) == 1 and code.count(hook) == 1 and code.count(capture) == 1 and
+                    re.search(re.escape(marker) + rb"\s+" + re.escape(hook) + rb"\s+signal\.throwIfAborted\(\);\s+" + re.escape(capture), code) is not None,
+                    "missing managed RC2 pre-capture lifecycle seam")
+            require(0 <= code.find(b"async preStep(target, position) {") < code.find(marker) <
+                    code.find(b"const assembly = await this.loopCtx.systemPrompt.assemble(") <
+                    code.find(b'this.dispatch.waterfall("agent/pre-step"'), "wrong managed RC2 capture order")
+            checked[relative] = sha256(code).hexdigest()
         else:
             checked[relative] = file_digest(stream, "sha256").hexdigest()
     require(set(checked) == set(targets) | files, "incomplete engine: " + str((set(targets) | files) - set(checked)))

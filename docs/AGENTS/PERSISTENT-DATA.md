@@ -26,6 +26,12 @@ This map describes current APK behavior from source and the embedded snapshot. P
 
 `SnapshotUserData.preservedNames` currently includes `sessions`, `storages`, `attachments`, `workspaces`, `undo-snapshots`, `llm-deepseek`, `.credentials.yaml`, `settings.yaml`, `settings.yaml.imported`, `.anonymous-user-id`, `.private-layout`, `models-store.json`, and `.node-compile-cache`. The verified current factory archive direct children under `.dsh` are `profiles/`, `settings.yaml`, and `.private-layout`; collision policy is implemented by `SnapshotTransaction` / `SnapshotUserData`.
 
+### Android phone control: factory-profile upgrade
+
+The shell starts `dsh web`; the relevant installed file is `home/.dsh/profiles/web/cordis.patch.yml`, not the APK source template. During snapshot replacement, the staged production profile must identify the exact Android phone plugin, `managed-rc2`, `virtual-1`, and both disabled desktop providers before the merger upgrades that existing mount. It recognizes the stock code90 row and the code91 virtual-1 row; an explicit mount disable survives. Custom selectors, other screens and ambiguous rows are not converted. The isolated comparison profile is not upgraded just for containing a phone plugin.
+
+This is a snapshot transaction, not a separate preference reset or post-start YAML rewrite. No master switch or connector permission is inferred from a mounted plugin. The user's HOME-level patch is still a later layer. Neither it, credentials, sessions nor the screen-access setting is edited by this migration. Headless is not another Android UI: it only receives the migration if its own staged profile actually implements the managed contract.
+
 ## Durable recovery records and authorities
 
 | Record | Physical location | Writer → consumer | Meaning |

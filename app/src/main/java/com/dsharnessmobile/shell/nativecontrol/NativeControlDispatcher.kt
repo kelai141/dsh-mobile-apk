@@ -14,6 +14,7 @@ internal class NativeControlDispatcher(
   private val core: Core,
   private val facts: Facts,
   private val platform: Platform,
+  private val cuaStatus: (() -> CuaRuntimeStatus)? = null,
 ) : NativeControlSocketServer.Handler {
   fun interface Core {
     fun exchange(request: JSONObject): JSONObject
@@ -48,7 +49,22 @@ internal class NativeControlDispatcher(
   }
 
   private fun dispatch(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
+    val revision = request.opt("cuaRevision") as? String
+    val bound = request.has("expectedRevision") && (revision != null || cuaStatus != null)
+    fun current() = !bound || cuaStatus?.invoke()?.admits(revision) == true
+    fun unavailable(executed: String) = error("cua-unavailable", executed)
+      .put("protocolVersion", NativeControlFrames.PROTOCOL_VERSION).put("callId", request.opt("callId"))
+    // This private socket is shared with separate browser, WebView and shell tools.
+    // In managed builds no old phone operation may enter the journal or fall back unbound.
+    val managed = cuaStatus != null
+    val execute = request.optString("method") == "execute"
+    val op = request.optString("operation")
+    if (managed && execute && (bound || !independentOp(op)) &&
+      (!bound || revision == null || request.optString("screenId") != "virtual-1" ||
+        op !in setOf("snapshot", "screenshot", "click", "setText"))) return unavailable("no")
+    if (!current()) return unavailable("no")
     val response = when (request.getString("method")) {
+      "cuaStatus" -> cuaStatus?.invoke()?.response() ?: error("cua-unmanaged", "no")
       "capabilities" -> {
         val refreshed = refresh()
         if (!refreshed.optBoolean("ok")) refreshed else exchange("capabilities")
@@ -66,8 +82,28 @@ internal class NativeControlDispatcher(
         return response.put("ok", false).put("code", "$code-expired")
       }
     }
-    return deliverTree(deliverImage(response))
+    if (!current()) return unavailable(response.optString("executed", "unknown"))
+    // status/cancel are receipts, not a new authorization to recover prior screen content.
+    // An unbound independent command reusing a previous callId cannot recover that content either.
+    if (managed && !bound && (response.has("receipt") || response.optBoolean("replayed") || !execute) &&
+      (response.optString("screenId").let { it == "real" || it.startsWith("virtual-") } ||
+        response.optJSONObject("data")?.let { it.has("image") || it.has("tree") } == true ||
+        response.optJSONObject("receipt")?.optJSONObject("data")?.let { it.has("image") || it.has("tree") } == true)) {
+      return JSONObject().also { out ->
+        for (key in listOf("protocolVersion", "ok", "callId", "screenId", "executed", "code", "replayed"))
+          if (response.has(key)) out.put(key, response.get(key))
+      }
+    }
+    val result = deliverTree(deliverImage(response))
+    return if (current()) result else unavailable(result.optString("executed", "unknown"))
   }
+
+  private fun independentOp(op: String) = op in setOf(
+    "browserCaps", "browserShow", "browserHide", "browserClose", "browserOpen", "browserJs",
+    "browserInput", "browserShot", "browserState", "browserSetUa", "browserViewport", "browserTabs",
+    "browserFollowTab", "browserCloseTab", "webSnapshot", "webAction", "termuxExec", "shExec", "rootExec",
+    "prepareEnvironment",
+  )
 
   private fun execute(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
     val callId = request.getString("callId")
@@ -97,6 +133,9 @@ internal class NativeControlDispatcher(
     cancellation: NativeControlSocketServer.Cancellation): JSONObject {
     var plan = prepared.optJSONObject("plan") ?: return withdraw(callId, "missing-native-plan")
     val expectedRevision = request.opt("expectedRevision") as? String
+    if (cuaStatus != null && (plan.optString("operation") != request.optString("operation") ||
+      (expectedRevision != null && (plan.optString("screenId") != "virtual-1" || plan.optInt("displayId", 0) <= 0))))
+      return withdraw(callId, "cua-target-mismatch")
     if (expectedRevision != null && plan.opt("revision") != expectedRevision) return withdraw(callId, "stale-target")
     if (cancellation.isCancelled()) return exchange("cancel", callId)
     val latest = refresh()
@@ -119,7 +158,7 @@ internal class NativeControlDispatcher(
       return committed
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.optLong("timeoutMs", 15_000L))
-    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision)
+    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision, request.opt("cuaRevision") as? String)
   }
 
   private fun fallback(callId: String, original: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject? {
@@ -130,7 +169,7 @@ internal class NativeControlDispatcher(
   }
 
   private fun dispatchCommitted(callId: String, committed: JSONObject,
-    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?): JSONObject {
+    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?, cuaRevision: String? = null): JSONObject {
     val committedPlan = committed.optJSONObject("plan") ?: return settle(callId, error("missing-dispatch-plan", "unknown"))
     val nativeArgs = committedPlan.optJSONObject("args")
       ?: return settle(callId, error("missing-native-arguments", "no")
@@ -148,7 +187,8 @@ internal class NativeControlDispatcher(
         // validateDispatch reports the current Rust policy revision in plan. Compare at
         // the adapter's one-shot side-effect gate, not just at an earlier snapshot.
         val currentPlan = check.optJSONObject("plan")
-        val matchesBinding = expectedRevision == null || currentPlan?.opt("revision") == expectedRevision
+        val matchesBinding = expectedRevision == null || (currentPlan?.opt("revision") == expectedRevision &&
+          (cuaStatus == null || cuaStatus.invoke().admits(cuaRevision)))
         val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" && matchesBinding
         if (!valid) denied = check.optJSONObject("settleHint") ?: if (!matchesBinding) error("stale-target", "no") else null
         valid

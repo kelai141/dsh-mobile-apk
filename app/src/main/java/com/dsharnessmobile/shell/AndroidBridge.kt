@@ -66,6 +66,8 @@ class AndroidBridge(
   /** Persist ball|strip and return the stored preference; never enables the overlay or v2 rollout. */
   private val onSetOverlayEntryStyle: (String) -> String = { "ball" },
   /** User-owned scope for model access to real/virtual Android screens. */
+  private val onGetPhoneControlStatus: () -> String = { "{}" },
+  private val onSetPhoneControlStatus: (Boolean) -> String = { "{}" },
   private val onGetScreenScope: () -> String = { "virtual-only" },
   private val onSetScreenScope: (String) -> String = { "virtual-only" },
   /** Trusted UI-only session cwd for an external attachment draft; never returns a source file path. */
@@ -85,6 +87,7 @@ class AndroidBridge(
   private val onBrowserHostIdentity: (String) -> String = { _ -> """{"ok":false,"reason":"browser-host-not-wired"}""" },
   /** VirtualDisplay lifecycle is owned by the trusted Files-sidebar panel; no generic shell is exposed. */
   private val onVdisplayStatus: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
+  private val onVdisplayReviewPage: () -> String = { """{"ok":false}""" },
   private val onVdisplayCreate: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
   private val onVdisplayDestroy: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
   private val onVdisplayBounds: (String) -> String = { _ -> """{"ok":false,"code":"vdisplay-not-wired"}""" },
@@ -497,6 +500,14 @@ class AndroidBridge(
   @JavascriptInterface
   fun setOverlayEntryStyle(style: String): String = trusted { onSetOverlayEntryStyle(style) }
 
+  /** Read the APK's stored CUA opt-in and reduced live channel status; never grant a permission. */
+  @JavascriptInterface
+  fun getPhoneControlStatus(): String = trusted { onGetPhoneControlStatus() }
+
+  /** The owner changes only the master switch. Connector and scope grants remain independent. */
+  @JavascriptInterface
+  fun setPhoneControlStatus(enabled: Boolean): String = trusted { onSetPhoneControlStatus(enabled) }
+
   /** User-owned screen-access scope. Model tools never call this setter. */
   @JavascriptInterface
   fun getScreenScope(): String = trusted { onGetScreenScope() }
@@ -556,6 +567,9 @@ class AndroidBridge(
   /** Virtual-display state/actions for the trusted Files-sidebar panel. */
   @JavascriptInterface
   fun vdisplayStatus(): String = trusted { onVdisplayStatus() }
+
+  @JavascriptInterface
+  fun vdisplayReviewPage(): String = trusted { onVdisplayReviewPage() }
 
   @JavascriptInterface
   fun vdisplayCreate(): String = trusted { onVdisplayCreate() }
