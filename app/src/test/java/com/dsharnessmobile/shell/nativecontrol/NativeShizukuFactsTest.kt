@@ -33,6 +33,34 @@ class NativeShizukuFactsTest {
     return token
   }
 
+  @Test fun managedColdBootConnectsWithoutOpeningSettingsButOnlyWithAnExistingGrant() {
+    val state = com.dsharnessmobile.shell.ShizukuBindState(20_000L)
+    var master = false
+    var granted = true
+    var live = false
+    fun tick() {
+      if (cuaCanBegin(master, granted, live, state.binding, state.canAutoRetry(now))) state.beginAttempt(now)
+    }
+    tick(); assertFalse(state.binding)
+    master = true; granted = false; tick(); assertFalse(state.binding)
+    granted = true; tick(); assertTrue(state.binding)
+    val revoked = state.currentGeneration
+    tick(); assertEquals(revoked, state.currentGeneration)
+    // Off or revoke discards this generation, so an SDK callback cannot establish it later.
+    granted = false; assertTrue(state.onDisconnected(revoked))
+    assertFalse(state.onConnected(true, revoked, now))
+    tick(); assertFalse(state.binding)
+    // Permission reacquired without a settings screen → one automatic retry; failures are bounded.
+    granted = true; tick(); assertTrue(state.binding)
+    val failing = state.currentGeneration
+    assertTrue(state.onBindThrew("test", failing, now))
+    now += 10_000L; tick(); assertFalse(state.binding)
+    now += 10_000L; tick(); assertTrue(state.binding)
+    live = true; assertTrue(state.onConnected(live, state.currentGeneration, now))
+    val stable = state.currentGeneration
+    now += 10_000L; tick(); assertEquals(stable, state.currentGeneration)
+  }
+
   @Test fun cuaDiscoveryRequiresFreshShellAndDoesNotReuseLeaseAfterProbeFailureOrUidChange() {
     assertNull(facts.cuaShellIdentity())
     val t = healthy()

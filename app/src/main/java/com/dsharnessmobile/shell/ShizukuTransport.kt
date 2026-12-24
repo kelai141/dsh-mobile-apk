@@ -100,12 +100,17 @@ object ShizukuTransport {
   private const val DIAG_MAX_LINES = 40
   private const val DIAG_MAX_CHARS = 6_000
 
-  private class BindAttempt(val userArgs: Shizuku.UserServiceArgs, val generation: Long, val app: Context) {
+  private class BindAttempt(val userArgs: Shizuku.UserServiceArgs, val generation: Long, val app: Context, val cuaConsent: Long? = null) {
     val latch = CountDownLatch(1)
     val connection: ServiceConnection = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+        val authorized = cuaConsent == null || cuaBindingAllowed(app, cuaConsent)
         synchronized(lock) {
           if (activeAttempt !== this@BindAttempt) return
+          if (!authorized || cuaConsent?.let { PhoneControlCua.observationEpoch(app) != it } == true) {
+            abandonCuaPending(this@BindAttempt)
+            return
+          }
           val valid = runCatching { binder.pingBinder() }.getOrDefault(false)
           if (!bindState.onConnected(valid, generation, SystemClock.elapsedRealtime())) return
           service = if (valid) ShizukuUserService.Stub.asInterface(binder) else null
@@ -161,10 +166,20 @@ object ShizukuTransport {
 
   private fun bindOnMain(attempt: BindAttempt) {
     connectionMain.post {
-      if (synchronized(lock) { activeAttempt !== attempt || !bindState.binding }) return@post
+      val authorized = attempt.cuaConsent?.let { cuaBindingAllowed(attempt.app, it) } ?: true
+      if (synchronized(lock) {
+        if (activeAttempt !== attempt || !bindState.binding) true
+        else if (!authorized || attempt.cuaConsent?.let { PhoneControlCua.observationEpoch(attempt.app) != it } == true) {
+          abandonCuaPending(attempt); true
+        } else false
+      }) return@post
       try {
         // 清 SDK 中上一代连接（包括同步 bind 抛错留下的记录），不能复用它的回调集合。
         Shizuku.unbindUserService(attempt.userArgs, attempt.connection, /* remove = */ false)
+        if (attempt.cuaConsent?.let { !cuaBindingAllowed(attempt.app, it) } == true) {
+          synchronized(lock) { abandonCuaPending(attempt) }
+          return@post
+        }
         Shizuku.bindUserService(attempt.userArgs, attempt.connection)
       } catch (failure: Throwable) {
         synchronized(lock) {
@@ -176,6 +191,59 @@ object ShizukuTransport {
         }
         Log.w(TAG, "bind user service failed", failure)
       }
+    }
+  }
+
+  private fun cuaBindingAllowed(app: Context, consent: Long): Boolean =
+    PhoneControlCua.observationEpoch(app) == consent && runCatching {
+      Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+  /** Caller holds the connection lock; invalidate only the pending automatic CUA attempt, not a shared service. */
+  private fun abandonCuaPending(attempt: BindAttempt) {
+    if (activeAttempt !== attempt || attempt.cuaConsent == null || !bindState.binding) return
+    bindState.onDisconnected(attempt.generation)
+    activeAttempt = null
+    attempt.latch.countDown()
+    NativeShizukuFacts.shared.onConnectionLost(bindState.currentGeneration)
+    // Local detachment only: do not destroy a shared service while unrelated tools may use it.
+    discardOnMain(attempt.userArgs, attempt.connection, remove = false)
+  }
+
+  /** Synchronous invalidation of queued auto connect on a user master/scope change. */
+  internal fun stopCuaPending() = synchronized(lock) {
+    activeAttempt?.let { abandonCuaPending(it) }
+  }
+
+  /** Cold start/recovery: nonblocking, existing grants only; no status(), permission prompt or functional probe. */
+  internal fun ensureCuaAuthorizedConnection(context: Context, running: () -> Boolean) {
+    val app = context.applicationContext
+    val consent = PhoneControlCua.observationEpoch(app) ?: return
+    val eligible = cuaBindingAllowed(app, consent)
+    synchronized(lock) {
+      val pending = activeAttempt
+      if (!running() || !eligible || PhoneControlCua.observationEpoch(app) != consent) {
+        if (pending != null) abandonCuaPending(pending)
+        return
+      }
+      if (pending?.cuaConsent != null && pending.cuaConsent != consent) abandonCuaPending(pending)
+      if (service?.asBinder()?.pingBinder() == true) return
+      // Only reap this lane's attempts; a concurrent user or other tool owns its own timeout.
+      if (pending?.cuaConsent != null && bindState.reapIfStale(SystemClock.elapsedRealtime())) {
+        activeAttempt = null
+        pending.latch.countDown()
+        NativeShizukuFacts.shared.onConnectionLost(bindState.currentGeneration)
+        discardOnMain(pending.userArgs, pending.connection, remove = false)
+      }
+      val now = SystemClock.elapsedRealtime()
+      if (!com.dsharnessmobile.shell.nativecontrol.cuaCanBegin(
+          allowed = PhoneControlCua.observationEpoch(app) == consent, systemGranted = eligible,
+          bound = false, pending = bindState.binding, retryDue = bindState.canAutoRetry(now))) return
+      if (!bindState.beginAttempt(now)) return
+      val attempt = BindAttempt(args(app), bindState.currentGeneration, app, consent)
+      activeAttempt = attempt
+      NativeShizukuFacts.shared.onBindStarted(attempt.generation)
+      bindOnMain(attempt)
     }
   }
 

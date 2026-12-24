@@ -1432,7 +1432,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     : !cua.enabled ? tr('开启后，会话通过 CUA 使用已授权的通道。', 'Turn on to let sessions use authorized channels through CUA.')
     : !scopeRead.readable || scopeRead.value !== 'virtual-only'
       ? tr('当前范围不加载 CUA。要使用手机控制，请选择「仅虚拟屏幕」。', 'CUA is not loaded for this scope. Select Virtual only to use phone control.')
-    : !cua.connectorReady ? tr('当前不加载 CUA。请开启无障碍，或到「Shizuku 授权」刷新已授权的连接。', 'CUA is not loaded. Enable Accessibility or refresh an authorized connection under Shizuku access.')
+    : !cua.connectorReady ? tr('当前不加载 CUA。已授权的 Shizuku 会自动连接；也可开启无障碍。', 'CUA is not loaded yet. Authorized Shizuku connects automatically; you can also enable Accessibility.')
     : vdisplay.state !== 'active' && cua.accessibility && !cua.shell && vdisplay.state !== 'ready'
       ? tr('仅无障碍已连接；新建虚拟屏需另有可用的 Shizuku 或 su。未自动申请权限。', 'Accessibility is connected. Creating a virtual screen also requires Shizuku or su. No permissions were requested.')
     : vdisplay.state !== 'active' ? (vdisplay.state === 'ready'

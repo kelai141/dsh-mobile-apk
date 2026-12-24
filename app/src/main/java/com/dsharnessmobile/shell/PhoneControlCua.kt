@@ -10,7 +10,7 @@ import java.security.SecureRandom
 internal object PhoneControlCua {
   private const val KEY = "enabled"
   private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("dsh_phone_control_cua", Context.MODE_PRIVATE)
-  private var consentEpoch = 0L
+  @Volatile private var consentEpoch = 0L
   private var revision = SecureRandom().nextLong().ushr(1)
   private data class Binding(val enabled: Boolean, val scope: ScreenScope, val a11y: Long?, val shell: String?)
   private var previous: Binding? = null
@@ -30,7 +30,10 @@ internal object PhoneControlCua {
   fun enabled(c: Context) = BuildConfig.PHONE_CONTROL_CUA && prefs(c).getBoolean(KEY, false)
   fun observeAllowed(c: Context) = enabled(c) && ScreenScopePrefs.current(c) == ScreenScope.VIRTUAL_ONLY
 
-  @Synchronized fun observationEpoch(c: Context): Long? = consentEpoch.takeIf { observeAllowed(c) }
+  fun observationEpoch(c: Context): Long? {
+    val epoch = consentEpoch
+    return epoch.takeIf { observeAllowed(c) && consentEpoch == epoch }
+  }
   @Synchronized fun status(c: Context): CuaRuntimeStatus {
     // No OS setting lookup, connector observation or permission request while off.
     if (!enabled(c)) return CuaRuntimeStatus(false, false, revision.toULong().toString())
@@ -51,6 +54,7 @@ internal object PhoneControlCua {
       prefs(c).edit().putBoolean(KEY, value).apply()
       consentEpoch++; revision++
       if (value) ShizukuTransport.prepareCuaBoundOwner(c.applicationContext)
+      else ShizukuTransport.stopCuaPending()
     }
     return settings(c)
   }
@@ -60,6 +64,7 @@ internal object PhoneControlCua {
     val new = ScreenScopePrefs.set(c, value)
     if (new != old) { consentEpoch++; revision++
       if (new == ScreenScope.VIRTUAL_ONLY && enabled(c)) ShizukuTransport.prepareCuaBoundOwner(c.applicationContext)
+      else ShizukuTransport.stopCuaPending()
     }
     return new.wire
   }

@@ -40,3 +40,7 @@ internal fun refreshBoundCua(
   val measured = windows()
   if (current() && facts.sameShellConnection(token)) facts.onDisplayCapabilities(token, measured)
 }
+
+/** Shared cold-start/reconnect predicate: neither a saved preference nor an installed manager grants access. */
+internal fun cuaCanBegin(allowed: Boolean, systemGranted: Boolean, bound: Boolean, pending: Boolean, retryDue: Boolean) =
+  allowed && systemGranted && !bound && !pending && retryDue
