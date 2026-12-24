@@ -22,7 +22,7 @@ internal data class LinkToken(val generation: Long, val epoch: Long, val takenAt
  * bit 0 = 焦点编辑器文本、bit 1 = 原始树、bit 2 = 节点动作、bit 3 = 原始帧。
  * 本类不推导未测的位，也不把某块屏的能力算到另一块屏头上。
  */
-internal data class DisplayCapabilities(val alias: String, val bits: Int)
+internal data class DisplayCapabilities(val alias: String, val bits: Int, val allocationId: Long? = null)
 
 /**
  * Shizuku 事实的**非阻塞**入口：只读进程内同代缓存，不启动 Binder、不做 I/O、不读文件。
@@ -454,6 +454,9 @@ internal class NativeShizukuFacts(
   /** 非阻塞快照：只读缓存，不做任何 Binder/IO/状态机调用，也不刷新 TTL。 */
   fun snapshot(): JSONObject = snapshotAt(clock())
 
+  /** Managed facts belong only to the caller's current alias/display/allocation snapshot. */
+  fun snapshotForAllocations(allocations: Map<Int, Pair<String, Long>>): JSONObject = snapshotAt(clock(), allocations)
+
   /** 把本快照挂到事实文档的 shizuku 键下（调用方负责其余字段）。 */
   fun attachTo(facts: JSONObject): JSONObject = facts.put("shizuku", snapshot())
 
@@ -464,8 +467,13 @@ internal class NativeShizukuFacts(
   fun factsEntry(inner: NativeControlDispatcher.Facts): NativeControlDispatcher.Facts =
     NativeControlDispatcher.Facts { attachTo(inner.capture()) }
 
-  internal fun snapshotAt(now: Long): JSONObject = synchronized(lock) {
-    val perDisplay = displayOpsAt(now)
+  internal fun snapshotAt(now: Long, allocations: Map<Int, Pair<String, Long>>? = null): JSONObject = synchronized(lock) {
+    val measured = measuredDisplays(now)
+    val perDisplay = displayOpsAt(now).filterKeys { id ->
+      allocations == null || id == 0 || measured[id]?.let { observation ->
+        observation.allocationId != null && allocations[id] == (observation.alias to observation.allocationId)
+      } == true
+    }
     // supportedOps 是各屏可派 op 的并集（Rust 只在缺 displayOperations 时才回落到它）。
     // 列表顺序固定，便于判据与诊断对齐；内容只来自各屏实测，不补默认项。
     val union = JSONArray()

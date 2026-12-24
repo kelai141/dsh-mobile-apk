@@ -74,6 +74,57 @@ class NativeShizukuFactsTest {
     assertFalse(facts.permitsDisplay(original, 42, "virtual-1", "snapshot"))
   }
 
+  @Test fun passiveHeartbeatCannotKeepIdleVirtualDisplayAliveOrPublishItsReplacement() {
+    healthy()
+    val idle = com.dsharnessmobile.shell.VdisplayController.IdleUse(7L, now)
+    val initial = now
+    // A full idle interval of the same managed observation sequence, no model calls.
+    val observed = mapOf(42 to DisplayCapabilities("virtual-1", 2, 7L))
+    val owned = mapOf(42 to ("virtual-1" to 7L))
+    repeat(60) {
+      now += 10_000L
+      val t = facts.token()
+      refreshBoundCua(facts, t, { true }, { true }, { true }, { true }, { true }, { 2000 }, { observed })
+      assertTrue(facts.snapshotForAllocations(owned).has("displayOperations"))
+      assertEquals(initial, idle.lastUsedAt)
+    }
+    assertTrue(idle.expired(now))
+    for (changed in listOf(
+      emptyMap(), mapOf(42 to ("virtual-1" to 8L)), mapOf(43 to ("virtual-1" to 7L)),
+      mapOf(42 to ("virtual-2" to 7L)),
+    )) {
+      val result = facts.snapshotForAllocations(changed)
+      assertFalse(result.has("displayOperations"))
+      assertEquals("unknown", result.getJSONObject("supportedOps").getString("state"))
+    }
+    // Old unstamped measurements must not become managed observations.
+    facts.onDisplayCapabilities(facts.token(), mapOf(42 to DisplayCapabilities("virtual-1", 2)))
+    assertFalse(facts.snapshotForAllocations(owned).has("displayOperations"))
+  }
+
+  @Test fun passiveObserverUsesOnlyNoTouchExactAllocationQuery() {
+    val root = "app/src/main/java/com/dsharnessmobile/shell/"
+    val source = repoFile(root + "ShizukuTransport.kt").readText()
+    // Inspect the actual per-display heartbeat adapter (not the older active probe).
+    val windowLoop = source.substringAfter("internal fun observeBoundCua(")
+      .substringBefore("private class NativeInputObservation")
+      .substringAfter("windows = {")
+    assertTrue(windowLoop.contains("isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId)"))
+    assertTrue(windowLoop.contains("DisplayCapabilities(allocation.alias, if (readable) 2 else 0, allocation.allocationId)"))
+    for (forbidden in listOf("displayIdForAlias(", "aliasForDisplayId(", "touch(", "nativeUseReceipt(", "VdisplayController.create("))
+      assertFalse("idle heartbeat must not: " + forbidden, windowLoop.contains(forbidden))
+    val controller = repoFile(root + "VdisplayController.kt").readText()
+      .substringAfter("internal fun isNativeDisplayAllocationCurrent(")
+      .substringBefore("\n  }")
+    assertTrue(controller.contains("records[alias]"))
+    assertTrue(controller.contains("displayId > 0") && controller.contains("display.isValid"))
+    assertTrue(controller.contains("display.displayId == displayId"))
+    assertTrue(controller.contains("record.allocationId == allocationId"))
+    assertFalse(controller.contains("touch(")); assertFalse(controller.contains("usage"))
+    val platformFacts = repoFile(root + "nativecontrol/NativePlatformFacts.kt").readText()
+    assertTrue(platformFacts.contains("snapshotForAllocations(allocations.associate { it.display.displayId to (it.alias to it.allocationId) })"))
+  }
+
   @Test fun coldCacheReportsUnknownRatherThanNo() {
     val snapshot = snap()
     for (field in listOf("installed", "running", "granted", "bound", "functionalReady")) {

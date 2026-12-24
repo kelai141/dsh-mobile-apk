@@ -1501,8 +1501,9 @@ object ShizukuTransport {
           // No real-display query; only two seconds and no screen contents even inside the service.
           val deadline = SystemClock.elapsedRealtime() + DISPLAY_PROBE_BUDGET_MS
           val readable = runCatching { remote.cuaVirtualWindowAvailable(id, deadline) }.getOrDefault(false)
-          if (current() && SystemClock.elapsedRealtime() < deadline && VdisplayController.displayIdForAlias(allocation.alias) == id)
-            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, if (readable) 2 else 0)
+          if (current() && SystemClock.elapsedRealtime() < deadline &&
+            VdisplayController.isNativeDisplayAllocationCurrent(allocation.alias, id, allocation.allocationId))
+            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, if (readable) 2 else 0, allocation.allocationId)
         }
         result
       })
