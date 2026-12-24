@@ -6,12 +6,12 @@ sudo chgrp "$(id -gn)" /dev/kvm
 sudo chmod g+rw /dev/kvm
 emulator -accel-check
 dest=.deploy-tmp/avd
-test "$(cat "$dest/native-input/source.txt")" = "$GITHUB_SHA"
+test "$(cat "$dest/native-input/source.txt")" = "${DSH_NATIVE_TEST_SOURCE:-$GITHUB_SHA}"
 [[ "$(find "$dest/native-input" -maxdepth 1 -type f -printf '%f\n' | sort | tr '\n' ' ')" == 'SHA256SUMS source.txt test.apk ' ]]
 (cd "$dest/native-input" && sha256sum --check --strict SHA256SUMS)
 node scripts/check-apk-signatures.mjs --apk "$dest/candidate.apk" --keystore keystore/debug.keystore --keystore-alias androiddebugkey --keystore-pass android
 node scripts/check-apk-signatures.mjs --apk "$dest/native-input/test.apk" --keystore keystore/debug.keystore --keystore-alias androiddebugkey --keystore-pass android
-aapt2 dump badging "$dest/native-input/test.apk" | grep -F "targetPackage='com.dsharnessmobile.shell'"
+python3 scripts/cua-avd/check-native-test-manifest.py "$dest/native-input/test.apk"
 image='system-images;android-35;default;x86_64'
 sdkmanager "$image"
 export ANDROID_AVD_HOME="$RUNNER_TEMP/cua-native-avd"

@@ -1,0 +1,122 @@
+name: Managed CUA corrected APK Shizuku focused acceptance
+on:
+  push:
+    branches: [native/cua93-avd-validation]
+    paths: ['ci/candidates/rc2-x86-managed-avd-shizuku-focus.request']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  official-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IMAGE: modern
+      CUA_SHIZUKU_FOCUS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Download exact immutable corrected APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p .deploy-tmp/avd
+          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17780477573"
+          curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" "$endpoint" > .deploy-tmp/avd/artifact.json
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$endpoint/zip" > .deploy-tmp/avd/source.zip
+      - name: Exact source/ZIP/APK proof and native test-only diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 scripts/cua-avd/corrected-reuse_test.py
+          node --test scripts/cua-avd/grant-question.test.mjs scripts/cua-avd/provider.test.mjs scripts/cua-avd/official-prompt.test.mjs scripts/candidate-avd/session.test.mjs
+          python3 scripts/cua-avd/verify-corrected-reuse.py
+      - name: Real Android APK, actual official app grant and CUA turns
+        run: bash scripts/cua-avd/emulator.sh
+      - name: Save bounded official CUA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-shizuku-focus-evidence-${{ github.run_id }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  native-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      IMAGE: modern
+      DSH_NATIVE_TEST_SOURCE: '1abc6ee9b1f2bac84a6d011fd12708878814f528'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK
+        run: |
+          set -eu
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "emulator" "platform-tools"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+      - name: Download exact immutable corrected APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p .deploy-tmp/avd
+          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17780477573"
+          curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" "$endpoint" > .deploy-tmp/avd/artifact.json
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$endpoint/zip" > .deploy-tmp/avd/source.zip
+      - name: Verify immutable corrected product APK
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/cua-avd/verify-corrected-reuse.py
+      - name: Download and verify immutable independently signed native test companion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17782476388"
+          curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" "$endpoint" > .deploy-tmp/avd/native-artifact.json
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$endpoint/zip" > .deploy-tmp/avd/native-source.zip
+          python3 scripts/cua-avd/native-companion_test.py
+          python3 scripts/cua-avd/verify-native-companion.py
+      - name: Actual API35 presentation negative and owned-root positive on same APK
+        run: bash scripts/cua-avd/native-instrument.sh
+      - name: Save independently verified native evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-cua-native-reuse-evidence-${{ github.run_id }}
+          path: .deploy-tmp/avd/evidence/
+          if-no-files-found: warn
+          retention-days: 7

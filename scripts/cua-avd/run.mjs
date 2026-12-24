@@ -301,6 +301,7 @@ function uiNode(xml,labels,expectedPkg){
   return r>l&&b>t?[Math.round((l+r)/2),Math.round((t+b)/2)]:null
 }
 async function launchShizuku(device){
+  stage('shizuku-startup')
   // Official predownloaded immutable release. Device adb must remain shell UID
   // 2000 (not adb root). Launch the app normally, then documented ADB command.
   if(await shell('id','-u')!=='2000')throw Error('non-shell ADB environment')
@@ -309,31 +310,52 @@ async function launchShizuku(device){
   const component=(await shell('cmd','package','resolve-activity','--brief','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',manager)).split('\n').at(-1)
   if(!component?.startsWith(manager+'/'))throw Error('Shizuku manager launcher absent')
   await shell('am','start','-W','-n',component)
-  await waitFor('Shizuku start script',async()=>{
-    const result=await shell('ls','/sdcard/Android/data/'+manager+'/start.sh').catch(()=>null)
+  const startup={version:'13.5.4',shellUid:2000,abi:'x86_64',method:'official-start.sh',scriptPresent:false}
+  const saveStartup=()=>writeFileSync(out+'shizuku-startup.json',JSON.stringify(startup,null,2))
+  saveStartup()
+  // The immutable v13.5.4 release uses its own generated start.sh. The direct
+  // libshizuku.so command was introduced only in v13.6.0. Never use su/root,
+  // force a permission or substitute an undocumented execution path.
+  const script='/sdcard/Android/data/'+manager+'/start.sh'
+  await waitFor('official Shizuku generated start.sh',async()=>{
+    const result=await shell('ls',script).catch(()=>null)
     return result?.endsWith('/start.sh')
-  },15).catch(()=>null)
-  // The documented Android 14+ launcher is the installed ABI-specific native
-  // executable; no injected config or direct grant.
-  const path=(await shell('pm','path',manager)).match(/^package:(.*\/base\.apk)$/m)?.[1]
-  if(!path)throw Error('Shizuku package path unavailable')
-  const binary=path.replace(/base\.apk$/,'lib/x86_64/libshizuku.so')
-  if(!/^\/data\/app\/[a-zA-Z0-9_.~+/=-]+\/lib\/x86_64\/libshizuku\.so$/.test(binary))throw Error('unexpected Shizuku installed path')
-  await shell(binary)
+  },30)
+  startup.scriptPresent=true;saveStartup()
+  const classify=text=>{
+    if(/permission denied|access denied/i.test(text))return 'permission-denied'
+    if(/no such file|inaccessible|not found/i.test(text))return 'missing-script-or-binary'
+    if(/cannot link executable|exec format|wrong architecture/i.test(text))return 'binary-link-or-abi'
+    if(/securityexception|not allowed/i.test(text))return 'android-security-refusal'
+    if(/starter exit with 0|success/i.test(text))return 'starter-success-reported'
+    return 'other'
+  }
+  try{
+    const result=await shell('sh',script)
+    startup.exit=0;startup.result=classify(result);saveStartup()
+  }catch(error){
+    startup.exit=Number.isSafeInteger(error.code)?error.code:null
+    startup.result=classify(String(error.stdout??'')+' '+String(error.stderr??''))
+    saveStartup()
+    throw Error('official Shizuku start.sh failed: '+startup.result)
+  }
   await shell('am','start','-W','-n',pkg+'/.MainActivity')
   await waitFor('Shizuku running',()=>device.evaluate(()=>{
     const v=JSON.parse(window.androidBridge.shizukuStatus())
     return v.installed===true&&v.running===true
   }),35)
+  startup.managerRunning=true;saveStartup()
   await device.evaluate(()=>window.androidBridge.requestShizukuPermission())
   const grant=await waitFor('real Shizuku grant dialog',async()=>uiNode(await hierarchy(),
     ['Allow all the time','Allow','始终允许','允许'],manager),35)
+  startup.realGrantDialog=true;saveStartup()
   await capture('shizuku-grant')
   await shell('input','tap',String(grant[0]),String(grant[1]))
   await waitFor('Shizuku authorized and bound',()=>device.evaluate(()=>{
     const v=JSON.parse(window.androidBridge.shizukuStatus())
     return v.granted===true&&v.bound===true
   }),45)
+  startup.actualGrantedAndBound=true;saveStartup()
   await shell('am','start','-W','-n',pkg+'/.MainActivity')
 }
 async function diagnoseVirtualReader() {
@@ -455,6 +477,24 @@ async function main() {
   const sid=session.sessionId
   if(state.scenario.error)throw Error(state.scenario.error)
   await selectPermission(device,'Workspace Write',['Workspace Write','工作区内修改'])
+  if(process.env.CUA_SHIZUKU_FOCUS==='true'){
+    // The original same-APK A11y/read/write/deny/recreation scenarios already
+    // passed independently. Focus this run on the other real connector and
+    // dual-channel transitions, still requiring actual no-connector round.
+    await launchShizuku(device)
+    const beforeShell=await persistEvidence('shizuku-only-before-lazy-create',device,{enabled:true,ready:true,a11y:false,shell:true})
+    if(beforeShell.displayState==='active')throw Error('unexpected virtual display before actual Shizuku CUA call')
+    await sendScenario(device,sid,'shizuku-only','success','shizuku')
+    if(state.scenario.capabilities.nodeClick){
+      const requested=JSON.parse(await evaluate(()=>window.androidBridge.vdisplayReviewPage()))
+      if(requested.requested!==true)throw Error('Shizuku review page request refused')
+      await new Promise(r=>setTimeout(r,1000))
+      await sendScenario(device,sid,'shizuku-click','success','shizuku','click')
+    }
+    await setA11y(device,true)
+    await persistEvidence('both-connectors',device,{a11y:true,shell:true,ready:true})
+    await sendScenario(device,sid,'both','success','a11y')
+  }else{
   await setA11y(device,true)
   const before=await persistEvidence('a11y-only-before-lazy-create',device,{enabled:true,ready:true,a11y:true,shell:false})
   if(before.displayState==='active')throw Error('virtual display unexpectedly created before actual CUA request')
@@ -485,6 +525,7 @@ async function main() {
     await new Promise(r=>setTimeout(r,1000))
     await sendScenario(device,sid,'shizuku-click','success','shizuku','click')
   }
+  }
   await evaluate(()=>window.androidBridge.setPhoneControlStatus(false))
   await sendScenario(device,sid,'master-off','absent',null)
   await persistEvidence('master-off',device,{enabled:false,ready:false})
@@ -504,7 +545,7 @@ try { await main() } catch (error) {
   if (installed) {
     try { saveProgress() } catch {}
     try { await capture('failed') } catch {}
-    if(step.startsWith('cua-'))try{await diagnoseVirtualReader()}catch{note('bounded native display diagnostics unavailable')}
+    if(step.startsWith('cua-')||step==='shizuku-startup')try{await diagnoseVirtualReader()}catch{note('bounded native display diagnostics unavailable')}
     if (!agent) {
       try { await coldDiagnostics() } catch {}
     }
