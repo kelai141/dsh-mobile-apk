@@ -21,6 +21,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NativeShizukuTree {
   private val busy = AtomicBoolean(false)
 
+  /** Window metadata only. Never borrow another display's in-flight read as positive evidence. */
+  fun virtualWindowPresent(displayId: Int, deadline: Long): Boolean {
+    if (displayId <= 0 || !ShellUiAutomation.supported() || SystemClock.elapsedRealtime() >= deadline) return false
+    return ShellUiAutomation.withConnection(deadline) { ui ->
+      selectWindow(ui, displayId) != null
+    } == true
+  }
+
   fun interface Cancellation {
     fun isCancelled(): Boolean
 

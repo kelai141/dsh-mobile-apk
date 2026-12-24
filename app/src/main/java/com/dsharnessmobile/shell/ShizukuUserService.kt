@@ -477,6 +477,13 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
    * an empty window list, a destroyed display or a missing capture token returns 0 for that bit.
    * No bit is carried over from another display.
    */
+  override fun cuaVirtualWindowAvailable(displayId: Int, deadlineMs: Long): Boolean {
+    if (!nativeInputCallerAllowed() || displayId <= 0) return false
+    val now = SystemClock.elapsedRealtime()
+    if (deadlineMs <= now) return false
+    return NativeShizukuTree.virtualWindowPresent(displayId, minOf(deadlineMs, now + 2_000L))
+  }
+
   override fun nativeDisplayCapabilities(displayId: Int, alias: String): Int {
     if (!nativeInputCallerAllowed() || displayId < 0) return 0
     if (displayId == 0) return nativeInputCapabilities()

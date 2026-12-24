@@ -11,7 +11,7 @@ import { installVirtualProvider } from '../index.mjs'
 
 const screenId = 'virtual-1'
 const ref = 'e11:g21:s5:n1'
-function app(t, answer = 'Allow for this session', traceTimings = false) {
+function app(t, answer = 'Allow for this session', traceTimings = false, lifecycle) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const session = { id: 'sample' }, agent = { id: session.id, session, ctx }
@@ -83,7 +83,7 @@ function app(t, answer = 'Allow for this session', traceTimings = false) {
     assert.match(questions[0].question, /virtual-1/)
     return { answers: [{ id: questions[0].id, selected: [answer] }] }
   } })
-  installVirtualProvider(ctx, screenId, bridge, traceTimings)
+  installVirtualProvider(ctx, screenId, bridge, traceTimings, lifecycle)
   assert.equal(state.provider, 'dsh-cua')
   assert.deepEqual([...registrations.keys()], ['cua'])
   assert.ok(ctx.get('cuaAccess'))
@@ -281,8 +281,8 @@ function makePng() {
     chunk('IDAT', deflateSync(Buffer.alloc(800 * (1 + 360 * 3)))), chunk('IEND', Buffer.alloc(0))])
 }
 
-async function setupShot(t, { supported = true, modal = true, resized = false } = {}) {
-  const { state, session, ctx, send, api, tool } = app(t)
+async function setupShot(t, { supported = true, modal = true, resized = false, lifecycle } = {}) {
+  const { state, session, ctx, send, api, tool } = app(t, undefined, false, lifecycle)
   if (supported) state.available.push('screenshot')
   session.requestHeader = () => ({ config: { provider: 'fixture', model: 'vision' } })
   ctx.provide('llm', {
@@ -396,4 +396,13 @@ test('native Rust RGB and cache receipt round-trip through the RC2 provider', {
   assert.equal(saved.length, 1)
   assert.equal(result.data, state.nativeBytes.toString('base64'))
   assert.equal(render(result)[1].attachment.id, 'original')
+})
+
+test('managed capture revoked in flight never enters the official attachment store or retries', async t => {
+  const lease={active:true, allowed:true, async check(){return this.allowed}}
+  const {capture,saved,state}=await setupShot(t,{lifecycle:lease})
+  state.edit=()=>{lease.allowed=false}
+  await assert.rejects(capture(),/ANDROID_DELIVERY_REVOKED/)
+  assert.equal(saved.length,0)
+  assert.equal(state.ops.length,1)
 })

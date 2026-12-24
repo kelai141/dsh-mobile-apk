@@ -100,7 +100,7 @@ object ShizukuTransport {
   private const val DIAG_MAX_LINES = 40
   private const val DIAG_MAX_CHARS = 6_000
 
-  private class BindAttempt(val userArgs: Shizuku.UserServiceArgs, val generation: Long) {
+  private class BindAttempt(val userArgs: Shizuku.UserServiceArgs, val generation: Long, val app: Context) {
     val latch = CountDownLatch(1)
     val connection: ServiceConnection = object : ServiceConnection {
       override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -122,6 +122,7 @@ object ShizukuTransport {
           // 票与代次因此必然同源；放到锁外发布则可能与重置/看门狗换代交错。
           NativeShizukuFacts.shared.onBound(NativeShizukuFacts.shared.tokenAt(bindState.currentGeneration), valid)
         }
+        if (BuildConfig.PHONE_CONTROL_CUA) prepareCuaBoundOwner(app)
         Log.i(TAG, "user service callback " + name.className + " generation=" + generation)
       }
 
@@ -469,7 +470,7 @@ object ShizukuTransport {
       synchronized(lock) {
         if (service?.asBinder()?.pingBinder() == true) return status(context)
         if (bindState.beginAttempt(SystemClock.elapsedRealtime())) {
-          val attempt = BindAttempt(args(context.applicationContext), bindState.currentGeneration)
+          val attempt = BindAttempt(args(context.applicationContext), bindState.currentGeneration, context.applicationContext)
           activeAttempt = attempt
           // 发起即降级（同一临界区）：新一条连接尚未证明可用，旧连接的绑定/就绪/身份不得残留。
           NativeShizukuFacts.shared.onBindStarted(attempt.generation)
@@ -503,8 +504,9 @@ object ShizukuTransport {
    * 回填后 UserService 才能把 [writeChunk] 的产物与 [repairOwnership] 的目标修回应用 uid。
    * 旧服务或未确认配置返回 false，执行面拒绝派发；不能在身份/归一化能力未知时继续写入。
    */
-  private fun configureIfNeeded(context: Context): Boolean {
+  private fun configureIfNeeded(context: Context, expected: ShizukuUserService? = null): Boolean {
     val remote = service ?: return false
+    if (expected != null && expected !== remote) return false
     val age = connectedAt
     if (age <= 0L) return false
     if (configuredForAge == age) return true
@@ -513,6 +515,7 @@ object ShizukuTransport {
     val root = app.applicationInfo.dataDir
     return try {
       if (remote.protocolVersion() < ShizukuUserServiceBridge.PROTOCOL_VERSION) return false
+      if (expected != null && (!PhoneControlCua.observeAllowed(app) || service !== remote)) return false
       remote.configure(uid, root)
       val ack = remote.configuration()
       val valid = ack.getBoolean("ok") && ack.getInt("appUid", -1) == uid &&
@@ -1456,6 +1459,54 @@ object ShizukuTransport {
 
   /** 最近一次 shell 失败的快照（判据与诊断面用）。 */
   internal fun lastShellFailureSnapshot(): JSONObject? = synchronized(shellFailureLock) { lastShellFailure }
+
+  // Only a user switch event / an actual accepted binding initializes the caller identity;
+  // the periodic observer below never binds, configures, authorizes or replaces a service.
+  private val cuaHandoff = java.util.concurrent.ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS,
+    java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+    java.util.concurrent.ThreadFactory { r -> Thread(r, "cua-bound-owner").apply { isDaemon = true } },
+    java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy()).apply { allowCoreThreadTimeOut(true) }
+
+  internal fun prepareCuaBoundOwner(context: Context) {
+    val app = context.applicationContext
+    val consent = PhoneControlCua.observationEpoch(app) ?: return
+    val (remote, ticket) = nativeInputConnection() ?: return
+    cuaHandoff.execute {
+      runCatching {
+        if (PhoneControlCua.observationEpoch(app) == consent && isNativeInputConnection(remote, ticket) &&
+          Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED &&
+          remote.uid() == 2000) configureIfNeeded(app, remote)
+        Unit
+      }
+    }
+  }
+
+  /** No Activity, binding, screenshots or editor/text reads: periodic facts for existing virtual windows. */
+  internal fun observeBoundCua(app: Context) {
+    val consent = PhoneControlCua.observationEpoch(app) ?: return
+    val (remote, ticket) = nativeInputConnection() ?: return
+    val current = { PhoneControlCua.observationEpoch(app) == consent && isNativeInputConnection(remote, ticket) &&
+      NativeShizukuFacts.shared.token().sameConnectionAs(ticket) }
+    com.dsharnessmobile.shell.nativecontrol.refreshBoundCua(NativeShizukuFacts.shared, ticket, current,
+      running = { runCatching { Shizuku.pingBinder() }.getOrNull() },
+      granted = { runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrNull() },
+      bound = { runCatching { remote.asBinder().pingBinder() }.getOrDefault(false) },
+      protocol = { runCatching { remote.protocolVersion() >= ShizukuUserServiceBridge.PROTOCOL_VERSION }.getOrDefault(false) },
+      uid = { runCatching { remote.uid() }.getOrNull() },
+      windows = {
+        val result = mutableMapOf<Int, com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities>()
+        for (allocation in VdisplayController.nativeDisplayAllocations().take(MAX_OBSERVED_DISPLAYS)) {
+          val id = allocation.display.displayId
+          if (!current() || id <= 0) continue
+          // No real-display query; only two seconds and no screen contents even inside the service.
+          val deadline = SystemClock.elapsedRealtime() + DISPLAY_PROBE_BUDGET_MS
+          val readable = runCatching { remote.cuaVirtualWindowAvailable(id, deadline) }.getOrDefault(false)
+          if (current() && SystemClock.elapsedRealtime() < deadline && VdisplayController.displayIdForAlias(allocation.alias) == id)
+            result[id] = com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities(allocation.alias, if (readable) 2 else 0)
+        }
+        result
+      })
+  }
 
   private class NativeInputObservation(val capabilities: Int, val token: LinkToken)
 

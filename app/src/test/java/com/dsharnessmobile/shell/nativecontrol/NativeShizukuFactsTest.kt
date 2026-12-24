@@ -48,6 +48,32 @@ class NativeShizukuFactsTest {
     assertNull(facts.cuaShellIdentity())
   }
 
+  @Test fun chatHeartbeatOutlivesTtlWithoutSettingsAndLosesOldTicketOnRevocation() {
+    val original = healthy()
+    val identity = facts.cuaShellIdentity()
+    var windowReads = 0
+    var allowed = true
+    var permission = true
+    fun observe(ticket: LinkToken) = refreshBoundCua(facts, ticket,
+      current = { allowed && facts.token().sameConnectionAs(ticket) },
+      running = { true }, granted = { permission }, bound = { true }, protocol = { true }, uid = { 2000 },
+      windows = { windowReads++; mapOf(42 to DisplayCapabilities("virtual-1", 2)) })
+    repeat(8) {
+      now += 10_000L
+      observe(facts.token())
+      assertEquals(identity, facts.cuaShellIdentity())
+      assertTrue(facts.permitsDisplay(original, 42, "virtual-1", "snapshot"))
+      assertFalse(facts.permitsDisplay(original, 42, "virtual-1", "click"))
+    }
+    assertEquals(8, windowReads)
+    permission = false; observe(facts.token()); assertNull(facts.cuaShellIdentity())
+    permission = true; observe(original); assertNull(facts.cuaShellIdentity())
+    allowed = false; observe(facts.token()); assertEquals(8, windowReads)
+    facts.onConnectionLost(original.generation + 1)
+    assertNull(facts.cuaShellIdentity())
+    assertFalse(facts.permitsDisplay(original, 42, "virtual-1", "snapshot"))
+  }
+
   @Test fun coldCacheReportsUnknownRatherThanNo() {
     val snapshot = snap()
     for (field in listOf("installed", "running", "granted", "bound", "functionalReady")) {

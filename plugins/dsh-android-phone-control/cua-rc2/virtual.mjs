@@ -202,7 +202,15 @@ export function channel(screenId, bridge, owner) {
     Promise.resolve().then(() => {
       const call = owner()
       requireFact(call.agent === agent && call.session === session, 'SESSION_CHANGED')
-      return dispatch({ method, params }, call, AbortSignal.any([call.signal, stopped.signal]))
+      const signal = AbortSignal.any([call.signal, stopped.signal])
+      return dispatch({ method, params }, call, signal).then(async result => {
+        // The official runtime may persist screenshots before it returns from
+        // tool.execute. Check immediately before crossing that boundary as
+        // well as at Android dispatch and final tool result delivery.
+        if ((method === 'screenshot' || method === 'getState') && call.verifyDelivery)
+          requireFact(await call.verifyDelivery(signal), 'ANDROID_DELIVERY_REVOKED')
+        return result
+      })
     }).then(result => reply({ result }), error => reply({ error: {
       code: error instanceof Refusal ? error.message : 'OUTCOME_UNKNOWN',
       message: 'Android CUA requires the RC2 provider, private v1 bridge, authorized virtual display and a verified tree channel. Refresh state; never replay actions.',

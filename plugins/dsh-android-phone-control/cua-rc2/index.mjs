@@ -59,7 +59,8 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
     if (lifecycle && !await lifecycle.check(exec.signal)) throw Error('Android phone control is off or changed; no operation dispatched')
     if (!enabled() || ctx.agents.get(exec.agent.id) !== exec.agent) throw Error('Android CUA runtime unavailable')
     trace?.('tool-entry-authorization', started)
-    const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace }
+    const current = { agent: exec.agent, session: exec.agent.session, signal: exec.signal, open: true, trace,
+      ...(lifecycle ? { verifyDelivery: signal => lifecycle.check(signal) } : {}) }
     try {
       const result = await active.run(current, next)
       if (lifecycle && !await lifecycle.check(exec.signal))

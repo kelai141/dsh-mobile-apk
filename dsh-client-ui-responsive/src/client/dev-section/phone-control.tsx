@@ -924,6 +924,10 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     refreshCua()
   }, [refreshCua])
   const createVirtual = useCallback(() => {
+    const current = readCuaSettings(), scope = readScope()
+    if (!current?.enabled || !current.connectorReady || !scope.readable || scope.value !== 'virtual-only') {
+      refreshCua(); refreshScope(); return
+    }
     let message: string | null = null
     try {
       const result = JSON.parse(window.androidBridge?.vdisplayCreate?.() ?? '{}')
@@ -931,7 +935,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     } catch { message = '' }
     setCreateMessage(message === '' ? tr('未能确认创建，请先检查虚拟屏通道。', 'Could not confirm creation. Check the virtual screen connection.') : message)
     refreshVdisplay()
-  }, [refreshVdisplay])
+  }, [refreshCua, refreshScope, refreshVdisplay])
   const setScope = useCallback((next: ScreenScope) => {
     try { window.androidBridge?.setScreenScope?.(next) } catch { /* readback keeps the truth */ }
     refreshScope(); refreshCua()
@@ -1420,7 +1424,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     : !cua.enabled ? tr('开启后，会话通过 CUA 使用已授权的通道。', 'Turn on to let sessions use authorized channels through CUA.')
     : !scopeRead.readable || scopeRead.value !== 'virtual-only'
       ? tr('当前 CUA 仅支持「仅虚拟屏幕」；未更改你的屏幕范围。', 'CUA requires Virtual only. Your scope has not been changed.')
-    : !cua.connectorReady ? tr('等待无障碍或 Shizuku 通道；当前不加载 CUA。', 'Waiting for Accessibility or Shizuku. CUA is not loaded.')
+    : !cua.connectorReady ? tr('当前不加载 CUA。请开启无障碍，或到「Shizuku 授权」刷新已授权的连接。', 'CUA is not loaded. Enable Accessibility or refresh an authorized connection under Shizuku access.')
     : vdisplay.state !== 'active' ? (vdisplay.state === 'ready'
       ? tr('通道已就绪。请到「虚拟屏设置」创建虚拟屏。', 'Channel ready. Create a screen in Virtual screen settings.')
       : tr('已允许 CUA，虚拟屏尚未就绪。请查看「虚拟屏设置」。', 'CUA is allowed. Check Virtual screen settings to prepare a screen.'))
@@ -1538,14 +1542,14 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       ) : null}
       {view === 'vdisplay' ? (
         <>
-          {cua?.enabled && scopeRead.readable && scopeRead.value === 'virtual-only' ? (
+          {cua?.enabled && cua.connectorReady && scopeRead.readable && scopeRead.value === 'virtual-only' ? (
             <div className="dsh-gs-row">
               <div className="dsh-gs-text">
                 <div className="dsh-gs-title">{tr('CUA 虚拟屏', 'CUA virtual screen')}</div>
                 <div className="dsh-gs-desc" role="status">{createMessage ?? vdisplayStateLabel(vdisplay.state)}</div>
               </div>
               {vdisplay.state === 'ready' && typeof window.androidBridge?.vdisplayCreate === 'function'
-                ? <button type="button" className="dsh-dev-btn" onClick={createVirtual}>{tr('创建虚拟屏', 'Create virtual screen')}</button> : null}
+                ? <Button variant="outline" onClick={createVirtual}>{tr('创建虚拟屏', 'Create virtual screen')}</Button> : null}
             </div>
           ) : null}
           <label className="dsh-screen-scope-row">

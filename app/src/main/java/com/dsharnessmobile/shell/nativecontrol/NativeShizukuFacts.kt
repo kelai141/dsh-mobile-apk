@@ -73,9 +73,7 @@ internal class NativeShizukuFacts(
   /** Reduced, read-only identity. Reading this never polls/binds Shizuku or enumerates displays. */
   fun cuaShellIdentity(): String? = synchronized(lock) {
     val now = clock()
-    if (tri(installed, now) == "yes" && tri(running, now) == "yes" && tri(granted, now) == "yes" &&
-      tri(bound, now) == "yes" && tri(functionalReady, now) == "yes" &&
-      serverUid?.let { it.value == 2000 && fresh(it.atMs, now) } == true)
+    if (shellReady(now))
       "$currentGeneration:$epoch:$cuaFactEpoch" else null
   }
   // Detect a period of expired evidence even if the next poll sees only a refreshed yes.

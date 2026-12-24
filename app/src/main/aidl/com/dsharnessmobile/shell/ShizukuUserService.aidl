@@ -145,5 +145,9 @@ interface ShizukuUserService {
      * App launch keeps its real-display transaction.
      */
     Bundle nativeMotionDisplay(int displayId, String operation, String argsJson, long deadlineMs) = 22;
+
+    /** Optional v6 read-only capability: an application window exists on this virtual display.
+     * Does not read nodes, labels, text or pixels. Old v6 services may reject this transaction. */
+    boolean cuaVirtualWindowAvailable(int displayId, long deadlineMs) = 23;
 }
 
