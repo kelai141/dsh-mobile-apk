@@ -4,7 +4,7 @@ import {createServer} from 'node:http'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 
-const forbidden = /ANDROID_(?:SCOPE_UNAVAILABLE|VIRTUAL_SCREEN_MISSING|TREE_UNAVAILABLE|READER_UNAVAILABLE|SESSION_PERMISSION_DENIED)/
+const forbidden = /ANDROID_(?:SCOPE_UNAVAILABLE|VIRTUAL_SCREEN_MISSING|TREE_UNAVAILABLE|READER_UNAVAILABLE|SESSION_PERMISSION_DENIED|VIRTUAL_STARTER_NOT_SHOWN|VIRTUAL_PREPARATION_UNKNOWN|VIRTUAL_PRESENTATION_UNAVAILABLE|VIRTUAL_PREPARATION_REFUSED)/
 const oldPhone = /^(?:android_ui_|android_act_|cuaStatus$|cua_status$|android_screen_|android_app_)/
 export function resultValue(block) {
   assert.ok(block && !block.is_error, 'tool result is an error')

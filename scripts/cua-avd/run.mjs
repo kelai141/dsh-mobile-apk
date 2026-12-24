@@ -411,6 +411,10 @@ async function diagnoseVirtualReader(suffix='') {
       cuaShellDiagnosticLines:shellLogs.split('\n').filter(l=>/dsh-cua-shell/.test(l)).length,
       cuaShellFirstWindowReady:shellLogs.split('\n').some(l=>/dsh-cua-shell[^\n]*(?:first-window|first window)[^\n]*(?:ready=true|ready=yes)/i.test(l)),
       cuaShellOwnerAck:shellLogs.split('\n').some(l=>/dsh-cua-shell[^\n]*owner[^\n]*ack[^\n]*(?:true|yes|accepted)/i.test(l)),
+      starterAllocated:shellLogs.split('\n').filter(l=>/dsh-cua-starter[^\n]*allocated displayId=\d+ presentation=(?:true|false) private=(?:true|false)/.test(l)).map(l=>{const m=l.match(/allocated displayId=(\d+) presentation=(true|false) private=(true|false)/);return {displayId:Number(m[1]),presentation:m[2]==='true',private:m[3]==='true'}}),
+      starterShown:shellLogs.split('\n').filter(l=>/dsh-cua-starter[^\n]*shown displayId=\d+ attached=(?:true|false)/.test(l)).map(l=>{const m=l.match(/shown displayId=(\d+) attached=(true|false)/);return {displayId:Number(m[1]),attached:m[2]==='true'}}),
+      starterInvalidDisplay:shellLogs.split('\n').filter(l=>/dsh-cua-starter[^\n]*invalid-display/.test(l)).length,
+      starterFailureClasses:['SecurityException','IllegalStateException','InvalidDisplayException','BadTokenException','NullPointerException','RuntimeException','IllegalArgumentException'].filter(c=>shellLogs.split('\n').some(l=>l.includes('dsh-cua-starter')&&l.includes('show-failed '+c))),
       starterAttached:/dsh-cua-starter[^\n]*(?:shown|attached)[^\n]*(?:true|displayId)/i.test(shellLogs),
       automationDumpLines:automationLines.length,
       automationRegistered:automationLines.some(l=>/mUiAutomationService\s*[:=]\s*(?!null\b)\S|UiAutomationService\{/.test(l)),
@@ -501,7 +505,23 @@ async function main() {
   if(state.scenario.error)throw Error(state.scenario.error)
   await selectPermission(device,'Workspace Write',['Workspace Write','工作区内修改'])
   let shizukuDiagnosticFailure=null
-  if(process.env.CUA_BOTH_FOCUS==='true'){
+  if(process.env.CUA_STARTER_DIAGNOSTIC==='a11y'||process.env.CUA_STARTER_DIAGNOSTIC==='shizuku'){
+    const reader=process.env.CUA_STARTER_DIAGNOSTIC
+    if(reader==='a11y')await setA11y(device,true);else await launchShizuku(device)
+    const beforeDiagnostic=await persistEvidence('starter-diagnostic-before',device,{enabled:true,ready:true,a11y:reader==='a11y',shell:reader==='shizuku'})
+    if(beforeDiagnostic.displayState==='active')throw Error('unexpected precreated virtual display')
+    const first=await sendScenario(device,sid,'starter-diagnostic-first','capabilities-only',reader,null,true)
+    await diagnoseVirtualReader('starter-first')
+    let fresh=null
+    if(first?.error==='getCapabilities:ANDROID_VIRTUAL_STARTER_NOT_SHOWN'){
+      // Known pre-show non-execution only: new observational request, never
+      // replay any unknown result or prior invocation/operation ID.
+      fresh=await sendScenario(device,sid,'starter-diagnostic-fresh','capabilities-only',reader,null,true)
+      await diagnoseVirtualReader('starter-fresh')
+    }
+    writeFileSync(out+'starter-diagnostic-result.json',JSON.stringify({reader,first,fresh,retainedFirstFailure:!!first},null,2))
+    if(first)shizukuDiagnosticFailure=first
+  }else if(process.env.CUA_BOTH_FOCUS==='true'){
     await launchShizuku(device)
     await persistEvidence('shizuku-only-diagnostic-before-read',device,{enabled:true,ready:true,a11y:false,shell:true})
     // Reproduce the established read-only Shizuku failure, retain exact
