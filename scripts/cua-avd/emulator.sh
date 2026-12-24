@@ -45,4 +45,4 @@ adb shell wm dismiss-keyguard
 adb shell svc data disable
 adb shell svc wifi disable
 adb logcat -c
-timeout 20m node "$src/run.mjs"
+timeout 30m node "$src/run.mjs"

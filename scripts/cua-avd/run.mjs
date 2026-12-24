@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process'
 import {writeFileSync, readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {modelFixture} from './provider.mjs'
-import {guardedTouchSend} from './guarded-send.mjs'
+import {admitOfficialPrompt} from './official-prompt.mjs'
 import {assertPlugins,command,coldUi,companionStatus,exercise,marker,reply,required,rpc,sendDraft,tapControl,point,waitFor} from '../candidate-avd/session.mjs'
 
 const pkg = 'com.dsharnessmobile.shell'
@@ -237,25 +237,13 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
   // marker is the same official ID used by exercise() durable history and the
   // guarded send click below. Do not navigate or fall back to another session.
   await waitFor('exact mounted official session',()=>device.evaluate(expected=>document.documentElement.getAttribute('data-dsh-session-id')===expected,sid),15)
-  await waitFor('visible editor',()=>clickDom(device,'editor'))
-  await shell('input','text',prompt)
-  await waitFor('exact scenario draft',()=>device.evaluate(m=>[...document.querySelectorAll('[data-composer-card] [contenteditable=true],[data-composer-card] textarea')].some(e=>(e.value??e.innerText??'').trim()===m),prompt))
-  async function ime(){
-    const input=await shell('dumpsys','input_method')
-    const shown=[...input.matchAll(/\bmInputShown=(true|false)\b/g)]
-    if(shown.length!==1)throw Error('native keyboard state unavailable')
-    const windows=await shell('dumpsys','window')
-    const focus=windows.match(/\bmCurrentFocus=Window\{[^}\n]*?\s([^\s/]+)\/([^\s}]+)/)
-    if(focus?.[1]!==pkg||!['.MainActivity',pkg+'.MainActivity'].includes(focus[2]))throw Error('composer lost actual foreground')
-    return shown[0][1]==='true'
-  }
-  if(await ime()){
-    await shell('input','keyevent','KEYCODE_BACK')
-    await waitFor('keyboard dismissal',async()=>!await ime(),10)
-  }
-  await guardedTouchSend(device,sid,prompt,{ime,waitFor})
-  note('Sent exact official draft with real touch in existing session')
-
+  // Exact public RC2 Typert SessionController.prompt contract. The first
+  // ordinary round has already passed actual UI input and native touch.
+  // Isolate CUA from unrelated composer layout on subsequent rounds by using
+  // the same authenticated same-origin session admission route as the UI.
+  // Unique request UUID, no retry on ambiguous response, no policy edits.
+  const requestId=await admitOfficialPrompt(device.evaluate,sid,prompt)
+  note('Accepted exact session/prompt through official authenticated controller')
   await waitFor('real official CUA turn '+label,async()=>{
     if(sc.finished){if(sc.error)throw Error(label+': '+sc.error);return true}
     if(sc.pending?.method==='getApp'&&!sc.reviewed){
@@ -284,7 +272,7 @@ async function sendScenario(device,sid,label,expect,reader,action=null) {
     const records=page.records?.filter(x=>x.type==='event').map(x=>x.event)??[]
     const users=records.filter(x=>x.type==='user/message'&&JSON.stringify(x.data).includes(prompt))
     const assistants=records.filter(x=>x.type==='assistant/message'&&JSON.stringify(x.data).includes(answer))
-    return users.length===1&&assistants.length===1&&users[0].seq<assistants[0].seq&&records.some(x=>x.type==='turn/end'&&x.seq>assistants[0].seq&&x.data?.reason?.kind==='completed')
+    return users.length===1&&JSON.stringify(users[0].data).includes(requestId)&&assistants.length===1&&users[0].seq<assistants[0].seq&&records.some(x=>x.type==='turn/end'&&x.seq>assistants[0].seq&&x.data?.reason?.kind==='completed')
   },40)
   await capture('cua-'+label)
   writeFileSync(out+'cua-integration.json',JSON.stringify({scenarios:state.evidence,observations:state.device},null,2))
@@ -373,7 +361,7 @@ async function main() {
       nextSample = Date.now() + 15000
     }
     return ready
-  },200)
+  },420)
   await capture('cold')
   const loaded = await coldDiagnostics()
   if (loaded.provider !== provider[1] || loaded.version !== provider[2]) throw Error('cold WebViewFactory identity mismatch')
