@@ -2003,8 +2003,10 @@ class MainActivity : ComponentActivity() {
           OverlayV2.entryStyle(this)
         },
         // 0.14：开放屏幕范围由用户设置面独占写入；默认 virtual-only，模型工具只读并由壳侧执行面强制。
+        onGetPhoneControlStatus = { PhoneControlCua.settings(this) },
+        onSetPhoneControlStatus = { enabled -> PhoneControlCua.set(this, enabled) },
         onGetScreenScope = { ScreenScopePrefs.current(this).wire },
-        onSetScreenScope = { raw -> ScreenScopePrefs.set(this, raw).wire },
+        onSetScreenScope = { raw -> PhoneControlCua.setScope(this, raw) },
         onIncomingWorkspacePath = { FileIncoming.tmpWorkspace(this).absolutePath },
         onBrowserHostStatus = { browserHost.statusJson() },
         onBrowserHostCommand = { payload -> browserHost.command(payload) },

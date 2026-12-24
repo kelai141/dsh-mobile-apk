@@ -66,6 +66,8 @@ class AndroidBridge(
   /** Persist ball|strip and return the stored preference; never enables the overlay or v2 rollout. */
   private val onSetOverlayEntryStyle: (String) -> String = { "ball" },
   /** User-owned scope for model access to real/virtual Android screens. */
+  private val onGetPhoneControlStatus: () -> String = { "{}" },
+  private val onSetPhoneControlStatus: (Boolean) -> String = { "{}" },
   private val onGetScreenScope: () -> String = { "virtual-only" },
   private val onSetScreenScope: (String) -> String = { "virtual-only" },
   /** Trusted UI-only session cwd for an external attachment draft; never returns a source file path. */
@@ -496,6 +498,14 @@ class AndroidBridge(
   /** Returns the stored shape, not a claim that an overlay window is currently visible. */
   @JavascriptInterface
   fun setOverlayEntryStyle(style: String): String = trusted { onSetOverlayEntryStyle(style) }
+
+  /** Read the APK's stored CUA opt-in and reduced live channel status; never grant a permission. */
+  @JavascriptInterface
+  fun getPhoneControlStatus(): String = trusted { onGetPhoneControlStatus() }
+
+  /** The owner changes only the master switch. Connector and scope grants remain independent. */
+  @JavascriptInterface
+  fun setPhoneControlStatus(enabled: Boolean): String = trusted { onSetPhoneControlStatus(enabled) }
 
   /** User-owned screen-access scope. Model tools never call this setter. */
   @JavascriptInterface

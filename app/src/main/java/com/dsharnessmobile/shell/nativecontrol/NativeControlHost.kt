@@ -40,6 +40,8 @@ internal class NativeControlHost private constructor(
         },
         facts = facts,
         platform = platform,
+        cuaStatus = if (com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
+          ({ com.dsharnessmobile.shell.PhoneControlCua.status(app) }) else null,
       )
       val server = NativeControlSocketServer(app, object : NativeControlSocketServer.Handler {
         override fun handle(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {

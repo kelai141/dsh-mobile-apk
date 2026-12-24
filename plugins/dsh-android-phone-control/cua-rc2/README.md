@@ -1,5 +1,13 @@
 # Android virtual display provider · RC2 integration candidate
 
+## Managed Android profile (code 92)
+
+The production entry `lib/android-cua-production.mjs` replaces the legacy model-tool entry; it does not load both and filter by name. Its host supervisor reads the private, content-free `cuaStatus` frame. With phone control on and a usable connector it registers the pinned official RC2 provider and prompt on the normal agent tool registry; otherwise it releases both. Opening an existing chat does not require a preset change. Unloading cannot cancel an input the OS already accepted; callers must not repeat it.
+
+Discovery is not screen access. This candidate targets **virtual-1 only**. Create the virtual screen explicitly in Android settings if it does not exist. A measured Shizuku shell reader can return a tree but not screenshots, clicks or input. Action availability still depends on the active Android channel, target, permission, full-access session and measurement. A master/connector lifecycle revision and the separate native policy revision both bind dispatch; recovery requires new handles.
+
+## Earlier isolated diagnostic (code 91)
+
 Stacked on #2054. This is an opt-in replacement rehearsal, not a default
 APK change. Use a fresh, detached RC2 input tree prepared with
 DSH_CANDIDATE_VERSION=0.3.0-rc.2 and scripts/source-build/prepare-harness-rc1.mjs.

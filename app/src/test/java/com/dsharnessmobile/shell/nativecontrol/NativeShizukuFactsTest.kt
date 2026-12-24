@@ -33,6 +33,21 @@ class NativeShizukuFactsTest {
     return token
   }
 
+  @Test fun cuaDiscoveryRequiresFreshShellAndDoesNotReuseLeaseAfterProbeFailureOrUidChange() {
+    assertNull(facts.cuaShellIdentity())
+    val t = healthy()
+    val first = facts.cuaShellIdentity(); assertTrue(first != null)
+    facts.onProbe(t, true, now)
+    assertEquals(first, facts.cuaShellIdentity())
+    facts.onProbe(t, false, now); assertNull(facts.cuaShellIdentity())
+    facts.onProbe(t, true, now); val second = facts.cuaShellIdentity()
+    assertTrue(second != null && second != first)
+    facts.onServerUid(t, 0); assertNull(facts.cuaShellIdentity())
+    facts.onServerUid(t, 2000); assertTrue(second != facts.cuaShellIdentity())
+    now += 1_000_000
+    assertNull(facts.cuaShellIdentity())
+  }
+
   @Test fun coldCacheReportsUnknownRatherThanNo() {
     val snapshot = snap()
     for (field in listOf("installed", "running", "granted", "bound", "functionalReady")) {

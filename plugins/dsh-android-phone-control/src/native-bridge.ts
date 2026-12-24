@@ -40,6 +40,8 @@ type SandboxPolicy = { resolve(request?: { session?: unknown }): { mode?: string
 type Sessions = { get(id: string): unknown }
 
 export interface PhoneControlBridgeOptions {
+  /** Opaque master/connector lifecycle binding; never taken from model arguments. */
+  cuaRevision?: string
   /** 测试或宿主显式提供的原生客户端；缺省从 DSH_FILES_DIR 构造。 */
   client?: NativeClient
   /** 仅覆盖客户端端点；仍必须是私有绝对 Unix socket 路径。 */
@@ -91,6 +93,21 @@ function isU64(value: unknown): value is string {
   if (typeof value !== 'string' || !UNSIGNED_U64.test(value)) return false
   if (value.startsWith('0x')) return true
   return value.length < U64_MAX.length || (value.length === U64_MAX.length && value <= U64_MAX)
+}
+
+/** Host-only read: no model tool, session, screen identity or content. Never grants an action. */
+export function createCuaStatusReader(filesDir = process.env.DSH_FILES_DIR) {
+  let client: NativeClient | undefined
+  try { client = createNativeClient({ endpoint: nativeControlEndpoint(filesDir) }) } catch { /* no private bridge */ }
+  return async (signal?: AbortSignal): Promise<string | null> => {
+    if (!client || signal?.aborted) return null
+    const result = await client.cuaStatus({ timeoutMs: 1000, signal })
+    const r = result.response
+    if (!result.ok || result.executed !== 'no' || r?.protocolVersion !== 1 || r.ok !== true ||
+        r.code !== 'cua-status' || r.executed !== 'no' || r.screenId !== null ||
+        r.enabled !== true || r.connectorReady !== true || !isU64(r.revision)) return null
+    return r.revision
+  }
 }
 
 function serviceOf<T>(ctx: Context, name: string): T | undefined {
@@ -160,6 +177,8 @@ export function createPhoneControlBridge(
       const reject = (code: string, executed = 'no') =>
         ({ ok: false, code, executed, screenId })
       if (client === undefined) return reject(clientError ?? 'native-control-unavailable')
+      if (options.cuaRevision !== undefined && (!isU64(options.cuaRevision) || !isU64(expected?.revision)))
+        return reject('cua-lifecycle-unbound')
       if (typeof operation !== 'string' || !OPERATION_SET.has(operation)) {
         return reject('operation-unsupported')
       }
@@ -219,6 +238,7 @@ export function createPhoneControlBridge(
       const dispatchStart = performance.now()
       const result = await client.execute({
         callId, operation, epoch, ...(expected?.revision === undefined ? {} : { expectedRevision: expected.revision }),
+        ...(options.cuaRevision === undefined ? {} : { cuaRevision: options.cuaRevision }),
         ...(!shared ? { screenId } : {}),
         ...(!newVirtual && !shared && screen ? { generation: screen.generation as string } : {}), args: payload,
         ...(shell ? { timeoutMs: 25_000 } : {}),

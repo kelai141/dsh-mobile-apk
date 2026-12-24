@@ -38,6 +38,7 @@
     android:networkSecurityConfig="@xml/network_security_config"
     android:requestLegacyExternalStorage="true"
     android:preserveLegacyExternalStorage="true">
+    <meta-data android:name="com.dsharnessmobile.shell.PHONE_CONTROL_CUA" android:value="${phoneControlCua}" />
 
     <service
       android:name=".EngineService"

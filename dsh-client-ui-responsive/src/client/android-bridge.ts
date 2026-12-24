@@ -175,6 +175,9 @@ export interface AndroidShellBridge {
   getOverlayEntryStyle?: () => 'ball' | 'strip'
   /** Persists ball|strip and returns the stored shape; does not enable the overlay or new UI. */
   setOverlayEntryStyle?: (style: 'ball' | 'strip') => 'ball' | 'strip'
+  /** Native-owned CUA switch and read-only connector status, never an OS grant. */
+  getPhoneControlStatus?: () => string
+  setPhoneControlStatus?: (enabled: boolean) => string
   /** 0.14: user-owned model screen-access scope. This is settings-only, not a model tool. */
   getScreenScope?: () => 'virtual-only' | 'real-only' | 'all'
   /** Persist a user-selected screen scope and return the normalized shell value. */

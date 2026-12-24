@@ -14,6 +14,7 @@ internal class NativeControlDispatcher(
   private val core: Core,
   private val facts: Facts,
   private val platform: Platform,
+  private val cuaStatus: (() -> CuaRuntimeStatus)? = null,
 ) : NativeControlSocketServer.Handler {
   fun interface Core {
     fun exchange(request: JSONObject): JSONObject
@@ -48,7 +49,14 @@ internal class NativeControlDispatcher(
   }
 
   private fun dispatch(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
+    val revision = request.opt("cuaRevision") as? String
+    val bound = request.has("expectedRevision") && (revision != null || cuaStatus != null)
+    fun current() = !bound || cuaStatus?.invoke()?.admits(revision) == true
+    fun unavailable(executed: String) = error("cua-unavailable", executed)
+      .put("protocolVersion", NativeControlFrames.PROTOCOL_VERSION).put("callId", request.opt("callId"))
+    if (!current()) return unavailable("no")
     val response = when (request.getString("method")) {
+      "cuaStatus" -> cuaStatus?.invoke()?.response() ?: error("cua-unmanaged", "no")
       "capabilities" -> {
         val refreshed = refresh()
         if (!refreshed.optBoolean("ok")) refreshed else exchange("capabilities")
@@ -66,7 +74,9 @@ internal class NativeControlDispatcher(
         return response.put("ok", false).put("code", "$code-expired")
       }
     }
-    return deliverTree(deliverImage(response))
+    if (!current()) return unavailable(response.optString("executed", "unknown"))
+    val result = deliverTree(deliverImage(response))
+    return if (current()) result else unavailable(result.optString("executed", "unknown"))
   }
 
   private fun execute(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
@@ -119,7 +129,7 @@ internal class NativeControlDispatcher(
       return committed
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.optLong("timeoutMs", 15_000L))
-    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision)
+    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision, request.opt("cuaRevision") as? String)
   }
 
   private fun fallback(callId: String, original: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject? {
@@ -130,7 +140,7 @@ internal class NativeControlDispatcher(
   }
 
   private fun dispatchCommitted(callId: String, committed: JSONObject,
-    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?): JSONObject {
+    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?, cuaRevision: String? = null): JSONObject {
     val committedPlan = committed.optJSONObject("plan") ?: return settle(callId, error("missing-dispatch-plan", "unknown"))
     val nativeArgs = committedPlan.optJSONObject("args")
       ?: return settle(callId, error("missing-native-arguments", "no")
@@ -148,7 +158,8 @@ internal class NativeControlDispatcher(
         // validateDispatch reports the current Rust policy revision in plan. Compare at
         // the adapter's one-shot side-effect gate, not just at an earlier snapshot.
         val currentPlan = check.optJSONObject("plan")
-        val matchesBinding = expectedRevision == null || currentPlan?.opt("revision") == expectedRevision
+        val matchesBinding = expectedRevision == null || (currentPlan?.opt("revision") == expectedRevision &&
+          (cuaStatus == null || cuaStatus.invoke().admits(cuaRevision)))
         val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" && matchesBinding
         if (!valid) denied = check.optJSONObject("settleHint") ?: if (!matchesBinding) error("stale-target", "no") else null
         valid

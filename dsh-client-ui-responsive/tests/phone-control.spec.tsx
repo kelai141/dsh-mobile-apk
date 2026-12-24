@@ -169,6 +169,55 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
+  it('单一总开关写后回读，不更改范围或授权；断连保留选择', async () => {
+    let enabled = false
+    let shell = true
+    const changeScope = vi.fn(), grant = vi.fn()
+    const state = () => JSON.stringify({ managed: true, enabled, connectorReady: shell, accessibility: false, shell })
+    const write = vi.fn((next: boolean) => { enabled = next; return state() })
+    const el = await render({ getPhoneControlStatus: state, setPhoneControlStatus: write,
+      getScreenScope: () => 'virtual-only', setScreenScope: changeScope, requestShizukuPermission: grant,
+      vdisplayStatus: () => JSON.stringify({ state: 'active', displayId: 4 }) })
+    const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
+    expect(gate.disabled).toBe(false)
+    expect(gate.getAttribute('aria-label')).toBe('手机控制开关')
+    expect(write).not.toHaveBeenCalled()
+    await act(async () => { gate.click() })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(gate.getAttribute('aria-checked')).toBe('true')
+    expect(el.textContent).toContain('只读，不提供点击或输入')
+    shell = false
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(gate.getAttribute('aria-checked')).toBe('true')
+    expect(el.textContent).toContain('当前不加载 CUA')
+    expect(changeScope).not.toHaveBeenCalled()
+    expect(grant).not.toHaveBeenCalled()
+    await act(async () => { gate.click() })
+    expect(gate.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('壳拒绝写入时不开启；用户明确点击创建后才调用建屏接口', async () => {
+    let enabled = false, active = false
+    const state = () => JSON.stringify({ managed: true, enabled, connectorReady: true, accessibility: false, shell: true })
+    const display = () => JSON.stringify({ state: active ? 'active' : 'ready', ok: true })
+    const create = vi.fn(() => { active = true; return display() })
+    const el = await render({ getPhoneControlStatus: state, setPhoneControlStatus: state, getScreenScope: () => 'virtual-only',
+      vdisplayStatus: display, vdisplayCreate: create })
+    const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
+    await act(async () => { gate.click() })
+    expect(gate.getAttribute('aria-checked')).toBe('false')
+    expect(el.textContent).toContain('未能确认开关状态')
+    enabled = true
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    await enter(el, '虚拟屏设置')
+    expect(create).not.toHaveBeenCalled()
+    const button = [...el.querySelectorAll('button')].find(b => b.textContent === '创建虚拟屏')
+    expect(button).toBeTruthy()
+    await act(async () => { button!.click() })
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(el.textContent).not.toContain('创建虚拟屏')
+  })
+
   it('探测失败后不复述上一次就绪提示', async () => {
     const el = await renderShizuku({ shizukuStatus: () => shizukuJson({ readyState: 'not-ready' }) })
     expect(el.textContent).toContain('用户服务不应答')

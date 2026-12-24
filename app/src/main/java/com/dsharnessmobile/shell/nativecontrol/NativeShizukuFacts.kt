@@ -68,6 +68,20 @@ internal class NativeShizukuFacts(
 
   /** 本地失效计数：同一代次内的清除也必须让在飞结果失效。 */
   private var epoch = 0L
+  private var cuaFactEpoch = 0L
+
+  /** Reduced, read-only identity. Reading this never polls/binds Shizuku or enumerates displays. */
+  fun cuaShellIdentity(): String? = synchronized(lock) {
+    val now = clock()
+    if (tri(installed, now) == "yes" && tri(running, now) == "yes" && tri(granted, now) == "yes" &&
+      tri(bound, now) == "yes" && tri(functionalReady, now) == "yes" &&
+      serverUid?.let { it.value == 2000 && fresh(it.atMs, now) } == true)
+      "$currentGeneration:$epoch:$cuaFactEpoch" else null
+  }
+  // Detect a period of expired evidence even if the next poll sees only a refreshed yes.
+  private fun <T> changed(old: Timed<T>?, value: T?, now: Long) =
+    old != null && (old.value != value || !fresh(old.atMs, now))
+
 
   // 设备/应用级事实：代次前进时保留（它们不随某条连接消失），仍受 TTL 与失效规则约束。
   private var installed: Timed<Boolean>? = null
@@ -119,6 +133,7 @@ internal class NativeShizukuFacts(
     val previous = this.running
     if (previous != null && token.takenAtMs < previous.atMs) return
     val now = token.takenAtMs
+    if (changed(this.installed, installed, now) || changed(this.running, running, now)) cuaFactEpoch++
     this.installed = installed?.let { Timed(it, now) }
     this.running = running?.let { Timed(it, now) }
     if (running == false) {
@@ -148,6 +163,7 @@ internal class NativeShizukuFacts(
     // 同一连接内迟到的旧观测整体丢弃：既不能覆盖较新的观测，也不能触发清除
     // （撤权时仍可能有在飞的 authorized 查询，它带回的 yes 会晚于 no 落地）。
     if (existing != null && token.takenAtMs < existing.atMs) return
+    if (changed(existing, granted, token.takenAtMs)) cuaFactEpoch++
     this.granted = granted?.let { Timed(it, token.takenAtMs) }
     if (granted != true) {
       clearConnection()
@@ -160,6 +176,7 @@ internal class NativeShizukuFacts(
     if (!open(token)) return
     val existing = this.bound
     if (existing != null && token.takenAtMs < existing.atMs) return
+    if (changed(existing, bound, token.takenAtMs)) cuaFactEpoch++
     this.bound = Timed(bound, token.takenAtMs)
     // 连接没起来时，上一条连接留下的就绪结论与身份不能继续挂着。
     if (!bound) {
@@ -184,6 +201,7 @@ internal class NativeShizukuFacts(
     if (!open(token)) return
     val existing = functionalReady
     if (existing != null && probedAtMs < existing.atMs) return
+    if (changed(existing, ok, probedAtMs)) cuaFactEpoch++
     functionalReady = Timed(ok, probedAtMs)
   }
 
@@ -192,6 +210,7 @@ internal class NativeShizukuFacts(
     if (!open(token)) return
     val existing = serverUid
     if (existing != null && token.takenAtMs < existing.atMs) return
+    if (changed(existing, uid, token.takenAtMs)) cuaFactEpoch++
     serverUid = uid?.takeIf { it >= 0 }?.let { Timed(it, token.takenAtMs) }
   }
 
