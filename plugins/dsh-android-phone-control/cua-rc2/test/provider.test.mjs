@@ -73,6 +73,7 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
         screenId, generation: '21', displayId: screenId === 'real' ? 0 : 2, epoch: '11', logicalWidth: 360, logicalHeight: 800,
         snapshotId: '5', complete: true, nodeCount: 1, nodeDefaults: { visible: true, enabled: true },
         nodes: [{ ref, role: 'input', clickable: true, editable: true, readOnly: false, text: state.text }],
+        ...state.snapshot,
       }
       else if (state.ambiguous) return { ok: false, executed: 'unknown' }
       else if (req.operation === 'setText') state.text = req.args.text
@@ -185,6 +186,44 @@ test('all screens remain separately authorized, switch invalidates old handle, a
   await assert.rejects(api.getApp('virtual-2'),/APP_ACCESS_DENIED/)
   assert.equal(state.preparations,1)
 })
+
+for (const failure of ['incomplete', '2001-node']) {
+  test(`switching from virtual to real: rejecting the ${failure} tree invalidates old refs until a fresh read`, async t => {
+    const { api, state, select, capabilities, send } = managedApp(t)
+    state.scope = 'all'
+    const virtual = await select()
+    await virtual.getAccessibilityTree()
+    const real = await api.getApp('real')
+    const [{ windowId }] = await real.getWindows()
+    const win = await real.getWindow(windowId)
+    const tree = (snapshotId, nodeCount = 1) => ({
+      snapshotId, nodeCount, nodes: Array.from({ length: nodeCount }, (_, i) => ({
+        ref: `e11:g21:s${snapshotId}:n${i + 1}`, role: 'button', clickable: true,
+      })),
+    })
+    state.snapshot = tree('6')
+    const [old] = JSON.parse(await win.getAccessibilityTree())
+    assert.equal(old.invoke, true)
+    state.snapshot = failure === 'incomplete'
+      ? { ...tree('7'), complete: false, stopReason: 'time-budget' } : tree('7', 2001)
+    await assert.rejects(win.getAccessibilityTree(), /STALE_SNAPSHOT/)
+    state.snapshot = tree('8')
+    await assert.rejects(win.invoke(old.elementId), /Read getAccessibilityTree before using this surface/)
+    // The helper cleared its cache. Check the provider independently with the previous binding.
+    await assert.rejects(send({ method: 'invoke', params: {
+      appHandle: windowId, windowId, snapshotId: '6', elementId: old.elementId,
+    } }), /STALE_SNAPSHOT/)
+    assert.equal((await capabilities()).android.screenId, 'real')
+    const [fresh] = JSON.parse(await win.getAccessibilityTree())
+    assert.equal(fresh.elementId, 'e11:g21:s8:n1')
+    assert.deepEqual(await win.invoke(fresh.elementId), { dispatched: true })
+    assert.deepEqual(state.ops.map(op => `${op.screenId}/${op.operation}`), [
+      'virtual-1/snapshot', 'real/snapshot', 'real/snapshot', 'real/snapshot', 'real/click',
+    ])
+    assert.equal(state.ops.at(-1).args.ref, fresh.elementId)
+    assert.equal(state.preparations, 0)
+  })
+}
 
 test('managed real display rejects wrong IDs, inaccessible targets and missing physical screen without fallback', async t => {
   const {api,state} = managedApp(t)
