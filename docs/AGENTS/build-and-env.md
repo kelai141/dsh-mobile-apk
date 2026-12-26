@@ -38,9 +38,9 @@ npm --prefix plugins\dsh-android-<pkg> run build
 ```
 
 > **多线程/并行优先铁律（2026-09-08 用户定例，改任何构建脚本都适用）**：编译、构建、打包、归档、解压**一律使用多线程脚本**，不得用单线程等价命令替代——目的就是省掉一切可以省掉的构建时间。现行落点：
-> - 快照归档 `tar -c ... | xz -T8 -6`（默认 8 线程，由 `DSH_CPU_THREADS` 覆写）（多线程压缩；裸 `tar -cJf` 单线程 ≈380s vs 多线程 `xz` ≈48s，2c 实测）；
+> - 快照归档先用 GNU tar 的 `--sort=name` 和固定 mtime 写出中间 tar，单独检查退出码，再用 `xz -T8 -6` 压缩（默认上限 8 线程，由 `DSH_CPU_THREADS` 覆写）。同目录下不同版本的 ICU 和 OpenSSL 因而可以共享字典内容；
 > - 快照/基座解压 `xz -dT8 | tar -x`（与构建线程上限一致）（多线程解压，替代 `tar -xJf` 的单线程解码）；
-> - 注入链单 pass（`inject-all.py`，压缩次数 ×4→×1）+ dev 循环 `-Fast`（单 ABI + `DSH_INJECT_PRESET=1`）；
+> - 最终注入 `inject-all.py` 用 Python LZMA 顺序读取和压缩，保留发布档单块 XZ preset 9，避免拆块后不同版本的库丢失共享字典。开发档 `-Fast` 使用单 ABI 和 `DSH_INJECT_PRESET=1`；
 > - gradle `org.gradle.parallel=true` / `caching` / `configuration-cache`（`gradle.properties`）；
 > - 门禁脚本能用流式并行就用（Python 侧 `tarfile` 单遍流式，勿反复解压同一归档）。
 **快照 node 工具链 shim 门禁（0.14.10）**：`scripts/check-snapshot-node-shims.mjs`——判据是产物面：`usr/bin/node` / `usr/bin/pnpm` / `usr/bin/npm` 三者存在且可执行，`usr/bin/npm` **必须是普通文件**（快照基座里它是指向 `npm-cli.js` 的软链，而该 target 的 shebang 被 `fix-shebang.py` 钉成构建期前缀 ⇒ 多用户设备上 `spawnSync('npm')` 直接 ENOENT），两个 shim 内不得出现 `/data/user/<n>/` 或旧 Termux 前缀字面量，且自定位行与 exec 目标必须在场。**为什么需要它**：构建期把「当前用户」烧进 exec 行（`/data/user/0/...`）时，user 0 机器全绿、多用户设备（user 10）上 `pnpm` 每次执行 exit 127，而没有任何一层为「前缀是否写死」负责。**执行点**：本地链 `build-apk-013.ps1` 与云端 `build-apk.mjs` 在 file-modes 之后对本次快照 tar 真跑（失败即拒打包）；无生产快照时可手动运行 `--self-test`（正样本 + 四种受控负控：硬编码前缀 / 缺 npm / npm 是软链 / 无执行位）自证判别力；它不再是本仓 PR static 的固定步骤。多用户回归的设备侧复现方式见 `docs/contrib/kelai141/2026-10-31-snapshot-node-shims-self-locating.md`。
@@ -554,3 +554,13 @@ Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/act
 ### RC2 ARM64 managed CUA code93 候选
 
 仅在最终 main 首次单独新增 `ci/candidates/rc2-arm64-cua-v93.request`（固定一行 `rc2-arm64-managed-code93`）时触发。前置检查必须在 LFS 之前确认实际 checkout SHA、main 推送、前一提交为第一父提交、无历史请求、无其他文件改动，且仅 Actions 第一次运行（拒绝 rerun）；拒绝其他安装号/后缀/ABI/引擎或混用 code91/92 参数，也不开放手动重放。本次使用 `0.15.0-preview-cua-test93` / code93 / ARM64、RC2 managed 入口及历史 v1/v2/v3 签名；最终 APK 验证真实 Manifest typed bool、两个打包 profile、实际包入口与官方依赖。仅上传 APK、证明、SHA256SUMS；不发 Release。包内证明不等价于 ARM64 真机验收。 若首次工作流在上传前失败或被取消，原请求仍被消耗；不得 rerun、删后重加或挪用 code92 的恢复入口。如确需出包，另经审批新增绑定修复后精确主干的独立一次性恢复请求。
+
+### 快照裁剪边界
+
+归档前只在构建暂存区操作。`scripts/snapshot-config/slim.json` 的 `treeDelete` 包括 CMake 4.4 离线帮助和两套 Termux 已安装的自测程序。保留 CMake 模块和模板，删完夹具再刷新 `usr/.dsh-shebang-scripts.txt`。
+
+`reviewedPackages` 只覆盖引擎的指定直接依赖。对每个包，`scripts/lib/snapshot-slim.mjs` 按包内正斜线相对路径排序，依次对 UTF-8 路径、一个零字节、文件内容 SHA-256 的原始 32 字节计算整体 SHA-256。嵌套 `node_modules` 独立保留。任一文件变化或出现异常链接都会保留该包，在日志的 `retainedPackages` 中列出。升级时先复核入口、源码导出和运行时读取，再更新版本和摘要。
+
+只有已核验的包会移除 `.d.mts`、`.d.cts`。OpenAI 和 Anthropic SDK 额外移除有对应编译件的 `src/**/*.ts`、`src/**/*.mts`，Zod 额外移除 `src/**/tests/*.test.ts`。保留上游 DSH 的 `./src/*`、CUA 的 Android 实现、SDK 入口、包清单和许可。最终注入时再根据已知路径和文件头同时判定，只排除 macOS、Windows CUA 的原生二进制和调试符号。
+
+`scripts/android_snapshot_archive.py` 直接在 XZ 流之间复制，普通长 ASCII 文件名可无损拆分时使用标准 USTAR 前缀，其余扩展属性仍交给 PAX。读完输入 XZ 尾部、关闭输出后才以同目录临时文件原子替换目标。注入出错时不得继续消费上一轮产物。回归入口为 `node --test scripts/snapshot-storage.test.mjs scripts/check-snapshot-archive-exit-code.test.mjs`。发布前对最终快照运行 `node scripts/check-snapshot-decode.mjs --require --tar <文件>`。

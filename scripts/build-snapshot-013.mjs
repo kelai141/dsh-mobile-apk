@@ -49,10 +49,10 @@ function log0(msg) { console.log(`[build-013/${ABI}] ${msg}`) }
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
 
 // ── 数据模块：scripts/snapshot-config/ ──
-// 清单/模板与编排逻辑分离：预装包、镜像链、剥离清单、瘦身清单、seed 模板、apt.conf、
-// install-clang.sh 均在本目录维护；编排器只读数据 + 走流程。@@PREFIX@@ 为模板占位
-// （构建期替换为设备端前缀，本地 stage 路径不可烧入）。
+// 本目录维护预装包、镜像、裁剪清单和配置模板。构建期把 @@PREFIX@@ 替换为设备端前缀，
+// 不得写入本地 stage 路径。
 import { checkShippedProfileManifests, pruneHoistedDuplicates, pruneRetiredWebSeed } from './lib/profile-seed.mjs'
+import { pruneReviewedPackages } from './lib/snapshot-slim.mjs'
 const CFG_DIR = join(ROOT, 'scripts', 'snapshot-config')
 const readCfg = (f) => readFileSync(join(CFG_DIR, f), 'utf8')
 const PREINSTALL = JSON.parse(readCfg('preinstall.json'))
@@ -1400,8 +1400,7 @@ if (ANDROID_CUA_PROFILE) {
 //   ① 每条 root/path 都必须是**相对 stage/root 的相对路径**，且不得含 '..'——防止清单写错把树外删掉；
 //   ② treeDelete 的 rm -rf 目标必须真实存在才删（不存在只告警，不静默）；
 //   ③ extensionDelete 用 find -print 先计数再 -delete，日志给出实测删除数（防「清单写了但没命中」）；
-//   ④ 本步在**软链自净化与归档之前**：删完才归档，故产物里不会留下已删树的空目录或悬空链接。
-//      （usr/share/man 内含 913 符号链接，整树删掉即一并消失，不会留悬空。）
+//   ④ 在软链自净化后、脚本清单刷新前，仅从审核过的包移除生产路径不读取的开发文件。
 log('清单驱动裁剪：treeDelete + extensionDelete…')
 {
   const rootDir = join(STAGE, 'root')
@@ -1440,6 +1439,7 @@ log('清单驱动裁剪：treeDelete + extensionDelete…')
   }
   const deduped = pruneHoistedDuplicates(rootDir, SLIM.hoistedDedup ?? [])
   if (deduped > 0) log(`  hoistedDedup 已移除冗余嵌套包：${deduped} 个`)
+  log('  reviewedPackages ' + JSON.stringify(pruneReviewedPackages(rootDir, SLIM.reviewedPackages)))
 }
 // 只匹配两种 macOS helper 的已知载荷文件，保留同目录中的许可。
 for (const platform of ['darwin-arm64', 'darwin-x64']) {
@@ -1466,7 +1466,7 @@ const archive = join(OUT_DIR, 'snapshot.tar.xz')
 // 成功路径上 archive 由 rename 重新落位、sha256 在归档后重写。
 rmSync(archive, { force: true })
 rmSync(join(OUT_DIR, 'snapshot.sha256'), { force: true })
-// 输出结构对齐既有快照：usr/ + home/.dsh/ + home/.gitconfig（home 其余目录不随快照）
+// 固定各目录成员顺序，让不同版本的 ICU / OpenSSL 留在同一 XZ 字典窗口内。归档根和顺序不变。
 // 2c 提速（2026-09-05 实测）：tar -cJf 单线程 xz → tar -c | xz -T<n> 多线程（同 preset 档，
 // 743MB tar 380s 级 → 48s；产物字节因分块并行而不同，sha256 由下游重算，一致性门禁不受影响）。
 // **并发上限 8（0.14.1 用户拍板，系统级约束）**：原为 `-T0`（吃满 16 逻辑核），会把开发机撑满，
@@ -1489,7 +1489,7 @@ const SOURCE_DATE_EPOCH = process.env.SOURCE_DATE_EPOCH ?? '1704067200'
 // 中间件长度上限：完整快照 tar 约 700MB 级（xz 后 300MB 级），不能用内存缓冲承接。
 const archiveTar = join(OUT_DIR, 'snapshot.tar')
 rmSync(archiveTar, { force: true })
-const tarRun = shStatus(`cd "${wslPath(join(STAGE, 'root'))}" && tar -c --mtime=@${SOURCE_DATE_EPOCH} usr home/.dsh home/.gitconfig > "${wslPath(archiveTar)}"`)
+const tarRun = shStatus(`cd "${wslPath(join(STAGE, 'root'))}" && tar -c --mtime=@${SOURCE_DATE_EPOCH} --sort=name usr home/.dsh home/.gitconfig > "${wslPath(archiveTar)}"`)
 if (tarRun.status !== 0) {
   // tar 非 0 = 归档成员不齐（典型：home/.gitconfig 没生成、某成员读到一半被改）。
   // 此时**不得**继续算 sha256：那份残缺归档会被指纹化并作为构建输入发出去（issue #1074 实证）。

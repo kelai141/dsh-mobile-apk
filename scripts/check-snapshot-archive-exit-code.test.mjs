@@ -78,7 +78,7 @@ test('sh() defaults to pipefail so a failing first pipe segment is not masked by
 /** 段化归档：tar 取自己的退出码，xz 再单独压。与构建器改后的形状一一对应。 */
 const runArchive = (stageRoot, archive) => {
   const tarTo = archive + '.tar'
-  const tarStage = shStatus('cd "' + wslPath(stageRoot) + '" && tar -c --mtime=@1704067200 usr home/.dsh home/.gitconfig > "' + wslPath(tarTo) + '"')
+  const tarStage = shStatus('cd "' + wslPath(stageRoot) + '" && tar -c --mtime=@1704067200 --sort=name usr home/.dsh home/.gitconfig > "' + wslPath(tarTo) + '"')
   if (tarStage.status !== 0) return { status: tarStage.status, stage: 'tar', stderr: tarStage.stderr }
   const xzStage = shStatus('xz -T8 -6 -c "' + wslPath(tarTo) + '" > "' + wslPath(archive) + '"')
   return { status: xzStage.status, stage: 'xz', stderr: xzStage.stderr }
@@ -135,6 +135,7 @@ test('builder archives tar and xz as two stages that each report their own exit 
   assert.deepEqual(piped, [], '归档 tar 不得直接接管道：管道退出码归最后一段，tar 的失败会被吞掉')
   // 正向：两段都在，且各自取退出码、非 0 必须中止
   assert.match(code, /tar\s+-c[^\n]*>\s*"\$\{wslPath\(archiveTar\)\}"/, 'tar 段必须落中间件并以自己的退出码为准')
+  assert.match(code, /tar\s+-c[^\n]*--sort=name usr home\/\.dsh home\/\.gitconfig/, '归档目录顺序必须固定')
   assert.match(code, /shStatus\(`[^`]*archiveTar/, 'tar 段必须经 shStatus 取状态（sh() 只看抛不抛异常）')
   assert.match(code, /xz\s+-T\$\{XZ_THREADS\}[^\n]*-c[^\n]*archiveTar/, 'xz 段必须单读中间件再压')
   assert.match(code, /tarRun\.status\s*!==\s*0/, 'tar 非 0 必须显式中止')
