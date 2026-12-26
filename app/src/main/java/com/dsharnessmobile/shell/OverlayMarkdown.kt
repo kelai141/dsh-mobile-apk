@@ -59,6 +59,13 @@ internal object OverlayMarkdown {
   private const val MAX_CELL_CHARS = 120
   private val delimiterCell = Regex("^:?-{1,}:?$")
 
+  private fun boundCell(raw: String): String {
+    val trimmed = raw.trim()
+    var end = minOf(trimmed.length, MAX_CELL_CHARS)
+    if (end < trimmed.length && end > 0 && trimmed[end - 1].isHighSurrogate()) end--
+    return trimmed.substring(0, end)
+  }
+
   private fun cells(line: String): List<String> {
     val trimmed = line.trim()
     val body = if (trimmed.startsWith("|")) trimmed.substring(1) else trimmed
@@ -70,10 +77,10 @@ internal object OverlayMarkdown {
     while (i < cut.length && parts.size < MAX_TABLE_COLUMNS) {
       val ch = cut[i]
       if (ch == '\\' && i + 1 < cut.length && cut[i + 1] == '|') { current.append('|'); i += 2; continue }
-      if (ch == '|') { parts.add(current.toString().trim().take(MAX_CELL_CHARS)); current = StringBuilder(); i++; continue }
+      if (ch == '|') { parts.add(boundCell(current.toString())); current = StringBuilder(); i++; continue }
       current.append(ch); i++
     }
-    if (parts.size < MAX_TABLE_COLUMNS) parts.add(current.toString().trim().take(MAX_CELL_CHARS))
+    if (parts.size < MAX_TABLE_COLUMNS) parts.add(boundCell(current.toString()))
     return parts
   }
 
@@ -98,7 +105,9 @@ internal object OverlayMarkdown {
   private fun inlineOnly(source: String): Document {
     val out = StringBuilder(source.length)
     val spans = ArrayList<Span>()
-    val text = source.substring(0, minOf(source.length, MAX_CELL_CHARS))
+    var end = minOf(source.length, MAX_CELL_CHARS)
+    if (end < source.length && end > 0 && source[end - 1].isHighSurrogate()) end--
+    val text = source.substring(0, end)
 
     fun addSpan(start: Int, stop: Int, style: Style) {
       if (stop > start && spans.size < MAX_SPANS) spans.add(Span(start, stop, style, 0))
@@ -108,22 +117,43 @@ internal object OverlayMarkdown {
       var i = 0
       while (i < segment.length) {
         val ch = segment[i]
-        if (ch == '\\' && i + 1 < segment.length) { out.append(segment[i + 1]); i += 2; continue }
-        if (ch == '[') {
-          val labelEnd = segment.indexOf(']', i + 1)
-          if (labelEnd > i && labelEnd + 1 < segment.length && segment[labelEnd + 1] == '(') {
+        if (ch == '\\' && i + 1 < segment.length && segment[i + 1] in "\\`*_{}[]()#+-.!>~") {
+          out.append(segment[i + 1]); i += 2; continue
+        }
+        if (ch == '`') {
+          var count = 1
+          while (i + count < segment.length && segment[i + count] == '`') count++
+          val marker = "`".repeat(count)
+          val close = segment.indexOf(marker, i + count)
+          if (close >= i + count) {
+            val start = out.length
+            out.append(segment.substring(i + count, close))
+            addSpan(start, out.length, Style.CODE)
+            i = close + count; continue
+          }
+          out.append(marker); i += count; continue
+        }
+        val image = ch == '!' && i + 1 < segment.length && segment[i + 1] == '['
+        if (ch == '[' || image) {
+          val open = i + if (image) 1 else 0
+          val labelEnd = segment.indexOf(']', open + 1)
+          if (labelEnd > open && labelEnd + 1 < segment.length && segment[labelEnd + 1] == '(') {
             val targetEnd = segment.indexOf(')', labelEnd + 2)
             if (targetEnd > labelEnd + 2) {
               val target = segment.substring(labelEnd + 2, targetEnd)
-              val start = out.length
-              val label = segment.substring(i + 1, labelEnd)
-              if (depth < 3) walk(label, depth + 1) else out.append(label)
-              // Web targets keep the destination (it is the useful part when text is not tappable);
-              // relative targets show the label once instead of repeating it.
-              if (target.startsWith("https://", true) || target.startsWith("http://", true)) {
+              val web = target.startsWith("https://", true) || target.startsWith("http://", true) || target.startsWith("mailto:", true)
+              if (!image && web) {
+                val start = out.length
+                val label = segment.substring(open + 1, labelEnd)
+                if (depth < 3) walk(label, depth + 1) else out.append(label)
                 out.append(" (").append(target).append(')')
-              }
-              addSpan(start, out.length, Style.LINK)
+                addSpan(start, out.length, Style.LINK)
+              } else if (!image && target.none { it == ':' }) {
+                val start = out.length
+                val label = segment.substring(open + 1, labelEnd)
+                if (depth < 3) walk(label, depth + 1) else out.append(label)
+                addSpan(start, out.length, Style.LINK)
+              } else out.append(segment.substring(i, targetEnd + 1))
               i = targetEnd + 1
               continue
             }
@@ -132,8 +162,9 @@ internal object OverlayMarkdown {
         var matched = false
         for ((marker, style) in delimiters) {
           if (!segment.startsWith(marker, i)) continue
+          if (marker == "_" && i > 0 && segment[i - 1].isLetterOrDigit()) continue
           val close = segment.indexOf(marker, i + marker.length)
-          if (close <= i + marker.length) continue
+          if (close <= i + marker.length || segment[i + marker.length].isWhitespace() || segment[close - 1].isWhitespace()) continue
           val start = out.length
           val inner = segment.substring(i + marker.length, close)
           if (depth < 3) walk(inner, depth + 1) else out.append(inner)
