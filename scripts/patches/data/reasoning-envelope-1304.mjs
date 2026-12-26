@@ -327,18 +327,17 @@ export function patchReasoningResponses(source) {
   out = replace(out, 'backfillReasoningSignatures(response.output ?? []);',
     `for (const [index, item] of (response.output ?? []).entries()) {
             if (item.type !== "reasoning") continue;
+            // issue #1336：终止推理块必须按 summary || content || 既有正文 取文本。
+            // 对「只有 content、summary 为空」的推理项（xAI/grok Responses 形态），
+            // 既有分支与仅在 response.completed 落地的分支都须对齐上游
+            // summaryText || contentText || existing 口径，否则思考正文会被清空或丢弃。
+            const summaryText = Array.isArray(item.summary) ? item.summary.map(part => part.text ?? "").join("\\n\\n") : "";
+            const contentText = Array.isArray(item.content) ? item.content.map(part => part.text ?? "").join("\\n\\n") : "";
             const previous = reasoningBlocksById.get(item.id);
             if (previous) {
                 const stored = JSON.parse(previous.thinkingSignature);
                 previous.thinkingSignature = JSON.stringify(replayReasoningItem({ ...stored, ...item,
                     encrypted_content: item.encrypted_content ?? stored.encrypted_content }));
-                // issue #1336：终止推理块必须按 summary || content || 既有正文 取文本。
-                // 原先只看 summary，对「只有 content、summary 为空」的推理项（xAI/grok
-                // Responses 形态）会算出空串，把已经显示出来的思考内容清空，并多推一个
-                // 内容为空的 thinking_end。上游 openai-responses-shared.js 用的是
-                // summaryText || contentText || slot.block.thinking —— 这里对齐同一口径。
-                const summaryText = Array.isArray(item.summary) ? item.summary.map(part => part.text ?? "").join("\\n\\n") : "";
-                const contentText = Array.isArray(item.content) ? item.content.map(part => part.text ?? "").join("\\n\\n") : "";
                 const text = summaryText || contentText || previous.thinking;
                 if (text !== previous.thinking) {
                     previous.thinking = text;
@@ -348,7 +347,7 @@ export function patchReasoningResponses(source) {
             }
             const slot = getOrCreateSlot(index, item);
             if (slot?.type !== "thinking") throw new Error("reasoning-1304: terminal reasoning slot mismatch");
-            slot.block.thinking = item.summary?.map(s => s.text ?? "").join("\\n\\n") || slot.block.thinking;
+            slot.block.thinking = summaryText || contentText || slot.block.thinking;
             slot.block.thinkingSignature = JSON.stringify(replayReasoningItem(item));
             reasoningBlocksById.set(item.id, slot.block);
             stream.push({ type: "thinking_end", contentIndex: slot.contentIndex, content: slot.block.thinking, partial: output });
