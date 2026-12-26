@@ -23,7 +23,7 @@
 //   node scripts/check-profile-undici-resolution.mjs <stageRoot> [--require] [--negative-control]
 //   node scripts/check-profile-undici-resolution.mjs --self-test
 // 退出码：0=通过；1=判红；2=用法错误。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve, sep } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -63,10 +63,16 @@ export function compareVersion(a, b) {
  * @param root - 快照根（含 usr/ 与 home/）
  * @returns 判定、原因清单与证据明细
  */
+const realOrResolve = (p) => {
+  try { return realpathSync(p) } catch { return resolve(p) }
+}
+
 export function checkResolution(root) {
   const reasons = []
   const anchor = join(root, PROFILE_ANCHOR)
-  const detail = { anchor, resolved: null, realPath: null, version: null, engineDir: join(root, ...ENGINE_UNDICI.split('/')) }
+  const rootAbs = realOrResolve(root)
+  const wantEngine = realOrResolve(join(rootAbs, ...ENGINE_UNDICI.split('/')))
+  const detail = { anchor, resolved: null, realPath: null, version: null, engineDir: wantEngine }
   if (!existsSync(anchor)) return { pass: false, reasons: ['profile 锚点缺席: ' + anchor], detail }
   let resolved
   try {
@@ -81,8 +87,17 @@ export function checkResolution(root) {
   }
   detail.resolved = resolved
   let real = resolved
-  try { statSync(resolved); real = resolve(resolved) } catch { /* 用原值继续判 */ }
+  try { statSync(resolved); real = realpathSync(resolved) } catch { try { real = resolve(resolved) } catch { /* 用原值继续判 */ } }
   detail.realPath = real
+
+  const inRoot = real === rootAbs || real.startsWith(rootAbs + sep)
+  if (!inRoot) {
+    const farmLink = join(root, ...(FARM + '/' + PKG).split('/'))
+    const missingHint = existsSync(farmLink) ? '' : '（共享农场缺链：' + farmLink + '）'
+    reasons.push('解析结果落在快照树外（' + real + '）—— 疑似来自本仓 devDependency' + missingHint)
+  }
+  const repoNm = join(realOrResolve(ROOT), 'node_modules') + sep
+  if (real.startsWith(repoNm)) reasons.push('解析结果来自仓库根 node_modules（devDependency）：' + real)
 
   let version = null
   try { version = JSON.parse(readFileSync(join(dirname(resolved), 'package.json'), 'utf8')).version } catch { /* 下面判红 */ }
@@ -90,42 +105,13 @@ export function checkResolution(root) {
   if (version === null) reasons.push('解析到的 ' + PKG + ' 无 package.json：' + resolved)
   else if (compareVersion(version, MIN_VERSION) < 0) reasons.push(PKG + ' 版本 ' + version + ' < ' + MIN_VERSION)
 
-  const rootAbs = resolve(root)
-  const inRoot = real === rootAbs || real.startsWith(rootAbs + sep)
-  if (!inRoot) reasons.push('解析结果落在快照树外（' + real + '）—— 疑似来自本仓 devDependency')
-  const repoNm = join(ROOT, 'node_modules') + sep
-  if (real.startsWith(repoNm)) reasons.push('解析结果来自仓库根 node_modules（devDependency）：' + real)
-
-  const wantEngine = detail.engineDir
   if (inRoot && !(real === wantEngine || real.startsWith(wantEngine + sep))) {
     reasons.push('解析结果不在引擎树 → 不是「引擎自带那份」：期望 ' + wantEngine + '，实得 ' + real)
   }
   return { pass: reasons.length === 0, reasons, detail }
 }
 
-if (flag('self-test')) {
-  // 纯离线自检：版本比较器 + 「锚点缺席必判红」。真实树的端到端由 --negative-control 在构建链里证。
-  let fails = 0
-  const ck = (label, pass) => { console.log((pass ? 'PASS  ' : 'FAIL  ') + label); if (!pass) fails++ }
-  ck('版本 8.11.2 >= 8.11.2', compareVersion('8.11.2', MIN_VERSION) === 0)
-  ck('版本 8.11.1 < 8.11.2', compareVersion('8.11.1', MIN_VERSION) < 0)
-  ck('版本 7.30.1 < 8.11.2（上游声明的 7.x 不放行）', compareVersion('7.30.1', MIN_VERSION) < 0)
-  ck('版本 10.0.0 > 9.9.9（数字段而非字典序）', compareVersion('10.0.0', '9.9.9') > 0)
-  const miss = checkResolution(join(process.env.TEMP || '/tmp', 'no-such-root-' + process.pid))
-  ck('锚点缺席判红', miss.pass === false && miss.reasons.length > 0)
-  const fake = join(process.env.TEMP || '/tmp', 'undici-selftest-' + process.pid)
-  try {
-    mkdirSync(join(fake, 'home/.dsh/profiles/web'), { recursive: true })
-    writeFileSync(join(fake, 'home/.dsh/profiles/web/package.json'), '{"name":"probe","private":true}\n')
-    const noPkg = checkResolution(fake)
-    ck('锚点在场但农场无链 ⇒ 判红（判据不空转）', noPkg.pass === false)
-    ck('  判红原因点明解析失败', /解析 undici 失败/.test(noPkg.reasons[0] ?? ''))
-  } finally {
-    try { rmSync(fake, { recursive: true, force: true }) } catch { /* ignore */ }
-  }
-  console.log(fails === 0 ? 'UNDICI-RESOLUTION SELF-TEST PASSED（' + 7 + ' 项）' : 'UNDICI-RESOLUTION SELF-TEST FAILED')
-  process.exit(fails === 0 ? 0 : 1)
-}
+const isMain = Boolean(process.argv[1]) && realOrResolve(process.argv[1]) === realOrResolve(fileURLToPath(import.meta.url))
 
 /* ── 归档判据（0.15.x 补）────────────────────────────────────────────────────
  *
@@ -198,20 +184,16 @@ function autoStageRoot() {
 }
 
 /**
- * 归档判据：一次 `tar -tvf` 拿成员表，之后不在归档上做逐成员 `-xOf` 全量扫描
- * （除引擎 undici 的 package.json 单独取一次——那是唯一需要读内容的成员，见 #1256 教训）。
- * @param tarPath - snapshot.tar.xz
- * @returns {{ pass: boolean, reasons: string[], detail: object }}
+ * 归档列表纯判据（剥离外部 tar 进程调用，兼容 Windows bsdtar CRLF 输出）。
+ * @param {string} lsStdout - `tar -tvf` 的标准输出文本
+ * @param {() => string} readEnginePkg - 读取归档内引擎 undici/package.json 的回调
+ * @param {string} [tarPath] - 仅用于 detail 展示
  */
-export function checkArchive(tarPath) {
+export function auditArchiveListing(lsStdout, readEnginePkg, tarPath = '') {
   const reasons = []
   const detail = { tar: tarPath, link: null, hops: [], form: null, resolved: null, version: null }
-  const ls = spawnSync(TAR, ['-tvf', tarPath], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
-  if (ls.error || ls.status !== 0) {
-    return { pass: false, reasons: ['归档不可读（tar -tvf 失败）：' + String(ls.error ?? ls.status)], detail }
-  }
   const linkMap = new Map()
-  const lines = String(ls.stdout).split('\n').filter(Boolean)
+  const lines = String(lsStdout).split(/\r?\n/).filter(Boolean)
   for (const line of lines) {
     const arrow = line.indexOf(' -> ')
     if (arrow < 0) continue
@@ -225,14 +207,12 @@ export function checkArchive(tarPath) {
     // 多跳跟随（上限 MAX_HOPS）
     let cur = FARM_UNDICI
     let hops = 0
-    let lastForm = null
     while (linkMap.has(cur)) {
       if (hops >= MAX_HOPS) { reasons.push('链接跳数超过上限 ' + MAX_HOPS + '（疑似环）'); break }
       const target = linkMap.get(cur)
       const dir = cur.includes('/') ? cur.slice(0, cur.lastIndexOf('/')) : ''
       const c = classifyTarget(dir, target)
       detail.hops.push({ from: cur, target, form: c.form })
-      lastForm = c.form
       hops++
       if (c.form === 'host-leak') { reasons.push('宿主路径泄漏: ' + target + '（设备上不存在，插件 import 必失败）'); break }
       if (c.form === 'other') { reasons.push('链接目标不是快照内路径也不是设备前缀: ' + target); break }
@@ -252,8 +232,7 @@ export function checkArchive(tarPath) {
   if (!lines.some((l) => l.endsWith(' ' + ENGINE_UNDICI + '/package.json') || l.includes(ENGINE_UNDICI + '/package.json'))) {
     reasons.push('引擎树缺 ' + PKG + '/package.json')
   } else if (!reasons.length) {
-    const one = spawnSync(TAR, ['-xOf', tarPath, ENGINE_UNDICI + '/package.json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-    try { detail.version = JSON.parse(String(one.stdout)).version } catch { reasons.push('引擎 ' + PKG + ' 的 package.json 不可解析') }
+    try { detail.version = JSON.parse(String(readEnginePkg())).version } catch { reasons.push('引擎 ' + PKG + ' 的 package.json 不可解析') }
     if (detail.version && compareVersion(detail.version, MIN_VERSION) < 0) {
       reasons.push('引擎 ' + PKG + ' 版本 ' + detail.version + ' < 下界 ' + MIN_VERSION)
     }
@@ -265,6 +244,24 @@ export function checkArchive(tarPath) {
   return { pass: reasons.length === 0, reasons, detail }
 }
 
+/**
+ * 归档判据：一次 `tar -tvf` 拿成员表，之后不在归档上做逐成员 `-xOf` 全量扫描
+ * （除引擎 undici 的 package.json 单独取一次——那是唯一需要读内容的成员，见 #1256 教训）。
+ * @param tarPath - snapshot.tar.xz
+ * @returns {{ pass: boolean, reasons: string[], detail: object }}
+ */
+export function checkArchive(tarPath) {
+  const ls = spawnSync(TAR, ['-tvf', tarPath], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  if (ls.error || ls.status !== 0) {
+    const detail = { tar: tarPath, link: null, hops: [], form: null, resolved: null, version: null }
+    return { pass: false, reasons: ['归档不可读（tar -tvf 失败）：' + String(ls.error ?? ls.status)], detail }
+  }
+  return auditArchiveListing(ls.stdout, () => {
+    const one = spawnSync(TAR, ['-xOf', tarPath, ENGINE_UNDICI + '/package.json'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+    return one.stdout
+  }, tarPath)
+}
+
 /** 默认归档：.deploy-tmp/snapshot-013/<abi>/snapshot.tar.xz */
 function autoSnapshot() {
   for (const abi of ['x86_64', 'arm64']) {
@@ -274,76 +271,107 @@ function autoSnapshot() {
   return undefined
 }
 
-const targetArg = target ?? autoStageRoot()
-// 归档模式：显式给 .tar.xz，或没给 stage 树时回落到默认归档
-const tarArg = targetArg && /\.tar\.xz$/.test(targetArg) ? targetArg : (targetArg === undefined ? autoSnapshot() : undefined)
-if (tarArg !== undefined) {
-  if (!existsSync(tarArg)) {
-    console.error('归档不存在: ' + tarArg + '（环境缺口，不是判据不成立）')
+if (isMain) {
+  if (flag('self-test')) {
+    // 纯离线自检：版本比较器 + 「锚点缺席必判红」。真实树的端到端由 --negative-control 在构建链里证。
+    let fails = 0
+    const ck = (label, pass) => { console.log((pass ? 'PASS  ' : 'FAIL  ') + label); if (!pass) fails++ }
+    ck('版本 8.11.2 >= 8.11.2', compareVersion('8.11.2', MIN_VERSION) === 0)
+    ck('版本 8.11.1 < 8.11.2', compareVersion('8.11.1', MIN_VERSION) < 0)
+    ck('版本 7.30.1 < 8.11.2（上游声明的 7.x 不放行）', compareVersion('7.30.1', MIN_VERSION) < 0)
+    ck('版本 10.0.0 > 9.9.9（数字段而非字典序）', compareVersion('10.0.0', '9.9.9') > 0)
+    const miss = checkResolution(join(process.env.TEMP || '/tmp', 'no-such-root-' + process.pid))
+    ck('锚点缺席判红', miss.pass === false && miss.reasons.length > 0)
+    const fake = join(process.env.TEMP || '/tmp', 'undici-selftest-' + process.pid)
+    try {
+      mkdirSync(join(fake, 'home/.dsh/profiles/web'), { recursive: true })
+      writeFileSync(join(fake, 'home/.dsh/profiles/web/package.json'), '{"name":"probe","private":true}\n')
+      const noPkg = checkResolution(fake)
+      ck('锚点在场但农场无链 ⇒ 判红（判据不空转）', noPkg.pass === false)
+      ck('  判红原因点明解析失败或越界', /解析 undici 失败|解析结果落在快照树外/.test(noPkg.reasons[0] ?? ''))
+      const crlfLeak = auditArchiveListing([
+        'lrwxrwxrwx  0 0 0 0 Jan 1 00:00 home/.dsh/profiles/node_modules/undici -> ../../../../usr/lib/node_modules/@deepseek-ai/dsh/node_modules/undici',
+        '-rw-r--r--  0 0 0 10 Jan 1 00:00 usr/lib/node_modules/@deepseek-ai/dsh/node_modules/undici/package.json',
+        '-rw-r--r--  0 0 0 10 Jan 1 00:00 node_modules/undici/package.json',
+      ].join('\r\n'), () => JSON.stringify({ version: '8.11.2' }))
+      ck('CRLF 归档列表中的非引擎树 undici 泄漏必须判红', crlfLeak.pass === false && crlfLeak.reasons.some((r) => /非引擎树/.test(r)))
+    } finally {
+      try { rmSync(fake, { recursive: true, force: true }) } catch { /* ignore */ }
+    }
+    console.log(fails === 0 ? 'UNDICI-RESOLUTION SELF-TEST PASSED（' + 8 + ' 项）' : 'UNDICI-RESOLUTION SELF-TEST FAILED')
+    process.exit(fails === 0 ? 0 : 1)
+  }
+  const targetArg = target ?? autoStageRoot()
+  // 归档模式：显式给 .tar.xz，或没给 stage 树时回落到默认归档
+  const tarArg = targetArg && /\.tar\.xz$/.test(targetArg) ? targetArg : (targetArg === undefined ? autoSnapshot() : undefined)
+  if (tarArg !== undefined) {
+    if (!existsSync(tarArg)) {
+      console.error('归档不存在: ' + tarArg + '（环境缺口，不是判据不成立）')
+      process.exit(2)
+    }
+    const ar = checkArchive(tarArg)
+    console.log('归档       : ' + tarArg)
+    console.log('农场链     : ' + (ar.detail.link ?? '(none)') + (ar.detail.hopCount ? '（跳数 ' + ar.detail.hopCount + '）' : ''))
+    console.log('目标形态   : ' + (ar.detail.form ?? '(none)'))
+    console.log('解析结果   : ' + (ar.detail.resolved ?? '(none)'))
+    console.log('引擎版本   : ' + (ar.detail.version ?? '(none)') + '（下界 ' + MIN_VERSION + '）')
+    for (const r of ar.reasons) console.error('FAIL  ' + r)
+    console.log(ar.pass ? 'PASS  profile 层 ' + PKG + ' 解析到引擎自带 ' + ar.detail.version : 'UNDICI-RESOLUTION FAILED')
+    process.exit(ar.pass ? 0 : 1)
+  }
+  if (targetArg === undefined) {
+    if (flag('require')) {
+      console.error('FAIL  --require：找不到 stage 树（.deploy-tmp/snapshot-013/<abi>/stage/root）—— 解析判据未执行')
+      process.exit(1)
+    }
+    console.log('SKIP(#1)  无 stage 树可对账（--snapshot/stageRoot 未给且 .deploy-tmp 下无 stage）—— 解析判据未执行')
+    console.log('SKIP=1（本门禁本次未作解析判定；两条构建链以 --require 调用，缺失即判红）')
+    // 判据行（机器可读）：与 SKIP 区分开——这条明确写 SKIPPED 而非 PASSED，不冒充通过。
+    console.log('CHECK-PROFILE-UNDICI-RESOLUTION SKIPPED（未作解析判定）')
+    process.exit(0)
+  }
+  const root = resolve(targetArg)
+  if (!existsSync(root)) {
+    console.error('stage/快照树不存在: ' + root)
     process.exit(2)
   }
-  const ar = checkArchive(tarArg)
-  console.log('归档       : ' + tarArg)
-  console.log('农场链     : ' + (ar.detail.link ?? '(none)') + (ar.detail.hopCount ? '（跳数 ' + ar.detail.hopCount + '）' : ''))
-  console.log('目标形态   : ' + (ar.detail.form ?? '(none)'))
-  console.log('解析结果   : ' + (ar.detail.resolved ?? '(none)'))
-  console.log('引擎版本   : ' + (ar.detail.version ?? '(none)') + '（下界 ' + MIN_VERSION + '）')
-  for (const r of ar.reasons) console.error('FAIL  ' + r)
-  console.log(ar.pass ? 'PASS  profile 层 ' + PKG + ' 解析到引擎自带 ' + ar.detail.version : 'UNDICI-RESOLUTION FAILED')
-  process.exit(ar.pass ? 0 : 1)
-}
-if (targetArg === undefined) {
-  if (flag('require')) {
-    console.error('FAIL  --require：找不到 stage 树（.deploy-tmp/snapshot-013/<abi>/stage/root）—— 解析判据未执行')
+
+  const res = checkResolution(root)
+  console.log('profile 锚点: ' + res.detail.anchor)
+  console.log('解析结果   : ' + (res.detail.resolved ?? '(none)'))
+  console.log('真实路径   : ' + (res.detail.realPath ?? '(none)'))
+  console.log('版本       : ' + (res.detail.version ?? '(none)') + '（下界 ' + MIN_VERSION + '）')
+  for (const r of res.reasons) console.error('FAIL  ' + r)
+  console.log(res.pass ? 'PASS  profile 层 ' + PKG + ' 解析到引擎自带 ' + res.detail.version : 'UNDICI-RESOLUTION FAILED')
+
+  let negativeOk = true
+  if (res.pass && flag('negative-control')) {
+    const link = join(root, ...(FARM + '/' + PKG).split('/'))
+    const aside = link + '.negctl'
+    let moved = false
+    try { renameSync(link, aside); moved = true } catch (e) {
+      console.error('负控：无法移走 ' + link + '（' + (e.code ?? e.message) + '）—— 负控未执行，按失败处理')
+      negativeOk = false
+    }
+    if (moved) {
+      /* 必须跑在**子进程**里：Node 的 Module._pathCache 按 (request, paths) 缓存解析结果，
+       * 同进程内二次 require.resolve 会直接命中缓存、即便链接已被移走也照样 PASS ——
+       * 那会让本负控变成「永远绿」的假证据（本轮实测踩到，见下）。 */
+      const probe = spawnSync(process.execPath, [fileURLToPath(import.meta.url), root], { encoding: 'utf8' })
+      const red = probe.status !== 0
+      console.log('负控（移走农场链，子进程复检）→ ' + (red ? 'FAIL（符合预期）' : '仍 PASS（假绿，判红）'))
+      const why = String(probe.stderr || probe.stdout).split('\n').find((l) => l.startsWith('FAIL  '))
+      console.log('  负控命中原因: ' + (why ? why.trim() : '(none)'))
+      if (!red) negativeOk = false
+      try { renameSync(aside, link) } catch { /* 下面判红 */ }
+      if (!existsSync(link)) { console.error('负控：复原农场链失败'); negativeOk = false }
+      else console.log('负控：农场链已复原')
+    }
+  }
+
+  if (!res.pass || !negativeOk) {
+    console.error('UNDICI-RESOLUTION FAILED' + (negativeOk ? '' : '（负控失败）'))
     process.exit(1)
   }
-  console.log('SKIP(#1)  无 stage 树可对账（--snapshot/stageRoot 未给且 .deploy-tmp 下无 stage）—— 解析判据未执行')
-  console.log('SKIP=1（本门禁本次未作解析判定；两条构建链以 --require 调用，缺失即判红）')
-  // 判据行（机器可读）：与 SKIP 区分开——这条明确写 SKIPPED 而非 PASSED，不冒充通过。
-  console.log('CHECK-PROFILE-UNDICI-RESOLUTION SKIPPED（未作解析判定）')
-  process.exit(0)
+  console.log('UNDICI-RESOLUTION OK' + (flag('negative-control') ? '（含负控）' : ''))
 }
-const root = resolve(targetArg)
-if (!existsSync(root)) {
-  console.error('stage/快照树不存在: ' + root)
-  process.exit(2)
-}
-
-const res = checkResolution(root)
-console.log('profile 锚点: ' + res.detail.anchor)
-console.log('解析结果   : ' + (res.detail.resolved ?? '(none)'))
-console.log('真实路径   : ' + (res.detail.realPath ?? '(none)'))
-console.log('版本       : ' + (res.detail.version ?? '(none)') + '（下界 ' + MIN_VERSION + '）')
-for (const r of res.reasons) console.error('FAIL  ' + r)
-console.log(res.pass ? 'PASS  profile 层 ' + PKG + ' 解析到引擎自带 ' + res.detail.version : 'UNDICI-RESOLUTION FAILED')
-
-let negativeOk = true
-if (res.pass && flag('negative-control')) {
-  const link = join(root, ...(FARM + '/' + PKG).split('/'))
-  const aside = link + '.negctl'
-  let moved = false
-  try { renameSync(link, aside); moved = true } catch (e) {
-    console.error('负控：无法移走 ' + link + '（' + (e.code ?? e.message) + '）—— 负控未执行，按失败处理')
-    negativeOk = false
-  }
-  if (moved) {
-    /* 必须跑在**子进程**里：Node 的 Module._pathCache 按 (request, paths) 缓存解析结果，
-     * 同进程内二次 require.resolve 会直接命中缓存、即便链接已被移走也照样 PASS ——
-     * 那会让本负控变成「永远绿」的假证据（本轮实测踩到，见下）。 */
-    const probe = spawnSync(process.execPath, [fileURLToPath(import.meta.url), root], { encoding: 'utf8' })
-    const red = probe.status !== 0
-    console.log('负控（移走农场链，子进程复检）→ ' + (red ? 'FAIL（符合预期）' : '仍 PASS（假绿，判红）'))
-    const why = String(probe.stderr || probe.stdout).split('\n').find((l) => l.startsWith('FAIL  '))
-    console.log('  负控命中原因: ' + (why ? why.trim() : '(none)'))
-    if (!red) negativeOk = false
-    try { renameSync(aside, link) } catch { /* 下面判红 */ }
-    if (!existsSync(link)) { console.error('负控：复原农场链失败'); negativeOk = false }
-    else console.log('负控：农场链已复原')
-  }
-}
-
-if (!res.pass || !negativeOk) {
-  console.error('UNDICI-RESOLUTION FAILED' + (negativeOk ? '' : '（负控失败）'))
-  process.exit(1)
-}
-console.log('UNDICI-RESOLUTION OK' + (flag('negative-control') ? '（含负控）' : ''))
