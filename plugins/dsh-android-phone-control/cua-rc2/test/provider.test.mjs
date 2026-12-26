@@ -17,20 +17,30 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
   const session = { id: 'sample' }, agent = { id: session.id, session, ctx }
   const screen = { screenId, generation: '21', width: 360, height: 800, displayId: 2, rotation: 0 }
   const state = { ops: [], approved: 0, mode: 'danger-full-access', scope: 'virtual-only', reads: 0, text: '',
-    revision: '7', a11yOnline: 'yes', available: ['snapshot', 'click', 'setText'] }
+    revision: '7', a11yOnline: 'yes', available: ['snapshot', 'click', 'setText'], questions: [], preparations:0 }
   const client = {
     async capabilities() {
       if (++state.reads === state.rotateAt) screen.generation = '22'
       if (state.reads === state.bumpAt) state.revision = '8'
+      if (state.reads === state.changeScopeAt) state.scope = 'virtual-only'
+      const screens = state.withoutVirtual ? [] : [{...screen}]
+      if (state.real) screens.push({...state.real})
       return { ok: true, response: {
-        ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', revision: state.revision, scope: state.scope, screens: [{ ...screen }], operations: ['snapshot', 'click', 'setText', 'screenshot'],
+        ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', revision: state.revision, scope: state.scope, screens,
+        operations: [...new Set(['snapshot','click','setText','screenshot',...(state.shizuku?.supportedOps?.ops ?? [])])],
         channels: { shizuku: state.shizuku, a11y: { enabled: 'yes', online: state.a11yOnline,
-          supportedOps: { state: 'known', ops: state.available }, displaySupport: { state: 'known', values: { 2: true } },
-          displayOperations: { 2: state.available } } },
+          supportedOps: { state: 'known', ops: state.available }, displaySupport: { state: 'known', values: { 2: true, 0: !!state.real } },
+          displayOperations: { 2: state.available, 0: state.realOps ?? state.available } } },
       } }
+    },
+    async cuaPrepareVirtual() {
+      state.preparations++
+      state.withoutVirtual = false
+      return { response:{ok:true,code:'cua-virtual-created',screenId:'virtual-1',executed:'yes'} }
     },
     async execute(req) {
       state.ops.push(req)
+      const screenId = req.screenId
       const response = { screenId, ok: true, executed: 'yes' }
       if (req.operation === 'screenshot') {
         assert.deepEqual(req.args, { format: 'png' })
@@ -58,7 +68,7 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
         state.edit?.(response)
       }
       else if (req.operation === 'snapshot') response.tree = {
-        screenId, generation: '21', displayId: 2, epoch: '11', logicalWidth: 360, logicalHeight: 800,
+        screenId, generation: '21', displayId: screenId === 'real' ? 0 : 2, epoch: '11', logicalWidth: 360, logicalHeight: 800,
         snapshotId: '5', complete: true, nodeCount: 1, nodeDefaults: { visible: true, enabled: true },
         nodes: [{ ref, role: 'input', clickable: true, editable: true, readOnly: false, text: state.text }],
       }
@@ -69,6 +79,7 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
   }
   const bridge = createPhoneControlBridge(ctx, {
     client, sessions: new Map([[session.id, session]]), sandboxPolicy: { resolve: () => ({ mode: state.mode }) },
+    ...(lifecycle ? {cuaRevision:'101'} : {}),
   })
   const registrations = new Map()
   ctx.provide('agents', new Map([[agent.id, agent]]))
@@ -82,7 +93,8 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
   ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: section => { state.guidance = section.text(); return () => {} } })
   ctx.provide('userQuestions', { async ask({questions}) {
     state.approved++
-    assert.match(questions[0].question, /virtual-1/)
+    state.questions.push(questions[0].question)
+    assert.match(questions[0].question, /virtual-1|real screen/)
     return { answers: [{ id: questions[0].id, selected: [answer] }] }
   } })
   installVirtualProvider(ctx, screenId, bridge, traceTimings, lifecycle)
@@ -104,6 +116,108 @@ test('raw CUA instructions name the registered screenshot method', t => {
   const { state } = app(t)
   assert.match(state.guidance, /call screenshot with appHandle and windowId/)
   assert.doesNotMatch(state.guidance, /getScreenshot/)
+})
+
+function managedApp(t, answer) {
+  const fixture = app(t, answer, false, { active:true, async check() { return true } })
+  fixture.state.real = { ...fixture.screen, screenId:'real', displayId:0 }
+  fixture.state.scope = 'real-only'
+  // The RC2 helper exposes only its cross-platform fields. Android-specific
+  // capability metadata is present on the raw registered tool.
+  fixture.capabilities = () => fixture.send({method:'getCapabilities',params:{}})
+  return fixture
+}
+
+test('managed real-only permits exact display 0 actions with official consent, never virtual preparation', async t => {
+  const {api,state,capabilities} = managedApp(t)
+  state.withoutVirtual = true
+  const caps = await capabilities()
+  assert.equal(caps.android.screenId,'real')
+  assert.deepEqual(caps.android.screens,['real'])
+  await assert.rejects(api.getApp('virtual-1'),/APP_ACCESS_DENIED/)
+  const target = await api.getApp('real')
+  assert.equal(state.approved,1)
+  assert.match(state.questions[0],/real screen/)
+  const [row] = await target.getWindows()
+  const window = await target.getWindow(row.windowId)
+  await window.getAccessibilityTree()
+  await window.invoke(ref)
+  await window.getAccessibilityTree()
+  await window.setValue(ref,'real-text')
+  assert.match(await window.getAccessibilityTree(),/real-text/)
+  assert.equal(state.preparations,0)
+  assert.deepEqual(state.ops.map(op=>op.operation),['snapshot','click','snapshot','setText','snapshot'])
+  assert.ok(state.ops.every(op=>op.screenId === 'real' && op.cuaRevision === '101' && op.cuaReader === 'a11y'))
+  state.changeScopeAt = state.reads + 2
+  await assert.rejects(window.invoke(ref),/ANDROID_REFUSED/)
+  assert.equal(state.ops.length,5,'a preflight scope change cannot retarget an action')
+  state.scope = 'real-only'
+  await assert.rejects(window.getAccessibilityTree(),/HANDSHAKE_REQUIRED|STALE_TARGET|ANDROID_SCOPE_UNAVAILABLE/)
+  assert.equal(state.ops.length,5)
+})
+
+test('all screens remain separately authorized, switch invalidates old handle, and discovery never allocates', async t => {
+  const {api,state,capabilities} = managedApp(t)
+  state.scope = 'all'
+  state.withoutVirtual = true
+  const caps = await capabilities()
+  assert.deepEqual(caps.android.screens,['virtual-1','real'])
+  assert.equal(state.preparations,0)
+  const physical = await api.getApp('real')
+  const [real] = await physical.getWindows()
+  const realWindow = await physical.getWindow(real.windowId)
+  await realWindow.getAccessibilityTree()
+  assert.equal((await capabilities()).android.screenId,'real')
+  assert.equal(state.preparations,0)
+  const virtual = await api.getApp('virtual-1')
+  assert.equal(state.preparations,1)
+  assert.equal(state.approved,2)
+  assert.match(state.questions[0],/real screen/)
+  assert.match(state.questions[1],/virtual-1/)
+  await assert.rejects(realWindow.invoke(ref),/STALE_TARGET|HANDSHAKE_REQUIRED/)
+  const [row] = await virtual.getWindows()
+  const window = await virtual.getWindow(row.windowId)
+  await window.getAccessibilityTree()
+  await window.invoke(ref)
+  assert.deepEqual(state.ops.map(op=>op.screenId),['real','virtual-1','virtual-1'])
+  await assert.rejects(api.getApp('virtual-2'),/APP_ACCESS_DENIED/)
+  assert.equal(state.preparations,1)
+})
+
+test('managed real display rejects wrong IDs, inaccessible targets and missing physical screen without fallback', async t => {
+  const {api,state} = managedApp(t)
+  state.real.displayId=2
+  await assert.rejects(api.getApp('real'),/ANDROID_TARGET_UNAVAILABLE/)
+  state.real.displayId=0
+  state.realOps=[]
+  await assert.rejects(api.getApp('real'),/ANDROID_READER_UNAVAILABLE/)
+  state.real=undefined
+  await assert.rejects(api.getApp('real'),/ANDROID_REAL_SCREEN_MISSING/)
+  state.scope='unknown'
+  await assert.rejects(api.getCapabilities(),/ANDROID_SCOPE_UNAVAILABLE/)
+  assert.equal(state.preparations,0)
+  assert.equal(state.approved,0)
+  assert.deepEqual(state.ops,[])
+})
+
+test('real screen shell-only node capabilities are measured on display 0; user refusal blocks the native call', async t => {
+  const {api,state,capabilities} = managedApp(t,'Deny')
+  state.a11yOnline='no'
+  const ops = ['snapshot','click','setText','nodeText','screenshot']
+  state.shizuku = {installed:'yes', running:'yes', granted:'yes', bound:'yes', functionalReady:'yes',
+    serverUid:{kind:'shell2000'}, displaySupport:{state:'known', values:{0:true,2:true}},
+    supportedOps:{state:'known',ops}, displayOperations:{2:ops,0:['snapshot']}}
+  const read = await capabilities()
+  assert.equal(read.android.reader,'shizuku')
+  assert.equal(read.android.nodeClick,false)
+  assert.equal(read.android.screenRecording,false)
+  state.shizuku.displayOperations[0]=ops
+  const full = await capabilities()
+  assert.equal(full.android.nodeClick,true)
+  assert.equal(full.android.screenRecording,true)
+  await assert.rejects(api.getApp('real'),/APP_ACCESS_DENIED/)
+  assert.equal(state.approved,1)
+  assert.deepEqual(state.ops,[])
 })
 
 test('real RC2 tool and native bridge with a fixture socket client: inspect, invoke, replace and observe', async t => {
@@ -283,8 +397,8 @@ function makePng() {
     chunk('IDAT', deflateSync(Buffer.alloc(800 * (1 + 360 * 3)))), chunk('IEND', Buffer.alloc(0))])
 }
 
-async function setupShot(t, { supported = true, modal = true, resized = false, lifecycle } = {}) {
-  const { state, session, ctx, send, api, tool } = app(t, undefined, false, lifecycle)
+async function setupShot(t, { supported = true, modal = true, resized = false, lifecycle, real = false } = {}) {
+  const { state, session, ctx, send, api, tool } = real ? managedApp(t) : app(t, undefined, false, lifecycle)
   if (supported) state.available.push('screenshot')
   session.requestHeader = () => ({ config: { provider: 'fixture', model: 'vision' } })
   ctx.provide('llm', {
@@ -315,11 +429,19 @@ async function setupShot(t, { supported = true, modal = true, resized = false, l
   const caps = await api.getCapabilities()
   assert.equal(caps.permissions.screenRecording, supported)
   assert.equal(caps.methods.includes('screenshot'), true)
-  const { appHandle } = await send({ method: 'getApp', params: { selector: screenId } })
+  const { appHandle } = await send({ method: 'getApp', params: { selector: real ? 'real' : screenId } })
   const [window] = await send({ method: 'listWindows', params: { appHandle } })
   const request = { method: 'screenshot', params: { appHandle, windowId: window.windowId } }
   return { state, saved, capture: () => send(request), render: result => tool.output.render(request, result) }
 }
+
+test('managed real screen PNG uses display 0 only and reaches the official image store once', async t => {
+  const {capture,saved,state} = await setupShot(t,{real:true})
+  const result = await capture()
+  assert.equal(result.data, makePng().toString('base64'))
+  assert.equal(saved.length,1)
+  assert.deepEqual(state.ops.map(op=>[op.screenId,op.operation]),[['real','screenshot']])
+})
 
 test('official screenshot admission and tool renderer share one authorized PNG', async t => {
   const { capture, render, saved, state } = await setupShot(t)

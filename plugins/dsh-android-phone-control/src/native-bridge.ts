@@ -35,7 +35,7 @@ export interface PhoneControlBridge {
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
-    expected?: { permit?: ManagedCuaPermit; reader?: 'a11y' | 'shizuku'; epoch: string; revision?: string; invalidateOnPreflightLoss?: () => void; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
+    expected?: { permit?: ManagedCuaPermit; reader?: 'a11y' | 'shizuku'; scope?: 'virtual-only' | 'real-only' | 'all'; epoch: string; revision?: string; invalidateOnPreflightLoss?: () => void; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
   ): Promise<NativeControlReply>
 }
 
@@ -241,11 +241,19 @@ export function createPhoneControlBridge(
       // facts sent to execute; a separate preflight alone would race recreation.
       if (expected) {
         const current = screen as Record<string, unknown> | undefined
-        if (facts.response.scope !== 'virtual-only' || !current || epoch !== expected.epoch ||
+        // Isolated RC2 remains virtual-only. Managed calls pin the actual
+        // preference and exact Android ID observed at the last handshake.
+        const scope = options.cuaRevision === undefined ? 'virtual-only' : expected.scope ?? 'virtual-only'
+        const validTarget = screenId === 'real'
+          ? options.cuaRevision !== undefined && (scope === 'real-only' || scope === 'all') && expected.displayId === 0
+          : (options.cuaRevision === undefined || screenId === 'virtual-1') &&
+            (scope === 'virtual-only' || scope === 'all') && Number.isSafeInteger(expected.displayId) && expected.displayId > 0
+        if (!validTarget || facts.response.scope !== scope || !current || epoch !== expected.epoch ||
             (expected.revision !== undefined && facts.response.revision !== expected.revision) ||
             current.generation !== expected.generation || current.displayId !== expected.displayId ||
             current.width !== expected.width || current.height !== expected.height ||
             current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation)) {
+          if (options.cuaRevision !== undefined && !signal?.aborted) expected.invalidateOnPreflightLoss?.()
           return reject('stale-target')
         }
       }

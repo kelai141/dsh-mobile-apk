@@ -77,20 +77,24 @@ export function createManagedCuaPermissions(ctx) {
       signal, valid, permit,
       identity: JSON.stringify([state.mode, state.approval, state.revision]),
       mode: state.mode,
-      async authorize(operation, nativeSignal) {
+      async authorize(operation, nativeSignal, screenId) {
         if (!valid() || nativeSignal.aborted) return false
+        // A second call in the same tool execution cannot reuse an approval.
+        // permit() stays valid for the authorized call's own preflight checks.
+        if (state.mode === 'read-only' && mutation(operation) && asked) return false
         if (permit(operation)) return true
         if (asked || state.mode !== 'read-only' || !mutation(operation)) return false
         asked = true
         const approval = ctx.get('approval')
         if (!approval?.request || !exec.callId) return false
+        const screen = screenId === 'real' ? '真实屏幕 / real screen' : '虚拟屏幕 / virtual screen'
         let outcome
         try {
           outcome = await approval.request({
             agent, toolName: 'cua', callId: exec.callId,
             reason: operation === 'click'
-              ? 'Allow this one node click on the authorized Android virtual screen? The session remains read-only.'
-              : 'Allow this one text edit on the authorized Android virtual screen? The session remains read-only.',
+              ? `允许在已授权的 Android ${screen} 上单次点击节点吗？会话仍为只读。Allow this one node click? The session remains read-only.`
+              : `允许在已授权的 Android ${screen} 上单次编辑文本吗？会话仍为只读。Allow this one text edit? The session remains read-only.`,
             signal: AbortSignal.any([signal, nativeSignal]),
           })
         } catch { return false }
@@ -185,8 +189,10 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
   installCua(ctx, CuaConfig({ agentPreset: false, blockSystemInput: true, offerSkill: false }), {
     helperPath: 'android:private-native-control',
     capabilities: startup,
-    getGuidance: mode => 'Android virtual display only. Call getCapabilities, getApp("' + screenId +
-      '"), listWindows, then getState on that window. Use a fresh element for each invoke or setValue. ' +
+    getGuidance: mode => (lifecycle
+      ? 'Android phone control. Call getCapabilities first. Check android.scope and android.screens, then explicitly select getApp("virtual-1") for the virtual screen or getApp("real") for the real screen only when that exact screen is intended and allowed. Each selection asks for access to all visible apps on that screen. Never switch screens to work around a refusal. '
+      : 'Android virtual display only. Call getCapabilities, getApp("' + screenId + '"). ') +
+      'Call listWindows, then getState on that window. Use a fresh element for each invoke or setValue. ' +
       (mode === 'raw'
         ? 'When screenRecording is true, call screenshot with appHandle and windowId.'
         : 'When screenRecording is true, call getScreenshot() on that window.') +

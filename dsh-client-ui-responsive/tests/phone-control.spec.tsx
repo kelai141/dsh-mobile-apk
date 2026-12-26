@@ -249,7 +249,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).not.toContain('创建虚拟屏')
   })
 
-  it.each(['real-only', 'all'] as const)('托管 CUA 不在范围 %s 下暗示已可控制', async (scope) => {
+  it.each(['real-only', 'all'] as const)('旧托管壳未声明双屏能力时，不在范围 %s 下暗示已可控制', async (scope) => {
     const setScreenScope = vi.fn()
     const status = () => JSON.stringify({ managed: true, enabled: true, connectorReady: false, accessibility: false, shell: true })
     const el = await render({ getPhoneControlStatus: status, setPhoneControlStatus: status, getScreenScope: () => scope, setScreenScope })
@@ -259,6 +259,31 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     await enter(el, '高级设置与诊断')
     expect(el.textContent).toContain('选择其他范围会停止 CUA，不会开放真实屏幕')
     expect(setScreenScope).not.toHaveBeenCalled()
+  })
+
+  it('双屏托管壳按实际范围提示单屏授权，切换后只在允许虚拟屏时提供创建入口', async () => {
+    let scope: Scope = 'real-only'
+    const status = () => JSON.stringify({managed:true, enabled:true, connectorReady:true, accessibility:true,
+      shell:false, supportsReal:true, scope})
+    const create = vi.fn(() => JSON.stringify({ok:true,state:'active'}))
+    const setScope = vi.fn((value: string) => { scope = value as Scope; return scope })
+    const el = await render({getPhoneControlStatus:status,setPhoneControlStatus:status,
+      getScreenScope:()=>scope,setScreenScope:setScope,vdisplayStatus:()=>JSON.stringify({state:'ready',ok:true}),vdisplayCreate:create})
+    expect(el.textContent).toContain('会话需获准访问真实屏幕')
+    expect(el.textContent).toContain('所有可见应用')
+    expect(el.textContent).not.toContain('当前范围不加载 CUA')
+    const all = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b=>b.textContent==='全部开放')!
+    await act(async()=>{ all.click() })
+    expect(setScope).toHaveBeenCalledWith('all')
+    expect(el.textContent).toContain('分别选择并获准访问')
+    await enter(el, '虚拟屏设置')
+    const button = [...el.querySelectorAll('button')].find(b=>b.textContent==='创建虚拟屏')!
+    expect(button).toBeTruthy()
+    expect(create).not.toHaveBeenCalled()
+    scope = 'real-only'
+    await act(async()=>{ button.click() })
+    expect(create).not.toHaveBeenCalled()
+    expect(el.textContent).not.toContain('创建虚拟屏')
   })
 
   it('仅有无障碍且系统当前报告不能建屏时，不谎报已准备且不自动申请权限', async () => {

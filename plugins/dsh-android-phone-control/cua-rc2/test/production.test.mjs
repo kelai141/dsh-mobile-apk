@@ -227,7 +227,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.ok(state.reads>=beforeColdReads+16,'missing allocation, fourteen delayed-window reads, then verified tree')
   assert.equal(state.delayedTreeSamples,0)
   assert.equal(shellCaps.permissions.accessibility,false)
-  assert.deepEqual(shellCaps.android,{screenId:'virtual-1',reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
+  assert.deepEqual(shellCaps.android,{screenId:'virtual-1',scope:'virtual-only',screens:['virtual-1'],reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
   assert.equal(state.prepareCalls,1,'lazy preparation occurs once after explicit Android scope/master')
   // The actual NativeToolRegistry execution pipeline includes the official
   // pre-execute/guard and application-scoped tool. The direct helper calls
