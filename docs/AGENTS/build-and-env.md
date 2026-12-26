@@ -435,6 +435,8 @@ node scripts/check-browser-syntax-floor.mjs --self-test
 
 WebView 83：快照与注入的最终 JS 以 `chrome83` 降级，保留原生可选链，去掉旧内核不能解析的逻辑赋值。Cordis 日志在没有 `WeakRef` 时只省略关联，不保留强引用。`dsh-host-web-compat` 单独兼容启动 HTML 的内联脚本和所缺浏览器 API；分段复用该内核的 ICU 接口。门禁通过不能代替用实际 WebView 冷启动、输入并打开终端和 PDF。
 
+旧内核验收要同时核对真实 UA、主文档入口错误与界面。低于 Chromium 83 时仅凭版本号不会阻止启动。可用 Chromium 74 验证首页脚本解析失败且持续空白时出现中英文 WebView 更新提示，兼容设备仍应直接进入工作台。仅有 HTTP 成功或 `dsh-boot-ready` 不算工作台可用。现有 `syntax_floor_ok` 的 94 是历史诊断阈值。兼容性验收见 [AVD 冷启动检查](candidate-avd.md)。
+
 `scripts/lib/browser-runtime-compat.mjs` 在降级副本中兼容 RC2 聊天锚点的隐藏祖先过滤、右栏的动画查询及订阅徽标的旧定位 hook。只改对应的调用点，不改 vendor 原件和全局 DOM 原型。升级时核对上游实际包和注入后的 `lib/client.js`，运行 `node --test scripts/browser-runtime-compat.test.mjs`，旧、新内核均需复查菜单、聊天上翻、徽标及右栏。
 
 单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。

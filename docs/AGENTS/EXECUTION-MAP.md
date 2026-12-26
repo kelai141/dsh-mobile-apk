@@ -751,6 +751,10 @@ Terminal output delivery (#591): `ConsoleSession` sends stripped PTY text throug
 
 **WebView 冻结自愈状态机（#1355 / #1513）**：置位（判定冻结 -> reload）与唯一复位（页面应答 -> onAck）收在 `FreezeRecoveryGate` 里，`onPageLoaded` 只重置计时**不复位**闸门；判据用可注入时钟直接跑状态转换，不再对源码文本切片——`app/src/main/java/com/dsharnessmobile/shell/FreezeRecoveryGate.kt:76#expect=fun%20tick(now%3A%20Long)%3A%20Action%20%7B`
 
+**旧 WebView 入口语法失败**。主页面的 `onPageStarted` 清理上一文档的提示并保存顶层地址。若 `onConsoleMessage` 收到已确认的本地引擎首页或其 `/assets/index-*.js` 入口的解析错误，`WebViewShim.EntrySyntaxFailure` 仅在实际 Chromium 主版本为 1 至 82 且错误指向 `?` 或 `.` 时记录该文档。原有错误日志和页面自救仍然生效。
+
+`EngineStartFlow` 复用前台 10 秒心跳。只有上述错误会启用 `BlankScreenGate.ENTRY_PROBE_SCRIPT`。即使脚本文本触发了 `dsh-boot-ready`，若同一文档连续两次加载完成、可见文字为空、没有可见的控件或媒体，`MainActivity.updateWebViewHint` 也会在主 WebView 上显示不拦截触摸的原生更新提示。空容器不算有效界面。探测失败不计为空白。发现有效内容、切换文档、引擎换代或渲染进程退出时收回提示。该分支不会重载页面、改动修复预算或访问外部地址。
+
 ### 旧 WebView 的开页与投影（#1919）
 
 - 可信界面经 `BrowserHost.command` 受理首开并返回带地址的暂存标签。宿主主线程拥有暂存标签、超时及前台选择。只有仍在册的同一实例同时收到远端成功回执和投影包时，才提交该标签。Agent 仍由捕获的会话和标签定址。

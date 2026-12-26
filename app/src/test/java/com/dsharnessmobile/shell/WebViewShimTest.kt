@@ -3,6 +3,7 @@ package com.dsharnessmobile.shell
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,6 +75,57 @@ class WebViewShimTest {
     assertEquals("unknown", WebViewShim.syntaxFloorStatus("", 94))
     assertEquals("false", WebViewShim.syntaxFloorStatus("93.0.4577.82", 94))
     assertEquals("true", WebViewShim.syntaxFloorStatus("99.0.4844.88", 94))
+  }
+
+  private fun withEngine(test: () -> Unit) {
+    EngineEndpoint.beginBinding()
+    EngineEndpoint.markGeneration(1)
+    try {
+      EngineEndpoint.publishReportedPort(4145, 1)
+      test()
+    } finally {
+      EngineEndpoint.invalidate()
+    }
+  }
+
+  private val entry = "http://127.0.0.1:4145/"
+  private val parseError = "Uncaught SyntaxError: Unexpected token ?"
+
+  @Test
+  fun webViewUpdateHintRequiresOldChromiumAndLocalEntrySyntaxFailure() = withEngine {
+    fun detect(major: Int = 74, top: String = entry, source: String = entry, error: String = parseError) =
+      WebViewShim.EntrySyntaxFailure.detect(major, top, source, error)
+    assertTrue(detect() != null)
+    assertTrue(detect(82, source = entry + "assets/index-Ciz7DZxv.js", error = parseError.dropLast(1) + "'.'") != null)
+    for (major in listOf(0, 83, 87, 93, 94, 110, 155)) assertNull(detect(major))
+    for (url in listOf("", "https://example.org/", "http://127.0.0.1:4146/", entry + "plugins/entry.js", entry + "preview")) {
+      assertNull(detect(top = url))
+      assertNull(detect(source = url))
+    }
+    assertNull(detect(source = entry + "assets/another.js"))
+    assertNull(detect(error = "SyntaxError: Unexpected token ?"))
+    assertNull(detect(error = "Uncaught TypeError: Unexpected token ?"))
+    assertNull(detect(error = "Uncaught SyntaxError: Unexpected token <"))
+    EngineEndpoint.invalidate()
+    assertNull(detect())
+  }
+
+  @Test
+  fun webViewUpdateHintWaitsForTwoEmptyBeatsAndYieldsToContentOrNavigation() = withEngine {
+    val failure = requireNotNull(WebViewShim.EntrySyntaxFailure.detect(74, entry, entry, parseError))
+    val empty = RenderProbe.parse("""{"root":-1,"text":0,"bundle":0,"emptyEntry":true}""")
+    assertEquals(WebViewShim.EntrySyntaxFailure.Hint.WAIT, failure.observe(entry, empty))
+    assertEquals(WebViewShim.EntrySyntaxFailure.Hint.WAIT, failure.observe(entry, RenderProbe.parse(null)))
+    assertEquals(WebViewShim.EntrySyntaxFailure.Hint.WAIT, failure.observe(entry, empty))
+    assertEquals(WebViewShim.EntrySyntaxFailure.Hint.SHOW, failure.observe(entry, empty.copy(root = 1)))
+    for (probe in listOf(empty.copy(text = 1), empty.copy(root = 1, emptyEntry = false), RenderProbe.parse("{}"), RenderProbe.parse("""{"emptyEntry":true}"""))) {
+      assertEquals(WebViewShim.EntrySyntaxFailure.Hint.CLEAR, failure.observe(entry, probe))
+    }
+    assertEquals(WebViewShim.EntrySyntaxFailure.Hint.CLEAR, failure.observe(entry + "preview", empty))
+    EngineEndpoint.beginBinding()
+    EngineEndpoint.markGeneration(2)
+    EngineEndpoint.publishReportedPort(4145, 2)
+    assertEquals(WebViewShim.EntrySyntaxFailure.Hint.CLEAR, failure.observe(entry, empty))
   }
 
   // ── 单面真源契约 ────────────────────────────────────────────────────
