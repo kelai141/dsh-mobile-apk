@@ -27,7 +27,7 @@ import { installAndroidSessionFlock } from './source-build/install-android-sessi
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const ABI = process.argv[2] ?? 'arm64'
 if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snapshot-013.mjs <arm64|x86_64>'); process.exit(1) }
-
+const code94Cua = (process.env.DSH_RC2_CUA_LOCAL === 'true' || process.env.DSH_RC2_CUA94 === 'true') && (await import('./source-build/harness-candidate.mjs')).localCuaStage(ROOT, ABI)
 // ── 0. Windows 宿主自动转入 WSL 内执行（0.13.5 W5）────────────────────────
 // 依据（2026-09-10 实测）：同一 125 MB 基座解压在 ext4 是 3.5 s、在 9p(/mnt/d) 是 86.8 s
 // （CPU 时间相同，差 25 倍）；而 Windows 经 \\wsl.localhost 访问 ext4 的小文件 I/O 反而比
@@ -36,7 +36,7 @@ if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snap
 // 只有最终 tar.xz 写回 D:。故 Windows 上直接把自己重新执行进 WSL。
 // DSH_NO_WSL_REEXEC=1 跳过（调试/无 WSL 环境回退到旧的 D: 工作区）。
 if (process.platform === 'win32' && process.env.DSH_NO_WSL_REEXEC !== '1') {
-  const forwarded = Object.fromEntries(['DSH_SNAPSHOT_STAGE', 'SOURCE_DATE_EPOCH', 'DSH_INJECT_PRESET', 'DSH_ANDROID_SESSION_FLOCK']
+  const forwarded = Object.fromEntries(['DSH_SNAPSHOT_STAGE', 'SOURCE_DATE_EPOCH', 'DSH_INJECT_PRESET', 'DSH_ANDROID_SESSION_FLOCK', 'DSH_RC2_CUA_LOCAL', 'DSH_CANDIDATE_VERSION']
     .filter((key) => process.env[key]).map((key) => [key, process.env[key]]))
   const command = wslNodeCommand(wslPath(ROOT), 'scripts/build-snapshot-013.mjs', [ABI], forwarded)
   log0('Windows 宿主 → 转入 WSL 内执行（工作区落 ext4）')
@@ -342,7 +342,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   // 施加后复查（防 exit 0 但补丁缺席的半成品；包含精确多文件 verifier）
   const checked = execSync(`node "${script}" "${stageRoot}" --check --scope engine`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   process.stdout.write(checked)
-  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true') {
+  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true' || code94Cua) {
     const { patchManagedAgentLoop } = await import('../plugins/dsh-android-phone-control/cua-rc2/stage.mjs')
     patchManagedAgentLoop(stageRoot)
     log('managed RC2 CUA pre-capture lifecycle seam verified')
@@ -395,10 +395,10 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   log('引擎树补丁行为回归 external-draft-conversation-seam-J1: PASS')
 }
 
-// ── 0f-1b. 浏览器语法下限降级（0.14.1 块C）：把已下载的 dist 与全部 client.js 降到 chrome87 ──
-// 真因（产物级实证，详档 docs/0.14.1-preview-LEGACY-AND-PERF.md §1.2）：上游 dsh-web-frontend 的
-// 入口 chunk 含 ES2022 类静态块 static{}（Chromium 94+ 才有），WebView <94 解析期抛 SyntaxError →
-// 整个入口模块一行不执行 → 纯白、无报错、引擎健康。自 0.13.3 起每个发布版本都有。
+// ── 0f-1b. 浏览器语法下限降级：dist 和 client.js 与最终注入共用一个目标 ──
+import { BROWSER_TARGET } from './lib/browser-syntax-target.mjs'
+// 上游 dsh-web-frontend 入口含 ES2022 类静态块时，WebView <94 会在解析时抛错，导致引擎健康但界面空白。
+// 产物级复现见 docs/0.14.1-preview-LEGACY-AND-PERF.md §1.2。
 // 为什么在构建链而不是改上游 target：我们**从不构建上游前端**，dsh-web-frontend/dist 是从 npm 下载的
 // tarball（engine-overlay.json:287 / overlayTgz:196-217），vite.config.ts 根本不在快照里。上游 3 个
 // dist 产物 + 上游各包自带 client.js 的构建配置都不在我们手里 → 唯一合法落点就是构建期对已下载产物降级。
@@ -433,7 +433,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   if (r.stdout) process.stdout.write(r.stdout)
   if (r.stderr) process.stderr.write(r.stderr)
   if (r.status !== 0) {
-    console.error('[语法下限降级失败] chrome87 降级未成功（exit ' + r.status + '）——快照不可发布')
+    console.error(`[语法下限降级失败] ${BROWSER_TARGET} 降级未成功（exit ${r.status}）——快照不可发布`)
     process.exit(1)
   }
   // 契约字段：`files=` 清单条数、`changed=` 真正被改写的条数。
@@ -461,7 +461,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
     console.error('[语法下限降级失败] 降级后复扫未全绿（exit ' + scan.status + '）——快照不可发布')
     process.exit(1)
   }
-  log(`浏览器语法下限降级就位（chrome87；扫描 ${scannedFiles} 个浏览器面文件，改写 ${degradedFiles} 个，降级后复扫全绿）`)
+  log(`浏览器语法下限降级就位（${BROWSER_TARGET}，扫描 ${scannedFiles} 个浏览器面文件，改写 ${degradedFiles} 个，降级后复扫全绿）`)
 }
 
 

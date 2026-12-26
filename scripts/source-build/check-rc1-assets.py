@@ -53,6 +53,18 @@ def fetch(job):
         stream.write(payload)
 
 
+def populate_assets(assets, expected, *, fill_missing=False, download=fetch):
+    # Existing caches are offline by default. Local dual-ABI builds can fill in
+    # the other Koffi package, but never replace or silently repair stale bytes.
+    if assets.exists() and not fill_missing:
+        return
+    assets.mkdir(exist_ok=True)
+    missing = [(assets / file, spec) for file, spec in expected.items() if not (assets / file).exists()]
+    if missing:
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(download, missing))
+
+
 def stage(assets, expected, approved, cache):
     # Materialize only in a fresh cache. Verify the set digest before parsing
     # even one tar member or writing cache-hit sidecars.
@@ -153,10 +165,7 @@ def main():
     contract = json.loads((ROOT / "scripts/contract.json").read_text())
     expected = inventory(overlay, sys.argv[2])
     assets = Path(sys.argv[1])
-    if not assets.exists():
-        assets.mkdir()
-        with ThreadPoolExecutor(6) as pool:
-            list(pool.map(fetch, [(assets / f, spec) for f, spec in expected.items()]))
+    populate_assets(assets, expected, fill_missing=os.environ.get("DSH_RC2_CUA_LOCAL") == "true")
     cache = ROOT / ".deploy-tmp/engine-overlay"
     hashes = stage(assets, expected, lock["assetsSha256"][sys.argv[2]], cache)
     report = inspect(cache, expected, ROOT / contract["upstreamRepo"], lock)

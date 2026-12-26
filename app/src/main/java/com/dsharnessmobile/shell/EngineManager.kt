@@ -1161,7 +1161,18 @@ class EngineManager(private val context: Context, private val pickToken: String?
    */
   private fun seedPhoneControlPreset(privateDsh: File) {
     try {
+      // Managed RC2 never seeds legacy tools. Only a stock, incomplete
+      // pre-upgrade skill directory may move outside the preset scanner.
+      if (BuildConfig.PHONE_CONTROL_CUA) return ManagedCuaPresetMigration.archiveIfStock(privateDsh)
       val dir = File(File(privateDsh, ".agent-presets"), "phone-control")
+      val composition = File(dir, "agent.cordis.yml")
+      val shipped = File(
+        context.filesDir,
+        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-presets/presets/standard/agent.cordis.yml",
+      )
+      // Some engine bundles do not ship the legacy standard composition.
+      // Creating even a skill directory in that case leaves a broken preset.
+      if (!composition.isFile && !shipped.isFile) return
       // SKILL.md 是我们管理的纪律文案：每次启动都刷新（保证升级后纪律立即生效）；
       // preset.yml / agent.cordis.yml 只在缺失时播种，保留用户可能的改动。
       val skillDir = File(dir, "skills/phone-control").apply { mkdirs() }
@@ -1185,7 +1196,6 @@ class EngineManager(private val context: Context, private val pickToken: String?
       // （与缺 frontmatter 并列的两处缺陷之一）。结构化后处理：照抄上游 cordis 预设的
       // 写法注入 customSkillDirs（指向本预设 skills/ 目录，baseUrl 相对解析）；
       // 已注入则跳过（幂等）。置于 preset.yml 早退之前——存量用户的升级路径也覆盖。
-      val composition = File(dir, "agent.cordis.yml")
       if (composition.exists()) {
         val text = composition.readText()
         if (text.contains("- id: skill-filesystem") && !text.contains("customSkillDirs")) {
@@ -1204,18 +1214,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
           }
         }
       }
-      if (File(dir, "preset.yml").exists()) return
-      val shipped = File(
-        context.filesDir,
-        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-presets/presets/standard/agent.cordis.yml",
-      )
-      if (!shipped.isFile) {
-        Log.w(TAG, "phone-control preset skipped: shipped standard composition absent at " + shipped.absolutePath)
-        return
-      }
       // #1609：播种的两份文件同样走原子写——幂等早退判据是 preset.yml 存在，
       // 半份 preset.yml 会让「已播种」判据成立却永远加载失败（且不再重试）。
-      AtomicFileReplace.writeText(File(dir, "agent.cordis.yml"), shipped.readText())
+      if (!composition.exists()) AtomicFileReplace.writeText(composition, shipped.readText())
+      if (File(dir, "preset.yml").exists()) return
       AtomicFileReplace.writeText(
         File(dir, "preset.yml"),
         "name: 手机操控\n" +
