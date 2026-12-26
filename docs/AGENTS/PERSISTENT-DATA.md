@@ -32,6 +32,8 @@ The shell starts `dsh web`; the relevant installed file is `home/.dsh/profiles/w
 
 This is a snapshot transaction, not a separate preference reset or post-start YAML rewrite. No master switch or connector permission is inferred from a mounted plugin. The user's HOME-level patch is still a later layer. Neither it, credentials, sessions nor the screen-access setting is edited by this migration. Headless is not another Android UI: it only receives the migration if its own staged profile actually implements the managed contract.
 
+Managed builds skip `EngineManager.seedPhoneControlPreset` before accessing the legacy `.agent-presets/phone-control` directory. Existing user presets remain on disk. The official provider is available to ordinary sessions through the managed profile. Legacy builds require an existing composition or a shipped standard composition before writing any files in the preset directory. Recreating a missing `preset.yml` preserves the existing composition.
+
 ## Durable recovery records and authorities
 
 | Record | Physical location | Writer → consumer | Meaning |
