@@ -11,7 +11,7 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
     val service = DeviceControlService.nativePlatformService() ?: return emptyList()
     val platform = NativeAccessibilityPlatform(service)
     return a11yOperations(
-      managedVirtual = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA && displayId > 0,
+      managed = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA,
       gestures = platform.pointGesturesSupported(displayId),
       screenshots = platform.screenshotsSupported(displayId),
       global = platform.globalActionsSupported(displayId),

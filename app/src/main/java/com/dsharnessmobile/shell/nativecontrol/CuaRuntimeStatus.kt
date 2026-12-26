@@ -1,10 +1,18 @@
 package com.dsharnessmobile.shell.nativecontrol
 
+import com.dsharnessmobile.shell.ScreenScope
+import com.dsharnessmobile.shell.ScreenTargets
 import org.json.JSONObject
 
 /** Discovery is not authorization. The actual gate still checks Rust, the display and the lease. */
-internal data class CuaRuntimeStatus(val enabled: Boolean, val connectorReady: Boolean, val revision: String) {
+internal data class CuaRuntimeStatus(
+  val enabled: Boolean, val connectorReady: Boolean, val revision: String,
+  val scope: ScreenScope = ScreenScope.VIRTUAL_ONLY,
+) {
   fun admits(value: String?) = enabled && connectorReady && value != null && revision == value
+  fun allows(screen: String) = enabled && connectorReady &&
+    (screen == ScreenTargets.REAL || screen == ScreenTargets.VIRTUAL) && scope.allows(screen)
+  fun admits(value: String?, screen: String) = admits(value) && allows(screen)
   fun response() = JSONObject().put("protocolVersion", 1).put("ok", true).put("executed", "no")
     .put("screenId", JSONObject.NULL).put("code", "cua-status").put("enabled", enabled)
     .put("connectorReady", connectorReady).put("revision", revision)
@@ -46,13 +54,13 @@ internal fun cuaCanBegin(allowed: Boolean, systemGranted: Boolean, bound: Boolea
   allowed && systemGranted && !bound && !pending && retryDue
 
 /** A managed CUA target binds all package operations to one verified tree reader. */
-internal fun a11yOperations(managedVirtual: Boolean, gestures: Boolean, screenshots: Boolean,
+internal fun a11yOperations(managed: Boolean, gestures: Boolean, screenshots: Boolean,
   global: Boolean, tree: Boolean): List<String> = buildList {
-  if (!managedVirtual && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
+  if (!managed && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
   // No valid A11y tree = shell may own the entire bound target. A free-standing A11y
   // screenshot would win Rust's A11yPreferred selection and violate the shell reader.
-  if (screenshots && (!managedVirtual || tree)) addAll(listOf("screenshot", "readRegion"))
-  if (global && (!managedVirtual || tree)) add("global")
+  if (screenshots && (!managed || tree)) addAll(listOf("screenshot", "readRegion"))
+  if (global && !managed) add("global")
   if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
 }
 

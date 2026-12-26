@@ -431,7 +431,7 @@
     "K07 -> K06 ScreenScope | `VdisplayController` 在固定 argv 执行前复查 `ScreenScopePrefs`；显式 target 直接解析，不得被 selected 覆盖",
     "K07 -> K08 浏览器宿主 | 同一套「可信舞台几何 → 原生 SurfaceView」与无 catch 的 onMain 是两份同款实现",
     "K07 -> MainActivity 生命周期 | 建宿主与浮窗、onStart 回挂、onStop 换浮窗并停 reaper、onDestroy 拆宿主",
-    "K07 -> ShizukuTransport | 建屏前必须 ensureBound，输入/拉起/SF token 反查全走 runController 的固定 argv",
+    "K07 -> ShizukuTransport | 旧版 Shizuku 建屏分支调用 ensureBound，托管 CUA 自有屏直接由 DisplayManager 分配。特权输入、拉起与 SF token 反查仍需独立授权",
     "K07 -> 原生虚拟屏执行面 | vd 工具的计划由 `NativeVdisplayExecution` 绑定别名与 generation，再调 `VdisplayController.executeAuthorized`；`DeviceControlService` 已无 vd 分支",
     "K07 -> 可信侧栏面板 | phone-control 每 2 秒轮询 vdisplayStatus 与 shizukuStatus，vdisplay 客户端每帧推 vdisplayBounds",
     "K07 -> 手机工具面 phone-control | vd 工具（create/destroy/status/launch）由 phone-control 注册，状态以原生 `vdInfo` 为准；旧 vdisplay 插件与 `status.ts` 已删除",

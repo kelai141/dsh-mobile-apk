@@ -329,13 +329,13 @@ object VdisplayController {
         .put("guidance", "虚拟屏幕 ${first.alias.removePrefix("virtual-")} 已激活（Android displayId=${first.displayId}）。")
     }
     if (managed) {
-      val canPrepare = PhoneControlCua.status(appContext).let { it.enabled && it.connectorReady }
+      val canPrepare = PhoneControlCua.status(appContext).allows(ScreenTargets.VIRTUAL)
       return out.put("ok", canPrepare).put("state", if (canPrepare) "ready" else "blocked")
         .put("code", if (canPrepare) "vdisplay-ready" else "cua-unavailable")
         .put("guidance", if (canPrepare) UiText.t(context, "可尝试由应用自身创建虚拟屏，仍取决于系统允许的显示能力。",
           "The app may create its own virtual screen if Android permits it.")
-          else UiText.t(context, "请启用手机控制、选择仅虚拟屏幕，并连接已授权的通道。",
-            "Enable phone control, select Virtual only, and connect an authorized channel."))
+          else UiText.t(context, "请启用手机控制，选择允许虚拟屏幕的范围，并连接已授权的通道。",
+            "Enable phone control, allow virtual screens, and connect an authorized channel."))
     }
     if (privileged.optBoolean("ok")) {
       val shizukuIsRoot = privileged.optInt("uid", -1) == RootGrant.ROOT_UID

@@ -2019,7 +2019,7 @@ class MainActivity : ComponentActivity() {
         onBrowserHostIdentity = { payload -> browserHost.identity(payload) },
         onVdisplayStatus = { VdisplayController.status(this).toString() },
         onVdisplayReviewPage = {
-          val accepted = PhoneControlCua.status(this).let { it.enabled && it.connectorReady } &&
+          val accepted = PhoneControlCua.status(this).allows(ScreenTargets.VIRTUAL) &&
             VdisplayController.nativeDisplayAllocations().any { it.alias == "virtual-1" && it.display.displayId > 0 }
           if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
           org.json.JSONObject().put("requested", accepted).toString()

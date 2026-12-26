@@ -1,5 +1,6 @@
 package com.dsharnessmobile.shell.nativecontrol
 
+import com.dsharnessmobile.shell.ScreenTargets
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
@@ -55,17 +56,19 @@ internal class NativeControlDispatcher(
     if (request.optString("method") == "cuaPrepareVirtual") {
       fun reply(code: String, outcome: String) = error(code, outcome).put("protocolVersion", 1)
       val prepare = cuaPrepareVirtual ?: return reply("cua-unmanaged", "no")
-      if (revision == null || cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true)
+      fun admitted() = cuaStatus?.invoke()?.admits(revision, ScreenTargets.VIRTUAL) == true
+      if (revision == null || cancellation.isCancelled() || !admitted())
         return reply("cua-unavailable", "no")
       val result = prepare(revision, request.opt("cuaStarter") as? String, CuaPrepareCancellation(
-        peer = { cancellation.isCancelled() }, current = { cuaStatus?.invoke()?.admits(revision) == true }))
-      if (cancellation.isCancelled() || cuaStatus?.invoke()?.admits(revision) != true)
+        peer = { cancellation.isCancelled() }, current = ::admitted))
+      if (cancellation.isCancelled() || !admitted())
         return reply("cua-authorization-changed", result.optString("executed", "unknown"))
       if (!result.optBoolean("ok") && !result.has("screenId")) result.put("screenId", JSONObject.NULL)
       return result.put("protocolVersion", 1)
     }
     val bound = request.has("expectedRevision") && (revision != null || cuaStatus != null)
-    fun current() = !bound || cuaStatus?.invoke()?.admits(revision) == true
+    val screen = request.optString("screenId")
+    fun current() = !bound || cuaStatus?.invoke()?.admits(revision, screen) == true
     fun unavailable(executed: String) = error("cua-unavailable", executed)
       .put("protocolVersion", NativeControlFrames.PROTOCOL_VERSION).put("callId", request.opt("callId"))
     // This private socket is shared with separate browser, WebView and shell tools.
@@ -75,8 +78,7 @@ internal class NativeControlDispatcher(
     val op = request.optString("operation")
     if (managed && execute && (bound || !independentOp(op)) &&
       (!bound || revision == null || request.optString("cuaReader") !in setOf("a11y", "shizuku") ||
-        request.optString("screenId") != "virtual-1" ||
-        op !in setOf("snapshot", "screenshot", "click", "setText"))) return unavailable("no")
+        !request.has("generation") || !managedArguments(op, request.optJSONObject("args")))) return unavailable("no")
     if (!current()) return unavailable("no")
     val response = when (request.getString("method")) {
       "cuaStatus" -> cuaStatus?.invoke()?.response() ?: error("cua-unmanaged", "no")
@@ -123,6 +125,34 @@ internal class NativeControlDispatcher(
     "prepareEnvironment",
   )
 
+  // Only the four explicit operations emitted by the official Android provider.
+  // A valid reader/lease cannot promote a node edit to point or focused input.
+  private fun managedArguments(operation: String, args: JSONObject?): Boolean {
+    val ref = args?.opt("ref") as? String
+    return when (operation) {
+      "snapshot" -> args == null || args.length() == 0
+      "screenshot" -> args?.length() == 1 && args.opt("format") == "png"
+      "click" -> !ref.isNullOrEmpty() && args?.length() == 1
+      "setText" -> !ref.isNullOrEmpty() && args?.length() == 3 && args.opt("text") is String && args.opt("clear") == true
+      else -> false
+    }
+  }
+
+  /** Pin one target across prepare, commit and the one-shot platform permit.
+   * validateDispatch returns the screen plan without the resolved node path. */
+  private class ManagedTarget(request: JSONObject, private val displayId: Int) {
+    val screen = request.getString("screenId")
+    val operation = request.getString("operation")
+    val generation = request.getString("generation")
+    val epoch = request.getString("epoch")
+    fun matches(plan: JSONObject, requireNode: Boolean): Boolean =
+      plan.opt("screenId") == screen && plan.opt("displayId") == displayId &&
+        (screen == ScreenTargets.REAL && displayId == ScreenTargets.REAL_DISPLAY_ID ||
+          screen == ScreenTargets.VIRTUAL && displayId > 0) &&
+        plan.opt("operation") == operation && plan.opt("generation") == generation && plan.opt("epoch") == epoch &&
+        (!requireNode || operation != "click" && operation != "setText" || plan.optJSONObject("nodeTarget") != null)
+  }
+
   private fun execute(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {
     val callId = request.getString("callId")
     if (cancellation.isCancelled()) return error("cancelled-before-admission", "no")
@@ -153,8 +183,10 @@ internal class NativeControlDispatcher(
     val expectedRevision = request.opt("expectedRevision") as? String
     val cuaReader = request.opt("cuaReader") as? String
     if (cuaReader != null && plan.opt("backend") != cuaReader) return withdraw(callId, "cua-reader-mismatch")
+    val target = if (cuaStatus != null && expectedRevision != null)
+      ManagedTarget(request, plan.optInt("displayId", -1)) else null
     if (cuaStatus != null && (plan.optString("operation") != request.optString("operation") ||
-      (expectedRevision != null && (plan.optString("screenId") != "virtual-1" || plan.optInt("displayId", 0) <= 0))))
+      target?.matches(plan, requireNode = true) == false))
       return withdraw(callId, "cua-target-mismatch")
     if (expectedRevision != null && plan.opt("revision") != expectedRevision) return withdraw(callId, "stale-target")
     if (cancellation.isCancelled()) return exchange("cancel", callId)
@@ -178,7 +210,7 @@ internal class NativeControlDispatcher(
       return committed
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(request.optLong("timeoutMs", 15_000L))
-    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision, request.opt("cuaRevision") as? String, cuaReader)
+    return dispatchCommitted(callId, committed, cancellation, deadline, expectedRevision, request.opt("cuaRevision") as? String, cuaReader, target)
   }
 
   private fun fallback(callId: String, original: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject? {
@@ -189,10 +221,14 @@ internal class NativeControlDispatcher(
   }
 
   private fun dispatchCommitted(callId: String, committed: JSONObject,
-    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?, cuaRevision: String? = null, cuaReader: String? = null): JSONObject {
+    cancellation: NativeControlSocketServer.Cancellation, deadline: Long, expectedRevision: String?, cuaRevision: String? = null,
+    cuaReader: String? = null, target: ManagedTarget? = null): JSONObject {
     val committedPlan = committed.optJSONObject("plan") ?: return settle(callId, error("missing-dispatch-plan", "unknown"))
     if (cuaReader != null && committedPlan.opt("backend") != cuaReader)
       return settle(callId, error("cua-reader-mismatch", "no").put("screenId", committedPlan.opt("screenId") ?: JSONObject.NULL))
+    if (target != null && (!target.matches(committedPlan, requireNode = true) ||
+        committedPlan.opt("revision") != expectedRevision || cuaStatus?.invoke()?.admits(cuaRevision, target.screen) != true))
+      return settle(callId, error("cua-target-mismatch", "no").put("screenId", target.screen))
     val nativeArgs = committedPlan.optJSONObject("args")
       ?: return settle(callId, error("missing-native-arguments", "no")
         .put("screenId", committedPlan.opt("screenId") ?: JSONObject.NULL))
@@ -211,7 +247,8 @@ internal class NativeControlDispatcher(
         val currentPlan = check.optJSONObject("plan")
         val matchesBinding = expectedRevision == null || (currentPlan?.opt("revision") == expectedRevision &&
           (cuaReader == null || currentPlan?.opt("backend") == cuaReader) &&
-          (cuaStatus == null || cuaStatus.invoke().admits(cuaRevision)))
+          (cuaStatus == null || target != null && currentPlan != null && target.matches(currentPlan, requireNode = false) &&
+            cuaStatus.invoke().admits(cuaRevision, target.screen)))
         // Fact capture and Rust validation may block for a while. Recheck the live peer
         // and deadline immediately before returning the one-shot platform permit.
         val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" &&

@@ -501,6 +501,16 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     return window or capture
   }
 
+  override fun cuaRealCapabilities(deadlineMs: Long): Int {
+    if (!nativeInputCallerAllowed()) return 0
+    val now = SystemClock.elapsedRealtime()
+    val deadline = minOf(deadlineMs, now + 2_000L)
+    if (now >= deadline) return 0
+    val window = NativeShizukuTree.realWindowCapabilities(deadline)
+    if (window and 2 == 0 || SystemClock.elapsedRealtime() >= deadline) return 0
+    return window or if (NativeShizukuCapture.available(0, "real", deadline)) 8 else 0
+  }
+
   override fun nativeDisplayCapabilities(displayId: Int, alias: String): Int {
     if (!nativeInputCallerAllowed() || displayId < 0) return 0
     if (displayId == 0) return nativeInputCapabilities()

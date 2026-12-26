@@ -9,6 +9,9 @@ import com.dsharnessmobile.shell.DeviceControlService
 import com.dsharnessmobile.shell.systemAccessibilityEnabled
 import com.dsharnessmobile.shell.VdisplayController
 import com.dsharnessmobile.shell.RootGrant
+import com.dsharnessmobile.shell.PhoneControlCua
+import com.dsharnessmobile.shell.ScreenScope
+import com.dsharnessmobile.shell.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -21,6 +24,10 @@ internal class NativePlatformFacts(
   private val shizuku: NativeShizukuFacts = NativeShizukuFacts.shared,
 ) : NativeControlDispatcher.Facts {
   override fun capture(): JSONObject {
+    val scopeWire = scope()
+    val screenScope = ScreenScope.fromWire(scopeWire)
+    val managed = BuildConfig.PHONE_CONTROL_CUA
+    val screenAccess = !managed || PhoneControlCua.enabled(context)
     val manager = context.getSystemService(DisplayManager::class.java)
     val screens = JSONObject()
     val displaySupport = JSONObject()
@@ -42,7 +49,10 @@ internal class NativePlatformFacts(
         .put("height", size.y).put("rotation", rotation)
       if (allocationId != null) screen.put("allocationId", allocationId.toString())
       screens.put(alias, screen)
-      val available = execution.supportedOperations(displayId)
+      // Geometry is used by the Rust policy. Do not even probe an accessibility
+      // root outside the user's current scope or while managed control is off.
+      val available = if (!managed || screenAccess && screenScope.allows(alias))
+        execution.supportedOperations(displayId) else emptyList()
       operations.addAll(available)
       displaySupport.put(displayId.toString(), available.isNotEmpty())
       displayOperations.put(displayId.toString(), JSONArray(available))
@@ -62,7 +72,7 @@ internal class NativePlatformFacts(
       null -> "unknown"
     }
     val online = if (DeviceControlService.nativePlatformService() != null) "yes" else "no"
-    val shizukuFacts = if (com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA)
+    val shizukuFacts = if (managed)
       shizuku.snapshotForAllocations(allocations.associate { it.display.displayId to (it.alias to it.allocationId) })
     else shizuku.snapshot()
     // per-display 事实只对「本应用此刻仍注册」的屏成立：真实屏恰好是 display 0，
@@ -73,7 +83,10 @@ internal class NativePlatformFacts(
       val live = JSONObject()
       for (key in measured.keys()) {
         val id = key.toIntOrNull() ?: continue
-        if (id == Display.DEFAULT_DISPLAY || id in registeredDisplayIds) live.put(key, measured.get(key))
+        val registered = id == Display.DEFAULT_DISPLAY || id in registeredDisplayIds
+        val inScope = if (id == Display.DEFAULT_DISPLAY) screenScope != ScreenScope.VIRTUAL_ONLY
+          else screenScope != ScreenScope.REAL_ONLY
+        if (registered && (!managed || screenAccess && inScope)) live.put(key, measured.get(key))
       }
       if (live.length() > 0) {
         shizukuFacts.put("displayOperations", live)
@@ -109,7 +122,7 @@ internal class NativePlatformFacts(
       for (operation in listOf("vdCreate", "vdDestroy", "vdInfo", "vdLaunch", "vdLaunchApp")) supported.put(operation)
       shizukuFacts.put("supportedOps", JSONObject().put("state", "known").put("ops", supported))
     }
-    return JSONObject().put("scope", scope()).put("observedAtMs", System.currentTimeMillis())
+    return JSONObject().put("scope", scopeWire).put("observedAtMs", System.currentTimeMillis())
       .put("screens", screens)
       .put("a11y", JSONObject().put("enabled", enabled).put("online", online)
         .put("supportedOps", JSONObject().put("state", "known").put("ops", JSONArray(operations.toList())))

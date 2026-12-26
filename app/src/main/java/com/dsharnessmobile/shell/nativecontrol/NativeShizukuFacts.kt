@@ -104,6 +104,9 @@ internal class NativeShizukuFacts(
   private var realText: Timed<Boolean>? = null
   private var realTree: Timed<Boolean>? = null
   private var featureBits: Timed<Int>? = null
+  // Managed display 0 uses the same passive bit layout as a virtual display,
+  // but has no virtual allocation or focused-editor/coordinate evidence.
+  private var managedReal: Timed<Int>? = null
 
   /**
    * per-display 实测能力：displayId -> (alias, bits)。
@@ -257,14 +260,37 @@ internal class NativeShizukuFacts(
     featureBits = bits?.let { Timed(it, token.takenAtMs) }
   }
 
+  fun onCuaRealCapabilities(token: LinkToken, bits: Int) = synchronized(lock) {
+    if (!open(token) || !shellReady(clock()) || managedReal?.let { token.takenAtMs < it.atMs } == true) return
+    val passive = cuaPassiveDisplayBits(bits)
+    managedReal = Timed(if (passive and 2 != 0) passive else 0, token.takenAtMs)
+  }
+
+  /** A scope/master change invalidates both sets of observations while retaining
+   * the owner's shared Binder. An old ticket cannot republish a late window. */
+  fun forgetCuaDisplays() = synchronized(lock) {
+    displayBits = null
+    realTap = null
+    realText = null
+    realTree = null
+    featureBits = null
+    invalidate()
+  }
+
   fun permitsFeature(token: LinkToken, bit: Int): Boolean = synchronized(lock) {
     token.generation == currentGeneration && token.epoch == epoch && readyFeature(bit, clock())
   }
 
-  private fun readyFeature(bit: Int, now: Long): Boolean =
-    listOf(installed, running, granted, bound, functionalReady).all { tri(it, now) == "yes" } &&
-      serverUid?.let { it.value == 2000 && fresh(it.atMs, now) } == true &&
-      featureBits?.let { fresh(it.atMs, now) && it.value and bit != 0 } == true
+  private fun readyFeature(bit: Int, now: Long): Boolean {
+    if (!shellReady(now)) return false
+    managedReal?.let {
+      // The real adapter uses connection feature 32 for a verified node path
+      // and 8 for capture. Neither permits point input or focused-editor text.
+      val required = when (bit) { 32 -> 4; 8 -> 8; else -> return false }
+      return fresh(it.atMs, now) && it.value and required != 0
+    }
+    return featureBits?.let { fresh(it.atMs, now) && it.value and bit != 0 } == true
+  }
 
   fun permitsRealTap(token: LinkToken): Boolean = synchronized(lock) {
     val now = clock()
@@ -308,7 +334,7 @@ internal class NativeShizukuFacts(
       val now = clock()
       if (!shellReady(now)) return@synchronized false
       val measured = displayOpsAt(now)[displayId] ?: return@synchronized false
-      if (displayId != 0 && displayAlias(now, displayId) != alias) return@synchronized false
+      if (if (displayId == 0) alias != "real" else displayAlias(now, displayId) != alias) return@synchronized false
       when (operation) {
         // "read" 是节点动作前的只读核对，不是独立 op：它要求该屏测到节点能力。
         "read" -> "nodeText" in measured
@@ -367,6 +393,10 @@ internal class NativeShizukuFacts(
 
   /** 真实屏（display 0）当前可派的 op；每条都来自各自实测的位，互不推导。 */
   private fun realOps(now: Long): List<String> = buildList {
+    managedReal?.let {
+      if (shellReady(now) && fresh(it.atMs, now)) addAll(displayOps(it.value))
+      return@buildList
+    }
     if (readyForRealTap(now)) add("click")
     if (readyForRealText(now)) add("setText")
     if (readyForRealTree(now)) add("snapshot")
@@ -376,11 +406,11 @@ internal class NativeShizukuFacts(
   }
 
   /**
-   * 虚拟屏的 op 只由该屏实测的位图展开。五个位互相独立：
+   * 每块屏的 op 只由该屏实测的位图展开。五个位互相独立：
    * 1 = 焦点编辑器文本、2 = 原始树、4 = 节点读数/动作、8 = 原始帧、16 = 坐标手势。
    * 节点 setText 属于节点位，焦点文本属于文本位，两者不能互相顶替。
    */
-  private fun virtualOps(bits: Int): List<String> = buildList {
+  private fun displayOps(bits: Int): List<String> = buildList {
     if (bits and 1 != 0) add("setText")
     if (bits and 2 != 0) add("snapshot")
     // 节点位覆盖「按 window/path」的节点读数与动作（click/longClick/scroll/setText/nodeText）。
@@ -409,17 +439,17 @@ internal class NativeShizukuFacts(
     for ((id, capability) in measuredDisplays(now)) {
       if (id <= 0) continue
       // 一块屏测过就如实出现，哪怕这一轮四位全零：全零是「测过、但都不支持」，不是 unknown。
-      out[id] = virtualOps(capability.bits)
+      out[id] = displayOps(capability.bits)
     }
     return out
   }
 
   private fun readyForRealTap(now: Long): Boolean =
-    listOf(installed, running, granted, bound, functionalReady, realTap).all { tri(it, now) == "yes" } &&
+    managedReal == null && listOf(installed, running, granted, bound, functionalReady, realTap).all { tri(it, now) == "yes" } &&
       serverUid?.let { it.value == 2000 && fresh(it.atMs, now) } == true
 
   private fun readyForRealText(now: Long): Boolean =
-    listOf(installed, running, granted, bound, functionalReady, realText).all { tri(it, now) == "yes" } &&
+    managedReal == null && listOf(installed, running, granted, bound, functionalReady, realText).all { tri(it, now) == "yes" } &&
       serverUid?.let { it.value == 2000 && fresh(it.atMs, now) } == true
 
   private fun readyForRealTree(now: Long): Boolean =
@@ -480,9 +510,15 @@ internal class NativeShizukuFacts(
   internal fun snapshotAt(now: Long, allocations: Map<Int, Pair<String, Long>>? = null): JSONObject = synchronized(lock) {
     val measured = measuredDisplays(now)
     val perDisplay = displayOpsAt(now).filterKeys { id ->
-      allocations == null || id == 0 || measured[id]?.let { observation ->
-        observation.allocationId != null && allocations[id] == (observation.alias to observation.allocationId)
-      } == true
+      // A legacy diagnostics sample may expose focused text or coordinates.
+      // It cannot establish the managed display-0 tree, node or image evidence.
+      when {
+        allocations == null -> true
+        id == 0 -> managedReal != null
+        else -> measured[id]?.let { observation ->
+          observation.allocationId != null && allocations[id] == (observation.alias to observation.allocationId)
+        } == true
+      }
     }
     // supportedOps 是各屏可派 op 的并集（Rust 只在缺 displayOperations 时才回落到它）。
     // 列表顺序固定，便于判据与诊断对齐；内容只来自各屏实测，不补默认项。
@@ -534,6 +570,7 @@ internal class NativeShizukuFacts(
   }
 
   private fun clearConnection() {
+    managedReal = null
     bound = null
     functionalReady = null
     serverUid = null
@@ -545,6 +582,7 @@ internal class NativeShizukuFacts(
   }
 
   private fun invalidate() {
+    managedReal = null
     epoch += 1
   }
 

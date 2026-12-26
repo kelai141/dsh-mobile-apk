@@ -222,8 +222,13 @@ internal class NativeAccessibilityPlatform(
   fun screenshotsSupported(displayId: Int): Boolean = guardCapture(displayId) == null
   fun windowContentSupported(displayId: Int): Boolean {
     if (guardContent(displayId) != null) return false
-    if (!com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA || displayId <= 0) return true
-    if (Build.VERSION.SDK_INT < 30) return false
+    if (!com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA) return true
+    if (Build.VERSION.SDK_INT < 30) {
+      if (displayId != ScreenTargets.REAL_DISPLAY_ID) return false
+      val root = runCatching { service.rootInActiveWindow }.getOrNull() ?: return false
+      recycle(root)
+      return true
+    }
     return when (val selected = selectDisplayRoot(displayId,null)) {
       is RootResult.Ok -> { recycle(selected.root); true }
       is RootResult.Rejected -> false

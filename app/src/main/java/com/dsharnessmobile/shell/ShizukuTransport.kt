@@ -216,6 +216,7 @@ object ShizukuTransport {
     // in-flight read results must still pass the readiness epoch before publication.
     cuaReadinessEpoch.incrementAndGet()
     cuaPreparedWorker.queue.clear()
+    if (BuildConfig.PHONE_CONTROL_CUA) NativeShizukuFacts.shared.forgetCuaDisplays()
     activeAttempt?.let { abandonCuaPending(it) }
   }
 
@@ -1563,6 +1564,21 @@ object ShizukuTransport {
       connectedAt > 0 && configuredForAge == connectedAt
   }
 
+  /** A user toggle or scope change should not wait for the 10s idle heartbeat.
+   * Only an existing OS grant can connect, always on the bounded worker. */
+  internal fun refreshCuaConnection(context: Context) {
+    val app = context.applicationContext
+    val consent = PhoneControlCua.observationEpoch(app) ?: return
+    cuaHandoff.execute {
+      runCatching {
+        val current = { PhoneControlCua.observationEpoch(app) == consent }
+        if (!current()) return@runCatching
+        ensureCuaAuthorizedConnection(app, current)
+        if (current()) observeBoundCua(app)
+      }
+    }
+  }
+
   internal fun prepareCuaBoundOwner(context: Context) {
     val app = context.applicationContext
     val consent = PhoneControlCua.observationEpoch(app) ?: return
@@ -1631,6 +1647,7 @@ object ShizukuTransport {
     val readinessEpoch = cuaReadinessEpoch.get()
     val target = com.dsharnessmobile.shell.nativecontrol.PreparedCuaTarget(id, allocation, consent, ticket.generation, ticket.epoch, readinessEpoch)
     fun exact() = PhoneControlCua.observationEpoch(app) == consent && cuaReadinessEpoch.get() == readinessEpoch &&
+      ScreenScopePrefs.current(app).allows(ScreenTargets.VIRTUAL) &&
       NativeShizukuFacts.shared.token().sameConnectionAs(ticket) &&
       VdisplayController.isNativeDisplayAllocationCurrent("virtual-1", id, allocation)
     // Begin and enqueue together: an older caller paused after begin cannot later
@@ -1658,7 +1675,7 @@ object ShizukuTransport {
     }
   }
 
-  /** No Activity, binding, screenshots or editor/text reads: periodic facts for existing virtual windows. */
+  /** No Activity, binding, screenshots or editor/text reads. Probe only in-scope windows. */
   internal fun observeBoundCua(app: Context) { observeBoundCua(app, null, null) }
 
   private fun observeBoundCua(app: Context, target: com.dsharnessmobile.shell.nativecontrol.PreparedCuaTarget?,
@@ -1692,9 +1709,23 @@ object ShizukuTransport {
         uid = { runCatching { remote.uid() }.getOrNull() },
         windows = {
           val result = mutableMapOf<Int, com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities>()
+          val scope = ScreenScopePrefs.current(app)
+          // A virtual first-window refresh never performs a real-screen query or
+          // erases the last independently measured real-screen result.
+          if (target == null && current() && scope.allows(ScreenTargets.REAL) && cuaBindingAllowed(app, consent)) {
+            val deadline = SystemClock.elapsedRealtime() + 2_250L
+            val real = runCatching { remote.cuaRealCapabilities(deadline) }.getOrDefault(0)
+            if (current()) {
+              if (!cuaBindingAllowed(app, consent)) NativeShizukuFacts.shared.onGranted(ticket, null)
+              else NativeShizukuFacts.shared.onCuaRealCapabilities(ticket,
+                if (SystemClock.elapsedRealtime() < deadline) real else 0)
+            }
+          }
+          if (!scope.allows(ScreenTargets.VIRTUAL)) return@refreshBoundCua result
           for (allocation in VdisplayController.nativeDisplayAllocations().take(MAX_OBSERVED_DISPLAYS)) {
             val id = allocation.display.displayId
             if (!current() || id <= 0) continue
+            if (allocation.alias != ScreenTargets.VIRTUAL) continue
             if (target != null && (target.displayId != id || target.allocationId != allocation.allocationId ||
                 allocation.alias != "virtual-1")) continue
             // No pixels/text/editor or real-display query, only actual selected root and capture token.

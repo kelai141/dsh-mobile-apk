@@ -28,10 +28,10 @@ internal object PhoneControlCua {
     if (previous != binding) { revision++; previous = binding }
     return binding
   }
-  private fun Binding.ready() = scope == ScreenScope.VIRTUAL_ONLY && (a11y != null || shell != null)
+  private fun Binding.ready() = a11y != null || shell != null
 
   fun enabled(c: Context) = BuildConfig.PHONE_CONTROL_CUA && prefs(c).getBoolean(KEY, false)
-  fun observeAllowed(c: Context) = enabled(c) && ScreenScopePrefs.current(c) == ScreenScope.VIRTUAL_ONLY
+  fun observeAllowed(c: Context) = enabled(c)
 
   fun observationEpoch(c: Context): Long? {
     val epoch = consentEpoch
@@ -41,12 +41,12 @@ internal object PhoneControlCua {
     // No OS setting lookup, connector observation or permission request while off.
     if (!enabled(c)) return CuaRuntimeStatus(false, false, revision.toULong().toString())
     val state = read(c)
-    return CuaRuntimeStatus(state.enabled, state.ready(), revision.toULong().toString())
+    return CuaRuntimeStatus(state.enabled, state.ready(), revision.toULong().toString(), state.scope)
   }
 
   /** Final live consent at public DisplayManager entry; a cached privilege is not a grant. */
   fun admitsPrepare(c: Context, expected: String): Boolean {
-    if (!status(c).admits(expected)) return false
+    if (!status(c).admits(expected, ScreenTargets.VIRTUAL)) return false
     val a11y = systemAccessibilityEnabled(c) == true && DeviceControlService.connected()
     return a11y || ShizukuTransport.cuaAlreadyAuthorizedShell(c)
   }
@@ -96,8 +96,9 @@ internal object PhoneControlCua {
 
   /** A capability reply can only advertise a pending marker from the exact published allocation. */
   fun pendingStarter(c: Context, observed: JSONObject, response: JSONObject): String? {
-    if (!status(c).let { it.enabled && it.connectorReady } || observed.optString("scope") != "virtual-only" ||
-      response.optString("scope") != "virtual-only" || !response.optBoolean("ok")) return null
+    val state = status(c)
+    if (!state.allows(ScreenTargets.VIRTUAL) || observed.optString("scope") != state.scope.wire ||
+      response.optString("scope") != state.scope.wire || !response.optBoolean("ok")) return null
     val slot = observed.optJSONObject("screens")?.optJSONObject("virtual-1") ?: return null
     val id = slot.optInt("displayId",0)
     val allocation = slot.optString("allocationId").toLongOrNull() ?: return null
@@ -112,6 +113,7 @@ internal object PhoneControlCua {
     if (!BuildConfig.PHONE_CONTROL_CUA) return JSONObject().put("managed", false).toString()
     val state = read(c)
     return JSONObject().put("managed", true).put("enabled", state.enabled).put("connectorReady", state.ready())
+      .put("supportsReal", true).put("scope", state.scope.wire)
       .put("accessibility", state.a11y != null).put("shell", state.shell != null).toString()
   }
 
@@ -120,7 +122,7 @@ internal object PhoneControlCua {
       // apply updates process memory before returning, and persists through the normal Android lifecycle.
       prefs(c).edit().putBoolean(KEY, value).apply()
       consentEpoch++; revision++
-      if (value) ShizukuTransport.prepareCuaBoundOwner(c.applicationContext)
+      if (value) ShizukuTransport.refreshCuaConnection(c.applicationContext)
       else ShizukuTransport.stopCuaPending()
     }
     return settings(c)
@@ -130,8 +132,8 @@ internal object PhoneControlCua {
     val old = ScreenScopePrefs.current(c)
     val new = ScreenScopePrefs.set(c, value)
     if (new != old) { consentEpoch++; revision++
-      if (new == ScreenScope.VIRTUAL_ONLY && enabled(c)) ShizukuTransport.prepareCuaBoundOwner(c.applicationContext)
-      else ShizukuTransport.stopCuaPending()
+      ShizukuTransport.stopCuaPending()
+      if (enabled(c)) ShizukuTransport.refreshCuaConnection(c.applicationContext)
     }
     return new.wire
   }
@@ -150,7 +152,7 @@ internal object CuaReviewPage {
     try { showOwned(activity) } catch (_: RuntimeException) { /* invalid/removed secondary window; no fallback */ }
   }
   private fun showOwned(activity: android.app.Activity) {
-    if (!PhoneControlCua.status(activity).let { it.enabled && it.connectorReady }) return
+    if (!PhoneControlCua.status(activity).allows(ScreenTargets.VIRTUAL)) return
     val slot = VdisplayController.nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" } ?: return
     if (slot.display.displayId <= 0 || !slot.display.isValid || last.get()?.isShowing == true) return
     val panel = android.app.Presentation(activity, slot.display)
@@ -159,15 +161,18 @@ internal object CuaReviewPage {
       orientation = android.widget.LinearLayout.VERTICAL
       val pad = (20*c.resources.displayMetrics.density).toInt();setPadding(pad,pad,pad,pad)
     }
-    val value = android.widget.EditText(c).apply { hint = "输入测试文本"; isSingleLine = true }
-    val message = android.widget.TextView(c).apply { text = "尚未点击" }
-    box.addView(android.widget.TextView(c).apply { text = "CUA 本地测试页"; textSize = 22f })
+    val value = android.widget.EditText(c).apply { hint = UiText.t(activity, "输入测试文本", "Enter test text"); isSingleLine = true }
+    val message = android.widget.TextView(c).apply { text = UiText.t(activity, "尚未点击", "Not clicked yet") }
+    box.addView(android.widget.TextView(c).apply { text = UiText.t(activity, "CUA 本地测试页", "CUA local test page"); textSize = 22f })
     box.addView(value);box.addView(android.widget.Button(c).apply {
-      text = "测试点击";setOnClickListener { message.text = "已点击" }
+      text = UiText.t(activity, "测试点击", "Test click")
+      setOnClickListener { message.text = UiText.t(activity, "已点击", "Clicked") }
     });box.addView(message)
-    box.addView(android.widget.Button(c).apply { text = "关闭测试页";setOnClickListener { panel.dismiss() } })
+    box.addView(android.widget.Button(c).apply { text = UiText.t(activity, "关闭测试页", "Close test page");setOnClickListener { panel.dismiss() } })
     panel.setContentView(box)
     // Never retry a failed secondary window on display 0.
+    if (!PhoneControlCua.status(activity).allows(ScreenTargets.VIRTUAL) ||
+      !VdisplayController.isNativeDisplayAllocationCurrent(slot.alias, slot.display.displayId, slot.allocationId)) return
     panel.show();last = java.lang.ref.WeakReference(panel);owner = java.lang.ref.WeakReference(activity)
     if (panel.isShowing) ShizukuTransport.refreshPreparedCua(activity.applicationContext,
       "${slot.display.displayId}:${slot.allocationId}")
