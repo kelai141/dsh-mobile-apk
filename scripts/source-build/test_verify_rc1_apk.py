@@ -333,16 +333,19 @@ class CandidateRequestTest(unittest.TestCase):
                 return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
             git("init", "-q")
             base = commit()
-            git("checkout", "-qb", "marker-side", base)
+            # Both parents have the same marker-free tree. Add the request in
+            # the merge itself so either parent passes every diff/replay check.
+            git("checkout", "-qb", "empty-side", base)
+            side = commit()
+            git("checkout", "-qb", "main-fixture", base)
+            git("merge", "--no-ff", "--no-commit", "-q", "empty-side")
             request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v93.request"
             request.parent.mkdir(parents=True)
             request.write_text("rc2-arm64-managed-code93\n")
-            side = commit()
-            git("checkout", "-qb", "main-fixture", base)
-            git("merge", "--no-ff", "-qm", "one-shot marker", "marker-side")
-            head = git("rev-parse", "HEAD")
+            head = commit()
             self.assertEqual(git("rev-parse", head + "^1"), base)
             self.assertEqual(git("rev-parse", head + "^2"), side)
+            self.assertEqual(git("rev-parse", base + "^{tree}"), git("rev-parse", side + "^{tree}"))
             self.assertEqual(run(head, base), 0)
             self.assertNotEqual(run(head, side), 0)
             self.assertNotEqual(run(head, base, attempt="2"), 0)
