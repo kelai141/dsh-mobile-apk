@@ -2268,7 +2268,7 @@ internal class OverlayV2(private val svc: OverlayService) {
     composerParams?.let { lp ->
       lp.width = OverlayWindowFrames.composerWidthPx(s)
       lp.x = (OverlayWindowFrames.COMPOSER_SIDE_MARGIN_DP * s.density).toInt()
-      lp.y = s.navBarPx
+      lp.y = OverlayWindowFrames.composerBottomPx(s)
       windows.update(OverlayWindows.Slot.COMPOSER, lp)
     }
     // 依赖输入窗几何的窗口必须在输入窗落位之后再算，且取件租约期间一律不动：
