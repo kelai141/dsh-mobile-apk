@@ -2,6 +2,8 @@ package com.dsharnessmobile.shell
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -78,6 +80,62 @@ class SnapshotExtractorTest {
     tar.putArchiveEntry(entry)
     tar.write(body)
     tar.closeArchiveEntry()
+  }
+
+  @Test
+  fun oneBlockApkUsesBoundedJavaDecoderWithoutAndroidAndReusesBuffersSafely() {
+    val root = Files.createTempDirectory("snapshot-apk-range").toFile()
+    try {
+      val files = linkedMapOf(
+        "usr/bin/elf" to byteArrayOf(0x7f, 69, 76, 70),
+        "usr/bin/short" to byteArrayOf(0x7f),
+        "usr/bin/script" to "#!sh".toByteArray(),
+        "usr/bin/hash" to "#".toByteArray(),
+        "usr/bin/empty" to byteArrayOf(),
+        "usr/share/large" to ByteArray(196609) { it.toByte() },
+      )
+      val asset = archive { tar -> files.forEach { (name, bytes) -> writeEntry(tar, name, bytes) } }.readBytes()
+      val apk = File(root, "app.apk").apply { writeBytes(ByteArray(91) + asset + ByteArray(123)) }
+      val dest = File(root, "stage").apply { mkdir() }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 91, asset.size.toLong())
+      repeat(2) {
+        val result = SnapshotExtractor.extractBundled(
+          source, asset.size.toLong(), dest, { _, _ -> }, root, SnapshotExtractor.ParallelPlan(4),
+        )
+        assertEquals(SnapshotExtractor.ExtractResult.MODE_SEQUENTIAL, result.mode)
+        assertEquals(1, result.threads)
+        assertEquals(files.values.sumOf { it.size.toLong() }, result.bytes)
+        files.forEach { (name, body) ->
+          val target = File(dest, name)
+          assertArrayEquals(name, body, target.readBytes())
+          if (SnapshotFileMode.supportsPosixPermissions(target)) {
+            val expected = if (name.endsWith("/elf") || name.endsWith("/script")) "rwx------" else "rw-------"
+            assertEquals(name, expected, PosixFilePermissions.toString(Files.getPosixFilePermissions(target.toPath())))
+          }
+        }
+      }
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun existingSymlinkIsReplacedWithoutModifyingItsTarget() {
+    val root = Files.createTempDirectory("snapshot-leaf-link").toFile()
+    try {
+      org.junit.Assume.assumeTrue(SnapshotFileMode.supportsPosixPermissions(root))
+      val live = File(root, "user-data").apply { writeText("untouched") }
+      val dest = File(root, "stage").apply { mkdir() }
+      val link = File(dest, "entry")
+      Files.createSymbolicLink(link.toPath(), live.toPath())
+      val compressed = archive { writeEntry(it, "entry", "fresh".toByteArray()) }
+      SnapshotExtractor.extract(compressed, 0L, dest, { _, _ -> })
+      assertEquals("untouched", live.readText())
+      assertFalse(Files.isSymbolicLink(link.toPath()))
+      assertEquals("fresh", link.readText())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
   }
 
   @Test

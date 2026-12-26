@@ -1052,8 +1052,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
         if (offset <= 0L || length <= 0L) null
         else SnapshotExtractor.ApkAssetSource(context.packageCodePath, offset, length)
       }
-      val result = if (seekable != null && plan.threads >= 2) {
-        SnapshotExtractor.extractParallel(seekable, assetLength, stage, onProgress, runtimeRoot = context.filesDir, plan = plan)
+      val result = if (seekable != null) {
+        SnapshotExtractor.extractBundled(seekable, assetLength, stage, onProgress, runtimeRoot = context.filesDir, plan = plan)
       } else {
         context.assets.open(BUNDLED_SNAPSHOT_ASSET).use { input ->
           SnapshotExtractor.ExtractResult(

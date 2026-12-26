@@ -2701,6 +2701,8 @@ During a C rootfs candidate handoff, the Linux host adapter hashes the retained 
 
 For file-backed Linux assets, LinuxAssetExtractor opens LinuxXzInputStream before applying the existing tar entry checks. The reader duplicates the verified archive descriptor and decodes through the packaged dsh_linux_xz library. When a block requires more native memory than allowed, the Java decoder resumes at the same decoded offset. Invalid archive bytes propagate to the existing installation failure path.
 
+内嵌快照经摘要、空间和事务预检后，`EngineManager.extractSnapshotTo` 将 APK 内的 STORED 条目交给 `SnapshotExtractor.extractBundled`。单流单块优先从该条目的偏移和长度直接解码，`LinuxXzInputStream.openSnapshot` 和 `native/linux-asset-codec` 将读取限制在条目范围内。64 MiB 字典加解码状态的原生上限为 72 MiB，独立 Linux 归档仍为 64 MiB。库不可用或首块字典超限时，在写入前回退到有长度边界的 Java 路径。多块按真实块数、核心和可用堆限制线程。所有路径都经过同一套 tar 边界检查，原生流还会读完末尾填充并验证 XZ 尾部。启用开发日志后可在 `boot-phase-trace.log` 的 `snapshotExtract` 行核对实际解码模式、线程数和耗时。
+
 For CRC64 streams whose first block declares both sizes, liblzma uses up to four decoder threads with a 48 MiB threading budget and a 64 MiB hard limit. Other XZ layouts retain the single-threaded decoder.
 
 Before downloading a rootfs candidate, LinuxAssetPrepare tries the last compressed rootfs in the app cache. Both the local copy and a fresh download go through LinuxAssetIO size, SHA-256 and source validation before extraction. The installer independently revalidates the candidate before activation.
