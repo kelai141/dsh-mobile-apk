@@ -157,8 +157,70 @@
       "reason": "man 手册页：设备上无任何消费者（无 man 浏览路径），整树删除同时降字节/条目/符号链接三个维度"
     },
     {
+      "path": "usr/share/cmake-4.4/Help",
+      "reason": "当前双 ABI 基座不带 cmake、ctest 或 cpack 命令。只去掉 4.4 离线帮助，保留 Modules、Templates 和许可"
+    },
+    {
+      "path": "usr/libexec/installed-tests/termux-exec",
+      "reason": "Termux Exec 自测程序和夹具，不进入 Android 运行时。删后再生成 shebang 清单"
+    },
+    {
+      "path": "usr/libexec/installed-tests/termux-core",
+      "reason": "Termux Core 自测程序和夹具，保留实际命令及运行库"
+    },
+    {
       "path": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools",
       "reason": "Inspector DevTools 静态前端资源包（约 22.95 MiB，含 Lighthouse worker ~8.78 MiB）：默认 web/headless profile 不启用 experimental-inspector，避免常驻快照体积膨胀"
+    }
+  ],
+  "reviewedPackages": [
+    {
+      "name": "openai",
+      "version": "7.59.0",
+      "sha256": "b1a12945644aa3cc6ab13ec231f2608f1ea4ac2012d8467ec83c2d7cf7307773",
+      "sources": true
+    },
+    {
+      "name": "@anthropic-ai/sdk",
+      "version": "0.129.0",
+      "sha256": "e4097590cdc35808ddd31f9c8b2dd73e26044ac5616b2ebbe39bf605f76931aa",
+      "sources": true
+    },
+    {
+      "name": "@modelcontextprotocol/client",
+      "version": "2.2.0",
+      "sha256": "cbaee2ec850b36750e4e66927d7b0968b362d0feb20bde408183ded9e6b88e6b"
+    },
+    {
+      "name": "@modelcontextprotocol/core",
+      "version": "2.2.0",
+      "sha256": "f8d5a5a7b9237c6287a915d9788a455cf0be3281e8c3c3e18d3d504e64913682"
+    },
+    {
+      "name": "@modelcontextprotocol/server",
+      "version": "2.2.0",
+      "sha256": "64bdf08a913dd74fe4aad58b70bdd66b0027140121e35230130a637db72ac074"
+    },
+    {
+      "name": "typebox",
+      "version": "1.3.27",
+      "sha256": "06989552a54d4797083b9437403dac8abef4e2b563274cbd4aa82e4d97731451"
+    },
+    {
+      "name": "zod",
+      "version": "4.6.6",
+      "sha256": "a2ed12b934f36fc0244d8231a1789c281b575f2681b7a88820459050f2780eeb",
+      "tests": true
+    },
+    {
+      "name": "sharp",
+      "version": "0.35.5",
+      "sha256": "1fab8e40ed17b9d1e9d176e1781db316b5e07657d361219314f2256d01b429fc"
+    },
+    {
+      "name": "fflate",
+      "version": "0.8.3",
+      "sha256": "6289307cc6551206adf81b5236d29dbaf6ef47a21ec6d514cc1faf2ab14f260a"
     }
   ],
   "hoistedDedup": [

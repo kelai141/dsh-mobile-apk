@@ -111,14 +111,26 @@ const PROBE_SOURCE = [
   'import org.apache.commons.compress.compressors.xz.XZCompressorInputStream;',
   '',
   'public class SnapshotDecodeProbe {',
+  '  // Mirror SnapshotExtractor. Keep every byte after both TAR end records visible.',
+  '  private static final class VerifiedTar extends TarArchiveInputStream {',
+  '    VerifiedTar(InputStream input) { super(input, TarConstants.DEFAULT_RCDSIZE); }',
+  '    @Override protected byte[] readRecord() throws IOException {',
+  '      byte[] record = super.readRecord();',
+  '      if (record == null) throw new EOFException("missing snapshot tar end record");',
+  '      if (isAtEOF() && !isEOFRecord(record)) throw new IOException("unexpected data after snapshot tar");',
+  '      return record;',
+  '    }',
+  '  }',
   '  public static void main(String[] args) throws Exception {',
   '    long total = 0, declared = 0, entries = 0;',
   '    try (InputStream fin = new FileInputStream(args[0]);',
-  '         XZCompressorInputStream xz = new XZCompressorInputStream(fin);',
-  '         TarArchiveInputStream tar = new TarArchiveInputStream(xz)) {',
+  '         XZCompressorInputStream xz = XZCompressorInputStream.builder().setInputStream(fin)',
+  '           .setDecompressConcatenated(false).setMemoryLimitKiB(72 * 1024).get();',
+  '         TarArchiveInputStream tar = new VerifiedTar(xz)) {',
   '      byte[] buf = new byte[64 * 1024];',
   '      TarArchiveEntry e;',
   '      while ((e = tar.getNextEntry()) != null) {',
+  '        if (e.isSparse()) throw new IOException("unsupported sparse snapshot entry");',
   '        entries++;',
   '        declared += e.getSize();',
   '        int n;',
@@ -126,7 +138,11 @@ const PROBE_SOURCE = [
   '      }',
   '      // TAR end markers can precede XZ padding, checksums, index and footer.',
   '      // Closing the stream does not validate unread compressed bytes.',
-  '      while (xz.read(buf) != -1) {}',
+  '      int remaining = 1024 * 1024;',
+  '      for (int n; (n = xz.read(buf)) != -1;) {',
+  '        if ((remaining -= n) < 0) throw new IOException("excess snapshot tar padding");',
+  '        for (int i = 0; i < n; i++) if (buf[i] != 0) throw new IOException("unexpected data after snapshot tar");',
+  '      }',
   '    }',
   '    System.out.println("XZ_DECODE_OK entries=" + entries + " bytes=" + total + " declared=" + declared);',
   '  }',
@@ -144,7 +160,7 @@ const FIXTURE_SOURCE = [
   '  public static void main(String[] args) throws Exception {',
   '    byte[] data = "snapshot decoder self-test\\n".repeat(1024).getBytes(StandardCharsets.UTF_8);',
   '    ByteArrayOutputStream archive = new ByteArrayOutputStream();',
-  '    try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {',
+  '    try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive, TarConstants.DEFAULT_RCDSIZE)) {',
   '      TarArchiveEntry entry = new TarArchiveEntry("self-test.txt");',
   '      entry.setSize(data.length);',
   '      tar.putArchiveEntry(entry);',
@@ -153,7 +169,8 @@ const FIXTURE_SOURCE = [
   '    }',
   '    try (XZCompressorOutputStream xz = new XZCompressorOutputStream(new FileOutputStream(args[0]))) {',
   '      xz.write(archive.toByteArray());',
-  '      if (args.length > 1) xz.write(new byte[1024 * 1024]);',
+  '      if (args.length > 1 && args[1].equals("padding")) xz.write(new byte[1024 * 1024]);',
+  '      if (args.length > 1 && args[1].equals("bad-padding")) xz.write(42);',
   '    }',
   '  }',
   '}',
@@ -298,6 +315,10 @@ if (SELF_TEST || SELF_TEST_RUNTIME) {
       const paddedFixture = runJavaSource(java, classpath, 'SnapshotDecodeFixture.java', FIXTURE_SOURCE, [paddedTar, 'padding'])
       if (paddedFixture.error || paddedFixture.status !== 0) fail('padded fixture generation failed')
       check('valid TAR with long trailing padding passes', decideDecode(runProbe(java, classpath, paddedTar)).ok)
+      const badPadding = join(work, 'bad-padding.tar.xz')
+      const badFixture = runJavaSource(java, classpath, 'SnapshotDecodeFixture.java', FIXTURE_SOURCE, [badPadding, 'bad-padding'])
+      if (badFixture.error || badFixture.status !== 0) fail('nonzero padding fixture generation failed')
+      check('nonzero byte adjacent to TAR end records is rejected', !decideDecode(runProbe(java, classpath, badPadding)).ok)
       const paddedBytes = readFileSync(paddedTar)
       const paddedCorrupt = join(work, 'padded-corrupt.tar.xz')
       const paddedFlipped = Buffer.from(paddedBytes)

@@ -94,13 +94,17 @@ The Android installer statically links liblzma 5.8.4 through the locked liblzma 
 
 市场 0.1.7 与订阅 0.9.12 的精确 peer 跟随 RC2，原包与许可沿用既有来源。独立检出的 `prepareVendorPeers` 只在选择其他已登记版本时改写这两份清单。重复运行须保持内容不变，遇到未知来源或混合版本则拒绝。仍须运行 `prepare-marketplace-metadata.mjs --check` 和来源核对。
 
-从生产树复核两个实际宿主（Node 24，两个空安装目录，不使用账号）：
+在生产树使用符合引擎要求的 Node 版本和三个隔离安装目录复核宿主，不使用账号。默认 RC2 直接读取已提交的 peer，只有转换到 RC1 和 RC4 时才核对转换前的声明是否被拒绝。宿主对框架使用补丁范围，独立安装要显式指定对应的 Cordis 和 Schemastery，避免 npm 自动选用更新补丁而偏离快照。
 
 ```sh
-base=$(mktemp -d); candidate=$(mktemp -d)
-npm install --prefix "$base" --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.2
-npm install --prefix "$candidate" --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.1
-DSH_VENDOR_BASE="$base" DSH_VENDOR_CANDIDATE="$candidate" node --test scripts/source-build/prepare-vendor-peers.test.mjs
+base=$(mktemp -d)
+candidate=$(mktemp -d)
+rc4=$(mktemp -d)
+npm install --prefix "$base" --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.2 @deepseek-ai/cordis@4.2.0 @deepseek-ai/schemastery@3.20.0
+npm install --prefix "$candidate" --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.1 @deepseek-ai/cordis@4.2.0 @deepseek-ai/schemastery@3.20.0
+npm install --prefix "$rc4" --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/cordis@4.2.1 @deepseek-ai/schemastery@3.20.1
+DSH_VENDOR_BASE="$base" DSH_VENDOR_CANDIDATE="$candidate" DSH_VENDOR_RC4="$rc4" \
+  node --test scripts/source-build/prepare-vendor-peers.test.mjs
 ```
 
-两项真实宿主测试缺安装目录时会跳过。检查范围是启动兼容判定、插件挂载、命令、工具、路由和 provider 注册及卸载；HTTP 入口只记录注册，不代表已验证联网安装、OAuth 登录或 Android 界面。
+每个真实宿主测试在缺少对应安装目录时单独跳过。检查范围是启动兼容判定、插件挂载、命令、工具、路由和 provider 注册及卸载；HTTP 入口只记录注册，不代表已验证联网安装、OAuth 登录或 Android 界面。
