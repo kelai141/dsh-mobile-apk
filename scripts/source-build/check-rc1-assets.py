@@ -107,6 +107,12 @@ def inspect(cache, expected, source, lock):
                 bash = tar.extractfile("package/lib/index.js").read()
                 require(sha256(bash).hexdigest() == lock["bashToolSha256"], "unreviewed Bash tool")
                 evidence["tool-bash/lib/index.js"] = lock["bashToolSha256"]
+            for key, digest in lock.get("terminalAssets", {}).items():
+                package, path = key.split("/", 1)
+                if name == DSH + "-" + package:
+                    data = tar.extractfile("package/" + path).read()
+                    require(sha256(data).hexdigest() == digest, f"unreviewed terminal asset: {key}")
+                    evidence[key] = digest
             if name == DSH + "-client-ui-react":
                 for suffix in ["", ".react", ".react-dom", ".react-dom-client", ".react-jsx-runtime",
                                ".react-virtual", ".rolldown-runtime"]:
@@ -138,6 +144,7 @@ def inspect(cache, expected, source, lock):
             if dep.startswith(DSH + "-"):
                 require(version == lock["version"], f"cross-version dependency: {name} -> {dep}@{version}")
                 queue.add(dep)
+    require(lock.get("terminalAssets", {}).keys() <= evidence.keys(), "missing terminal assets")
     return {"mounts": len(roots), "dshPackages": len(visited), "assets": evidence}
 
 

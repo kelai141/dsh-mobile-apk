@@ -40,7 +40,7 @@ export function checkRc1Dispatch(upstreamDir, profileText, version = rc1.version
   const lock = candidateLock(version)
   const evidence = { ...reviewed }
   if (lock.cuaPatchSha256) {
-    // RC2 and RC4 ship the same base and desktop-only CUA patch.
+    // RC2, RC4 and RC5 ship the same base and desktop-only CUA patch.
     evidence['packages/bundle/base/cordis.patch.yml'] = lock.basePatchSha256
     evidence['packages/bundle/web-app/cua.patch.yml'] = lock.cuaPatchSha256
   }

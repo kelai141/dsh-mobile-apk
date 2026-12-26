@@ -41,6 +41,13 @@ class HarnessPinTest(unittest.TestCase):
         self.assertEqual(rc4["nodeBases"], default["nodeBases"])
         for abi in ("arm64", "x86_64"):
             self.assertNotEqual(rc4["assetsSha256"][abi], rc2["assetsSha256"][abi])
+        rc5 = candidate_lock("0.3.0-rc.5")
+        self.assertEqual(rc5["commit"], "42235f1263a2e7bd2e07617d27f498dcbb77a261")
+        self.assertEqual(rc5["nodeBases"], default["nodeBases"])
+        self.assertEqual(framework_packages(rc5), framework_packages(rc4))
+        self.assertEqual(set(rc5["terminalAssets"]), {"tool-pwsh/lib/index.js", "client-ui-tool/lib/client.js"})
+        for abi in ("arm64", "x86_64"):
+            self.assertNotEqual(rc5["assetsSha256"][abi], rc4["assetsSha256"][abi])
         for version in ("", "latest", "0.3.0-rc.3", "../harness-rc4.json"):
             with self.assertRaisesRegex(ValueError, "unsupported candidate"):
                 candidate_lock(version)

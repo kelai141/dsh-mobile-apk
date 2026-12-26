@@ -60,7 +60,7 @@ test('preview pins stay on the isolated path and can never upload to the normal 
   assert.match(workflow, /harness_rc1:\s+description:[^\n]+\s+type: boolean\s+default: false/)
   assert.match(workflow, /inputs.harness_rc1 && \(github.ref != 'refs\/heads\/main' .*inputs.suffix != '-test2' .*inputs.version_code != '87'/)
   assert.match(workflow, /name: dsh-mobile-apk-\$\{\{ matrix.abi \}\}-preview-test2/)
-  assert.match(workflow, /上传 APK 产物[^\n]+\n +if: \$\{\{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 \}\}/)
+  assert.match(workflow, /上传 APK 产物[^\n]+\n +if: \$\{\{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && !inputs.harness_rc5 \}\}/)
   assert.match(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8'), /^    minSdk = 26$/m)
 })
 

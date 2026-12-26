@@ -149,7 +149,7 @@ async function main() {
   run(root, 'git', 'clone', '--no-hardlinks', '--no-checkout', root, out)
   run(out, 'git', 'checkout', '--detach', source)
   run(out, 'git', 'remote', 'remove', 'origin')
-  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-rc4.json', 'harness-candidate.mjs']) {
+  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-rc4.json', 'harness-rc5.json', 'harness-candidate.mjs']) {
     assert.equal(digest(join(scripts, 'source-build', file)), digest(join(import.meta.dirname, file)))
   }
   assert.equal(digest(join(scripts, 'source-build/prepare-harness-rc1.mjs')), digest(import.meta.filename))

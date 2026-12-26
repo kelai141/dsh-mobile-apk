@@ -1,0 +1,38 @@
+{
+  "version": "0.3.0-rc.5",
+  "framework": {
+    "cordis": "4.2.1",
+    "schemastery": "3.20.1"
+  },
+  "components": {
+    "@deepseek-ai/cordis-plugin-group": "1.2.1",
+    "@deepseek-ai/cordis-plugin-hmr": "1.2.1",
+    "@deepseek-ai/cordis-plugin-include": "1.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.1",
+    "@deepseek-ai/cordis-plugin-timer": "1.3.1"
+  },
+  "vendor": {
+    "@deepseek-ai/cosmokit": "1.10.1"
+  },
+  "commit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+  "lockSha256": "e2566702685d96e83685703a4f8e2fc0c28c812199432428169f238a97335f62",
+  "packagesSha256": "2543d8c1e52dc2e261426c4a9c4cd0ebc4edf5dc6fc394bd64e0c3673fa44fba",
+  "publicationMapSha256": "8e46230d59ffdf98995e6f9d0067533f0621ae350c89b34b50cb1649877b47ae",
+  "assetsSha256": {
+    "arm64": "138e3816a67d96834faa3de1053e3c8c11c7dd07b4c46c78e206e295ee1064ef",
+    "x86_64": "631f9e3ff56aedd8d6fe8df929cdc4b32bd0aeb3182686e31a3df742f20147c5"
+  },
+  "slotsSha256": "1c57cfdbcf5d1aaad055b0d3c498efc117d3f3b412813cf9393f4f507a782448",
+  "basePatchSha256": "846fdee7e4847b661d906fdd6fc08c0d267bdade2826da06679a91c91ad7e3fb",
+  "cuaPatchSha256": "bcb1a6f3b1fffc8f476e2ca4982550e982f27a662aba35e9d4302dc86460bdb9",
+  "chatPatchSha256": "e4fd8e336520602f468ad80441a6a80b9e4f936f1f5371e411d85535aa8b67b6",
+  "bashToolSha256": "83fb3c38b2364b80b557efbf5aaf3a93cea7256a8c2a4747d83dc4839db8231b",
+  "vendorManifests": {
+    "dshmarketplace-plugin": "14c7b9492f38e8d3b0cd7021b7985189af8179a405d94a109f5a313e5f2186ee",
+    "dsh-plugin-subscriptions": "4006b95353634608cfed08beced6230b81de9e4ae719633486e7ae2b76470c91"
+  },
+  "terminalAssets": {
+    "tool-pwsh/lib/index.js": "f993dd07252de4ef348ec9940b826159bcc5bd615a69802766332eb9889f646d",
+    "client-ui-tool/lib/client.js": "6abc0bc2d7280bd377d42dc50e03c6506eec4b065d3438817bf6dcc2f567bc99"
+  }
+}

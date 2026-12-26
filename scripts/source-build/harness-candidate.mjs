@@ -6,7 +6,8 @@ const read = path => JSON.parse(readFileSync(path, 'utf8'))
 export const rc1 = read(join(import.meta.dirname, 'harness-rc1.json'))
 export const rc2 = read(join(import.meta.dirname, 'harness-rc2.json'))
 export const rc4 = read(join(import.meta.dirname, 'harness-rc4.json'))
-export const candidates = [rc1, rc2, rc4]
+export const rc5 = read(join(import.meta.dirname, 'harness-rc5.json'))
+export const candidates = [rc1, rc2, rc4, rc5]
 
 export function candidateFramework(version) {
   const pin = candidates.find(pin => pin.version === version)
@@ -23,7 +24,7 @@ export function candidateRepo(version) {
 // Never infer a version from a floating tag, installed package or newest release.
 export function candidateLock(version) {
   if (version === rc1.version) return structuredClone(rc1)
-  const delta = [rc2, rc4].find(pin => pin.version === version)
+  const delta = candidates.find(pin => pin.version === version)
   assert(delta, 'unsupported candidate version')
   const lock = structuredClone({ ...rc1, ...delta })
   lock.components = { ...rc1.components, ...delta.components }
@@ -41,7 +42,7 @@ export function candidateLock(version) {
 // graph and RC1/production manifests untouched. Reject drift rather than
 // regenerating any lockfile with npm.
 export function stageCandidatePeers(root, gaps, repos, version) {
-  assert([rc2.version, rc4.version].includes(version), 'unsupported staged peer version')
+  assert(candidates.some(pin => pin !== rc1 && pin.version === version), 'unsupported staged peer version')
   const oldRange = '0.2.2-rc.3 || ' + rc1.version
   const next = '0.2.2-rc.3 || ' + version
   const { cordis, schemastery } = candidateFramework(version)

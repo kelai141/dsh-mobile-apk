@@ -474,6 +474,15 @@ done
 
 ### 隔离的 Harness 0.3 完整测试包（非发布）
 
+**RC5 candidate** — Select only `harness_rc5=true` on `main` with code 87 and suffix `-test2`.
+For local preparation and verification, set `DSH_CANDIDATE_VERSION=0.3.0-rc.5` and use a fresh
+directory with `dsh-v0.3.0-rc.5` at `42235f1263a2e7bd2e07617d27f498dcbb77a261`.
+The RC5 pin keeps the RC4 framework and Android Node bases. Both ABI inventories and the vendor
+peer manifests are version-specific. Check the PowerShell tool and terminal card bundle against
+the reviewed package bytes in the npm cache and the finished APK. On a test device, verify the
+foreground-to-background status transition, workspace selection and provider submission.
+The standard phone-control profile remains active. RC2 virtual display options are incompatible.
+
 **RC4 candidate** — Dispatch on `main` with only `harness_rc4=true` and the test2 settings below.
 For a local build, export `DSH_CANDIDATE_VERSION=0.3.0-rc.4` before preparation and verification.
 Use `dsh-v0.3.0-rc.4` at `22a53e17f6b4c38096bfa655da76c46f2f9887b3` and a fresh output directory.
