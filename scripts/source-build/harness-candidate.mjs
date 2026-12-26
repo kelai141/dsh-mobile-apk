@@ -73,8 +73,8 @@ export function candidateLock(version) {
 // graph and RC1/production manifests untouched. Reject drift rather than
 // regenerating any lockfile with npm.
 export function stageCandidatePeers(root, gaps, repos, version) {
-  assert([rc2.version, rc4.version].includes(version), 'unsupported staged peer version')
-  const oldRange = '0.2.2-rc.3 || ' + rc1.version
+  assert(candidates.some(pin => pin.version === version), 'unsupported staged peer version')
+  const oldRange = '0.2.2-rc.3 || ' + rc2.version
   const next = '0.2.2-rc.3 || ' + version
   const { cordis, schemastery } = candidateFramework(version)
   const framework = {
@@ -98,7 +98,10 @@ export function stageCandidatePeers(root, gaps, repos, version) {
     for (const [name, range] of Object.entries(peers)) {
       const change = ranges(name, range)
       if (!change) continue
-      const [before, after] = change
+      const [source, after] = change
+      const staged = gap?.runtimePeers?.[name]
+      if (staged) assert.equal(staged.to, source, 'unexpected runtime peer: ' + repo)
+      const before = staged?.from ?? source
       assert.equal(range, before, 'unexpected DSH peers: ' + repo + ' ' + name)
       if (repo === 'plugins/dsh-session-delete' && name === '@deepseek-ai/dsh') {
         assert.equal(manifest.peerDependenciesMeta[name]?.optional, true)
@@ -118,6 +121,8 @@ export function stageCandidatePeers(root, gaps, repos, version) {
         if (change && range === change[0]) record.peerDependencies[name] = change[1]
       }
     }
+    // The isolated copy already carries the target peer in both manifests.
+    if (gap) delete gap.runtimePeers
     changes.push([path, manifest], [lockPath, lock])
   }
   for (const [path, value] of changes) writeFileSync(path, JSON.stringify(value, null, 2) + '\n')

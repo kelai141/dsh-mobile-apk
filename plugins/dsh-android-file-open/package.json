@@ -8,7 +8,9 @@
     ".": "./lib/index.js",
     "./package.json": "./package.json"
   },
-  "files": ["lib"],
+  "files": [
+    "lib"
+  ],
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -19,7 +21,7 @@
     "@dsh-android/dsh-android-bridge": "file:../dsh-android-bridge"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.3 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.3 || 0.3.0-rc.2",
     "@deepseek-ai/cordis": "4.1.0 || 4.2.0"
   },
   "devDependencies": {

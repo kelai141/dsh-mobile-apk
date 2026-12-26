@@ -1,5 +1,5 @@
-// Only inside the isolated RC1 checkout, after capture and patch verification.
-import { candidateLock, rc1 } from './harness-candidate.mjs'
+// Only inside the isolated RC checkout, after capture and patch verification.
+import { candidateLock } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -8,13 +8,13 @@ import { join, resolve } from 'node:path'
 const root = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(join(root, path), 'utf8'))
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
-const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? rc1.version)
+const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? read('scripts/contract.json').baseline)
 
 export function retireOldSqlite(fixtures) {
   for (const name of ['dsh-storage-sqlite', 'dsh-session-query-sqlite']) {
     const prev = fixtures[name + '-0.2.2-rc.3']
     const current = fixtures[name + '-' + lock.version]
-    assert.equal(prev.source, 'runtime-capture')
+    assert(['runtime-capture', 'superseded'].includes(prev.source))
     assert.equal(current?.source, 'engine-tgz', 'missing current SQLite capture: ' + name)
     assert.equal(current.package, '@deepseek-ai/' + name + '@' + lock.version)
     assert.deepEqual(current.targets, prev.targets)

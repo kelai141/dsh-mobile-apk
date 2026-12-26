@@ -93,10 +93,10 @@ android {
 
   defaultConfig {
     applicationId = "com.dsharnessmobile.shell"
-    minSdk = 26
-    // targetSdk 34: Android 15+ forbids exec of app-data ELF for targetSdk 35+
-    // (the embedded engine, bash, and every child command would need linker64
-    // wrappers); 34 keeps native exec working on Android 15/16 devices.
+    // Koffi 3.2.1 requires getentropy@LIBC_P on both supported ABIs.
+    minSdk = 28
+    // Android 15+ blocks app-data ELF execution for targetSdk 35+. Keep 34 so
+    // the engine, bash and child commands can run without linker64 wrappers.
     targetSdk = 34
     // 公开预览版使用 85，以同一签名覆盖此前的测试包（最高已知为 84）。
     // 本地测试可通过 -PversionCode=<n> 覆盖，发布使用默认值。
@@ -239,7 +239,7 @@ tasks.whenTaskAdded {
 dependencies {
   // Shizuku 特权通道（0.14.0-preview 虚拟屏线 P0-0）：Maven Central 13.1.5（2023-09-21；上游
   // App 仍更新但库停更，只按 13.1.5 API 面写代码）。许可 MIT（aar POM <licenses> 实测），
-  // minSdk 26 >= aar 的 24/23，无需 desugaring；settings.gradle.kts 已有 mavenCentral()。
+  // minSdk 28 >= aar 的 24/23，无需 desugaring；settings.gradle.kts 已有 mavenCentral()。
   implementation("dev.rikka.shizuku:api:13.1.5")
   implementation("dev.rikka.shizuku:provider:13.1.5")
   implementation("androidx.activity:activity-ktx:1.10.1")

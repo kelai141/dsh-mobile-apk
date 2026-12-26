@@ -48,8 +48,10 @@ with tarfile.open(sys.argv[1], 'w:xz') as out:
   item=tarfile.TarInfo(name); payload=text.encode(); item.size=len(payload)
   if kind=='link': item.type=tarfile.SYMTYPE; item.linkname='other'; item.size=0
   out.addfile(item, io.BytesIO(payload) if kind!='link' else None)`
-    const result=spawnSync('python',['-c',code,archive,JSON.stringify(entries)],{encoding:'utf8'})
-    assert.equal(result.status,0,result.stderr)
+    const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3',
+      ['-c', code, archive, JSON.stringify(entries)], { encoding: 'utf8' })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
   }
   try {
     make([['wanted','OWN','file'],['other','OTHER','file']])

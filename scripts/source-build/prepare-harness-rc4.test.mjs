@@ -99,7 +99,7 @@ test('RC4 stages exact mobile and vendor peers and rejects an RC2 checkout', t =
 test('RC4 is opt-in on main and excluded from preview-2, Android CUA and normal uploads', () => {
   const workflow = readFileSync(join(root, '.github/workflows/build-apk.yml'), 'utf8').replaceAll('\r\n', '\n')
   assert.match(workflow, /harness_rc4:\s+description:[^\n]+\s+type: boolean\s+default: false/)
-  assert.match(workflow, /DSH_CANDIDATE_VERSION: .*inputs.harness_rc4 && '0.3.0-rc.4' \|\| inputs.harness_rc2/)
+  assert.match(workflow, /DSH_CANDIDATE_VERSION: .*inputs.harness_rc4 && '0.3.0-rc.4' \|\| inputs.harness_rc1/)
   assert.match(workflow, /DSH_RC2_PREVIEW_2: .*&& !inputs.harness_rc4 &&/)
   const guard = workflow.split('\n').find(line => line.includes('if: ${{ inputs.harness_rc4 &&'))
   for (const condition of ["github.event_name != 'workflow_dispatch'", "github.ref != 'refs/heads/main'",

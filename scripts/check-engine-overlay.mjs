@@ -8,9 +8,10 @@
 //   5. 内置预设载体非空：agent-preset 的 skills/ 与 web-app 的 presets/（0.14.2 起，见 CARRIERS）
 // 退出 0 = PASS；1 = FAIL（拒绝打包）。双仓同版（雷点 10）。
 //
-// 用法：node scripts/check-engine-overlay.mjs <snapshot.tar.xz> [--manifest scripts/snapshot-config/engine-overlay.json]
+// 用法：node scripts/check-engine-overlay.mjs <snapshot.tar.xz> [--abi arm64|x86_64] [--manifest scripts/snapshot-config/engine-overlay.json]
 import { readFileSync, writeFileSync, rmSync } from 'node:fs'
-import { join, dirname, resolve } from 'node:path'
+import { overlayForAbi } from './lib/overlay-abi.mjs'
+import { basename, join, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execSync } from 'node:child_process'
 import { resolveEnginePatchTarget } from './patches/resolve-engine-patch-target.mjs'
@@ -27,8 +28,10 @@ let manArg = null
   if (i > 0) manArg = resolve(process.argv[i + 1])
 }
 const manifestPath = manArg ?? join(HERE, 'snapshot-config', 'engine-overlay.json')
-if (!snap) { console.error('用法: node scripts/check-engine-overlay.mjs <snapshot.tar.xz> [--manifest <engine-overlay.json>]'); process.exit(2) }
-const M = JSON.parse(readFileSync(manifestPath, 'utf8'))
+if (!snap) { console.error('用法: node scripts/check-engine-overlay.mjs <snapshot.tar.xz> [--abi arm64|x86_64] [--manifest <engine-overlay.json>]'); process.exit(2) }
+const abiArg = process.argv.indexOf('--abi')
+const M = overlayForAbi(JSON.parse(readFileSync(manifestPath, 'utf8')),
+  abiArg < 0 ? basename(dirname(snap)) : process.argv[abiArg + 1])
 // W8 合规核验：overlay 新引 npm 依赖的许可证登记（非 copyleft 面，漂移即拒）
 const LICENSES = JSON.parse(readFileSync(join(HERE, 'snapshot-config', 'engine-overlay-licenses.json'), 'utf8')).licenses
 // 引擎树补丁登记表（marker 抽验来源，0.13.5 起）

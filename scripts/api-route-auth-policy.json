@@ -53,7 +53,7 @@
         "/api/android/linux-environment/tools"
       ],
       "literalEvidence": "for (const [action, path] of ROUTES)",
-        "reason": "Linux 环境路由统一由 ROUTES 注册，使用同一鉴权和方法校验。"
+      "reason": "Linux 环境路由统一由 ROUTES 注册，使用同一鉴权和方法校验。"
     },
     {
       "source": "plugins/dsh-android-browser/src/index.ts",
@@ -183,39 +183,39 @@
       "authCallMarker": "authorizeMobileRoute(req, options.auth())"
     },
     {
-        "id": "linux-environment-terminal",
-        "path": "/api/android/linux-environment/terminal",
-        "kind": "exact",
-        "registrationSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
-        "registration": "path,",
-        "endpointSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
-        "access": "protected",
-        "authMarker": "authorizeMobileRoute(req, options.auth())",
-        "authCallMarker": "authorizeMobileRoute(req, options.auth())"
-      },
-      {
-        "id": "linux-environment-runtime",
-        "path": "/api/android/linux-environment/runtime",
-        "kind": "exact",
-        "registrationSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
-        "registration": "path,",
-        "endpointSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
-        "access": "protected",
-        "authMarker": "authorizeMobileRoute(req, options.auth())",
-        "authCallMarker": "authorizeMobileRoute(req, options.auth())"
-      },
-      {
-        "id": "linux-environment-tools",
-        "path": "/api/android/linux-environment/tools",
-        "kind": "exact",
-        "registrationSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
-        "registration": "path,",
-        "endpointSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
-        "access": "protected",
-        "authMarker": "authorizeMobileRoute(req, options.auth())",
-        "authCallMarker": "authorizeMobileRoute(req, options.auth())"
-      },
-      {
+      "id": "linux-environment-terminal",
+      "path": "/api/android/linux-environment/terminal",
+      "kind": "exact",
+      "registrationSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
+      "registration": "path,",
+      "endpointSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
+      "access": "protected",
+      "authMarker": "authorizeMobileRoute(req, options.auth())",
+      "authCallMarker": "authorizeMobileRoute(req, options.auth())"
+    },
+    {
+      "id": "linux-environment-runtime",
+      "path": "/api/android/linux-environment/runtime",
+      "kind": "exact",
+      "registrationSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
+      "registration": "path,",
+      "endpointSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
+      "access": "protected",
+      "authMarker": "authorizeMobileRoute(req, options.auth())",
+      "authCallMarker": "authorizeMobileRoute(req, options.auth())"
+    },
+    {
+      "id": "linux-environment-tools",
+      "path": "/api/android/linux-environment/tools",
+      "kind": "exact",
+      "registrationSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
+      "registration": "path,",
+      "endpointSource": "plugins/dsh-android-linux-env/src/linux-environment.ts",
+      "access": "protected",
+      "authMarker": "authorizeMobileRoute(req, options.auth())",
+      "authCallMarker": "authorizeMobileRoute(req, options.auth())"
+    },
+    {
       "id": "undo-api",
       "path": "/api/undo",
       "kind": "prefix",
@@ -443,14 +443,15 @@
       "expression": "REMOTE_STREAM_MUX_PATH",
       "pathText": "/api/remote.mux",
       "verdict": "protected",
-      "authMarker": "webCtx.connection.admitConnection(req)",
-      "authCallMarker": "webCtx.connection.admitConnection(req)",
+      "authMarker": "auth: 'required'",
+      "authCallMarker": "auth: 'required'",
       "bundleRowId": "typert-gateway",
       "pathEvidence": {
         "file": "packages/api/gateway/src/stream-protocol.ts",
         "marker": "export const REMOTE_STREAM_MUX_PATH = '/api/remote.mux'"
       },
-      "evidence": "升级路由无 kind 字段；0.2.1 起注册块内的鉴权标记是 webCtx.connection.admitConnection(req)——它同 admit() 一样先过 Host/Origin 栅栏 + browserAuth 认证，再加 socket 归属检查；rejection 即 rejectRemoteStreamUpgrade，与 client-connection 的 /api 前缀同一道门。"
+      "evidence": "WebServer authorizes HTTP and upgrade before dispatch. rpc-host checks the trusted request and authenticates it; required rejects absent or revoked peers before passing PeerScope to the handler.",
+      "registrationMarker": "mux.handleUpgrade(req, socket, head, peer as PeerScope)"
     },
     {
       "source": "packages/api/session-controller/src/media-references.ts",
@@ -460,7 +461,7 @@
       "verdict": "protected",
       "guardedBy": "packages/client/connection/src/index.ts :: web :: API_PATH",
       "bundleRowId": "session-controller",
-      "evidence": "字面量精确 Fetch 路由，注册在 ctx.connection.fetch 上；该 carrier 由 client-connection 的 /api 前缀 handler 承担鉴权后才分发（见 guardedBy 行），自身无独立 guard。"
+      "evidence": "The session-controller Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route."
     },
     {
       "source": "packages/client/connection/src/index.ts",
@@ -469,30 +470,32 @@
       "kind": "prefix",
       "pathText": "/api",
       "verdict": "protected",
-      "authMarker": "connection.admit(req)",
-      "authCallMarker": "connection.admit(req)",
+      "authMarker": "auth: 'required'",
+      "authCallMarker": "auth: 'required'",
       "bundleRowId": "connection",
       "pathEvidence": {
         "file": "packages/client/connection/src/api-path.ts",
         "marker": "export const API_PATH = '/api'"
       },
-      "evidence": "Host/Origin 栅栏 + browserAuth 的 requestRejection/admit 落在注册块内；这是全部 /api 面（除更长精确/前缀路由）的唯一入口。"
+      "evidence": "WebServer authorizes HTTP and upgrade before dispatch. rpc-host checks the trusted request and authenticates it; required rejects absent or revoked peers before passing PeerScope to the handler.",
+      "registrationMarker": "if (peer === undefined || res.destroyed) return"
     },
     {
-      "source": "packages/client/connection/src/index.ts",
+      "source": "packages/host/authentication-token/src/index.ts",
       "form": "web",
       "expression": "CONNECT_PATH",
       "kind": "exact",
       "pathText": "/connect",
       "verdict": "protected",
-      "authMarker": "connection.authorizeConnect(req, res)",
-      "authCallMarker": "connection.authorizeConnect(req, res)",
-      "bundleRowId": "connection",
+      "authMarker": "auth.authorizeConnect(request, response,",
+      "authCallMarker": "auth.authorizeConnect(request, response,",
+      "bundleRowId": "authentication-token",
       "pathEvidence": {
         "file": "packages/client/connection/src/connect-protocol.ts",
         "marker": "export const CONNECT_PATH = '/connect'"
       },
-      "evidence": "启动令牌交换路由：注册块内 handler 调 connection.authorizeConnect(req, res)——先 isTrusted 的 Host/Origin 栅栏，再 browserAuth.authorizeConnect 认证并发布凭据；失败 403/401。"
+      "evidence": "Anonymous transport only for login. BrowserAuth.authorizeConnect checks GET, authority and launch token before issuing credentials; unauthorized requests do not proceed.",
+      "registrationMarker": "path: CONNECT_PATH, auth: 'anonymous'"
     },
     {
       "source": "packages/client/connection/src/rpc-host.ts",
@@ -502,10 +505,11 @@
       "pathText": null,
       "dynamicPathReason": "channel 是 HostConnectionService.register() 的形参，调用方传什么就注册什么；上游 prod 调用面只有 rpc.host 的共享通道常量（API_PATH=/api），且 assertChannel() 拒绝 /api 本身。",
       "verdict": "protected",
-      "authMarker": "this.admit(req)",
-      "authCallMarker": "this.admit(req)",
+      "authMarker": "auth: 'required'",
+      "authCallMarker": "auth: 'required'",
       "bundleRowId": "connection",
-      "evidence": "同一 class 内的私有注册路径：admit() 不被通过即不回 bridge；/api 前缀这条已由 guardedBy 形态覆盖，此处按同源注册块判定。"
+      "evidence": "WebServer authorizes HTTP and upgrade before dispatch. rpc-host checks the trusted request and authenticates it; required rejects absent or revoked peers before passing PeerScope to the handler.",
+      "registrationMarker": "if (peer === undefined || res.destroyed) return"
     },
     {
       "source": "packages/client/file-upload/src/index.ts",
@@ -519,22 +523,7 @@
         "file": "packages/client/file-upload/src/protocol.ts",
         "marker": "export const FILE_UPLOAD_PATH = '/api/session/uploadFileBinary'"
       },
-      "evidence": "经 connection.fetch 注册的精确路由；请求先过 client-connection 的 /api 前缀 handler（admit 栅栏），未过栅栏不会到达共享 carrier。"
-    },
-    {
-      "source": "packages/client/hmr/src/index.ts",
-      "form": "web",
-      "expression": "EVENTS_ENDPOINT",
-      "kind": "exact",
-      "pathText": "/plugins/events",
-      "verdict": "not-mounted",
-      "disabledRowId": "client-hmr",
-      "bundleRowId": "client-hmr",
-      "pathEvidence": {
-        "file": "packages/client/hmr/src/events.ts",
-        "marker": "export const EVENTS_ENDPOINT = '/plugins/events'"
-      },
-      "evidence": "该行无任何本地鉴权（回环上任意本地应用可订阅构建事件流）；移动侧无 live reload 收益，profile patch 顶层 disabled: true 整行摘除，故路由在发行 profile 里不存在。"
+      "evidence": "The file-upload Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route."
     },
     {
       "source": "packages/client/modules/src/index.ts",
@@ -563,7 +552,7 @@
         "file": "packages/client/ui-deliverables/src/presented.ts",
         "marker": "export const PRESENT_HOST_PATH = '/api/present.host'"
       },
-      "evidence": "Connection 共享 carrier 上的精确 Fetch 路由；承载在 /api 前缀 handler 的 admit 栅栏之后，未过栅栏到不了这里。"
+      "evidence": "The ui-deliverables Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route."
     },
     {
       "source": "packages/client/ui-deliverables/src/present-open.ts",
@@ -577,7 +566,7 @@
         "file": "packages/client/ui-deliverables/src/changes.ts",
         "marker": "export const CHANGED_FILES_PATH = '/api/changes.summary'"
       },
-      "evidence": "同 PRESENT_HOST_PATH 的 carrier 与栅栏：读取变更摘要必须先过程序化 admit，栅栏不过即 401/403。"
+      "evidence": "The ui-deliverables Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route."
     },
     {
       "source": "packages/client/ui-deliverables/src/present-open.ts",
@@ -588,32 +577,7 @@
       "verdict": "protected",
       "guardedBy": "packages/client/connection/src/index.ts :: web :: API_PATH",
       "bundleRowId": "ui-deliverables",
-      "evidence": "循环注册的三个 /api/... 路径同样落在 connection.fetch 上，鉴权由 /api 前缀 handler 的 admit 栅栏承担；表内常量逐字在场保证路径不可静默漂移。"
-    },
-    {
-      "source": "packages/credentials/deepseek-account/src/index.ts",
-      "form": "web",
-      "expression": "'/oauth/callback'",
-      "kind": "exact",
-      "pathText": "/oauth/callback",
-      "verdict": "protected",
-      "authMarker": "!validState || !receivedCode",
-      "authCallMarker": "timingSafeEqual(Buffer.from(receivedState), Buffer.from(state))",
-      "bundleRowId": "deepseek-account",
-      "evidence": "PKCE 回跳：32 字节 random state 常量时间比对 + 只接受 GET + 单一 code/state + 已消费/超时返回 410；失败一律 400。gate 判据落在注册块内的 timingSafeEqual 调用形态上。"
-    },
-    {
-      "source": "packages/experimental/deepseek-chat-import/src/index.ts",
-      "form": "fetch",
-      "expression": "UPLOAD_PATH",
-      "pathText": "/api/deepseek-chat-import/archive",
-      "verdict": "not-mounted",
-      "packageName": "@deepseek-ai/dsh-deepseek-chat-import",
-      "pathEvidence": {
-        "file": "packages/experimental/deepseek-chat-import/src/protocol.ts",
-        "marker": "export const UPLOAD_PATH = '/api/deepseek-chat-import/archive'"
-      },
-      "evidence": "rc.3 快照含实验性导入包，但上游 base/web-app/headless bundle 和应用 profile 未装配该包。默认启动不注册此上传入口。"
+      "evidence": "The ui-deliverables Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route."
     },
     {
       "source": "packages/host/open-in-app/src/index.ts",
@@ -672,7 +636,7 @@
         "file": "packages/session-query/session-log-export/src/routes.ts",
         "marker": "export const SESSION_LOG_EXPORT_PATH = '/api/session.export'"
       },
-      "evidence": "会话日志 ZIP 下载走 connection.fetch；/api 前缀 handler 的 admit 栅栏之前不会到达该 Fetch 路由，故不需要自带 guard。"
+      "evidence": "The session-log-download Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route."
     },
     {
       "source": "packages/experimental/inspector/src/host/plugin.ts",
@@ -696,10 +660,11 @@
       "verdict": "not-mounted",
       "packageName": "@deepseek-ai/dsh-experimental-inspector",
       "pathEvidence": {
-        "file": "packages/experimental/inspector/src/host/plugin.ts",
-        "marker": "const DEVTOOLS_PATH = '/inspector/devtools'"
+        "file": "packages/experimental/inspector/src/shared/web.ts",
+        "marker": "export const INSPECTOR_DEVTOOLS_PATH = '/inspector/devtools'"
       },
-      "evidence": "DevTools 静态资源前缀路由，随 experimental-inspector 插件一起注册。该包不在 base/web-app bundle 行（packages/bundle/{base,web-app}/cordis.patch.yml 零命中），本仓 scripts/profile-web.cordis.patch.yml 无 insert ⇒ 发行 profile 不挂载。"
+      "evidence": "DevTools 静态资源前缀路由，随 experimental-inspector 插件一起注册。该包不在 base/web-app bundle 行（packages/bundle/{base,web-app}/cordis.patch.yml 零命中），本仓 scripts/profile-web.cordis.patch.yml 无 insert ⇒ 发行 profile 不挂载。",
+      "registrationMarker": "path: DEVTOOLS_PATH, auth: 'required'"
     },
     {
       "source": "packages/experimental/inspector/src/host/plugin.ts",
@@ -712,7 +677,8 @@
         "file": "packages/experimental/inspector/src/host/plugin.ts",
         "marker": "path: `${DEVTOOLS_PATH}/cdp`"
       },
-      "evidence": "CDP WebSocket upgrade 路由，与 DevTools 前缀同属 experimental-inspector。该包不在 base/web-app bundle 行、本仓 profile patch 无 insert，发行 profile 不加载，upgrade 监听同理不存在。"
+      "evidence": "CDP WebSocket upgrade 路由，与 DevTools 前缀同属 experimental-inspector。该包不在 base/web-app bundle 行、本仓 profile patch 无 insert，发行 profile 不加载，upgrade 监听同理不存在。",
+      "registrationMarker": "path: `${DEVTOOLS_PATH}/cdp`, auth: 'required'"
     },
     {
       "source": "packages/experimental/webhook-github/src/index.ts",
@@ -733,7 +699,7 @@
       "verdict": "protected",
       "guardedBy": "packages/client/connection/src/index.ts :: web :: API_PATH",
       "bundleRowId": "plugin-manager",
-      "evidence": "字面量精确 Fetch 路由（const DETAIL_FILE_PATH = '/api/plugin-manager/detail-file'，src/index.ts L92）。注册在 connection.fetch 上，不在 webServer 上——只能由 client-connection 的 /api 前缀 handler 承载：该注册块内先 connection.admit(req)（Host/Origin 栅栏 + browserAuth 凭证），rejection 直接 writeHead + end 返回，通过后才 waterfall 到 createSharedFetchHandler(API_PATH) 分发到各 fetch 站点。故这些 fetch 路由自身无需独立 guard，也拿不到绕过 /api 前缀的路径。该包主入口（注册本条路由的 . 导出）由上游 packages/bundle/base/cordis.patch.yml 的 plugin-manager 行装配；该行带 disabled: !!js \"!ctx.get('profileContext')\"，而本仓 scripts/profile-web.cordis.patch.yml 是权威装配清单、由 build-snapshot-013.mjs 无条件覆盖进快照（L690），profileContext 因此成立，行生效、路由注册到设备上。",
+      "evidence": "The plugin-manager Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route.",
       "pathEvidence": {
         "file": "packages/boot/plugin-manager/src/index.ts",
         "marker": "const DETAIL_FILE_PATH = '/api/plugin-manager/detail-file'"
@@ -772,15 +738,6 @@
       "evidence": "参数化注册工厂产生的站点。packages/experimental/liveshare 是 experimental 包：六份上游 bundle 的 cordis.patch.yml 全都不含 liveshare 行，本仓 scripts/profile-web.cordis.patch.yml 也不登记，快照里也没有 dsh-experimental-liveshare —— 该包不在任何装配面，路由不会被注册到设备上。工厂本身不会被调用，因此这条在任何设备上都注册不出路由。"
     },
     {
-      "source": "packages/experimental/liveshare/src/host/owner-http-routes.ts",
-      "form": "fetch",
-      "expression": "'/api/liveshare.ownerLoginStart'",
-      "pathText": "/api/liveshare.ownerLoginStart",
-      "verdict": "not-mounted",
-      "packageName": "@deepseek-ai/dsh-experimental-liveshare",
-      "evidence": "字面量精确 Fetch 路由，注册在 connection.fetch 上。packages/experimental/liveshare 是 experimental 包：六份上游 bundle 的 cordis.patch.yml 全都不含 liveshare 行，本仓 scripts/profile-web.cordis.patch.yml 也不登记，快照里也没有 dsh-experimental-liveshare —— 该包不在任何装配面，路由不会被注册到设备上。"
-    },
-    {
       "source": "packages/session-query/session-log-export/src/index.ts",
       "form": "fetch",
       "expression": "SESSION_MARKDOWN_EXPORT_PATH",
@@ -788,11 +745,95 @@
       "verdict": "protected",
       "guardedBy": "packages/client/connection/src/index.ts :: web :: API_PATH",
       "bundleRowId": "session-log-download",
-      "evidence": "字面量精确 Fetch 路由（src/routes.ts: export const SESSION_MARKDOWN_EXPORT_PATH = '/api/session.markdown'），注册在 connectionOf(ctx).fetch 上。注册在 connection.fetch 上，不在 webServer 上——只能由 client-connection 的 /api 前缀 handler 承载：该注册块内先 connection.admit(req)（Host/Origin 栅栏 + browserAuth 凭证），rejection 直接 writeHead + end 返回，通过后才 waterfall 到 createSharedFetchHandler(API_PATH) 分发到各 fetch 站点。故这些 fetch 路由自身无需独立 guard，也拿不到绕过 /api 前缀的路径。装配面：上游 packages/bundle/web-app/cordis.patch.yml 的 session-log-download 行（name: @deepseek-ai/dsh-session-log-export）无 disabled 条件，随 web-app 一并挂载。",
+      "evidence": "The session-log-download Fetch registration is served by the required /api carrier. WebServer performs admission and rpc-host requires the owner before route.fetch; the handler is not a standalone WebServer route.",
       "pathEvidence": {
         "file": "packages/session-query/session-log-export/src/routes.ts",
         "marker": "export const SESSION_MARKDOWN_EXPORT_PATH = '/api/session.markdown'"
       }
+    },
+    {
+      "source": "packages/experimental/inspector/src/host/plugin.ts",
+      "form": "web",
+      "expression": "INSPECTOR_STALL_PROFILE_PATH",
+      "kind": "prefix",
+      "pathText": "/inspector/stall-profiles",
+      "verdict": "not-mounted",
+      "packageName": "@deepseek-ai/dsh-experimental-inspector",
+      "pathEvidence": {
+        "file": "packages/experimental/inspector/src/shared/web.ts",
+        "marker": "export const INSPECTOR_STALL_PROFILE_PATH = '/inspector/stall-profiles'"
+      },
+      "evidence": "The stall profile prefix, like the other three Inspector registrations, has neither a base/web-app row nor an Android profile insertion. Presence on disk does not imply mounting.",
+      "registrationMarker": "path: INSPECTOR_STALL_PROFILE_PATH, auth: 'required'"
+    },
+    {
+      "source": "packages/account/deepseek-chat-import/src/index.ts",
+      "form": "fetch",
+      "expression": "UPLOAD_PATH",
+      "pathText": "/api/deepseek-chat-import/archive",
+      "pathEvidence": {
+        "file": "packages/account/deepseek-chat-import/src/protocol.ts",
+        "marker": "export const UPLOAD_PATH = '/api/deepseek-chat-import/archive'"
+      },
+      "registrationMarker": "path: UPLOAD_PATH, methods: ['POST'], requestBody: 'streaming'",
+      "verdict": "protected",
+      "bundleRowId": "deepseek-chat-import",
+      "guardedBy": "packages/client/connection/src/index.ts :: web :: API_PATH",
+      "evidence": "Mounted POST under authenticated /api. The rpc-host Fetch dispatcher also requires an owner principal before invoking route.fetch; request limits are not an auth boundary."
+    },
+    {
+      "source": "packages/account/deepseek-chat-import/src/index.ts",
+      "form": "fetch",
+      "expression": "ACCOUNT_PATH",
+      "pathText": "/api/deepseek-chat-import/account",
+      "pathEvidence": {
+        "file": "packages/account/deepseek-chat-import/src/protocol.ts",
+        "marker": "export const ACCOUNT_PATH = '/api/deepseek-chat-import/account'"
+      },
+      "registrationMarker": "path: ACCOUNT_PATH, methods: ['POST'], requestBody: 'buffered'",
+      "verdict": "protected",
+      "bundleRowId": "deepseek-chat-import",
+      "guardedBy": "packages/client/connection/src/index.ts :: web :: API_PATH",
+      "evidence": "Mounted POST under authenticated /api. The rpc-host Fetch dispatcher also requires an owner principal before invoking route.fetch; request limits are not an auth boundary."
+    },
+    {
+      "form": "web",
+      "kind": "exact",
+      "bundleRowId": "remote-connection",
+      "source": "packages/client/remote-connection/src/anonymous-assets.ts",
+      "expression": "'/pairing/client.js'",
+      "pathText": "/pairing/client.js",
+      "verdict": "public",
+      "publicResponseMarker": "response.end(request.method === 'HEAD' ? undefined : script)",
+      "registrationMarker": "response.end(request.method === 'HEAD' ? undefined : script)",
+      "evidence": "Only GET/HEAD for one fixed pairing script, with no-store and nosniff; no dynamic resource or credential is returned."
+    },
+    {
+      "form": "web",
+      "kind": "exact",
+      "bundleRowId": "remote-connection",
+      "source": "packages/client/remote-connection/src/index.ts",
+      "expression": "'/'",
+      "pathText": "/",
+      "verdict": "protected",
+      "registrationMarker": "path: '/', auth: 'anonymous'",
+      "authMarker": "this.owner.connection.authentication.authenticate({",
+      "authCallMarker": "this.readRoot(request, admitted, reading.signal)",
+      "evidence": "readRoot serves index.html only with an admitted peer. Anonymous GET receives only the login page or a denial. The QR POST middleware separately checks origin, authority and consumes a one-time ticket before issuing a cookie."
+    },
+    {
+      "form": "web",
+      "kind": "exact",
+      "bundleRowId": "remote-connection",
+      "source": "packages/client/remote-connection/src/pairing-routes.ts",
+      "expression": "`/pairing/${operation",
+      "pathText": null,
+      "dynamicPathReason": "The scanner stops at the template brace. The reviewed loop enumerates only request, status and cancel.",
+      "registrationMarker": "path: `/pairing/${operation}`, auth: 'anonymous'",
+      "verdict": "protected",
+      "authMarker": "requests.poll(input.data.id as PairingRequestId, input.data.secret, authority,",
+      "authCallMarker": "handleRequest(ctx, requests, lifetime.signal, issueCookie, operation, request, response)",
+      "evidence": "Anonymous POST handshake accepts only bounded ticket JSON. Status/cancel must match the authority and secret. Only owner-approved requests can complete, and only completed deliveries carry cookies."
     }
   ]
 }
