@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 import unittest
 
-from android_snapshot_desktop_payload import confirms_desktop_binary, desktop_binary_kind
+from snapshot_desktop_payload import confirms_desktop_binary, desktop_binary_kind
 
 
 ROOT = "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/"

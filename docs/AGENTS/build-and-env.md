@@ -567,4 +567,4 @@ Gradle 的 release 构建通过 R8 移除不可达的依赖代码。使用 `prog
 
 只有已核验的包会移除 `.d.mts`、`.d.cts`。OpenAI 和 Anthropic SDK 额外移除有对应编译件的 `src/**/*.ts`、`src/**/*.mts`，Zod 额外移除 `src/**/tests/*.test.ts`。保留上游 DSH 的 `./src/*`、CUA 的 Android 实现、SDK 入口、包清单和许可。最终注入时再根据已知路径和文件头同时判定，只排除 macOS、Windows CUA 的原生二进制和调试符号。
 
-`scripts/android_snapshot_archive.py` 直接在 XZ 流之间复制，普通长 ASCII 文件名可无损拆分时使用标准 USTAR 前缀，其余扩展属性仍交给 PAX。读完输入 XZ 尾部、关闭输出后才以同目录临时文件原子替换目标。注入出错时不得继续消费上一轮产物。回归入口为 `node --test scripts/snapshot-storage.test.mjs scripts/check-snapshot-archive-exit-code.test.mjs`。发布前对最终快照运行 `node scripts/check-snapshot-decode.mjs --require --tar <文件>`。
+`scripts/snapshot_archive.py` 直接在 XZ 流之间复制，普通长 ASCII 文件名可无损拆分时使用标准 USTAR 前缀，其余扩展属性仍交给 PAX。读完输入 XZ 尾部、关闭输出后才以同目录临时文件原子替换目标。注入出错时不得继续消费上一轮产物。回归入口为 `node --test scripts/snapshot-storage.test.mjs scripts/check-snapshot-archive-exit-code.test.mjs`。发布前对最终快照运行 `node scripts/check-snapshot-decode.mjs --require --tar <文件>`。

@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import unittest
 
-from android_snapshot_archive import rewriting_snapshot
+from snapshot_archive import rewriting_snapshot
 
 
 class SnapshotArchiveTest(unittest.TestCase):

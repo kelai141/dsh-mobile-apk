@@ -25,8 +25,8 @@ import os
 import sys
 import tarfile
 
-from android_snapshot_archive import SnapshotEntry, rewriting_snapshot
-from android_snapshot_desktop_payload import (
+from snapshot_archive import SnapshotEntry, rewriting_snapshot
+from snapshot_desktop_payload import (
     HEADER_LIMIT, confirms_desktop_binary, desktop_binary_kind,
 )
 
