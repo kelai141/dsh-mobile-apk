@@ -329,13 +329,13 @@ object VdisplayController {
         .put("guidance", "虚拟屏幕 ${first.alias.removePrefix("virtual-")} 已激活（Android displayId=${first.displayId}）。")
     }
     if (managed) {
-      val canPrepare = PhoneControlCua.status(appContext).allows(ScreenTargets.VIRTUAL)
+      val state = PhoneControlCua.status(appContext)
+      val canPrepare = state.allows(ScreenTargets.VIRTUAL)
       return out.put("ok", canPrepare).put("state", if (canPrepare) "ready" else "blocked")
         .put("code", if (canPrepare) "vdisplay-ready" else "cua-unavailable")
-        .put("guidance", if (canPrepare) UiText.t(context, "可尝试由应用自身创建虚拟屏，仍取决于系统允许的显示能力。",
-          "The app may create its own virtual screen if Android permits it.")
-          else UiText.t(context, "请启用手机控制，选择允许虚拟屏幕的范围，并连接已授权的通道。",
-            "Enable phone control, allow virtual screens, and connect an authorized channel."))
+        .put("guidance", managedVdisplayGuidance(
+          state, PhoneControlCua.platform.realAccessibilityOnly, UiText.isEnglish(context),
+        ))
     }
     if (privileged.optBoolean("ok")) {
       val shizukuIsRoot = privileged.optInt("uid", -1) == RootGrant.ROOT_UID
@@ -1451,4 +1451,30 @@ internal object VdisplayPrefs {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().putBoolean(KEY_FLOAT, enabled).apply()
   }
+}
+
+/** Only for a missing managed display. While off, the status intentionally omits scope and grants. */
+internal fun managedVdisplayGuidance(
+  state: com.dsharnessmobile.shell.nativecontrol.CuaRuntimeStatus,
+  realAccessibilityOnly: Boolean,
+  english: Boolean,
+): String = when {
+  realAccessibilityOnly -> UiText.t(english,
+    "虚拟屏需要 Android 11 或更高版本。此设备上，模型只能通过无障碍申请访问真实屏幕。",
+    "Virtual screens require Android 11 or later. Here the model can only request real screen access through Accessibility.")
+  !state.enabled -> UiText.t(english,
+    "开启手机控制、允许虚拟屏并连接已授权的通道后，模型可按需请求创建虚拟屏。",
+    "Enable phone control, allow virtual screens and connect an authorized channel. The model can then request a virtual screen as needed.")
+  state.scope == ScreenScope.REAL_ONLY -> UiText.t(english,
+    "「仅真实屏幕」下模型无法创建虚拟屏。如需使用，请在「手机控制」选择「仅虚拟屏幕」。",
+    "Real only prevents the model from creating a virtual screen. To use one, choose Virtual only in Phone control.")
+  !state.connectorReady -> UiText.t(english,
+    "连接已授权的无障碍或 Shizuku 通道后，模型可按需请求创建虚拟屏。",
+    "Connect an authorized Accessibility or Shizuku channel so the model can request a virtual screen as needed.")
+  state.scope == ScreenScope.ALL -> UiText.t(english,
+    "模型明确选择虚拟屏后，应用可在系统允许时按需创建。",
+    "If Android allows it, the app can create a virtual screen when the model selects it.")
+  else -> UiText.t(english,
+    "模型可按需请求应用创建虚拟屏，能否创建取决于系统。",
+    "The model can ask the app to create a virtual screen as needed if Android allows it.")
 }
