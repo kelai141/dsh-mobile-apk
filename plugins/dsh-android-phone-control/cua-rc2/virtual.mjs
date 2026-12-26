@@ -282,6 +282,11 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
   return async ({ method, params }, call, signal) => {
     const { session, trace, permission } = call
     requireFact(startup.methods.includes(method))
+    // A stale handle is never a request to inspect the default virtual screen.
+    if (permission && method !== 'getApp' && method !== 'getCapabilities') {
+      requireFact(ready && selected, 'HANDSHAKE_REQUIRED')
+      requireFact(params.appHandle === handle, 'STALE_TARGET')
+    }
     const request = { method, screenId: permission && method === 'getApp' ? params.selector : selected ?? defaultScreen }
     if (permission && method === 'getApp') requireFact(request.screenId === 'real' || request.screenId === 'virtual-1', 'APP_ACCESS_DENIED')
     const capabilityStart = performance.now()
@@ -348,7 +353,15 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       requireFact(owner().session === session, 'SESSION_CHANGED')
       if (permission) requireFact(await permission.authorize(op, signal, screenId), 'ANDROID_ACTION_APPROVAL_DENIED')
       signal.throwIfAborted()
-      const expected = { ...current, ...(permission ? { permit: permission.permit } : {}), invalidateOnPreflightLoss: invalidate, ...(op === 'click' && trace ? { trace } : {}) }
+      const expected = { ...current, ...(permission ? {
+        permit: permission.permit,
+        // Re-use this IPC sample. A vanished reader or ambiguous display
+        // breaks the selection even if the same tuple reappears later.
+        matchesReader(facts) {
+          try { return isDeepStrictEqual(target(facts, screenId), current) }
+          catch { return false }
+        },
+      } : {}), invalidateOnPreflightLoss: invalidate, ...(op === 'click' && trace ? { trace } : {}) }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'screenshot' && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
       requireFact(result.ok === true && result.executed === 'yes' && result.screenId === screenId,
@@ -437,7 +450,7 @@ export function channel(screenId, bridge, owner) {
         ANDROID_VIRTUAL_PREPARATION_REFUSED: 'Android refused to prepare the virtual screen. Verify phone control and an authorized connector.',
         ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE: 'Android did not permit the starter window on this owned virtual display. Check the virtual-screen settings; there is no real-screen fallback.',
         ANDROID_VIRTUAL_STARTER_NOT_SHOWN: 'The virtual display may exist but the starter window was not shown. Check the virtual-screen settings; only a newly verified pending allocation can resume.',
-        ANDROID_TREE_UNAVAILABLE: 'Virtual-1 exists, but no verified readable window is available. Check the connector and manually open the virtual-display test page or an authorized app.',
+        ANDROID_TREE_UNAVAILABLE: 'No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
         ANDROID_READER_UNAVAILABLE: 'Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',
         ANDROID_BRIDGE_UNAVAILABLE: 'The Android private native bridge did not return current capabilities.',
         ANDROID_ACTION_APPROVAL_DENIED: 'The read-only session requires official approval for this one external node edit. No action was dispatched; do not repeat automatically.',

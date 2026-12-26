@@ -35,7 +35,13 @@ export interface PhoneControlBridge {
     args: Record<string, unknown>,
     session: unknown,
     signal?: AbortSignal,
-    expected?: { permit?: ManagedCuaPermit; reader?: 'a11y' | 'shizuku'; scope?: 'virtual-only' | 'real-only' | 'all'; epoch: string; revision?: string; invalidateOnPreflightLoss?: () => void; generation: string; displayId: number; width: number; height: number; rotation: number; trace?: (phase: string, since: number, nativeCallId?: string) => void },
+    expected?: {
+      permit?: ManagedCuaPermit; reader?: 'a11y' | 'shizuku'; scope?: 'virtual-only' | 'real-only' | 'all'
+      epoch: string; revision?: string; generation: string; displayId: number; width: number; height: number; rotation: number
+      matchesReader?: (facts: NativeControlReply) => boolean
+      invalidateOnPreflightLoss?: () => void
+      trace?: (phase: string, since: number, nativeCallId?: string) => void
+    },
   ): Promise<NativeControlReply>
 }
 
@@ -236,7 +242,10 @@ export function createPhoneControlBridge(
         : undefined
       // 原样回传字符串，不做数值归一化；缺代次时拒绝，绝不猜目标屏。
       const newVirtual = operation === 'vdCreate' || operation === 'vdInfo'
-      if (!isU64(epoch) || (!newVirtual && !shared && !isU64(screen?.generation))) return reject('screen-not-ready')
+      if (!isU64(epoch) || (!newVirtual && !shared && !isU64(screen?.generation))) {
+        if (!signal?.aborted) expected?.invalidateOnPreflightLoss?.()
+        return reject('screen-not-ready')
+      }
       // An observed CUA display is not a reusable alias. Validate the actual
       // facts sent to execute; a separate preflight alone would race recreation.
       if (expected) {
@@ -252,7 +261,8 @@ export function createPhoneControlBridge(
             (expected.revision !== undefined && facts.response.revision !== expected.revision) ||
             current.generation !== expected.generation || current.displayId !== expected.displayId ||
             current.width !== expected.width || current.height !== expected.height ||
-            current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation)) {
+            current.rotation !== expected.rotation || !Array.isArray(operations) || !operations.includes(operation) ||
+            (expected.matchesReader && !expected.matchesReader(facts.response))) {
           if (options.cuaRevision !== undefined && !signal?.aborted) expected.invalidateOnPreflightLoss?.()
           return reject('stale-target')
         }

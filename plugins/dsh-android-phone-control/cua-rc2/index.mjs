@@ -190,13 +190,20 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
     helperPath: 'android:private-native-control',
     capabilities: startup,
     getGuidance: mode => (lifecycle
-      ? 'Android phone control. Call getCapabilities first. Check android.scope and android.screens, then explicitly select getApp("virtual-1") for the virtual screen or getApp("real") for the real screen only when that exact screen is intended and allowed. Each selection asks for access to all visible apps on that screen. Never switch screens to work around a refusal. '
+      ? 'Android phone control. Call getCapabilities first. ' +
+        (mode === 'raw' ? 'Check android.scope and android.screens. ' : 'Confirm which screen the user enabled in Phone Control. ') +
+        'Explicitly select getApp("virtual-1") for the virtual screen or getApp("real") for the real screen only when that exact screen is intended and allowed. Each selection asks for access to all visible apps on that screen. Never switch screens to work around a refusal. '
       : 'Android virtual display only. Call getCapabilities, getApp("' + screenId + '"). ') +
-      'Call listWindows, then getState on that window. Use a fresh element for each invoke or setValue. ' +
+      (mode === 'raw'
+        ? 'Call listWindows, then getState on that window. '
+        : 'Call getWindows(), then getWindow(windowId) and getAccessibilityTree() on the selected window. ') +
+      'Use a fresh element for each invoke or setValue. ' +
       (mode === 'raw'
         ? 'When screenRecording is true, call screenshot with appHandle and windowId.'
         : 'When screenRecording is true, call getScreenshot() on that window.') +
-      (lifecycle ? ' Use the android capabilities in getCapabilities to distinguish actual tree reading, node click, text entry and screenshot support. An authorized local virtual display is prepared only when needed. Read-only sessions need a one-time official approval for external node edits; the session mode never changes. No coordinate input.' : ' No coordinate input.'),
+      (lifecycle && mode === 'raw' ? ' Check android capabilities for tree reading, node click, text entry and screenshot support.' : '') +
+      (lifecycle ? ' An authorized local virtual display is prepared only when needed. Read-only sessions need a one-time official approval for each external node edit.' : '') +
+      ' No coordinate input.',
     createChannel: () => channel(screenId, bridge, () => {
       const call = active.getStore()
       if (!enabled() || !call?.open || call.agent.session !== call.session ||

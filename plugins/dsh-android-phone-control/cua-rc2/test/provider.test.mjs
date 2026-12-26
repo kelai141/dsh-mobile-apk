@@ -25,13 +25,15 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
       if (state.reads === state.changeScopeAt) state.scope = 'virtual-only'
       const screens = state.withoutVirtual ? [] : [{...screen}]
       if (state.real) screens.push({...state.real})
-      return { ok: true, response: {
+      const response = {
         ok: true, protocolVersion: 1, code: 'capabilities', epoch: '11', revision: state.revision, scope: state.scope, screens,
         operations: [...new Set(['snapshot','click','setText','screenshot',...(state.shizuku?.supportedOps?.ops ?? [])])],
         channels: { shizuku: state.shizuku, a11y: { enabled: 'yes', online: state.a11yOnline,
           supportedOps: { state: 'known', ops: state.available }, displaySupport: { state: 'known', values: { 2: true, 0: !!state.real } },
           displayOperations: { 2: state.available, 0: state.realOps ?? state.available } } },
-      } }
+      }
+      if (state.reads === state.editAt) state.editFacts(response)
+      return { ok:true, response }
     },
     async cuaPrepareVirtual() {
       state.preparations++
@@ -152,7 +154,7 @@ test('managed real-only permits exact display 0 actions with official consent, n
   await assert.rejects(window.invoke(ref),/ANDROID_REFUSED/)
   assert.equal(state.ops.length,5,'a preflight scope change cannot retarget an action')
   state.scope = 'real-only'
-  await assert.rejects(window.getAccessibilityTree(),/HANDSHAKE_REQUIRED|STALE_TARGET|ANDROID_SCOPE_UNAVAILABLE/)
+  await assert.rejects(window.getAccessibilityTree(),/HANDSHAKE_REQUIRED|STALE_TARGET/)
   assert.equal(state.ops.length,5)
 })
 
@@ -198,6 +200,35 @@ test('managed real display rejects wrong IDs, inaccessible targets and missing p
   assert.equal(state.preparations,0)
   assert.equal(state.approved,0)
   assert.deepEqual(state.ops,[])
+})
+
+test('missing or ambiguous real target and reader loss during preflight invalidate the handle without dispatch', async t => {
+  for (const editFacts of [
+    facts => { facts.screens = [] },
+    facts => { delete facts.screens[0].generation },
+    facts => { facts.epoch = '' },
+    facts => { facts.screens.push({...facts.screens[0]}) },
+    facts => { facts.screens.push({...facts.screens[0],screenId:'virtual-1'}) },
+    facts => { facts.channels.a11y.online = 'no' },
+    facts => { facts.channels.a11y.displayOperations[0] = [] },
+  ]) {
+    const {api,state} = managedApp(t)
+    state.withoutVirtual = true
+    const app = await api.getApp('real')
+    const [row] = await app.getWindows()
+    const window = await app.getWindow(row.windowId)
+    state.editAt = state.reads + 2
+    state.editFacts = editFacts
+    await assert.rejects(window.getAccessibilityTree(), /ANDROID_REFUSED/)
+    assert.equal(state.reads, state.editAt)
+    await assert.rejects(window.getAccessibilityTree(), /HANDSHAKE_REQUIRED|STALE_TARGET/)
+    assert.equal(state.reads, state.editAt, 'a stale handle must not look up the default screen')
+    assert.deepEqual(state.ops,[])
+    const selected = await api.getApp('real')
+    const [next] = await selected.getWindows()
+    await (await selected.getWindow(next.windowId)).getAccessibilityTree()
+    assert.deepEqual(state.ops.map(r => r.screenId), ['real'])
+  }
 })
 
 test('real screen shell-only node capabilities are measured on display 0; user refusal blocks the native call', async t => {
