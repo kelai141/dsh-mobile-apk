@@ -594,7 +594,7 @@ class NativeShizukuDisplayTest {
     val source = repoFile("app/src/main/java/com/dsharnessmobile/shell/NativeShizukuNode.kt").readText()
     assertTrue(source.contains("ui.windowsOnAllDisplays[displayId]"))
     assertFalse(source.contains("windowsOnAllDisplays[0]"))
-    assertTrue("窗口必须来自目标屏列表", source.contains("windows.firstOrNull { it.id == windowId }"))
+    assertTrue("窗口所属显示与窗口编号必须同时匹配", source.contains("windows.firstOrNull { it.displayId == displayId && it.id == windowId }"))
     assertTrue(source.contains("node-display-unavailable"))
   }
 

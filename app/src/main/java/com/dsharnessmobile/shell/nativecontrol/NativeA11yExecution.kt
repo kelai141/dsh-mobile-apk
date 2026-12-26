@@ -1,6 +1,7 @@
 package com.dsharnessmobile.shell.nativecontrol
 
 import com.dsharnessmobile.shell.DeviceControlService
+import com.dsharnessmobile.shell.BuildConfig
 import com.dsharnessmobile.shell.VdisplayController
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
@@ -10,12 +11,15 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
   fun supportedOperations(displayId: Int): List<String> {
     val service = DeviceControlService.nativePlatformService() ?: return emptyList()
     val platform = NativeAccessibilityPlatform(service)
+    val managed = BuildConfig.PHONE_CONTROL_CUA
+    val tree = platform.windowContentSupported(displayId)
+    if (managed && !tree) return emptyList()
     return a11yOperations(
-      managedVirtual = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA && displayId > 0,
-      gestures = platform.pointGesturesSupported(displayId),
+      managed = managed,
+      gestures = !managed && platform.pointGesturesSupported(displayId),
       screenshots = platform.screenshotsSupported(displayId),
-      global = platform.globalActionsSupported(displayId),
-      tree = platform.windowContentSupported(displayId),
+      global = !managed && platform.globalActionsSupported(displayId),
+      tree = tree,
     )
   }
 

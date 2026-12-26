@@ -1,7 +1,7 @@
 // Run only against the isolated output of prepare-harness-rc1.mjs, before tsc.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 
 const read = file => readFileSync(file, 'utf8')
@@ -96,7 +96,9 @@ export function patchManagedAgentLoop(root) {
   const pkg = json(join(dir, 'package.json'))
   assert(pkg.name === '@deepseek-ai/dsh-agent-loop' && pkg.version === version, 'Managed CUA: expected exact RC2 agent-loop')
   const path = join(dir, 'lib/index.js')
-  assert(realpathSync(path).startsWith(realpathSync(root) + '/'), 'Managed CUA: loop escaped snapshot tree')
+  const entry = relative(realpathSync(root), realpathSync(path))
+  assert(entry && !isAbsolute(entry) && entry !== '..' && !entry.startsWith('..' + sep),
+    'Managed CUA: loop escaped snapshot tree')
   const source = read(path)
   const patched = patchManagedAgentLoopSource(source)
   if (patched !== source) writeFileSync(path, patched)

@@ -21,7 +21,9 @@ function isolated(t) {
       state.reads++
       if (state.abortAt === state.reads) state.turn.abort()
       if (state.reads === state.once) return { ok: false, error: { code: 'timeout' } }
-      return { ok: true, response: current() }
+      const response = current()
+      if (state.reads === state.missingAt) response.screens = []
+      return { ok: true, response }
     },
     async execute(req) {
       assert.equal(req.screenId, 'virtual-1')
@@ -83,6 +85,26 @@ test('transient failure exclusively in second capability sample requires re-hand
   await assert.rejects(read(old), /STALE_TARGET/)
   await read((await select()).appHandle)
   assert.deepEqual(state.ops, ['snapshot'])
+})
+
+test('a missing second sample screen invalidates the selection unless that read was cancelled', async t => {
+  for (const cancelled of [false,true]) {
+    const { state, call, select, read } = isolated(t)
+    await call('getCapabilities')
+    const handle = (await select()).appHandle
+    state.missingAt = state.reads + 2
+    if (cancelled) state.abortAt = state.missingAt
+    await assert.rejects(read(handle))
+    assert.deepEqual(state.ops,[])
+    state.turn = new AbortController()
+    if (cancelled) {
+      await read(handle)
+      assert.deepEqual(state.ops,['snapshot'])
+    } else {
+      await assert.rejects(read(handle), /HANDSHAKE_REQUIRED/)
+      assert.deepEqual(state.ops,[])
+    }
+  }
 })
 
 test('ordinary native rejection after dispatch does not pretend preflight was lost', async t => {

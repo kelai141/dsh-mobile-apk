@@ -440,6 +440,8 @@ node scripts/check-browser-syntax-floor.mjs --self-test
 
 WebView 83：快照与注入的最终 JS 以 `chrome83` 降级，保留原生可选链，去掉旧内核不能解析的逻辑赋值。Cordis 日志在没有 `WeakRef` 时只省略关联，不保留强引用。`dsh-host-web-compat` 单独兼容启动 HTML 的内联脚本和所缺浏览器 API；分段复用该内核的 ICU 接口。门禁通过不能代替用实际 WebView 冷启动、输入并打开终端和 PDF。
 
+旧内核验收要同时核对真实 UA、主文档入口错误与界面。低于 Chromium 83 时仅凭版本号不会阻止启动。可用 Chromium 74 验证首页脚本解析失败且持续空白时出现中英文 WebView 更新提示，兼容设备仍应直接进入工作台。仅有 HTTP 成功或 `dsh-boot-ready` 不算工作台可用。现有 `syntax_floor_ok` 的 94 是历史诊断阈值。兼容性验收见 [AVD 冷启动检查](candidate-avd.md)。
+
 `scripts/lib/browser-runtime-compat.mjs` 在降级副本中兼容 RC2 聊天锚点的隐藏祖先过滤、右栏的动画查询及订阅徽标的旧定位 hook。只改对应的调用点，不改 vendor 原件和全局 DOM 原型。升级时核对上游实际包和注入后的 `lib/client.js`，运行 `node --test scripts/browser-runtime-compat.test.mjs`，旧、新内核均需复查菜单、聊天上翻、徽标及右栏。
 
 单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。
@@ -493,7 +495,7 @@ Android Node 双 ABI 基座、Bionilux、Pi 补丁和运行时文件摘要，不
 同步本地插件精确 peer、lock 根及 file: 关联声明，不更新开发依赖。每个 ABI 对照 604 份 npm 归档的集合摘要。
 为兼容 AVD 消费端仍用 `rc1-proof.json` 文件名；以报告中的 `version` 与 `commit` 配对并复核 APK 内版本，不能靠文件名识别。
 
-RC2 为升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
+未选择 CUA 变体的普通 RC2 构建用于升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
 桌面入口在 Android 上仍由官方平台条件关闭。剔除旧的 `dsh-cua-bundle`，不删改用户 profile。
 上游 `plugins.item.control` 使槽位增至 130，主行面仍为 229。设备复测还应覆盖旧 `agent-loop.agents`
 配置启动、面板多分组折叠不联动、悬浮窗执行状态、下载到共享 Download、旧手机控制的授权和操作。
@@ -573,3 +575,34 @@ Gradle 的 release 构建通过 R8 移除不可达的依赖代码。使用 `prog
 只有已核验的包会移除 `.d.mts`、`.d.cts`。OpenAI 和 Anthropic SDK 额外移除有对应编译件的 `src/**/*.ts`、`src/**/*.mts`，Zod 额外移除 `src/**/tests/*.test.ts`。保留上游 DSH 的 `./src/*`、CUA 的 Android 实现、SDK 入口、包清单和许可。最终注入时再根据已知路径和文件头同时判定，只排除 macOS、Windows CUA 的原生二进制和调试符号。
 
 `scripts/snapshot_archive.py` 直接在 XZ 流之间复制，普通长 ASCII 文件名可无损拆分时使用标准 USTAR 前缀，其余扩展属性仍交给 PAX。读完输入 XZ 尾部、关闭输出后才以同目录临时文件原子替换目标。注入出错时不得继续消费上一轮产物。回归入口为 `node --test scripts/snapshot-storage.test.mjs scripts/check-snapshot-archive-exit-code.test.mjs`。发布前对最终快照运行 `node scripts/check-snapshot-decode.mjs --require --tar <文件>`。
+
+## 本地构建带原生手机控制的 RC2 测试包
+
+在 Linux 或 WSL 的普通 Git 检出根目录执行。先将本次源码提交到本地分支。准备 Node 24、Python 3.11+、JDK 17、Linux Android SDK（`ANDROID_HOME`、API 36、Build Tools）、`native/phone-control-core/build-config.json` 指定的 NDK、Rust 和两种 Android target，并拉取 `base/*.tar.xz` 的 LFS 实体。
+
+```bash
+bash scripts/source-build/build-managed-cua-local.sh --work-dir /tmp/dsh-cua --abi both
+```
+
+- `--abi` 也接受 `x86_64`、`arm64`。脚本从当前 HEAD 创建独立的 Linux 浅检出，每个 ABI 单独构建。工作目录放在仓外，路径避免空格与 shell 特殊字符，WSL 推荐使用 ext4。快照阶段在各自检出的 `.deploy-tmp/snapshot-013/<abi>/stage` 中执行，避免与同机其他构建共用解压目录。
+- 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与 RC2 锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
+- 专用测试身份为 `0.15.0-preview-cua-local94`、versionCode 94、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 managed-rc2，快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
+- 产物位于本次 `managed-local94.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。
+
+### Code94 安装后的可用条件
+
+本地与 Actions 生成的托管包共用以下规则。Code91 的隔离测试配置 `virtual-rc2` 仍只面向指定虚拟屏。
+
+1. 初装时打开「设置 → 手机控制」，开启「手机控制开关」，确认「屏幕访问范围」和通道连接。主开关默认关闭，范围默认「仅虚拟屏幕」。开关不会授权系统服务。普通会话无需更换 Agent 预设。
+2. Android 11 及以上（API 30+）可开启「无障碍通道」，或在「Shizuku 授权」中连接已授权的 shell 服务（UID 2000）。「仅虚拟屏幕」允许首次发现时准备 `virtual-1`。「仅真实屏幕」只允许 `real`（display 0）。「全部开放」可分别申请两个屏幕，仅枚举时不会创建虚拟屏，明确选择 `virtual-1` 才能触发自动建屏。
+3. Android 9 和 10（API 28/29）请选择「仅真实屏幕」并开启无障碍。「全部开放」保留设置，CUA 实际只提供真实屏。「仅虚拟屏幕」或只有 Shizuku 时不加载 CUA。这两个版本不支持 CUA 虚拟屏和截图。
+4. 工具加载后仍需逐屏获得会话授权。读取、节点操作与截图以目标屏的实测能力为准。切换范围后重新选屏，关闭主开关或失去最后一个可用通道后，下一步应移除 `cua`。关闭开关保留屏幕范围及系统授权。
+5. 覆盖升级时核对原屏幕范围和用户配置。已禁用的插件保持禁用，自定义挂载不自动转换。旧版残缺预设的备份和恢复条件见 [持久化说明](PERSISTENT-DATA.md)。逐项验收见 [托管 CUA 检查表](../../plugins/dsh-android-phone-control/cua-rc2/README.md#on-device-acceptance-checklist)。
+
+## 手动生成双 ABI 原生 CUA 测试包
+
+在主仓 `kelai141/dsh-mobile-apk` 合入后，进入 Actions → 原生 CUA 双 ABI 测试包（Code94）→ Run workflow。选 `main`，将当前主干提交的完整 40 位小写 SHA 填入 `expected_sha`。如主干已更新，核对新提交后重新手动触发。
+
+- `.github/workflows/candidate-rc2-managed-cua94.yml` 仅接受主仓主干的手动请求。拉取 LFS 前核对检出版本、远端主干、工作流提交和输入 SHA。两个 ABI 并行复用上述脚本，使用专用 `DSH_RC2_CUA94` 开关。本地开关在 Actions 中仍被拒绝。Code91、92、93 的请求规则不变。
+- 每个任务核验两份 Node 基座、当前 ABI 的锁定 npm 包和 Bionilux 文件，沿用仓内测试证书、安装号 94 和 `-cua-local94` 后缀。工作流仅有仓库读取权限，不推送、不发布 Release。
+- 在成功运行的 Artifacts 中，普通 ARM64 手机下载 `dsh-mobile-apk-arm64-cua-v94`，x86_64 设备下载 `dsh-mobile-apk-x86_64-cua-v94`。压缩包保留 14 天。解压后用 `SHA256SUMS` 核对 APK，在 `rc1-proof.json` 检查 `source`、`abi` 和 `dispatch`。安装后在手机控制中选择屏幕范围和通道。产物校验不包含设备验收。
