@@ -881,6 +881,45 @@ internal object FactoryProfilePatch {
     return if (hasAction) block else null
   }
 
+  private const val PHONE_PACKAGE = "@dsh-android/dsh-android-phone-control"
+  private val phoneOptions = listOf("  config:", "    androidCuaProfile: managed-rc2", "    screenId: virtual-1")
+
+  private fun uniquePhone(blocks: List<Block>): Pair<Block, Entry>? {
+    val id = "android-phone-control"
+    val pkg = PHONE_PACKAGE
+    // A same-id fork, duplicate mount or a second alias for our package is not a factory row.
+    val candidates = blocks.flatMap { b -> b.entries.filter { it.id == id || entryName(b, it) == pkg }.map { b to it } }
+    return candidates.singleOrNull()?.takeIf { (b, e) -> b.isInsert && e.id == id && entryName(b, e) == pkg }
+  }
+
+  private fun phoneShape(b: Block, e: Entry): List<Pair<Int, String>> {
+    val row = ArrayList<Pair<Int, String>>()
+    for (i in e.startLine + 1 until e.endLine) {
+      val raw = b.lines[i].trimEnd().substringBefore(" #").trimEnd()
+      if (raw.isBlank() || raw.trimStart().startsWith("#")) continue
+      if (!raw.startsWith(e.indent)) return emptyList()
+      row += i to raw.removePrefix(e.indent)
+    }
+    return row
+  }
+
+  private fun isPhoneName(s: String): Boolean =
+    s == "  name: '$PHONE_PACKAGE'" || s == "  name: \"$PHONE_PACKAGE\""
+
+  fun hasManagedPhoneMount(text: String): Boolean = hasManagedPhoneMount(parseBlocks(text))
+
+  private fun hasManagedPhoneMount(factory: List<Block>): Boolean {
+    if (factory.none { "androidCuaProfile: managed-rc2" in it.text }) return false
+    val (fb, fe) = uniquePhone(factory) ?: return false
+    val wanted = phoneShape(fb, fe).map { it.second }
+    if (wanted.size != 4 || !isPhoneName(wanted[0]) || wanted.drop(1) != phoneOptions) return false
+    for (desktop in listOf("ui-cua", "cua-runtime")) {
+      val match = factory.flatMap { b -> b.entries.filter { it.id == desktop }.map { b to it } }.singleOrNull() ?: return false
+      if (match.first.isInsert || disabledOfEntry(match.first, match.second) != true) return false
+    }
+    return true
+  }
+
   /**
    * Only a production factory profile can upgrade a previously shipped phone mount.
    * Absence of a selector in the legacy or comparison APK is never an opt-in.
@@ -888,36 +927,11 @@ internal object FactoryProfilePatch {
    */
   private fun migrateManagedPhone(live: String, factory: List<Block>): Result {
     val unchanged = Result(live, emptyList())
-    if (factory.none { "androidCuaProfile: managed-rc2" in it.text }) return unchanged
-    val id = "android-phone-control"
-    val pkg = "@dsh-android/dsh-android-phone-control"
-    fun uniquePhone(blocks: List<Block>): Pair<Block, Entry>? {
-      // A same-id fork, duplicate mount or a second alias for our package is not a factory row.
-      val candidates = blocks.flatMap { b -> b.entries.filter { it.id == id || entryName(b, it) == pkg }.map { b to it } }
-      return candidates.singleOrNull()?.takeIf { (b, e) -> b.isInsert && e.id == id && entryName(b, e) == pkg }
-    }
-    fun shape(b: Block, e: Entry): List<Pair<Int, String>> {
-      val row = ArrayList<Pair<Int, String>>()
-      for (i in e.startLine + 1 until e.endLine) {
-        val raw = b.lines[i].trimEnd().substringBefore(" #").trimEnd()
-        if (raw.isBlank() || raw.trimStart().startsWith("#")) continue
-        if (!raw.startsWith(e.indent)) return emptyList()
-        row += i to raw.removePrefix(e.indent)
-      }
-      return row
-    }
-    val (fb, fe) = uniquePhone(factory) ?: return unchanged
-    val options = listOf("  config:", "    androidCuaProfile: managed-rc2", "    screenId: virtual-1")
-    fun isName(s: String) = s == "  name: '$pkg'" || s == "  name: \"$pkg\""
-    val wanted = shape(fb, fe).map { it.second }
-    if (wanted.size != 4 || !isName(wanted[0]) || wanted.drop(1) != options) return unchanged
-    for (desktop in listOf("ui-cua", "cua-runtime")) {
-      val match = factory.flatMap { b -> b.entries.filter { it.id == desktop }.map { b to it } }.singleOrNull() ?: return unchanged
-      if (match.first.isInsert || disabledOfEntry(match.first, match.second) != true) return unchanged
-    }
+    if (!hasManagedPhoneMount(factory)) return unchanged
+    val options = phoneOptions
     val blocks = parseBlocks(live)
     val (block, entry) = uniquePhone(blocks) ?: return unchanged
-    val row = shape(block, entry)
+    val row = phoneShape(block, entry)
     val enabledKeys = row.filter { it.second == "  disabled: true" || it.second == "  disabled: false" }
     if (enabledKeys.size > 1) return unchanged
     if (enabledKeys.isNotEmpty()) {
@@ -926,7 +940,7 @@ internal object FactoryProfilePatch {
       if (configAt >= 0 && flagAt > configAt && flagAt != row.lastIndex) return unchanged
     }
     val content = row.filterNot { it in enabledKeys }
-    if (content.isEmpty() || !isName(content[0].second)) return unchanged
+    if (content.isEmpty() || !isPhoneName(content[0].second)) return unchanged
     val lines = block.lines.toMutableList()
     val nameLine = content[0].first
     val previous = options.map { it.replace("managed-rc2", "virtual-rc2") }

@@ -1116,10 +1116,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
    * 固定「dump → 按 ref 动作 → 校验 → 再 dump」的流程与纪律。已存在则不覆盖（用户可自改）。
    */
   private fun seedPhoneControlPreset(privateDsh: File) {
-    // Managed RC2 exposes one official provider in ordinary sessions. Preserve
-    // existing user profiles, without installing or refreshing legacy tools.
-    if (BuildConfig.PHONE_CONTROL_CUA) return
     try {
+      // Managed RC2 never seeds legacy tools. Only a stock, incomplete
+      // pre-upgrade skill directory may move outside the preset scanner.
+      if (BuildConfig.PHONE_CONTROL_CUA) return ManagedCuaPresetMigration.archiveIfStock(privateDsh)
       val dir = File(File(privateDsh, ".agent-presets"), "phone-control")
       val composition = File(dir, "agent.cordis.yml")
       val shipped = File(
