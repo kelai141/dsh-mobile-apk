@@ -394,7 +394,8 @@ shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更�
 
 手机控制沿用原桥读取无障碍绑定、系统允许状态及 Shizuku 授权、绑定和功能探测。页面恢复只刷新状态。托管 `managed-rc2` 由 Android 自有「手机控制」开关驱动 `production.mjs`。开关开启且有合格通道时向标准会话装入一个官方 CUA，关闭或失联即卸载。托管构建不播种旧版预设。工具注册、选屏授权和动作审批分别生效。
 
-- `virtual-only` 仅允许 `virtual-1`，`real-only` 仅允许 `real`（display 0）。`all` 允许分别选择与授权。切换屏幕后旧句柄和节点引用失效。设置页使用 `supportsReal` 识别新壳，旧壳按原虚拟屏限制显示。
+- `virtual-only` 仅允许 `virtual-1`，`real-only` 仅允许 `real`（display 0）。API 30 起，`all` 允许分别选择与授权。切换屏幕后旧句柄和节点引用失效。设置页使用 `supportsReal` 识别新壳，旧壳按原虚拟屏限制显示。
+- API 30 以下的托管壳使用 `realAccessibilityOnly` 标明版本限制。`virtual-only` 不加载工具，`real-only` 与 `all` 都只允许用已连接的无障碍通道访问真实屏。不会自动修改偏好、申请权限或建屏。Shizuku 单独连接不能提供 CUA。此限制不改动独立诊断配置。
 - 仅在 `virtual-only` 首次发现或显式选择获准的 `virtual-1` 时，私有宿主可以准备自有屏与本地测试窗口。无障碍可独立建屏。不会自动拉起第三方应用。窗口确认后在约 3.5 秒内分次测量同一分配的只读元数据，主开关、连接代次、范围或分配改变即停止。首次准备后插件最多等约 4 秒读取新能力，普通会话和已有空屏无需等待。准备回执不确定时禁止重放。
 - 按目标屏实测无障碍和已确认 owner 的 UID 2000 Shizuku 的可读树、节点和截图能力。每次请求绑定 reader、Android 生命周期、Rust revision、epoch 和目标屏 generation。拒绝、超时和未确认回执均不重放，不回落坐标或其他屏。会话遵循 RC2 实时权限档位，`workspace-write` 依原有 app 授权，`read-only` 的外部节点修改使用官方单次审批。切档撤销进行中的许可，无法回滚已执行动作。
 

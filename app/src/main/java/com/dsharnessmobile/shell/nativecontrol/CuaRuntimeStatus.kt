@@ -4,15 +4,35 @@ import com.dsharnessmobile.shell.ScreenScope
 import com.dsharnessmobile.shell.ScreenTargets
 import org.json.JSONObject
 
+/** Before Android 11, only Accessibility's default-display windows can be
+ * attributed to a screen. A connected shell is not a CUA reader there. */
+internal class CuaPlatform(apiLevel: Int) {
+  val realAccessibilityOnly = apiLevel < 30
+
+  // Never widen virtual-only into real. "All" keeps its stored preference,
+  // while discovery and native dispatch see only the usable subset.
+  fun effectiveScope(scope: ScreenScope): ScreenScope =
+    if (realAccessibilityOnly && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope
+
+  fun status(enabled: Boolean, revision: String, scope: ScreenScope, accessibility: Boolean, shell: Boolean): CuaRuntimeStatus {
+    val effective = effectiveScope(scope)
+    val ready = if (realAccessibilityOnly) accessibility && effective.allows(ScreenTargets.REAL) else accessibility || shell
+    return CuaRuntimeStatus(enabled, ready, revision, effective, realAccessibilityOnly)
+  }
+}
+
 /** Discovery is not authorization. The actual gate still checks Rust, the display and the lease. */
 internal data class CuaRuntimeStatus(
   val enabled: Boolean, val connectorReady: Boolean, val revision: String,
   val scope: ScreenScope = ScreenScope.VIRTUAL_ONLY,
+  private val realAccessibilityOnly: Boolean = false,
 ) {
   fun admits(value: String?) = enabled && connectorReady && value != null && revision == value
   fun allows(screen: String) = enabled && connectorReady &&
     (screen == ScreenTargets.REAL || screen == ScreenTargets.VIRTUAL) && scope.allows(screen)
   fun admits(value: String?, screen: String) = admits(value) && allows(screen)
+  fun admits(value: String?, screen: String, reader: String?) =
+    admits(value, screen) && (!realAccessibilityOnly || reader == "a11y")
   fun response() = JSONObject().put("protocolVersion", 1).put("ok", true).put("executed", "no")
     .put("screenId", JSONObject.NULL).put("code", "cua-status").put("enabled", enabled)
     .put("connectorReady", connectorReady).put("revision", revision)

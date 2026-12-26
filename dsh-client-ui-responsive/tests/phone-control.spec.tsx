@@ -261,6 +261,54 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(setScreenScope).not.toHaveBeenCalled()
   })
 
+  it.each(['virtual-only', 'real-only', 'all'] as const)('Android 10 及以下不会把仅 Shizuku 连接当作 CUA 通道，范围 %s', async scope => {
+    const status = () => JSON.stringify({managed:true, enabled:true, connectorReady:false, accessibility:false,
+      shell:true, supportsReal:true, realAccessibilityOnly:true, scope})
+    const setScope = vi.fn()
+    const create = vi.fn()
+    const el = await render({getPhoneControlStatus:status, setPhoneControlStatus:status, getScreenScope:()=>scope,
+      setScreenScope:setScope, vdisplayStatus:()=>JSON.stringify({state:'ready'}), vdisplayCreate:create})
+    expect(el.textContent).toContain(scope === 'virtual-only' ? '请选择「仅真实屏幕」并开启无障碍' : '请开启无障碍')
+    if (scope !== 'virtual-only') expect(el.textContent).not.toContain('请选择「仅真实屏幕」')
+    expect(el.textContent).toContain('Android 11 或更高版本')
+    expect(el.textContent).not.toContain('会自动连接')
+    expect(el.textContent).not.toContain('分别申请访问两种屏幕')
+    expect(el.textContent).toContain(scope === 'virtual-only' ? 'CUA 不会加载' : '只能申请访问真实屏幕')
+    await enter(el, '虚拟屏设置')
+    expect(el.textContent).toContain('Android 10 及以下')
+    expect(el.textContent).not.toContain('创建虚拟屏')
+    expect(create).not.toHaveBeenCalled()
+    expect(setScope).not.toHaveBeenCalled()
+  })
+
+  it('旧系统全部开放只展示真实屏幕授权，不在已有虚拟屏上提供测试页或自动切换范围', async () => {
+    const status = () => JSON.stringify({managed:true, enabled:true, connectorReady:true, accessibility:true,
+      shell:false, supportsReal:true, realAccessibilityOnly:true, scope:'all'})
+    const open = vi.fn()
+    const setScope = vi.fn()
+    const el = await render({getPhoneControlStatus:status,setPhoneControlStatus:status,getScreenScope:()=>'all',
+      setScreenScope:setScope, vdisplayStatus:()=>JSON.stringify({state:'active',ok:true}),vdisplayReviewPage:open})
+    expect(el.textContent).toContain('Android 10 及以下仅支持真实屏幕')
+    expect(el.textContent).toContain('不支持 CUA 截图')
+    expect(el.textContent).toContain('只能申请访问真实屏幕')
+    expect(el.textContent).not.toContain('分别选择并获准访问')
+    await enter(el, '虚拟屏设置')
+    expect(el.textContent).not.toContain('打开测试页')
+    expect(open).not.toHaveBeenCalled()
+    expect(setScope).not.toHaveBeenCalled()
+  })
+
+  it('old Android explains how to enable real screen access without changing the selected scope', async () => {
+    document.documentElement.lang = 'en'
+    const status = () => JSON.stringify({managed:true,enabled:true,connectorReady:false,accessibility:true,
+      shell:false,supportsReal:true,realAccessibilityOnly:true,scope:'virtual-only'})
+    const el = await render({getPhoneControlStatus:status,setPhoneControlStatus:status,getScreenScope:()=>'virtual-only'})
+    expect(el.textContent).toContain('Select Real only and enable Accessibility')
+    expect(el.textContent).toContain('CUA stays unavailable')
+    await enter(el,'Advanced and diagnostics')
+    expect(el.textContent).toContain('CUA virtual screens require Android 11 or later')
+  })
+
   it('双屏托管壳按实际范围提示单屏授权，切换后只在允许虚拟屏时提供创建入口', async () => {
     let scope: Scope = 'real-only'
     const status = () => JSON.stringify({managed:true, enabled:true, connectorReady:true, accessibility:true,

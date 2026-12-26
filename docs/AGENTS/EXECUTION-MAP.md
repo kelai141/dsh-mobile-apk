@@ -1192,7 +1192,7 @@ flowchart TD
 - **一句话**：一个独立薄插件：注册手机工具、校验会话完全权限、读取壳侧原生能力，并按返回的 `epoch/generation` 发一次 execute。工具名不决定通道，TS 也不实现屏幕范围或回退。
 - **入口/触发**：历史模式下 `apply` 调 `registerPhoneControlTools`；注册失败即拒绝启动，不注册裸工具。每次模型调用取 `exec.agent.session`，交给 `createPhoneControlBridge`。专属工具按每轮 `nativeControlCapabilities` 的动态可见集进入模型列表。
 - **managed-rc2**：生产入口独占官方注册；Android 主开关开启且至少一条合格通道在线时加载，关闭或断连时卸载。每轮构造工具声明前重读状态；读状态不授权执行，私有帧的独立生命周期版本同时绑定动作和回执。
-- **托管选屏**：普通会话根据 `ScreenScopePrefs` 显式选 `real`（display 0）或 `virtual-1`（当前已注册的正 displayId）。`all` 允许分别选取与授权。切换目标须重新取得句柄和节点引用，连接或范围变化使旧许可失效。节点与图像操作依目标实测能力开放，禁止切换 reader 或改投另一屏。
+- **托管选屏**：普通会话根据 `ScreenScopePrefs` 显式选 `real`（display 0）或 `virtual-1`（当前已注册的正 displayId）。API 30 起，`all` 允许分别选取与授权。更早版本由 `CuaPlatform` 把 `all` 的运行范围收窄到 `real-only`，保留原设置。仅真实屏无障碍可用，虚拟屏准备和 Shizuku 读屏都不开放。切换目标须重新取得句柄和节点引用，连接或范围变化使旧许可失效。节点与图像操作依目标实测能力开放，禁止切换 reader 或改投另一屏。
 - **运行顺序**：
   1. 可信会话必须是 `sessions` 返回的同一对象，且 `sandboxPolicy` 判 `danger-full-access`；否则回 `session-permission-denied`。
   2. 读 capabilities；目标屏必须有合法 `generation`，创建与信息查询例外。无能力或端点无效时回结构化失败，不读旧队列状态。
@@ -1378,7 +1378,7 @@ Touch reorder: `sidebar-reorder.ts` flushes each synthetic React drag phase. On 
     - `restartEngine` / `shutdownToGuide` / `reloadWebUI` / `openConsole` → `DevSection.tsx:166#expect=started%20%3D%20window.androidBridge%3F.restartEngine%3F.%28%29%20%3D%3D%3D%20true`、`DevSection.tsx:181#expect=window.androidBridge%3F.shutdownToGuide%3F.%28%29`、`DevSection.tsx:194#expect=window.androidBridge.reloadWebUI%28%29`、`DevSection.tsx:207#expect=window.androidBridge.openConsole%28%29`
     - `getScreenScope` / `setScreenScope` → `phone-control.tsx#readScope@a213c8ec`
     - `vdisplayStatus` → `phone-control.tsx#readVdisplay@dbb4f056`；`getVdisplayScale` / `setVdisplayScale` → `phone-control.tsx#readScale@092e7617`
-    - `getVdisplayFloatEnabled` / `setVdisplayFloatEnabled` → `phone-control.tsx#readFloat@2b65eb3c`；`a11yStatus` / `openA11ySettings` / `unlockRestrictedSettings` → `phone-control.tsx:816#expect=const%20raw%20%3D%20window.androidBridge%3F.a11yStatus%3F.()`
+    - `getVdisplayFloatEnabled` / `setVdisplayFloatEnabled` → `phone-control.tsx#readFloat@2b65eb3c`；`a11yStatus` / `openA11ySettings` / `unlockRestrictedSettings` → `phone-control.tsx:818#expect=const%20raw%20%3D%20window.androidBridge%3F.a11yStatus%3F.()`
     - `forceDestroyVdisplay` → `phone-control.tsx#readFloat@2b65eb3c`；`getNotifySetting` / `setNotifySetting` → `notify-settings.tsx:146#expect=return%20window.androidBridge%3F.getNotifySetting%3F.%28%27%27%29`, `notify-settings.tsx:170#expect=reply%20%3D%20parseSnapshot%28window.androidBridge%3F.setNotifySetting%3F.%28key%2C%20value%29%29`
     - `shizukuStatus` / `openShizukuManager` / `openExternalLink` → `phone-control.tsx#readShizuku@4ac9abaf`（外链 key 只有 `shizuku-download` / `shizuku-tutorial`，URL 表在壳侧 `ExternalLinks.kt`）
     - `incomingWorkspacePath` → `incoming-draft.ts:378#expect=const%20cwd%20%3D%20window.androidBridge%3F.incomingWorkspacePath%3F.%28%29%20%3F%3F%20%27%27`；`browserHostStatus` → `browser-auto-place.ts:45,109`（旧 vdisplay 插件的 `:380` swipe 参数校验已随插件删除）

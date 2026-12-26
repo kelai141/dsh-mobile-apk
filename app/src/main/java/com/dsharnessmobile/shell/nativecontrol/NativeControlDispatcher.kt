@@ -68,7 +68,8 @@ internal class NativeControlDispatcher(
     }
     val bound = request.has("expectedRevision") && (revision != null || cuaStatus != null)
     val screen = request.optString("screenId")
-    fun current() = !bound || cuaStatus?.invoke()?.admits(revision, screen) == true
+    val reader = request.opt("cuaReader") as? String
+    fun current() = !bound || cuaStatus?.invoke()?.admits(revision, screen, reader) == true
     fun unavailable(executed: String) = error("cua-unavailable", executed)
       .put("protocolVersion", NativeControlFrames.PROTOCOL_VERSION).put("callId", request.opt("callId"))
     // This private socket is shared with separate browser, WebView and shell tools.
@@ -227,7 +228,7 @@ internal class NativeControlDispatcher(
     if (cuaReader != null && committedPlan.opt("backend") != cuaReader)
       return settle(callId, error("cua-reader-mismatch", "no").put("screenId", committedPlan.opt("screenId") ?: JSONObject.NULL))
     if (target != null && (!target.matches(committedPlan, requireNode = true) ||
-        committedPlan.opt("revision") != expectedRevision || cuaStatus?.invoke()?.admits(cuaRevision, target.screen) != true))
+        committedPlan.opt("revision") != expectedRevision || cuaStatus?.invoke()?.admits(cuaRevision, target.screen, cuaReader) != true))
       return settle(callId, error("cua-target-mismatch", "no").put("screenId", target.screen))
     val nativeArgs = committedPlan.optJSONObject("args")
       ?: return settle(callId, error("missing-native-arguments", "no")
@@ -248,7 +249,7 @@ internal class NativeControlDispatcher(
         val matchesBinding = expectedRevision == null || (currentPlan?.opt("revision") == expectedRevision &&
           (cuaReader == null || currentPlan?.opt("backend") == cuaReader) &&
           (cuaStatus == null || target != null && target.matches(currentPlan, requireNode = false) &&
-            cuaStatus.invoke().admits(cuaRevision, target.screen)))
+            cuaStatus.invoke().admits(cuaRevision, target.screen, cuaReader)))
         // Fact capture and Rust validation may block for a while. Recheck the live peer
         // and deadline immediately before returning the one-shot platform permit.
         val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" &&

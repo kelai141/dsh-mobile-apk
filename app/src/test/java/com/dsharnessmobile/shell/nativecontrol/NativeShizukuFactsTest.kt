@@ -128,8 +128,8 @@ class NativeShizukuFactsTest {
 
     val base = "app/src/main/java/com/dsharnessmobile/shell/"
     val read = repoFile(base+"PhoneControlCua.kt").readText().substringAfter("private fun read(")
-      .substringBefore("private fun Binding.ready(")
-    assertTrue(read.contains("val shell = ShizukuTransport.cachedCuaShellIdentity()"))
+      .substringBefore("private fun Binding.runtimeStatus(")
+    assertTrue(read.contains("val shell = if (platform.realAccessibilityOnly) null else ShizukuTransport.cachedCuaShellIdentity()"))
     assertFalse(read.contains("NativeShizukuFacts.shared.cuaShellIdentity()"))
     val snapshot = repoFile(base+"ShizukuTransport.kt").readText().substringAfter("internal fun cachedCuaShellIdentity(")
       .substringBefore("internal fun cuaAlreadyAuthorizedShell(")

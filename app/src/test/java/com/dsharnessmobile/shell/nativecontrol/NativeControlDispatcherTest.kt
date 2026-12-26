@@ -168,6 +168,53 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun managedApiScopeAndConnectorMatrixPublishesOnlyUsableTargetsAndGatesCreation() {
+    for (api in listOf(28, 29, 30)) for (scope in ScreenScope.entries)
+      for (a11y in listOf(false, true)) for (shell in listOf(false, true)) {
+        val label = "api=$api scope=$scope accessibility=$a11y shell=$shell"
+        val platform = CuaPlatform(api)
+        val status = platform.status(true, "7", scope, a11y, shell)
+        val real = scope != ScreenScope.VIRTUAL_ONLY && (a11y || api >= 30 && shell)
+        val virtual = scope != ScreenScope.REAL_ONLY && api >= 30 && (a11y || shell)
+        assertEquals(label, real || virtual, status.response().getBoolean("connectorReady"))
+        assertEquals(label, real, status.allows("real"))
+        assertEquals(label, virtual, status.allows("virtual-1"))
+        assertEquals(label, if (api < 30 && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope, status.scope)
+        assertFalse(label, status.allows("virtual-2"))
+        val f = Fixture()
+        var created = false
+        val dispatcher = NativeControlDispatcher(f.core, { error("no legacy display path") }, f.platform,
+          cuaPrepareVirtual = { _, _, _ ->
+            created = true
+            json("""{"ok":true,"code":"cua-virtual-created","screenId":"virtual-1","executed":"yes"}""")
+          }) { status }
+        val req = json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}""")
+        val reply = dispatcher.handle(req, NativeControlSocketServer.Cancellation())
+        assertEquals(label, virtual, reply.optBoolean("ok"))
+        assertEquals(label, virtual, created)
+        if (!virtual) assertEquals(label, "no", reply.getString("executed"))
+        val off = platform.status(false, "8", scope, a11y, shell)
+        assertFalse(label, off.allows("real") || off.allows("virtual-1"))
+      }
+  }
+
+  @Test fun oldAndroidRealOnlyRejectsShellAndVirtualEvenWithBothConnectors() {
+    for (api in listOf(28, 29)) for (screen in listOf("real", "virtual-1"))
+      for (reader in listOf("a11y", "shizuku")) {
+        val f = Fixture().apply { managed(screen, if (screen == "real") 0 else 42, reader) }
+        val platform = CuaPlatform(api)
+        val d = NativeControlDispatcher(f.core, { JSONObject() }, f.platform) {
+          platform.status(true, "7", ScreenScope.ALL, accessibility = true, shell = true)
+        }
+        val req = managedClick(screen).put("cuaRevision", "7").put("cuaReader", reader)
+        val result = d.handle(req, NativeControlSocketServer.Cancellation())
+        val expected = reader == "a11y" && screen == "real"
+        assertEquals("$api/$screen/$reader", expected, result.optBoolean("ok"))
+        assertEquals(if (expected) 1 else 0, f.sdkCalls)
+        if (!expected) assertTrue(f.calls.isEmpty())
+      }
+  }
+
   @Test fun managedPreparationNeverCreatesOnRealOnlyEvenWithAnAuthorizedConnector() {
     for (scope in ScreenScope.entries) {
       val f = Fixture()

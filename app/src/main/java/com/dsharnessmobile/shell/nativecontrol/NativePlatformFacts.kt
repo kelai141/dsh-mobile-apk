@@ -24,9 +24,11 @@ internal class NativePlatformFacts(
   private val shizuku: NativeShizukuFacts = NativeShizukuFacts.shared,
 ) : NativeControlDispatcher.Facts {
   override fun capture(): JSONObject {
-    val scopeWire = scope()
-    val screenScope = ScreenScope.fromWire(scopeWire)
     val managed = BuildConfig.PHONE_CONTROL_CUA
+    val selected = scope()
+    val scopeWire = if (managed && selected == ScreenScope.ALL.wire)
+      PhoneControlCua.platform.effectiveScope(ScreenScope.ALL).wire else selected
+    val screenScope = ScreenScope.fromWire(scopeWire)
     val screenAccess = !managed || PhoneControlCua.enabled(context)
     val manager = context.getSystemService(DisplayManager::class.java)
     val screens = JSONObject()
