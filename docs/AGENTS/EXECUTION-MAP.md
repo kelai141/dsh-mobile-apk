@@ -567,7 +567,7 @@ sequenceDiagram
 | P01 | 壳侧 prefs 写端 | 屏幕范围与共享文件令牌由壳侧 `ScreenScopePrefs`/`DeviceControlService.token` 写，插件只读；旧 a11y 心跳键已随队列退役 | `app/src/main/java/com/dsharnessmobile/shell/ScreenScope.kt:52#expect=object%20ScreenScopePrefs%20%7B` |
 | P01 | P04 | file-open 的来件 exact 路由复用同一枚共享文件令牌与 `authorizeMobileRoute`，不另造令牌方案 | `plugins/dsh-android-file-open/src/route-auth.ts:2#expect=*%20Shared%20authorization%20facade%20for%20file-incoming%20exact%20routes.` |
 | P01 | 门禁链 | check-tool-surface-budget 从工具注册面推导初始可见集；屏幕范围跨语言 fixture 仍守壳侧 `ShellOps` 的判据 | `scripts/check-tool-surface-budget.mjs:1#expect=%23!%2Fusr%2Fbin%2Fenv%20node` |
-| P02 | 授权桥 | phone-control 校验可信会话与 danger-full-access 后读 capabilities；服务缺失即 fail-closed | `plugins/dsh-android-phone-control/src/native-bridge.ts#createPhoneControlBridge@2ccdc8ac` |
+| P02 | 授权桥 | phone-control 校验可信会话。托管 CUA 复查实时权限档位与本次操作许可，旧版和隔离入口要求 danger-full-access。服务缺失则拒绝 | `plugins/dsh-android-phone-control/src/native-bridge.ts#createPhoneControlBridge@2ccdc8ac` |
 | P02 | 无障碍执行面 | a11y 计划的快照、点击、输入、滚动、全局动作与截屏由 `NativeA11yExecution` 执行 | `app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeA11yExecution.kt:32#expect=override%20fun%20execute(callId%3A%20String%2C%20plan%3A%20JSONObject%2C%20args%3A%20JSONObject%2C%20refreshFacts%3A%20()%20-%3E%20Boolean%2C` |
 | P02 | 特权 shell 通道 | 注册面含 `shExec`（只读查询）、`rootExec`（独立 Root 授权）与 `termuxExec`（应用 UID Termux）；`shPull/shPush/shRemove` 未注册 | `native/phone-control-core/src/shell_policy.rs:38#expect=pub%20fn%20shizuku_query(command%3A%20%26str)%20-%3E%20bool%20%7B`、`app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativePrivilegeExecution.kt:52#expect=override%20fun%20execute(callId%3A%20String%2C%20plan%3A%20JSONObject%2C%20args%3A%20JSONObject%2C%20refreshFacts%3A%20()%20-%3E%20Boolean%2C` |
 | P02 | 虚拟屏执行面 | 别名枚举、虚拟屏坐标点击与跨屏拉起都由原生计划绑定 `virtual-N` 与 generation 后调控制器 | `app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeVdisplayExecution.kt:1#expect=package%20com.dsharnessmobile.shell.nativecontrol` |
@@ -903,7 +903,7 @@ app/src/main/java/com/dsharnessmobile/shell/RepairLoopGuard.kt
 #### K04 页面桥与原生控制入口
 
 - **一句话**：页面仍通过 `window.androidBridge` / `window.dshBackBridge` 与壳侧同步交互；设备动作不再进入 HTTP 控制队列，而由独立的 phone-control 插件经应用私有 Unix socket 交给壳侧原生宿主。Rust 控制器持有计划、授权代次、屏幕范围与回执；Kotlin 只按计划执行。
-  - 托管：`virtual-only` 首次发现或显式选择 `virtual-1` → `cuaPrepareVirtual` → `PhoneControlCua.prepareVirtual` → `VdisplayController.create(appOwnedCua=true)`。`all` 仅在选中 `virtual-1` 时准备。`real-only` 禁止建屏，也不会回落虚拟屏。
+  - 托管 CUA 在 API 28/29 仅允许通过无障碍读取真实屏，`all` 实际只允许 `real`。API 30 起，`virtual-only` 首次发现或显式选择范围内的 `virtual-1` → `cuaPrepareVirtual` → `PhoneControlCua.prepareVirtual` → `VdisplayController.create(appOwnedCua=true)`。`all` 仅在选中 `virtual-1` 时准备。`real-only` 禁止建屏，也不会回落虚拟屏。
 - **入口/触发**：
   - 页面桥：`MainActivity` 安装桥面并经 `BridgeOriginGuard` 校验来源；浏览器、文件、设置与返回键仍走这条同步面。桥的方法面与页面声明由 `scripts/check-bridge-symmetry.mjs` 守。
   - 引擎鉴权：`EngineAuth` 仍服务页面、通知 WS 与共享 HTTP 路由；服务缺失或 cookie 失效必须刷新，不把本地未过期值当已授权。
@@ -911,7 +911,7 @@ app/src/main/java/com/dsharnessmobile/shell/RepairLoopGuard.kt
   - 共享文件令牌：`DeviceControlService.token(context)` 继续生成并持久化 `dsh-adb.xml` 的 `controlToken`，供共享文件来件路由复用。它与手机控制 IPC 独立；本轮没有把新 phone-control 会话鉴权改为该令牌。
 - **运行顺序**：
   1. 页面调用桥 → 主线程或 JavaBridge 线程完成设置、浏览器或文件动作；返回值仍是同步 JSON。
-  2. 模型调用手机工具 → phone-control 校验可信会话与 `danger-full-access` → `NativeClient` 读 capabilities → 按 `epoch` 与目标屏 `generation` 发一次 execute。
+  2. 模型调用手机工具 → phone-control 校验可信会话与当前档位 → `NativeClient` 读 capabilities → 按 `epoch` 与目标屏 `generation` 发一次 execute。旧版和隔离入口要求 `danger-full-access`。托管 CUA 在 `read-only`、`workspace-write` 或 `danger-full-access` 下都须复查本次操作许可，并按屏申请会话授权。`read-only` 的外部节点点击或写入另需单次审批。
   3. 私有 socket → `NativeControlSocketServer` → `NativeControlDispatcher` → Rust 控制器生成 `DispatchPlan`；计划选定 a11y、shizuku、浏览器宿主或虚拟屏适配。
   4. Kotlin 适配执行并回 `ok/code/executed`；Rust 记账后再回 JSON。没有 pending/result 长轮询，也没有第二条能力判定。
 - **嵌套与线程**：页面桥最多三层（JS → JavaBridge → 壳侧同步入口）。手机链是 `execute → NativeClient 帧 → socket → dispatcher → platform adapter`；每次调用持有独立的异步等待，不占 Renderer 或主线程。原生宿主、无障碍、Shizuku、虚拟屏与浏览器各有限并发线程；失败后不重放已派发请求。

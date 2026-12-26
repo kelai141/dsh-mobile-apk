@@ -182,7 +182,7 @@
 | 页面 → 壳 | `window.dshBackBridge`（BackGateBridge） | 注入层回传「页内层栈是否可用」（setAvailable）+ 只读回读（getBackAvailable） |
 | 壳 → 引擎 | HTTP 127.0.0.1:3080 | 文件来件 POST；pick 端点；共享文件路由鉴权；通知事件流 |
 | 引擎 → 插件 | cordis 服务面 | 共享浏览器 `controlExec`（仅 browser op）；手机工具经 phone-control 的私有 socket；dsh-shell-termux 执行器 |
-| 插件 → 页面 | dsh.client 模块 + slots | ui-responsive（移动形态、DevSection/屏幕与 Shizuku 控制、F5 消费端轮询）；bridge client（授权 UI）；undo/marketplace 注册 |
+| 插件 → 页面 | dsh.client 模块 + slots | ui-responsive（移动形态、开发者选项 DevSection、手机控制 PhoneControlSection、F5 消费端轮询）；bridge client（授权 UI）；undo/marketplace 注册 |
 
 **授权模型（定稿）**：引擎级 = 门1 All Files Access（**live prefs 键 `fullAccess`，壳 syncFullAccess 写入；env DSH_ADB_FULLACCESS 仅兜底**——0.13.0 Q8 不再重启生效）+ 门2 允许开关（live prefs）+ 门3 真实配对（adb pair 握手）；会话级 = `gateFor(exec.agent.session)` 实时 resolve，**ADB 能力（含观察类）仅 danger-full-access**，自动审批不参与；写面唯一在壳侧原生 AdbState（桥/引擎只读 live `dsh-adb.xml`）。0.13.8 #172：部署默认写面档位（tier）**只是视图字段，不参与任何能力门**——ADB 能力门 = 引擎级三道门 + 会话档位实时 resolve（出厂 workspace-write 默认不再钉死 ADB 通道，坑 29 定例）。**0.14.0（U-4 方向）**：正式特权 transport 转 Shizuku，ADB 三道人门保留为迁移/诊断面。
 
@@ -308,7 +308,7 @@
 
 手机控制 WebUI 的状态来自原生桥。面板可见时以单一定时器交错安排 2 秒和 3 秒刷新，离开面板或退到后台时取消定时器。重新可见立即回读，操作完成后定向回读对应状态。
 
-已知缺口：Root UID 0 与 privileged shell 的完整迁移尚未完成。`ShellOps`、`RootGrant`/`RootAccess`、`RootExecutionFence`/`RootMaintenanceLease` 与 Shizuku 低层执行仍在，但手机工具面（`plugins/dsh-android-phone-control`）当前不注册 `shExec/shPull/shPush/shRemove`。`virtual-only` 下仅靠 Shizuku 完成真实屏文本输入的执行与回读也仍缺设备证据。
+已知缺口：Root UID 0 与 privileged shell 的完整迁移尚未完成。`ShellOps`、`RootGrant`/`RootAccess`、`RootExecutionFence`/`RootMaintenanceLease` 与 Shizuku 低层执行仍在，但手机工具面（`plugins/dsh-android-phone-control`）当前不注册 `shExec/shPull/shPush/shRemove`。`virtual-only` 禁止读写真实屏。仅用 Shizuku 的虚拟屏输入和回读仍需设备验收。
 
 ## 0.14.0-preview 新增模块（通知分级与通知内应答，计划 §6）
 
@@ -396,7 +396,7 @@ shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更�
 
 - `virtual-only` 仅允许 `virtual-1`，`real-only` 仅允许 `real`（display 0）。API 30 起，`all` 允许分别选择与授权。切换屏幕后旧句柄和节点引用失效。设置页使用 `supportsReal` 识别新壳，旧壳按原虚拟屏限制显示。
 - API 30 以下的托管壳使用 `realAccessibilityOnly` 标明版本限制。`virtual-only` 不加载工具，`real-only` 与 `all` 都只允许用已连接的无障碍通道访问真实屏。不会自动修改偏好、申请权限或建屏。Shizuku 单独连接不能提供 CUA。此限制不改动独立诊断配置。
-- 仅在 `virtual-only` 首次发现或显式选择获准的 `virtual-1` 时，私有宿主可以准备自有屏与本地测试窗口。无障碍可独立建屏。不会自动拉起第三方应用。窗口确认后在约 3.5 秒内分次测量同一分配的只读元数据，主开关、连接代次、范围或分配改变即停止。首次准备后插件最多等约 4 秒读取新能力，普通会话和已有空屏无需等待。准备回执不确定时禁止重放。
+- API 30 起，仅在 `virtual-only` 首次发现或显式选择获准的 `virtual-1` 时，私有宿主可以准备自有屏与本地测试窗口。无障碍可独立建屏。不会自动拉起第三方应用。窗口确认后在约 3.5 秒内分次测量同一分配的只读元数据，主开关、连接代次、范围或分配改变即停止。首次准备后插件最多等约 4 秒读取新能力，普通会话和已有空屏无需等待。准备回执不确定时禁止重放。
 - 按目标屏实测无障碍和已确认 owner 的 UID 2000 Shizuku 的可读树、节点和截图能力。每次请求绑定 reader、Android 生命周期、Rust revision、epoch 和目标屏 generation。拒绝、超时和未确认回执均不重放，不回落坐标或其他屏。会话遵循 RC2 实时权限档位，`workspace-write` 依原有 app 授权，`read-only` 的外部节点修改使用官方单次审批。切档撤销进行中的许可，无法回滚已执行动作。
 
 历史 code91 的实验开关是禁用的，与独立测试配置无关。独立 `virtual-rc2` 测试配置的装配入口是 `plugins/dsh-android-phone-control/cua-rc2/stage.mjs` 和同目录的 `index.mjs`。此候选只对已选且授权的虚屏按通道实测能力开放：无障碍可部分操作；无障碍明确离线且 Shizuku UID 2000 对该屏实测可读树时只读节点，不推断可点击、可输入或可截图。两者都不可用时握手拒绝，但尚不是卸载官方工具。原生策略 revision 在薄桥预检和壳侧已有 Rust 最终派发检查中比对，绑定请求不切换通道；策略变动或已观察到失联后须重新选屏，不重放。取消当次调用不当作断连。开放开关前须另验注册与热卸载、断连取消且不重放、虚拟屏隔离、双 ABI 干净构建、PNG 递交与预览、点击计时和真机操作。

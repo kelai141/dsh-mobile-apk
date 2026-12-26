@@ -4,24 +4,34 @@
 
 The production entry `lib/android-cua-production.mjs` replaces the legacy model-tool entry; it does not load both and filter by name. Its host supervisor reads the private, content-free `cuaStatus` frame. With phone control on and a usable connector it registers the pinned official RC2 provider and prompt on the normal agent tool registry; otherwise it releases both. Opening an existing chat does not require a preset change. The managed build inserts a version-locked lifecycle refresh immediately before the actual RC2 loop captures ToolStep; the later official agent/pre-step hook cannot change an already captured declaration. The packaged hook is verified in the APK; unavailable status still fails closed with ordinary chat tools intact. Concurrent captures share one outstanding status read and never cache a positive authorization. Once a transport failure is known, only the idle observer retries (bounded 1.5/3/5-second backoff); ordinary captures no longer wait for that IPC. The whole initial capture check is bounded to 1100 ms. If Cordis still drains an already-admitted action, the capture masks only the stale raw CUA declaration and the old native lease is immediately inactive; physical registration cleanup completes before installing another provider. Unloading cannot cancel an input the OS already accepted; callers must not repeat it.
 
-The screen scope is chosen in 手机控制 (Phone control). The packaged `virtual-1` selector is the default virtual alias. It does not override the user's selected scope. Use the registered `cua` tool's `getCapabilities` result for Android metadata. The official convenience API reports only cross-platform fields.
+### Enable phone control
 
-| Scope | Permitted selector | When a missing virtual display can be prepared |
+Open Settings → Phone control (设置 → 手机控制). On a fresh install, turn on Phone control (手机控制开关), choose Screen access (屏幕访问范围) and connect an authorized channel. The switch starts off. It preserves Android grants and the selected scope when turned off. The packaged `virtual-1` selector names the default virtual screen. It never overrides the user's scope.
+
+On **Android 11 and later (API 30+)**, connect Accessibility or an authorized, verified Shizuku shell (UID 2000). An authorized Shizuku service can reconnect with bounded backoff.
+
+| Screen access | Permitted selector | When CUA can prepare a missing virtual display |
 | --- | --- | --- |
-| `virtual-only` (default) | `virtual-1` | Initial discovery or explicit selection |
-| `real-only` | `real` (display 0) | Never |
-| `all` | `virtual-1` and `real` separately | Explicit selection of `virtual-1` |
+| Virtual only · 仅虚拟屏幕 (`virtual-only`, default) | `virtual-1` | Initial discovery or explicit selection |
+| Real only · 仅真实屏幕 (`real-only`) | `real` (display 0) | Never |
+| All screens · 全部开放 (`all`) | `virtual-1` and `real` separately | Explicit selection of `virtual-1` |
 
-Discovery grants no screen access. Each selector needs its own official app permission. Re-select after changing target, scope, allocation, reader or connector. A verified accessibility or UID 2000 Shizuku reader must expose a tree on the selected display. Node click, text replacement and PNG capture require their own measured capabilities on that same display. A shell coordinate or focused-text operation never proves node access. Read-only sessions require a new official one-time approval for each external edit or click. Refused or unconfirmed actions must never be replayed.
+On **Android 9 and 10 (API 28/29)**, select Real only and enable Accessibility. All screens keeps the saved preference while CUA exposes only `real`. Virtual only or a Shizuku connection alone leaves CUA unavailable. Neither virtual displays nor screenshots are available through CUA on these releases.
 
-The shell can allocate its own virtual display with an online accessibility service alone. Initial preparation may show an app-owned sample window. It never starts an external app. The shell refreshes only capability metadata for the same allocation for up to 3.5 seconds after showing the window. The provider may wait up to 4 seconds for fresh facts on that initial preparation. Ordinary calls and existing empty displays skip the wait. A pre-authorized Shizuku service can reconnect with bounded backoff.
+Discovery grants no screen access. Each selector requires separate session consent, covering all visible apps on that screen. Re-select after changing target, scope, allocation, reader or connector. The selected reader must expose a tree on the selected display. Node click, text replacement and PNG capture require their own measured capabilities on that same display. A shell coordinate or focused-text operation never proves node access. Read-only sessions require a new official one-time approval for each external edit or click. Never replay a refused or unconfirmed action.
+
+Read `android.scope` and `android.screens` from the raw `cua` tool's `getCapabilities` result. The official convenience API reports only cross-platform fields.
+
+On supported Android versions the shell can allocate its own virtual display with an online accessibility service alone. Initial preparation may show an app-owned sample window. It never starts an external app. The shell refreshes only capability metadata for the same allocation for up to 3.5 seconds after showing the window. The provider may wait up to 4 seconds for fresh facts on that initial preparation. Ordinary calls and existing empty displays skip the wait.
 
 ### On-device acceptance checklist
 
-1. Enable 手机控制 with a verified connector in an ordinary session. Check for one official `cua` registration and no legacy phone tools. Keep each screen's permission independent.
-2. In 仅虚拟屏幕, select `virtual-1`. Use 打开测试页 if needed. In 仅真实屏幕, select `real` and verify that no virtual display is allocated. In 全部屏幕, select each target in turn. Refusing one screen must not grant it or change the other screen.
-3. Check the selected screen's tree, click a harmless test button once and read the result. Replace text once and verify it. Where capture is available, check the model image and preview from the same call. Repeat with accessibility alone, Shizuku alone and both connectors. Expect refusal for unsupported operations.
-4. Change scope, revoke a connector or disable the master. Old handles and in-flight access must become unusable. When the last connector is gone or the master is off, the next step must omit `cua` without restarting the engine. Reconnect and re-select before another call. Check again after a minute outside settings. The switch leaves unrelated browser, shell and system permissions unchanged.
+1. On a fresh install, verify that the master switch is off and Virtual only is selected. Enable phone control and connect an eligible channel. In an ordinary session, check for one official `cua` registration and no legacy phone tools.
+2. On API 30+, select `virtual-1` in Virtual only. Use Virtual screen settings → Open test page (虚拟屏设置 → 打开测试页) if needed. In Real only, select `real` and verify that no virtual display is allocated. In All screens, verify that discovery alone does not create a missing display. Select each target in turn. Refusing one screen must leave the other screen's permission unchanged.
+3. Check the selected screen's tree, click a harmless test button once and read the result. Replace text once and verify it. Where capture is available, check the model image and preview from the same call. On API 30+, repeat with Accessibility alone, Shizuku alone and both connectors. Expect refusal for unsupported operations.
+4. On API 28/29, verify that Virtual only stays unavailable. With Accessibility connected, test Real only and All screens. Both must expose only `real`. Check that virtual preparation and screenshot capture stay unavailable and that Shizuku alone cannot keep the tool loaded.
+5. In the same conversation, change scope, revoke a connector or disable the master. Old handles must become unusable. With the last eligible connector gone or the master off, the next step must omit `cua` without restarting the engine. Reconnect and re-select before another call. Check again after a minute outside settings.
+6. Upgrade a stock code93 installation and verify the existing scope and ordinary session. Check that an explicitly disabled phone plugin remains disabled and a custom mount stays intact. See the [profile and preset migration rules](../../../docs/AGENTS/PERSISTENT-DATA.md).
 
 ## Earlier isolated diagnostic (code 91)
 

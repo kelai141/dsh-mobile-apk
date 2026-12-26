@@ -470,7 +470,7 @@
     "P02 -> 屏幕范围偏好 | 每次调用由 Rust 读 `ScreenScopePrefs` 事实，默认 virtual-only，越界即结构化拒绝并给引导",
     "P02 -> 工具输出契约 | defineTool 的 output.schema 与返回值受引擎整值校验，注册完整性由源码级门禁守",
     "P02 -> 引擎 WebView 面 | `android_web_dump` 读壳自有 WebView 而非设备屏，故不进设备屏 op 集；当前由 `NativeAppWebViewExecution` 按计划执行",
-    "P02 -> 授权桥 | phone-control 校验可信会话与 danger-full-access 后读 capabilities；服务缺失即 fail-closed",
+    "P02 -> 授权桥 | phone-control 校验可信会话。托管 CUA 复查实时权限档位与本次操作许可，旧版和隔离入口要求 danger-full-access。服务缺失则拒绝",
     "P02 -> 文本输入通道 | 聚焦编辑器由 Shizuku `ACTION_SET_TEXT` 写入并回读；节点目标走无障碍 `ACTION_SET_TEXT`。应用不注册输入法、不切换用户键盘",
     "P02 -> 无障碍执行面 | a11y 计划的快照、点击、输入、滚动、全局动作与截屏由 `NativeA11yExecution` 执行",
     "P02 -> 特权 shell 通道 | 注册面含 `shExec`（只读查询）、`rootExec`（独立 Root 授权）与 `termuxExec`（应用 UID Termux）；`shPull/shPush/shRemove` 未注册",

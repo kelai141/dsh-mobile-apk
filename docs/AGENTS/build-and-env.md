@@ -488,7 +488,7 @@ Android Node 双 ABI 基座、Bionilux、Pi 补丁和运行时文件摘要，不
 同步本地插件精确 peer、lock 根及 file: 关联声明，不更新开发依赖。每个 ABI 对照 604 份 npm 归档的集合摘要。
 为兼容 AVD 消费端仍用 `rc1-proof.json` 文件名；以报告中的 `version` 与 `commit` 配对并复核 APK 内版本，不能靠文件名识别。
 
-RC2 为升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
+未选择 CUA 变体的普通 RC2 构建用于升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
 桌面入口在 Android 上仍由官方平台条件关闭。剔除旧的 `dsh-cua-bundle`，不删改用户 profile。
 上游 `plugins.item.control` 使槽位增至 130，主行面仍为 229。设备复测还应覆盖旧 `agent-loop.agents`
 配置启动、面板多分组折叠不联动、悬浮窗执行状态、下载到共享 Download、旧手机控制的授权和操作。
@@ -567,6 +567,16 @@ bash scripts/source-build/build-managed-cua-local.sh --work-dir /tmp/dsh-cua --a
 - 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与 RC2 锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
 - 专用测试身份为 `0.15.0-preview-cua-local94`、versionCode 94、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 managed-rc2，快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
 - 产物位于本次 `managed-local94.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。
+
+### Code94 安装后的可用条件
+
+本地与 Actions 生成的托管包共用以下规则。Code91 的隔离测试配置 `virtual-rc2` 仍只面向指定虚拟屏。
+
+1. 初装时打开「设置 → 手机控制」，开启「手机控制开关」，确认「屏幕访问范围」和通道连接。主开关默认关闭，范围默认「仅虚拟屏幕」。开关不会授权系统服务。普通会话无需更换 Agent 预设。
+2. Android 11 及以上（API 30+）可开启「无障碍通道」，或在「Shizuku 授权」中连接已授权的 shell 服务（UID 2000）。「仅虚拟屏幕」允许首次发现时准备 `virtual-1`。「仅真实屏幕」只允许 `real`（display 0）。「全部开放」可分别申请两个屏幕，仅枚举时不会创建虚拟屏，明确选择 `virtual-1` 才能触发自动建屏。
+3. Android 9 和 10（API 28/29）请选择「仅真实屏幕」并开启无障碍。「全部开放」保留设置，CUA 实际只提供真实屏。「仅虚拟屏幕」或只有 Shizuku 时不加载 CUA。这两个版本不支持 CUA 虚拟屏和截图。
+4. 工具加载后仍需逐屏获得会话授权。读取、节点操作与截图以目标屏的实测能力为准。切换范围后重新选屏，关闭主开关或失去最后一个可用通道后，下一步应移除 `cua`。关闭开关保留屏幕范围及系统授权。
+5. 覆盖升级时核对原屏幕范围和用户配置。已禁用的插件保持禁用，自定义挂载不自动转换。旧版残缺预设的备份和恢复条件见 [持久化说明](PERSISTENT-DATA.md)。逐项验收见 [托管 CUA 检查表](../../plugins/dsh-android-phone-control/cua-rc2/README.md#on-device-acceptance-checklist)。
 
 ## 手动生成双 ABI 原生 CUA 测试包
 
