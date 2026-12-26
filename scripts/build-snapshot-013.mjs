@@ -394,10 +394,10 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   log('引擎树补丁行为回归 external-draft-conversation-seam-J1: PASS')
 }
 
-// ── 0f-1b. 浏览器语法下限降级（0.14.1 块C）：把已下载的 dist 与全部 client.js 降到 chrome87 ──
-// 真因（产物级实证，详档 docs/0.14.1-preview-LEGACY-AND-PERF.md §1.2）：上游 dsh-web-frontend 的
-// 入口 chunk 含 ES2022 类静态块 static{}（Chromium 94+ 才有），WebView <94 解析期抛 SyntaxError →
-// 整个入口模块一行不执行 → 纯白、无报错、引擎健康。自 0.13.3 起每个发布版本都有。
+// ── 0f-1b. 浏览器语法下限降级：dist 和 client.js 与最终注入共用一个目标 ──
+import { BROWSER_TARGET } from './lib/browser-syntax-target.mjs'
+// 上游 dsh-web-frontend 入口含 ES2022 类静态块时，WebView <94 会在解析时抛错，导致引擎健康但界面空白。
+// 产物级复现见 docs/0.14.1-preview-LEGACY-AND-PERF.md §1.2。
 // 为什么在构建链而不是改上游 target：我们**从不构建上游前端**，dsh-web-frontend/dist 是从 npm 下载的
 // tarball（engine-overlay.json:287 / overlayTgz:196-217），vite.config.ts 根本不在快照里。上游 3 个
 // dist 产物 + 上游各包自带 client.js 的构建配置都不在我们手里 → 唯一合法落点就是构建期对已下载产物降级。
@@ -432,7 +432,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   if (r.stdout) process.stdout.write(r.stdout)
   if (r.stderr) process.stderr.write(r.stderr)
   if (r.status !== 0) {
-    console.error('[语法下限降级失败] chrome87 降级未成功（exit ' + r.status + '）——快照不可发布')
+    console.error(`[语法下限降级失败] ${BROWSER_TARGET} 降级未成功（exit ${r.status}）——快照不可发布`)
     process.exit(1)
   }
   // 契约字段：`files=` 清单条数、`changed=` 真正被改写的条数。
@@ -460,7 +460,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
     console.error('[语法下限降级失败] 降级后复扫未全绿（exit ' + scan.status + '）——快照不可发布')
     process.exit(1)
   }
-  log(`浏览器语法下限降级就位（chrome87；扫描 ${scannedFiles} 个浏览器面文件，改写 ${degradedFiles} 个，降级后复扫全绿）`)
+  log(`浏览器语法下限降级就位（${BROWSER_TARGET}，扫描 ${scannedFiles} 个浏览器面文件，改写 ${degradedFiles} 个，降级后复扫全绿）`)
 }
 
 
