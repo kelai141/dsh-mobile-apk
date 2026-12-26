@@ -34,7 +34,9 @@ class HarnessPinTest(unittest.TestCase):
 
     def test_only_reviewed_candidates_share_the_android_base(self) -> None:
         default = candidate_lock(None)
-        self.assertEqual(default["version"], "0.3.0-rc.1")
+        self.assertEqual(default["version"], read_harness_identity().version)
+        self.assertEqual(default["commit"], read_harness_identity().commit)
+        self.assertEqual(candidate_lock("0.3.0-rc.1")["version"], "0.3.0-rc.1")
         rc2 = candidate_lock("0.3.0-rc.2")
         rc4 = candidate_lock("0.3.0-rc.4")
         self.assertEqual(rc4["commit"], "22a53e17f6b4c38096bfa655da76c46f2f9887b3")

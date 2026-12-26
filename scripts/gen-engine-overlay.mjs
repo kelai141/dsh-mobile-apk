@@ -116,7 +116,11 @@ async function publicationMap(names, version, offline) {
     }
   }))
   if (errors.length) throw Error(errors.join('\n'))
-  save(cache, results)
+  // Network completion order must not affect the reviewed publication-map digest.
+  save(cache, Object.fromEntries(names.map(name => {
+    const key = name + '@' + version
+    return [key, results[key]]
+  })))
   return results
 }
 

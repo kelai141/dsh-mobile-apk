@@ -1,0 +1,85 @@
+{
+  "name": "@deepseek-ai/dsh-llm-pi-ai",
+  "description": "pi-ai-backed DeepSeek adapter for the DeepSeek Harness LLM seam (design-verification twin of dsh-llm-deepseek)",
+  "version": "0.3.0-rc.2",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
+    "directory": "packages/llm/llm-pi-ai"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./provider": {
+      "types": "./lib/types/provider-row.d.ts",
+      "default": "./lib/provider-row.js"
+    },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./provider/locale/*.json": "./locale/provider/*.json"
+  },
+  "files": [
+    "locale/*.json",
+    "locale/provider/*.json",
+    "lib/index.js",
+    "lib/provider-row.js",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "~1.2.0",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-authorization": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-timeout": "0.3.0-rc.2"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "@earendil-works/pi-ai": "^1.9.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "~1.2.0",
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-app-boot": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-authorization": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-http-proxy": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm-deepseek": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm-deepseek-api-key": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-settings": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-timeout": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-testkit": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-deepseek-auth": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm-retry": "0.3.0-rc.2"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis-plugin-loader": {
+      "optional": true
+    }
+  }
+}

@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto'
 import { patchPnpmPreviousGraph } from './patches/data/plugin-pnpm-platform.mjs'
 import { wslPath, sh as wsl, shStatus, XZ_THREADS, wslNodeCommand } from './lib/shell.mjs'
 import { sanitizeSymlinks } from './lib/symlink-sanitize.mjs'
+import { overlayForAbi } from './lib/overlay-abi.mjs'
 import { assertOverlayDigest } from './lib/overlay-integrity.mjs'
 import { overlayCacheHit, overlayCacheStore } from './lib/overlay-cache.mjs'
 import { prepareTermuxPackages } from './lib/termux-packages.mjs'
@@ -211,7 +212,7 @@ const U = join(STAGE, 'root', 'usr')
 /* 0.14.2 rc.2 追版实修：此处原为硬编码 '0.1.2-rc.1'——追版三次都没人改，构建日志里永远打印
  * 一个与本次构建无关的版本号（rc.2 构建时日志仍写 0.1.2-rc.1），排查时会把归因带错。
  * 版本号一律取登记表，不写死。 */
-const OVERLAY = JSON.parse(readCfg('engine-overlay.json'))
+const OVERLAY = overlayForAbi(JSON.parse(readCfg('engine-overlay.json')), ABI)
 log('引擎 overlay：' + OVERLAY.engineVersion + ' 逐包覆盖…')
 const ENGINE_ROOT_STAGE = join(STAGE, 'root', 'usr/lib/node_modules/@deepseek-ai/dsh')
 const ENGINE_NM_STAGE = join(ENGINE_ROOT_STAGE, 'node_modules')

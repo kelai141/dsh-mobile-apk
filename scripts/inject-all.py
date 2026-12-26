@@ -26,6 +26,8 @@ import os
 import sys
 import tarfile
 
+from runtime_peers import runtime_manifest
+
 # 真实装配 profile（0.13.8-b ST-05 / F-ENV-02）：权威 patch 与注入包必须覆盖这里的每一个，
 # 否则 profile 的 cordis.patch.yml 会永久停在旧值（历史实证：headless 的 bashPath 停在
 # /data/user/0/<pkg>/usr（缺 /files 段）→ 启动 assertBash() 抛错、注入包全不装配，而门禁假绿）。
@@ -123,7 +125,7 @@ def build_dsh_replacements(pkg_dirs):
                 with open(full, "rb") as f:
                     files["lib/" + rel] = f.read()
         with open(os.path.join(d, "package.json"), "rb") as f:
-            files["package.json"] = f.read()
+            files["package.json"] = runtime_manifest(f.read())
         out[name] = files
     return out
 

@@ -11,7 +11,7 @@ const source = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const write = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 const names = ['dshmarketplace-plugin', 'dsh-plugin-subscriptions']
-const production = '0.2.2-rc.3'
+const production = '0.3.0-rc.2'
 const candidate = '0.3.0-rc.1'
 const target = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
 
@@ -43,10 +43,10 @@ function fixture(t, full = false) {
 test('exact peers only: production untouched, staged conversion idempotent', t => {
   const { root, manifests, stage, contract } = fixture(t)
   const before = manifests.map(read)
-  const isProduction = contract.baseline === production
-  if (isProduction) assert.throws(() => prepareVendorPeers(root), /exact staged/)
+  assert.equal(contract.baseline, production)
+  assert.deepEqual(prepareVendorPeers(root), [])
   stage()
-  assert.deepEqual(prepareVendorPeers(root), isProduction ? names : [])
+  assert.deepEqual(prepareVendorPeers(root), names)
   assert.deepEqual(prepareVendorPeers(root), [])
   const after = manifests.map(read)
   for (const [index, manifest] of after.entries()) {

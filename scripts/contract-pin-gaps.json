@@ -3,69 +3,123 @@
   "gaps": [
     {
       "repo": "dsh-shell-termux",
-      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
-        "peerDependencies:@deepseek-ai/dsh-bash-local@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-sandbox@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-shell@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/schemastery@3.19.0 || 3.20.0"
+        "peerDependencies:@deepseek-ai/dsh-bash-local@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-sandbox@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-shell@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/schemastery@3.19.0 || 3.20.0",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-bash-local@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-sandbox@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-settings@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-shell@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-timeout@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/schemastery@3.19.0"
       ]
     },
     {
       "repo": "plugins/dsh-android-bridge",
-      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
-        "peerDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/schemastery@3.19.0 || 3.20.0"
+        "peerDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/schemastery@3.19.0 || 3.20.0",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-util-values@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/schemastery@3.19.0"
       ]
     },
     {
       "repo": "plugins/dsh-android-linux-env",
-      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
-        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.2",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-subprocess@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-system-prompt@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3"
       ]
     },
     {
       "repo": "plugins/dsh-android-file-open",
-      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
-        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.2",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3"
       ]
     },
     {
       "repo": "plugins/dsh-android-browser",
-      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。",
+      "reason": "仅对已验证的两套宿主开放精确 peer，并保持开发基线不变。 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
-        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.2",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3"
       ]
     },
     {
       "repo": "dsh-client-ui-responsive",
-      "reason": "Android responsive UI supports the two verified Harness host versions; development dependencies stay pinned to the APK baseline.",
+      "reason": "Android responsive UI supports the two verified Harness host versions; development dependencies stay pinned to the APK baseline. 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
-        "peerDependencies:@deepseek-ai/dsh-api-workspace-controller@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-client-ui-theme@0.2.2-rc.3 || 0.3.0-rc.1",
-        "peerDependencies:@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.3 || 0.3.0-rc.1"
+        "peerDependencies:@deepseek-ai/dsh-api-workspace-controller@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-theme@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.3 || 0.3.0-rc.2",
+        "peerDependencies:@deepseek-ai/cordis@^4.1.0",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-api-session-controller@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-api-workspace-controller@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-locale@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-resources@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-shortcuts@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-store@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-conversation@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-dockkit@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-layout@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-primitives@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-renderer@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-session@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-settings@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-sidebar-documentpreview@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-sidebar-right@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-sidebar@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-slots@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-theme@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-client-ui-workspace@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-session@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-util-code-language@0.2.2-rc.3"
       ]
     },
     {
       "repo": "plugins/dsh-android-phone-control",
-      "reason": "手机工具分别通过 0.2 条件注册及 0.3 按 Agent 注册验证，保留原开发基线。",
+      "reason": "手机工具分别通过 0.2 条件注册及 0.3 按 Agent 注册验证，保留原开发基线。 开发依赖只供编译，装配时另验运行时声明。",
       "accepted": [
         "peerDependencies:@deepseek-ai/cordis@4.1.0 || 4.2.0",
-        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1"
-      ]
+        "peerDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3 || 0.3.0-rc.1",
+        "devDependencies:@deepseek-ai/cordis@4.1.0",
+        "devDependencies:@deepseek-ai/dsh-tools@0.2.2-rc.3",
+        "devDependencies:@deepseek-ai/dsh-util-values@0.2.2-rc.3"
+      ],
+      "runtimePeers": {
+        "@deepseek-ai/dsh-tools": {
+          "from": "0.2.2-rc.3 || 0.3.0-rc.1",
+          "to": "0.2.2-rc.3 || 0.3.0-rc.2"
+        }
+      }
     }
   ],
   "clearedIn": {

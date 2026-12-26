@@ -20,10 +20,14 @@ def require(test, message):
         raise ValueError(message)
 
 
-def inventory(overlay):
+def inventory(overlay, abi):
     specs = [(DSH, overlay["engineVersion"])]
     for source in [overlay["packages"], overlay["vendorTop"], overlay["pins"], *overlay["nested"].values()]:
         specs.extend(source.items())
+    if "vendorByAbi" in overlay:
+        expected = "@koromix/koffi-android-" + {"arm64": "arm64", "x86_64": "x64"}[abi]
+        require(overlay["vendorByAbi"][abi] == {expected: overlay["vendorTop"]["koffi"]}, "wrong Koffi ABI")
+        specs.extend(overlay["vendorByAbi"][abi].items())
     inventory = {}
     for name, version in specs:
         filename = f"{name.lstrip('@').replace('/', '-')}-{version}.tgz"
@@ -145,9 +149,9 @@ def main():
     from harness_pin import candidate_lock
     lock = candidate_lock(os.environ.get("DSH_CANDIDATE_VERSION"))
     overlay = json.loads((ROOT / "scripts/snapshot-config/engine-overlay.json").read_text())
-    require(overlay["engineVersion"] == lock["version"], "isolated candidate only")
+    require(overlay["engineVersion"] == lock["version"], "overlay and Harness pin disagree")
     contract = json.loads((ROOT / "scripts/contract.json").read_text())
-    expected = inventory(overlay)
+    expected = inventory(overlay, sys.argv[2])
     assets = Path(sys.argv[1])
     if not assets.exists():
         assets.mkdir()

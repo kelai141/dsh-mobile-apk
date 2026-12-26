@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { writeAtomic } from '../lib/atomic-write.mjs'
 import { readHarnessIdentity } from './harness-identity.mjs'
 
-import { candidateFramework, candidates } from './harness-candidate.mjs'
+import { candidateFramework, candidates, rc2 } from './harness-candidate.mjs'
 
 const packages = [
   ['dshmarketplace-plugin', '0.1.7', ['native-command', 'tools']],
@@ -15,7 +15,7 @@ const packages = [
 function peers(pkg, names, version) {
   const result = Object.fromEntries(names.map(name => ['@deepseek-ai/dsh-' + name, version]))
   if (pkg === 'dsh-plugin-subscriptions') {
-    const framework = version === '0.2.2-rc.3' ? { cordis: '4.1.0', schemastery: '3.19.0' } : candidateFramework(version)
+    const framework = candidateFramework(version)
     result['@deepseek-ai/cordis'] = framework.cordis
     result['@deepseek-ai/schemastery'] = framework.schemastery
     result.undici = '>=8.11.2'
@@ -50,7 +50,7 @@ export function prepareVendorPeers(candidateRoot) {
     }
     const next = peers(name, names, target)
     if (isDeepStrictEqual(manifest.peerDependencies, next)) continue
-    if (!isDeepStrictEqual(manifest.peerDependencies, peers(name, names, '0.2.2-rc.3'))) {
+    if (!isDeepStrictEqual(manifest.peerDependencies, peers(name, names, rc2.version))) {
       throw new Error('unexpected vendor peer set: ' + name)
     }
     for (const key of Object.keys(next)) manifest.peerDependencies[key] = next[key]

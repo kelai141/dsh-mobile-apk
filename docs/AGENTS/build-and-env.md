@@ -465,9 +465,15 @@ done
 
 离线复核可追加 `--cache <目录>`，存放 `bootstrap-aarch64.zip`、`InRelease`、`main+binary-<aarch64 或 x86_64>+Packages.gz` 与所列四个 deb（缓存文件名将版本中的冒号替换为下划线）；仍需验签。快照构建后用同一报告和 `--check-apk <APK>` 代替 `--stage`，从 APK 的 `assets/snapshot.tar.xz` 复核运行文件、目标架构、依赖及关键符号，不能拿中间 tar 当最终交付。构建机上的静态检查不能证明 Android linker 或原生扩展实际可用。
 
-批准生产替换前须在两种原生架构的隔离设备上检查冷启动、Node 版本与模块 ABI 137、Intl、PTY、koffi、现有 DSH 会话和升级回滚。此候选用于验证运行时，不是新引擎适配完成；新引擎还须单独走合同校验和端到端回归。
+当前默认基座已使用这组输入。候选脚本先查基座摘要、成员字节和 ELF 的依赖闭包，匹配时直接使用原归档。正式采用还需在两种主架构上实测冷启动、Node 模块 ABI 137、Intl、PTY、Koffi、已有会话与回滚。
 
-### 隔离的 Harness 0.3 完整测试包（非发布）
+### 默认 Harness 与独立测试包
+
+普通构建和未显式指定版本的候选脚本使用 `0.3.0-rc.2`。上游源码检出位置为 `.deploy-tmp/harness-030rc2`，提交与构建工具版本来自 `scripts/contract.json`。开发依赖按插件锁文件执行 `npm ci`。注入器只在内存中应用 `contract-pin-gaps.json` 明确登记的运行时 peer 差异，逐项核对来源、目标与安装包字节。上游仓和插件源码保持只读。
+
+生成器按上游包名固定发布清单的顺序。默认 overlay 中的 `vendorByAbi` 与检查脚本共用 ABI 选择逻辑。检查自定义路径的快照时向 `check-engine-overlay.mjs` 传入 `--abi arm64` 或 `--abi x86_64`。Android API 28 是两个默认绑定的共同下限。
+
+[采用门禁](../adapt/harness-evidence/README.md) 使用目标分支原样本计划。没有两种主 ABI、升级前后四份真实记录时，不得把源码检验视作采用完成。以下隔离测试包仍需显式选择，版本号和产物名独立。
 
 **RC4 candidate** — Dispatch on `main` with only `harness_rc4=true` and the test2 settings below.
 For a local build, export `DSH_CANDIDATE_VERSION=0.3.0-rc.4` before preparation and verification.
@@ -482,7 +488,7 @@ driver and preview-2 packaging remain specific to RC2.
 
 **RC2 入口**：从 main 手动选 `harness_rc2=true`，`harness_rc1=false`，其余 ABI、安装号、后缀与下方相同。
 本地调用相同脚本前先 `export DSH_CANDIDATE_VERSION=0.3.0-rc.2`，上游改检出 `dsh-v0.3.0-rc.2`
-（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。未指定版本时保留 RC1；不要混用两个版本的缓存或报告。
+（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。未指定版本时同样选 RC2。不同版本使用独立缓存和报告。
 `scripts/source-build/harness-rc2.json` 只登记 RC2 差异；`harness-candidate.mjs` 合并 RC1 的
 Android Node 双 ABI 基座、Bionilux、Pi 补丁和运行时文件摘要，不另建一套基座。只在候选目录
 同步本地插件精确 peer、lock 根及 file: 关联声明，不更新开发依赖。每个 ABI 对照 604 份 npm 归档的集合摘要。
@@ -491,7 +497,7 @@ Android Node 双 ABI 基座、Bionilux、Pi 补丁和运行时文件摘要，不
 RC2 为升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
 桌面入口在 Android 上仍由官方平台条件关闭。剔除旧的 `dsh-cua-bundle`，不删改用户 profile。
 上游 `plugins.item.control` 使槽位增至 130，主行面仍为 229。设备复测还应覆盖旧 `agent-loop.agents`
-配置启动、面板多分组折叠不联动、悬浮窗执行状态、下载到共享 Download、旧手机控制的授权和操作。
+这些检查不能由静态合同代替。测试包开关仅控制独立的版本标识和预览装配。
 这些检查不能由静态合同代替。本入口不实现新的 Android CUA 驱动，也不变更生产默认值。
 
 **RC1 入口**：
@@ -499,13 +505,13 @@ RC2 为升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.p
 从已合入的 main 手动运行 `build-apk`：选择目标 ABI、`harness_rc1=true`、`suffix=-test2`、`version_code=87`。
 不要同时打开 Node-only 或来源审计。产物 `dsh-mobile-apk-<abi>-preview-test2` 只包含一份 APK 和
 `rc1-proof.json`。重跑仍是 `0.15.0-preview-test2 (87)`，以 `source` 和 `apkSha256` 区分。
-只在候选检出中要求 Android 9/API 28（Koffi 依赖 LIBC_P）；正式版仍为 API 26，不能据此声称旧机已适配。
+Android 9/API 28 适用于默认构建和独立候选。测试 RC1 时显式设置 `DSH_CANDIDATE_VERSION=0.3.0-rc.1`。
 不签发正式版、不上传 Release、不切生产引擎。
 
-1. 独立目录从 Git HEAD 创建。生产合同仍为 0.2.2-rc.3。精确验证官方 tag、commit、
+1. 独立目录从 Git HEAD 创建。生产合同为 0.3.0-rc.2。精确验证官方 tag、commit、
    pnpm lock、Pi 1.9.0 补丁及两个 Android 基座。九个插件构建锁不重算；只允许登记的旧版开发依赖，
    运行时仍逐条核对 peer。市场和订阅只变两份已核对的 package.json，改前改后都检查 provenance。
-2. `scripts/source-build/harness-rc1.json` 登记与生产相比的行、槽位、依赖和摘要差异。
+2. `scripts/source-build/harness-rc1.json` 登记共享输入。生成器先核对默认行、槽位和组件版本，再核对所选版本的清单摘要。
    通过既有生成器从官方树和 npm 重新列出第一方包，保留 Android 覆盖项，其他行沿用上游默认启停。
    新 session 指向 session-store；两个执行入口改为 tool-registry；原本响应式行与 Android 行分开。
    Koffi 3.2.1 由已审查的 Android 同版配套包提供，不用桌面二进制；Sharp 0.35.5 配套 WASM。

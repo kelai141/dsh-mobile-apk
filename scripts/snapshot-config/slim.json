@@ -240,6 +240,61 @@
       "name": "@deepseek-ai/dsh-subagent-in-process-driver",
       "lastSeenVersion": "0.2.0-rc.2",
       "reason": "上游 0.2.1-rc.2 整包删除（packages/subagent/subagent-in-process-driver 目录已删）；基座引擎树仍带出它，overlay 不认 ⇒ 按 0.14.2 残留剔除口径登记"
+    },
+    {
+      "name": "@deepseek-ai/dsh-client-ui-settings-plugin-inventory",
+      "lastSeenVersion": "0.1.1-rc.2",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@deepseek-ai/dsh-client-ui-settings-plugins",
+      "lastSeenVersion": "0.1.1-rc.2",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@smithy/is-array-buffer",
+      "lastSeenVersion": "2.2.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@smithy/util-utf8",
+      "lastSeenVersion": "2.3.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@smithy/util-buffer-from",
+      "lastSeenVersion": "2.2.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@aws-sdk/util-locate-window",
+      "lastSeenVersion": "3.965.10",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@aws-crypto/sha256-browser",
+      "lastSeenVersion": "5.2.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@aws-crypto/supports-web-crypto",
+      "lastSeenVersion": "5.2.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@aws-crypto/util",
+      "lastSeenVersion": "5.2.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@aws-crypto/sha256-js",
+      "lastSeenVersion": "5.2.0",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@deepseek-ai/dsh-cua-bundle",
+      "lastSeenVersion": "0.3.0-rc.1",
+      "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
     }
   ],
   "platformDeadPackages": [

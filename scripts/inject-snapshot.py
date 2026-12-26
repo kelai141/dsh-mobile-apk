@@ -17,6 +17,8 @@ import os
 import sys
 import tarfile
 
+from runtime_peers import runtime_manifest
+
 PLUGIN_ROOT = "home/.dsh/profiles"
 INJECT_FILES = {"package.json"}
 
@@ -55,7 +57,7 @@ def build_replacements(pkg_dirs):
                 with open(full, "rb") as f:
                     files["lib/" + rel] = f.read()
         with open(os.path.join(d, "package.json"), "rb") as f:
-            files["package.json"] = f.read()
+            files["package.json"] = runtime_manifest(f.read())
         out[name] = files
     return out
 

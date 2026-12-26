@@ -14,9 +14,11 @@ _PACKAGE_MANAGER = re.compile(r"^pnpm@\d+\.\d+\.\d+$")
 
 
 def candidate_lock(version: str | None) -> dict:
-    """Load only reviewed Android candidates, independently of the production pin."""
+    """Load only reviewed Android candidates, defaulting to the production pin."""
     base = json.loads(pathlib.Path(__file__).with_name("harness-rc1.json").read_text(encoding="utf-8"))
-    if version is None or version == base["version"]:
+    if version is None:
+        version = read_harness_identity().version
+    if version == base["version"]:
         return base
     for filename in ("harness-rc2.json", "harness-rc4.json"):
         delta = json.loads(pathlib.Path(__file__).with_name(filename).read_text(encoding="utf-8"))

@@ -2,9 +2,9 @@
   "schema": 1,
   "capturedAt": "2026-11-08",
   "engine": {
-    "baseline": "0.2.2-rc.3",
-    "commit": "38a6a5c965aa99ab525161efb7cc5cf1fe62fced",
-    "nodeFloor": ">=24.9.0"
+    "baseline": "0.3.0-rc.2",
+    "commit": "3c8592f5417a5cb74e52832ac656260f3a3b58ee",
+    "nodeFloor": "^24.22.3 || >=26.13.1"
   },
   "selection": {
     "minSamples": 8,
