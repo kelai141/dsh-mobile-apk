@@ -56,7 +56,14 @@ test('受控负控：配套文件缺失或正文漂移，即使主资产同字�
   assert.match(missing.output, /companion is missing/)
   const drift = fixture(({ stage }) => {
     const file = join(stage, PREVIEW_PI)
-    writeFileSync(file, readFileSync(file, 'utf8').replace('1600 / Math.max(ref.width, ref.height)', '3200 / Math.max(ref.width, ref.height)'))
+    const source = readFileSync(file, 'utf8')
+    const anchor = source.includes('budget.maxHeight')
+      ? 'budget.maxHeight ?? Infinity, 1600'
+      : '1600 / Math.max(ref.width, ref.height)'
+    assert.equal(source.split(anchor).length, 2, 'preview limit must have exactly one mutation site')
+    const changed = source.replace(anchor, anchor.replace('1600', '3200'))
+    assert.notEqual(changed, source)
+    writeFileSync(file, changed)
   })
   assert.notEqual(drift.status, 0)
   assert.match(drift.output, /结构断言失败/)

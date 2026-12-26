@@ -821,6 +821,17 @@
         "image-history-batch-offload-I1"
       ],
       "reason": "I1 的消费方：offloadOldestImages 只认 IMAGE_OFFLOAD_REQUIRED_CODE，"
+    },
+    {
+      "package": "@deepseek-ai/dsh-error",
+      "files": [
+        "lib/index.js",
+        "package.json"
+      ],
+      "patchIds": [
+        "atomic-stale-lock-F4"
+      ],
+      "reason": "Real HarnessError superclass imported by the 0.3 writer-lock guard."
     }
   ]
 }

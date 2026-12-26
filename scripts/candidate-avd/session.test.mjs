@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {runInNewContext} from 'node:vm'
-import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus,marker,sendDraft,tapControl} from './session.mjs'
+import {point,required,assertPlugins,hasRound,command,coldUi,companionStatus,marker,reply,exercise,sendDraft,tapControl,tapWebView} from './session.mjs'
 import {modelFixture} from './provider.mjs'
 
 test('an inactive plugin, or replacing the upstream mobile service, blocks the test',()=>{
@@ -304,4 +304,226 @@ test('a matching draft in another composer does not authorize this send button',
   button.closest = () => ({querySelectorAll:() => [{innerText:'different draft'}]})
   await assert.rejects(send(), /draft changed|no longer visible/)
   assert.deepEqual(events,[])
+})
+
+test('point uses layout coords for elementFromPoint, scales visualViewport pan for tap, and rejects zero-sized controls', () => {
+  const button = {
+    innerText:'MobileSmoke', getAttribute:() => null,
+    getBoundingClientRect:() => ({x:100,y:150,width:40,height:20}),
+    contains:node => node === button
+  }
+  const hitAt = []
+  const document = {
+    documentElement:{getAttribute:() => 'session-a'},
+    querySelectorAll:() => [button],
+    elementFromPoint:(x,y) => { hitAt.push([x,y]); return button }
+  }
+  const p = runInNewContext('(' + point.toString() + ')("MobileSmoke")', {
+    document, devicePixelRatio:3,
+    window:{visualViewport:{offsetLeft:10,offsetTop:50,width:360,height:500}}
+  })
+  assert.deepEqual(hitAt, [[120,160]])
+  assert.deepEqual({...p}, {x:110,y:110,dpr:3})
+  const scaled = runInNewContext('(' + point.toString() + ')("MobileSmoke")', {
+    document, devicePixelRatio:3,
+    window:{visualViewport:{offsetLeft:10,offsetTop:50,width:360,height:500,scale:1.5}}
+  })
+  assert.deepEqual(hitAt, [[120,160],[120,160]])
+  assert.deepEqual({...scaled}, {x:165,y:165,dpr:3})
+  button.getBoundingClientRect = () => ({x:100,y:150,width:0,height:20})
+  assert.equal(runInNewContext('(' + point.toString() + ')("MobileSmoke")', {
+    document, devicePixelRatio:3,
+    window:{visualViewport:{offsetLeft:0,offsetTop:0,width:360,height:500}}
+  }), null)
+})
+
+test('tapWebView parses any node attribute order and prefers a non-empty WebView', async () => {
+  const taps = []
+  const shell = async (...args) => taps.push(args.join(' '))
+  await tapWebView(shell, '<node bounds="[0,0][0,0]" class="android.webkit.WebView"/><node bounds="[2,40][1080,2140]" class="android.webkit.WebView"/>', {x:100,y:200,dpr:3})
+  assert.deepEqual(taps, ['input tap 302 640'])
+  await assert.rejects(tapWebView(shell, '<node class="android.widget.FrameLayout" bounds="[0,0][1080,2140]"/>', {x:10,y:10,dpr:3}), /WebView bounds unavailable/)
+  await assert.rejects(tapWebView(shell, '<node class="android.webkit.WebView" bounds="[0,0][0,0]"/>', {x:10,y:10,dpr:3}), /outside native WebView bounds/)
+})
+
+test('workspace trigger and non-menu controls block taps on focus loss, IME faults, occlusion or bounds mismatch', async () => {
+  for (const [config,reason] of [
+    [{ime:['true','false','true']},/Keyboard reopened/],
+    [{ime:['unknown']},/Keyboard state unavailable/],
+    [{ime:['false'],focus:'android.permissioncontroller/.GrantPermissionsActivity'},/lost foreground focus/],
+    [{ime:['false','false'],bottom:940},/outside native WebView bounds/]
+  ]) {
+    const expectBack = config.ime[0] === 'true' ? ['input keyevent KEYCODE_BACK'] : []
+    const {events,device} = composer(config)
+    mockPoint(device, () => ({x:100,y:300,dpr:3}))
+    await assert.rejects(tapControl(device,'workspace'),reason)
+    assert.deepEqual(events, expectBack)
+  }
+  // Occlusion after hierarchy read returns false without dispatching a tap.
+  for (const target of ['workspace','MobileSmoke']) {
+    const {events,device} = composer({ime:['false','false']})
+    const points = [{x:100,y:300,dpr:3}, null]
+    mockPoint(device, () => points.shift())
+    assert.equal(await tapControl(device,target),false)
+    assert.deepEqual(events,[])
+  }
+  // Non-menu controls (editor, Continue, Close) still check foreground focus.
+  for (const target of ['editor','Continue','Close']) {
+    const blocked = composer({focus:'android.permissioncontroller/.GrantPermissionsActivity'})
+    mockPoint(blocked.device, () => ({x:100,y:300,dpr:3}))
+    await assert.rejects(tapControl(blocked.device,target), /lost foreground focus/)
+    assert.deepEqual(blocked.events,[])
+
+    const allowed = composer()
+    mockPoint(allowed.device, () => ({x:100,y:300,dpr:3}))
+    assert.equal(await tapControl(allowed.device,target),true)
+    assert.deepEqual(allowed.events,['input tap 302 940'])
+  }
+})
+
+test('exercise drives workspace selection, draft readback, single UI send, and same-session completion', async () => {
+  const path = '/data/data/com.dsharnessmobile.shell/files/home/MobileSmoke'
+  const sid = 'session-ms-1'
+  const wid = 'ws-ms-1'
+  const state = {
+    workspaceSelected:false, workspaceMenuOpen:false,
+    modelSelected:false, modelMenuOpen:false,
+    draft:'', sent:false, answered:false, sid
+  }
+  const stages = []
+  const captures = []
+  const rpcs = []
+  const taps = []
+  let sends = 0
+
+  const evaluate = async (fn, arg) => {
+    if (fn === point) {
+      if (arg === 'selected') return state.workspaceSelected ? state.sid : null
+      if (arg === 'workspace') return state.workspaceSelected || state.workspaceMenuOpen ? null : {x:50,y:100,dpr:3}
+      if (arg === 'MobileSmoke') return state.workspaceMenuOpen ? {x:60,y:160,dpr:3} : null
+      if (arg === 'model') return state.modelSelected ? {x:120,y:500,dpr:3,unset:false} : {x:120,y:500,dpr:3,unset:true}
+      if (arg === 'flash') return state.modelMenuOpen ? {x:120,y:420,dpr:3} : null
+      if (arg === 'editor') return {x:150,y:550,dpr:3}
+      return null
+    }
+    const src = fn.toString()
+    if (src.includes('/api/')) {
+      rpcs.push(arg.method)
+      if (arg.method === 'workspace/create') {
+        assert.equal(arg.args.request.path, path)
+        return {workspace:{workspaceId:wid, path, sessionIds: state.workspaceSelected ? [sid] : []}}
+      }
+      if (arg.method === 'session/list') {
+        return {items: state.sent ? [{sessionId:sid}] : []}
+      }
+      if (arg.method === 'session/events') {
+        assert.equal(arg.args.request.address.sessionId, sid)
+        return {records: state.answered ? [
+          {type:'event',event:{seq:1,type:'user/message',data:marker}},
+          {type:'event',event:{seq:2,type:'assistant/message',data:reply}},
+          {type:'event',event:{seq:3,type:'turn/end',data:{reason:{kind:'completed'}}}}
+        ] : []}
+      }
+      throw Error('unexpected RPC: ' + arg.method)
+    }
+    const visibleEl = text => ({
+      innerText:text, offsetHeight:24,
+      getBoundingClientRect:() => ({x:10,y:100,width:200,height:24,top:100,bottom:124})
+    })
+    const editorEl = {
+      value:state.draft, innerText:state.draft,
+      getBoundingClientRect:() => ({x:10,y:520,width:200,height:40,top:520,bottom:560})
+    }
+    const document = {
+      readyState:'complete',
+      documentElement:{getAttribute:k => k === 'data-dsh-session-id' ? state.sid : null},
+      querySelector:s => s === '[data-composer-card]' ? {} : null,
+      querySelectorAll:s => {
+        if (s.includes('contenteditable')) return [editorEl]
+        if (s.includes('data-chat-history')) {
+          return state.answered ? [visibleEl(marker), visibleEl(reply)] : [visibleEl(marker)]
+        }
+        return state.answered ? [visibleEl(reply)] : []
+      }
+    }
+    return runInNewContext('(' + src + ')(' + JSON.stringify(arg) + ')', {
+      document, innerHeight:700, window:{visualViewport:{offsetLeft:0,offsetTop:0,width:360,height:700}}
+    })
+  }
+
+  const res = await exercise({
+    evaluate, path,
+    stage: name => stages.push(name),
+    capture: label => { captures.push(label); assert.equal(state.sent, label === 'roundtrip') },
+    tap: async label => {
+      taps.push(label)
+      if (label === 'Continue' || label === 'Close') return false
+      if (label === 'workspace') { state.workspaceMenuOpen = true; return true }
+      if (label === 'MobileSmoke') { state.workspaceMenuOpen = false; state.workspaceSelected = true; return true }
+      if (label === 'model') { state.modelMenuOpen = true; return true }
+      if (label === 'flash') { state.modelMenuOpen = false; state.modelSelected = true; return true }
+      return label === 'editor'
+    },
+    type: async value => { state.draft = value },
+    send: async targetSid => {
+      sends++
+      assert.equal(targetSid, sid)
+      assert.equal(state.draft, marker)
+      state.sent = true
+      state.answered = true
+    }
+  })
+
+  assert.deepEqual(res, {sessionId:sid, workspaceId:wid, records:3})
+  assert.equal(sends, 1)
+  assert.deepEqual(captures, ['draft', 'roundtrip'])
+  assert.deepEqual(taps, ['Continue', 'Close', 'workspace', 'MobileSmoke', 'model', 'flash', 'editor'])
+  assert.ok(!rpcs.some(m => /send|message/i.test(m)))
+  assert.ok(stages.indexOf('capture-draft') < stages.indexOf('tap-send'))
+  assert.ok(stages.indexOf('tap-send') < stages.indexOf('visible-answer'))
+  assert.ok(stages.indexOf('visible-answer') < stages.indexOf('capture-roundtrip'))
+})
+
+test('exercise rejects mismatched workspace, switched session before typing, or unlisted session', async () => {
+  const path = '/data/data/com.dsharnessmobile.shell/files/home/MobileSmoke'
+  const baseEvaluate = (override = {}) => async (fn, arg) => {
+    if (fn === point) {
+      if (arg === 'selected') return override.selected ?? 'session-1'
+      if (arg === 'model') return {x:10,y:10,dpr:3,unset:false}
+      return null
+    }
+    const src = fn.toString()
+    if (src.includes('/api/')) {
+      if (arg.method === 'workspace/create') {
+        return {workspace:{workspaceId:'ws-1', path:override.path ?? path, sessionIds:['session-1']}}
+      }
+      if (arg.method === 'session/list') return {items:override.items ?? [{sessionId:'session-1'}]}
+      return {records:[]}
+    }
+    const okEl = text => ({innerText:text, offsetHeight:20, getBoundingClientRect:() => ({x:0,y:10,width:100,height:20,top:10,bottom:30})})
+    const document = {
+      readyState:'complete',
+      documentElement:{getAttribute:() => 'session-1'},
+      querySelector:() => ({}),
+      querySelectorAll:s => s.includes('contenteditable') ? [{value:marker, innerText:marker, getBoundingClientRect:() => ({x:0,y:10,width:100,height:20,top:10,bottom:30})}] : [okEl(marker), okEl(reply)]
+    }
+    return runInNewContext('(' + src + ')(' + JSON.stringify(arg) + ')', {
+      document, innerHeight:700, window:{visualViewport:{offsetLeft:0,offsetTop:0,width:360,height:700}}
+    })
+  }
+  await assert.rejects(exercise({
+    evaluate:baseEvaluate({path:'/data/data/com.dsharnessmobile.shell/files/home/Other'}),
+    path, stage:() => {}, tap:async () => false, type:async () => {}, capture:async () => {}, send:async () => {}
+  }), /workspace mismatch/)
+
+  let selectedCalls = 0
+  await assert.rejects(exercise({
+    evaluate:async (fn, arg) => fn === point && arg === 'selected' && ++selectedCalls >= 3 ? 'session-other' : baseEvaluate()(fn, arg),
+    path, stage:() => {}, tap:async () => false, type:async () => {}, capture:async () => {}, send:async () => {}
+  }), /workspace changed before typing/)
+
+  await assert.rejects(exercise({
+    evaluate:baseEvaluate({items:[{sessionId:'session-other'}]}),
+    path, stage:() => {}, tap:async () => true, type:async () => {}, capture:async () => {}, send:async () => {}
+  }), /session not listed/)
 })

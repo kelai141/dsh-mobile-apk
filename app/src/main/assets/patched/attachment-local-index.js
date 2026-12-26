@@ -1,10 +1,11 @@
 import { dirname, join, parse, resolve } from "node:path";
 import z from "@deepseek-ai/schemastery";
-import { AttachmentError, AttachmentId, AttachmentStore, ImageVariantId, requestImageDimensions } from "@deepseek-ai/dsh-attachment";
+import { AttachmentError, AttachmentStore, longEdgeDimensions, requestImageDimensions } from "@deepseek-ai/dsh-attachment";
 import { dshCachePath, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, statSync, utimesSync } from "node:fs";
 import { chmod, link, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { brandString } from "@deepseek-ai/dsh-brand";
 import { createLazyRequire } from "@deepseek-ai/dsh-lazy-require";
 import { existsSync as dshMobileExistsSync, readFileSync as dshMobileReadFileSync } from "node:fs";
 //#region lib/types/compression-limiter.js
@@ -89,17 +90,17 @@ function encodingLadder(prepared, hasAlpha) {
 /**
 * Execute encoding candidates in preference order and stop after the first fitting output.
 * @param attempts - lazy encoders ordered from preferred to fallback representation.
-* @param maxBytes - positive encoded-byte target.
+* @param imageTargetBytes - positive encoded-byte target.
 * @returns the first fitting candidate, otherwise the smallest completed fallback.
 */
-async function encodeFirstWithinLimit(attempts, maxBytes) {
+async function encodeFirstWithinLimit(attempts, imageTargetBytes) {
 	const [first, ...remaining] = attempts;
 	if (first === void 0) throw new Error("image encoding requires at least one candidate");
 	let smallest = await first();
-	if (smallest.data.byteLength <= maxBytes) return smallest;
+	if (smallest.data.byteLength <= imageTargetBytes) return smallest;
 	for (const attempt of remaining) {
 		const candidate = await attempt();
-		if (candidate.data.byteLength <= maxBytes) return candidate;
+		if (candidate.data.byteLength <= imageTargetBytes) return candidate;
 		if (candidate.data.byteLength < smallest.data.byteLength) smallest = candidate;
 	}
 	return { smallest };
@@ -336,7 +337,7 @@ async function prepareImageFile(input, limits, policy) {
 	return {
 		data: normalized.data,
 		ref: {
-			attachmentId: AttachmentId(`sha256:${sha256}`),
+			attachmentId: brandString(`sha256:${sha256}`),
 			mediaType: normalized.mediaType,
 			width: normalized.width,
 			height: normalized.height,
@@ -718,7 +719,7 @@ function dshMobileResolveReadableFilePath(root, ref) {
 async function saveFileVerbatim(root, input) {
 	const sha256 = createHash("sha256").update(input.data).digest("hex");
 	const ref = {
-		attachmentId: AttachmentId(`sha256:${sha256}`),
+		attachmentId: brandString(`sha256:${sha256}`),
 		name: fileLeafName(input.name),
 		bytes: input.data.byteLength
 	};
@@ -737,7 +738,7 @@ async function saveFileStreamVerbatim(root, input) {
 	const name = fileLeafName(input.name);
 	const stored = await publishImmutableObjectStream(root, input.data, (sha256) => storedFileObjectPath(root, sha256), input.signal);
 	const ref = {
-		attachmentId: AttachmentId(`sha256:${stored.sha256}`),
+		attachmentId: brandString(`sha256:${stored.sha256}`),
 		name,
 		bytes: stored.bytes
 	};
@@ -784,7 +785,7 @@ async function* readFileStreamVerbatim(root, ref, signal) {
 //#region lib/types/request-image.js
 /** Deterministic cached image versions for model requests. */
 /** Transform version included in every cache and upload-index identity. */
-const REQUEST_IMAGE_TRANSFORM_VERSION = "request-image-android-p1"; // dsh-mobile compressed request preview (P1)
+const REQUEST_IMAGE_TRANSFORM_VERSION = "request-image-android-p1-v7"; // dsh-mobile compressed request preview (P1)
 function digest(value) {
 	return createHash("sha256").update(value).digest("hex");
 }
@@ -795,15 +796,22 @@ function checkedInteger(value, name) {
 function validateTarget(target) {
 	checkedInteger(target.width, "Image request width");
 	checkedInteger(target.height, "Image request height");
-	checkedInteger(target.maxBytes, "Image request maxBytes");
+	checkedInteger(target.maxImageBytes, "Image request maxImageBytes");
+	checkedInteger(target.imageTargetBytes, "Image request imageTargetBytes");
+	if (target.imageTargetBytes > target.maxImageBytes) throw new AttachmentError("Image request imageTargetBytes must not exceed maxImageBytes.", "INVALID_ATTACHMENT_REF");
 }
-function descriptor(attachment, target) {
+function descriptor(attachment, target, policy) {
 	return JSON.stringify({
 		transformVersion: REQUEST_IMAGE_TRANSFORM_VERSION,
 		attachmentId: attachment.attachmentId,
 		targetWidth: target.width,
 		targetHeight: target.height,
-		encodedByteBudget: target.maxBytes,
+		maxImageBytes: target.maxImageBytes,
+		imageTargetBytes: target.imageTargetBytes,
+		resize: {
+			minShrinkFactor: policy.minShrinkFactor,
+			byteHeadroom: policy.byteHeadroom
+		},
 		encoding: {
 			webpQualities: IMAGE_ENCODING_QUALITIES,
 			webpEffort: 0,
@@ -816,11 +824,12 @@ function descriptor(attachment, target) {
 /**
 * Complete deterministic identity for one attachment and route-chosen request target.
 * @param attachment - provider-independent durable normalized attachment reference.
-* @param target - route-chosen dimensions and byte target.
+* @param target - route-chosen dimensions, hard byte limit, and preferred byte target.
+* @param policy - resolved size-reduction controls.
 * @returns branded digest over every request transform input.
 */
-function requestImageVariantId(attachment, target) {
-	return ImageVariantId(`sha256:${digest(descriptor(attachment, target))}`);
+function requestImageVariantId(attachment, target, policy) {
+	return brandString(`sha256:${digest(descriptor(attachment, target, policy))}`);
 }
 /** Resize by the source long edge only, so the encoder derives the short edge as the route predicts. */
 function pipeline(attachment, target) {
@@ -836,10 +845,23 @@ function sourcePipeline(attachment) {
 		limitInputPixels: false
 	}).toColourspace("srgb");
 }
-async function createRequestImage(attachment, target, hasAlpha) {
+async function createRequestImage(attachment, target, hasAlpha, policy, signal) {
 	// dsh-mobile compressed request preview (P1): never forward source bytes, including small screenshots.
-	const encodedVersion = await encodeFirstWithinLimit(encodingLadder(pipeline(attachment, target), hasAlpha), target.maxBytes);
-	return isExhaustedEncoding(encodedVersion) ? encodedVersion.smallest : encodedVersion;
+	const source = attachment.ref;
+	let dimensions = longEdgeDimensions(source.width, source.height, source.width >= source.height ? target.width : target.height);
+	if (dimensions.width > target.width || dimensions.height > target.height) dimensions = requestImageDimensions(source.width, source.height, Infinity, target.width, target.height);
+	for (;;) {
+		signal?.throwIfAborted();
+		const encoded = await encodeFirstWithinLimit(encodingLadder(pipeline(attachment, dimensions), hasAlpha), target.imageTargetBytes);
+		signal?.throwIfAborted();
+		const candidate = isExhaustedEncoding(encoded) ? encoded.smallest : encoded;
+		if (candidate.data.byteLength <= target.maxImageBytes) return candidate;
+		const longEdge = Math.max(candidate.width, candidate.height);
+		if (longEdge === 1) throw new AttachmentError(`Image still exceeds the ${target.maxImageBytes}-byte request limit at 1x1 pixels. Increase the image byte limit.`, "IMAGE_REQUEST_TOO_LARGE");
+		const divisor = Math.max(policy.minShrinkFactor, Math.sqrt(candidate.data.byteLength / (policy.byteHeadroom * target.maxImageBytes)));
+		const nextEdge = Math.max(1, Math.min(longEdge - 1, Math.floor(longEdge / divisor)));
+		dimensions = longEdgeDimensions(attachment.ref.width, attachment.ref.height, nextEdge);
+	}
 }
 function cachePath(root, hash) {
 	return join(root, "request-images", hash.slice(0, 2), hash);
@@ -847,6 +869,7 @@ function cachePath(root, hash) {
 async function readCached(path, target, expectedAlpha, signal) {
 	try {
 		const data = new Uint8Array(await readFile(path, { signal }));
+		if (data.byteLength > target.maxImageBytes) return void 0;
 		const detected = await probeImage(data);
 		if (detected.depth !== "uchar" || detected.space !== "srgb" || detected.width > target.width || detected.height > target.height || !encodedAlphaIsCompatible(expectedAlpha, detected)) return void 0;
 		return {
@@ -890,18 +913,19 @@ async function writeCached(path, data) {
 * Generate or reuse one request image below the local attachment cache root.
 * @param root - absolute attachment cache root; variants use its `request-images` child.
 * @param attachment - verified normalized attachment bytes and reference.
-* @param target - exact route-chosen dimensions and byte target; a target above the source keeps the source size.
+* @param target - maximum dimensions, hard byte limit, and preferred byte target; small sources are never enlarged.
+* @param policy - resolved size-reduction controls.
 * @param signal - optional cancellation for cache I/O and image transformation.
 * @returns verified request bytes and deterministic variant identity.
 */
-async function readRequestImageFile(root, attachment, target, signal) {
+async function readRequestImageFile(root, attachment, target, policy, signal) {
 	signal?.throwIfAborted();
 	validateTarget(target);
 	const source = await probeImage(attachment.data);
-	const variantId = requestImageVariantId(attachment.ref, target);
+	const variantId = requestImageVariantId(attachment.ref, target, policy);
 	const path = cachePath(root, String(variantId).slice(7));
 	const cached = await readCached(path, target, source.hasAlpha, signal);
-	const created = cached ?? await createRequestImage(attachment, target, source.hasAlpha);
+	const created = cached ?? await createRequestImage(attachment, target, source.hasAlpha, policy, signal);
 	const version = cached ?? (created.data === attachment.data ? {
 		...created,
 		hasAlpha: source.hasAlpha
@@ -954,6 +978,8 @@ const DEFAULT_NORMALIZED_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_IMAGE_COMPRESSION_CONCURRENCY = 2;
 /** Maximum configurable native image transformations per store. */
 const MAX_IMAGE_COMPRESSION_CONCURRENCY = 8;
+const DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR = 1.1;
+const DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM = .95;
 function abortReason(signal) {
 	const reason = signal.reason;
 	return reason instanceof Error ? reason : new Error("Attachment request cancelled with a non-Error reason.", { cause: reason });
@@ -1014,6 +1040,8 @@ var LocalAttachmentStore = class extends AttachmentStore {
 		normalizedImageMaxPixels: z.number().step(1).min(1).default(DEFAULT_NORMALIZED_IMAGE_MAX_PIXELS),
 		normalizedImageMaxDimension: z.number().step(1).min(1).default(DEFAULT_NORMALIZED_IMAGE_MAX_DIMENSION),
 		normalizedImageMaxBytes: z.number().step(1).min(1).default(DEFAULT_NORMALIZED_IMAGE_MAX_BYTES),
+		requestImageMinShrinkFactor: z.number().min(1 + Number.EPSILON).max(Number.MAX_VALUE).default(DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR),
+		requestImageByteHeadroom: z.number().min(Number.MIN_VALUE).max(1).default(DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM),
 		imageCompressionConcurrency: z.number().step(1).min(1).max(8).default(2)
 	});
 	/** Absolute versioned storage root. */
@@ -1023,6 +1051,7 @@ var LocalAttachmentStore = class extends AttachmentStore {
 	normalizationPolicy;
 	/** Resolved instance-level compression limit. */
 	imageCompressionConcurrency;
+	requestImageResizePolicy;
 	cacheRoot;
 	compression;
 	requestInflight = /* @__PURE__ */ new Map();
@@ -1048,6 +1077,14 @@ var LocalAttachmentStore = class extends AttachmentStore {
 			maxPixels: config.normalizedImageMaxPixels ?? 4194304,
 			maxDimension: config.normalizedImageMaxDimension ?? 8192,
 			maxBytes: config.normalizedImageMaxBytes ?? 4194304
+		});
+		const minShrinkFactor = config.requestImageMinShrinkFactor ?? DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR;
+		const byteHeadroom = config.requestImageByteHeadroom ?? DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM;
+		if (!Number.isFinite(minShrinkFactor) || minShrinkFactor <= 1) throw new Error("attachment-local: requestImageMinShrinkFactor must be a finite number greater than one");
+		if (!Number.isFinite(byteHeadroom) || byteHeadroom <= 0 || byteHeadroom > 1) throw new Error("attachment-local: requestImageByteHeadroom must be a finite number in (0, 1]");
+		this.requestImageResizePolicy = Object.freeze({
+			minShrinkFactor,
+			byteHeadroom
 		});
 		const compressionConcurrency = config.imageCompressionConcurrency ?? 2;
 		if (!Number.isSafeInteger(compressionConcurrency) || compressionConcurrency < 1 || compressionConcurrency > 8) throw new Error(`attachment-local: imageCompressionConcurrency must be an integer from 1 through 8`);
@@ -1093,7 +1130,7 @@ var LocalAttachmentStore = class extends AttachmentStore {
 	}
 	requestVersion(ref, target, stored, signal) {
 		signal?.throwIfAborted();
-		const variantId = requestImageVariantId(ref, target);
+		const variantId = requestImageVariantId(ref, target, this.requestImageResizePolicy);
 		const key = String(variantId);
 		let operation = this.requestInflight.get(key);
 		if (operation?.controller.signal.aborted) {
@@ -1102,7 +1139,7 @@ var LocalAttachmentStore = class extends AttachmentStore {
 		}
 		if (operation === void 0) {
 			const shared = new SharedRequest((sharedSignal) => this.compression.run(async () => {
-				const version = await readRequestImageFile(this.cacheRoot, stored ?? await readImageFile(this.root, ref, sharedSignal), target, sharedSignal);
+				const version = await readRequestImageFile(this.cacheRoot, stored ?? await readImageFile(this.root, ref, sharedSignal), target, this.requestImageResizePolicy, sharedSignal);
 				// A newly encoded preview of an old image must not gain another 120 minutes.
 				try {
 					const accessed = statSync(normalizedImagePath(this.root, ref)).mtime;

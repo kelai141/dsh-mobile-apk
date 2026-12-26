@@ -117,13 +117,18 @@ export function point(request) {
     if (target === 'model' && ((!unset && !el.querySelector('[data-provider-id="deepseek-official"][data-model-id]')) ||
         el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') !== 'false')) continue
     const r = el.getBoundingClientRect()
-    const x = r.x + r.width / 2, y = r.y + r.height / 2
+    if (!(r.width > 0 && r.height > 0)) continue
+    const cx = r.x + r.width / 2, cy = r.y + r.height / 2
+    let x = cx, y = cy
     if (window.visualViewport) {
       const view = window.visualViewport
-      if (x < view.offsetLeft || y < view.offsetTop ||
-          x >= view.offsetLeft + view.width || y >= view.offsetTop + view.height) continue
+      const ox = view.offsetLeft ?? 0, oy = view.offsetTop ?? 0
+      if (cx < ox || cy < oy || cx >= ox + view.width || cy >= oy + view.height) continue
+      const scale = view.scale || 1
+      x = (cx - ox) * scale
+      y = (cy - oy) * scale
     }
-    if (!r.width || !r.height || !el.contains(document.elementFromPoint(x,y))) continue
+    if (!el.contains(document.elementFromPoint(cx,cy))) continue
     const p = {x,y,dpr:devicePixelRatio}
     if (target === 'selected') return document.documentElement.getAttribute('data-dsh-session-id')
     return target === 'model' ? {...p,unset} : p
@@ -131,10 +136,25 @@ export function point(request) {
   return null
 }
 
-export async function tapWebView(shell, xml, {x,y,dpr}) {
+function webViewBounds(xml) {
+  let first = null
+  for (const node of xml.match(/<node\b[^>]*>/g) ?? []) {
+    if (!/\bclass="android\.webkit\.WebView"/.test(node)) continue
+    const bounds = node.match(/\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+    if (!bounds) continue
+    const rect = bounds.slice(1).map(Number)
+    first ??= rect
+    if (rect[2] > rect[0] && rect[3] > rect[1]) return rect
+  }
+  if (first) return first
   const rect = xml.match(/class="android\.webkit\.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/)
+  return rect ? rect.slice(1).map(Number) : null
+}
+
+export async function tapWebView(shell, xml, {x,y,dpr}) {
+  const rect = webViewBounds(xml)
   if (!rect) throw Error('WebView bounds unavailable')
-  const [left,top,right,bottom] = rect.slice(1).map(Number)
+  const [left,top,right,bottom] = rect
   const px = left + Math.round(x*dpr), py = top + Math.round(y*dpr)
   if (!(dpr > 0 && px >= left && px < right && py >= top && py < bottom)) {
     throw Error('Tap outside native WebView bounds')
@@ -142,16 +162,20 @@ export async function tapWebView(shell, xml, {x,y,dpr}) {
   await shell('input','tap',String(px),String(py))
 }
 
-// A native suggestion strip can cover a button that still passes DOM hit testing.
-async function keyboardShown(shell, pkg) {
-  const ime = await shell('dumpsys','input_method')
-  const shown = [...ime.matchAll(/\bmInputShown=(true|false)\b/g)]
-  if (shown.length !== 1) throw Error('Keyboard state unavailable')
+async function assertForegroundFocus(shell, pkg) {
   const windows = await shell('dumpsys','window')
   const focus = windows.match(/\bmCurrentFocus=Window\{[^}\n]*?\s([^\s/]+)\/([^\s}]+)/)
   if (focus?.[1] !== pkg || !['.MainActivity',pkg + '.MainActivity'].includes(focus[2])) {
     throw Error('Composer lost foreground focus')
   }
+}
+
+// A native suggestion strip can cover a button that still passes DOM hit testing.
+async function keyboardShown(shell, pkg) {
+  const ime = await shell('dumpsys','input_method')
+  const shown = [...ime.matchAll(/\bmInputShown=(true|false)\b/g)]
+  if (shown.length !== 1) throw Error('Keyboard state unavailable')
+  await assertForegroundFocus(shell,pkg)
   return shown[0][1] === 'true'
 }
 
@@ -180,10 +204,13 @@ export async function tapControl({shell, pkg, evaluate, hierarchy}, target) {
   if (trigger || (target === 'MobileSmoke' && await evaluate(workspaceSearchFocused))) {
     await dismissKeyboard(shell,pkg)
   }
-  if (!await evaluate(point,target)) return false
+  const initial = await evaluate(point,target)
+  if (!initial || (target === 'model' && !initial.unset)) return false
   const xml = await hierarchy()
-  if ((trigger || menuItem) && await keyboardShown(shell,pkg)) {
-    throw Error('Keyboard reopened during menu selection')
+  if (trigger || menuItem) {
+    if (await keyboardShown(shell,pkg)) throw Error('Keyboard reopened during menu selection')
+  } else {
+    await assertForegroundFocus(shell,pkg)
   }
   const hit = await evaluate(point,target)
   if (!hit || (target === 'model' && !hit.unset)) return false
@@ -246,7 +273,7 @@ export async function exercise({evaluate, tap, type, capture, path, stage, send}
   await waitFor('composer', () => click('editor'))
   stage('type-draft')
   await type(marker)
-  await waitFor('draft', () => evaluate(m => [...document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')].some(e=>(e.value || e.innerText || '').includes(m)),marker))
+  await waitFor('draft', () => evaluate(m => [...document.querySelectorAll('[data-composer-card] [contenteditable=true], [data-composer-card] textarea')].some(e=>(e.value ?? e.innerText ?? '').includes(m)),marker))
   stage('capture-draft')
   await capture('draft')
   stage('tap-send')

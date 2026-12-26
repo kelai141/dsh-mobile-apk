@@ -111,7 +111,7 @@ jobs:
       DSH_CUA92_EXPECTED_SHA: ${{ inputs.cua92_expected_sha }}
       DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
       DSH_RC2_PREVIEW_2: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v0.15.0-preview-2') && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.harness_rc5 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '-2' && inputs.version_code == '90' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
-      DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc5 && '0.3.0-rc.5' || inputs.harness_rc4 && '0.3.0-rc.4' || inputs.harness_rc2 && '0.3.0-rc.2' || '0.3.0-rc.1' }}
+      DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc5 && '0.3.0-rc.5' || inputs.harness_rc4 && '0.3.0-rc.4' || inputs.harness_rc1 && '0.3.0-rc.1' || '0.3.0-rc.2' }}
     steps:
       - name: 限定完整候选来源及版本（仅正式主干构建，不发布）
         if: ${{ inputs.harness_rc1 && (github.ref != 'refs/heads/main' || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
