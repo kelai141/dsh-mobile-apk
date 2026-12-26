@@ -82,7 +82,7 @@ test('RC5 stages project and vendor peers together without accepting RC4 inputs'
 })
 
 test('RC5 is mutually exclusive and cannot use the standard, preview or CUA outputs', () => {
-  const workflow = readFileSync(join(root, '.github/workflows/build-apk.yml'), 'utf8')
+  const workflow = readFileSync(join(root, '.github/workflows/build-apk.yml'), 'utf8').replaceAll('\r\n', '\n')
   assert.match(workflow, /harness_rc5:\s+description:[^\n]+\s+type: boolean\s+default: false/)
   assert.match(workflow, /DSH_CANDIDATE_VERSION: .*inputs.harness_rc5 && '0.3.0-rc.5' \|\| inputs.harness_rc4/)
   const lines = workflow.split('\n')

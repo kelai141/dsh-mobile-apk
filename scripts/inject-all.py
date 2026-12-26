@@ -25,6 +25,7 @@ import os
 import sys
 import tarfile
 
+from runtime_peers import runtime_manifest
 from snapshot_archive import SnapshotEntry, rewriting_snapshot
 from snapshot_desktop_payload import (
     HEADER_LIMIT, confirms_desktop_binary, desktop_binary_kind,
@@ -127,7 +128,7 @@ def build_dsh_replacements(pkg_dirs):
                 with open(full, "rb") as f:
                     files["lib/" + rel] = f.read()
         with open(os.path.join(d, "package.json"), "rb") as f:
-            files["package.json"] = f.read()
+            files["package.json"] = runtime_manifest(f.read())
         out[name] = files
     return out
 

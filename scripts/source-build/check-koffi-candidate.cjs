@@ -10,7 +10,7 @@ const { join } = require('node:path')
 const { parseArgs } = require('node:util')
 const lock = require('./android-koffi-candidate.json')
 const nodeLock = require('./android-node-candidate.json')
-const release = process.env.DSH_CANDIDATE_VERSION ?? '0.3.0-rc.1'
+const release = process.env.DSH_CANDIDATE_VERSION ?? require('../contract.json').baseline
 assert(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'].includes(release), 'unsupported DSH candidate')
 const version = '3.2.1'
 const required = [

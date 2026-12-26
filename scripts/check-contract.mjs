@@ -703,7 +703,19 @@ if (!existsSync(overlayPath) || !existsSync(PROFILE_PATCH_PATH) || semverImpl ==
         const repo = nameToRepo.get(row.name)
         if (repo === undefined) continue // 上面已按幽灵判红
         const pkg = JSON.parse(readFileSync(join(root, repo, 'package.json'), 'utf8'))
+        // Match runtime_peers.py. Section 6 above still checks the unchanged
+        // source manifest. Validate the exact projected peers with semver below.
+        const gap = pinGaps.find(g => g.repo === repo)
         const peers = pkg.peerDependencies
+        for (const [name, { from, to }] of Object.entries(gap?.runtimePeers ?? {})) {
+          if (!name.startsWith('@deepseek-ai/dsh-') || peers?.[name] !== from || from === to ||
+              !gap.accepted.includes('peerDependencies:' + name + '@' + from) ||
+              to !== '0.2.2-rc.3 || ' + runtimePinned) {
+            fail('运行期 peer 变更未精确登记: ' + repo + ' ' + name)
+            continue
+          }
+          peers[name] = to
+        }
         if (peers === undefined || Object.keys(peers).length === 0
           || !Object.keys(peers).some(n => n === '@deepseek-ai/dsh' || n.startsWith('@deepseek-ai/dsh-'))) {
           /* 上游算法在这里是 fail-open（plugin-compatibility.ts:68「无 peerDependencies 键即放行」）

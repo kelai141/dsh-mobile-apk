@@ -26,7 +26,7 @@
 | Termux | 0.118.3 |
 | compileSdk | 36 |
 | targetSdk | 34 |
-| minSdk | 26 |
+| minSdk | 28 |
 
 | Gradle 范围 | 依赖声明 |
 |---|---|
@@ -68,9 +68,9 @@ ShizukuSupport/ShizukuProbe仍反射探活，授权只能由用户在Shizuku中�
 
 ## 4. 引擎、npm与许可的第二依赖面
 
-当前源码适配目标为官方 dsh-v0.2.2-rc.3 / commit 38a6a5c965aa99ab525161efb7cc5cf1fe62fced（预发布，不称stable；上一代 rc.1 为 `66491b05`）。overlay root/第一方包 0.2.2-rc.3、pi-ai1.3.0（上游 pnpm-lock 精确值，配套 pi-telemetry1.3.0、typebox1.3.27 保留）、Cordis4.1.0（loader/include1.1.0、timer1.2.0、group1.1.0）、schemastery3.19.0、node-addon-require-builtin0.1.9、js-yaml4.3.2 是源码输入；官方 Lexical 0.49.0 家族**已随本版退役**（新树 0 个包声明 lexical，编辑器并入宿主 bundle）；APK内实际版本待终包核实。自包含来源链和协调仓共同管理快照npm/Termux闭包，不是“APK仓不管理”。旧Cordis回退源码逻辑不能继续套在新目标上。
+当前引擎为官方 `dsh-v0.3.0-rc.2`，提交 `3c8592f5417a5cb74e52832ac656260f3a3b58ee`。默认快照使用 Node 24.24.0、Cordis 4.2.0、Schemastery 3.20.0、Pi AI 与 Telemetry 1.9.0。插件按原开发锁编译。运行时按 [合同](../../scripts/contract.json) 和 [装配清单](../../scripts/snapshot-config/engine-overlay.json) 核对，两个 ABI 分别选择 Koffi 3.2.1 的同架构绑定。Android 8.0 和 8.1 缺少该绑定要求的 `getentropy@LIBC_P`。
 
-raw npm overlay不会自动保留官方pnpm patch。六provider pi-upstream-streaming-020需固定官方patch SHA并精确上下文（本代文件 = `scripts/patches/upstream/pi-ai-1.1.0.patch`，sha256 66eaf960054f10441b93ac3857114e96c1901f6d183713e2f21437b007111644）；Android PTC A1需host/child双目标和副本同步。具体补丁、目标与构建钩子状态见 [运行时补丁台账](RUNTIME-PATCHES.md)。
+npm 归档没有自动应用上游 pnpm 补丁。构建使用 `scripts/patches/upstream/pi-ai-1.9.0.patch`，SHA-256 为 `ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da`。Android PTC 仍需同步 host、child 和副本。详见[运行时补丁台账](RUNTIME-PATCHES.md)。
 
 官方浏览器UI仅私有MIT复用BrowserBody/Title/controller契约，保留SOURCE清单/LICENSE，不导入官方feature插件运行时公开API或Electron/Iframe实现；Sidebar指南与tab框架通过注册消费。组件源码/manifest的目标依赖不等于lib已重建或镜像已完成。GPL/第三方notice按快照dpkg与aar/npm各自范围核实，dpkg门禁不覆盖aar；合规状态必须核对当前候选的最终 license artifact。
 
@@ -82,7 +82,7 @@ raw npm overlay不会自动保留官方pnpm patch。六provider pi-upstream-stre
 
 ## 5. 升级回归与证据
 
-版本变更需同步来源pin、lock根声明、同源补丁/资产、夹具和许可来源。运行时资产从目标版本原始产物完整重建，不叠旧资产；逐字节一致与全部补丁marker/精确verifier都要成立。三条资产的当前实测状态（两条与 0.2.1-rc.2 夹具逐字节一致、一条待新快照重出）见 [运行时补丁台账](RUNTIME-PATCHES.md) §7.7。webKit升级重点验证profile首次赋值、worker/cookie/storage隔离、不支持provider失败、UA-CH与Activity重建holder；Shizuku重点验证旧AIDL服务、工作资料UID、chunk撤consent与耐久UNKNOWN。快照/SAF/Files/通知/控制台/引擎流式任务按 [外部测试需求](<docs/0.14.3-TEST-REQUIREMENTS.md>) 执行。
+版本变更需同步来源pin、lock根声明、同源补丁/资产、夹具和许可来源。运行时资产从目标版本原始产物完整重建，不叠旧资产；逐字节一致与全部补丁marker/精确verifier都要成立。三条资产的基准字节数和摘要见[运行时补丁台账](RUNTIME-PATCHES.md) 第 2 节。webKit升级重点验证profile首次赋值、worker/cookie/storage隔离、不支持provider失败、UA-CH与Activity重建holder；Shizuku重点验证旧AIDL服务、工作资料UID、chunk撤consent与耐久UNKNOWN。快照/SAF/Files/通知/控制台/引擎流式任务按 [外部测试需求](<docs/0.14.3-TEST-REQUIREMENTS.md>) 执行。
 
 当前候选的自检、构建与三层验收状态见对应版本的阶段交接记录；本文件只登记依赖与升级联动，不独立宣称发布批准。0.14.3 外部测试需求属于历史版本证据，不能代替当前候选验收。
 
@@ -92,15 +92,19 @@ The Android installer statically links liblzma 5.8.4 through the locked liblzma 
 
 ## 候选引擎的市场与订阅插件复核
 
-生产声明仍按 `scripts/contract.json`，不放宽 peer 范围。仅在已生成 0.3.0-rc.1 合同和市场元数据差异的独立候选目录中，由生成器调用 `scripts/source-build/prepare-vendor-peers.mjs` 的 `prepareVendorPeers(candidateRoot)`。它只对市场 0.1.7 和订阅 0.9.12 改写精确 peer，不替换插件实现、移除移动端补丁或改变 undici 范围。市场 npm 原包和差异仍须过 `prepare-marketplace-metadata.mjs --check`。
+市场 0.1.7 与订阅 0.9.12 的精确 peer 跟随 RC2，原包与许可沿用既有来源。独立检出的 `prepareVendorPeers` 只在选择其他已登记版本时改写这两份清单。重复运行须保持内容不变，遇到未知来源或混合版本则拒绝。仍须运行 `prepare-marketplace-metadata.mjs --check` 和来源核对。
 
-从生产树复核两个实际宿主（Node 24，两个空安装目录，不使用账号）：
+在生产树使用符合引擎要求的 Node 版本和三个隔离安装目录复核宿主，不使用账号。默认 RC2 直接读取已提交的 peer，只有转换到 RC1 和 RC4 时才核对转换前的声明是否被拒绝。宿主对框架使用补丁范围，独立安装要显式指定对应的 Cordis 和 Schemastery，避免 npm 自动选用更新补丁而偏离快照。
 
 ```sh
-base=$(mktemp -d); candidate=$(mktemp -d)
-npm install --prefix "$base" --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.3
-npm install --prefix "$candidate" --ignore-scripts @deepseek-ai/dsh@0.3.0-rc.1
-DSH_VENDOR_BASE="$base" DSH_VENDOR_CANDIDATE="$candidate" node --test scripts/source-build/prepare-vendor-peers.test.mjs
+base=$(mktemp -d)
+candidate=$(mktemp -d)
+rc4=$(mktemp -d)
+npm install --prefix "$base" --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.2 @deepseek-ai/cordis@4.2.0 @deepseek-ai/schemastery@3.20.0
+npm install --prefix "$candidate" --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.1 @deepseek-ai/cordis@4.2.0 @deepseek-ai/schemastery@3.20.0
+npm install --prefix "$rc4" --ignore-scripts --save-exact @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/cordis@4.2.1 @deepseek-ai/schemastery@3.20.1
+DSH_VENDOR_BASE="$base" DSH_VENDOR_CANDIDATE="$candidate" DSH_VENDOR_RC4="$rc4" \
+  node --test scripts/source-build/prepare-vendor-peers.test.mjs
 ```
 
-两项真实宿主测试缺安装目录时会跳过。检查范围是启动兼容判定、插件挂载、命令、工具、路由和 provider 注册及卸载；HTTP 入口只记录注册，不代表已验证联网安装、OAuth 登录或 Android 界面。
+每个真实宿主测试在缺少对应安装目录时单独跳过。检查范围是启动兼容判定、插件挂载、命令、工具、路由和 provider 注册及卸载；HTTP 入口只记录注册，不代表已验证联网安装、OAuth 登录或 Android 界面。

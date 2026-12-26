@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { candidateContract, registerBuildPins, updateOverlay } from './prepare-harness-rc1.mjs'
+process.env.DSH_CANDIDATE_VERSION = '0.3.0-rc.1'
+const { candidateContract, registerBuildPins, updateOverlay } = await import('./prepare-harness-rc1.mjs')
 
 const root = join(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(join(root, path), 'utf8'))
@@ -46,13 +47,13 @@ test('developer pins are exact and never learned from the current manifests', ()
   assert.throws(() => registerBuildPins(gaps(), manifests), /build pins drifted/)
 })
 
-test('production package inventory, wrong ABI or old runtime cannot stand in for RC1', () => {
+test('RC1 has distinct npm packages but shares both reviewed Node 24 bases with production', () => {
   const old = read('scripts/snapshot-config/engine-overlay.json')
   assert.throws(() => updateOverlay(old, 'arm64'), /inventory drift/)
   assert.throws(() => updateOverlay(old, 'arm'), /invalid ABI/)
   assert.notEqual(lock.assetsSha256.arm64, lock.assetsSha256.x86_64)
   const runtime = read('scripts/snapshot-config/snapshot-runtime.json')
-  for (const abi of ['arm64', 'x86_64']) assert.notEqual(runtime.baseTarballs[abi].sha256, lock.nodeBases[abi])
+  for (const abi of ['arm64', 'x86_64']) assert.equal(runtime.baseTarballs[abi].sha256, lock.nodeBases[abi])
 })
 
 test('preview pins stay on the isolated path and can never upload to the normal artifact', () => {
@@ -61,7 +62,7 @@ test('preview pins stay on the isolated path and can never upload to the normal 
   assert.match(workflow, /inputs.harness_rc1 && \(github.ref != 'refs\/heads\/main' .*inputs.suffix != '-test2' .*inputs.version_code != '87'/)
   assert.match(workflow, /name: dsh-mobile-apk-\$\{\{ matrix.abi \}\}-preview-test2/)
   assert.match(workflow, /上传 APK 产物[^\n]+\n +if: \$\{\{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && !inputs.harness_rc5 \}\}/)
-  assert.match(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8'), /^    minSdk = 26$/m)
+  assert.match(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8'), /^    minSdk = 28$/m)
 })
 
 test('SQLite historical captures retire only when the identical targets have RC1 tarball evidence', async () => {
@@ -91,7 +92,7 @@ test('SQLite historical captures retire only when the identical targets have RC1
   for (const name of names) assert.equal(fixtures[name + '-0.2.2-rc.3'].source, 'superseded')
 })
 
-test('only the reviewed upstream route inventory changes; no production or mobile policy mutation', async () => {
+test('the same reviewed route inventory covers production and RC1 without policy mutation', async () => {
   const { rc1RoutePolicy, checkRc1Dispatch } = await import('./rc1-route-policy.mjs')
   const prod = read('scripts/api-route-auth-policy.json')
   const c = candidateContract(contract())
@@ -112,7 +113,10 @@ test('only the reviewed upstream route inventory changes; no production or mobil
   assert.equal(row("'/pairing/client.js'").verdict, 'public')
   assert.equal(row("'/'").verdict, 'protected')
   assert.match(row('`/pairing/${operation').authMarker, /requests\.poll/)
-  assert.throws(() => rc1RoutePolicy(prod, contract()), assert.AssertionError)
+  assert.deepEqual(rc1RoutePolicy(prod, contract()), prod)
+  const mixed = contract()
+  mixed.upstream.commit = c.upstream.commit
+  assert.throws(() => rc1RoutePolicy(prod, mixed), assert.AssertionError)
   assert.throws(() => rc1RoutePolicy({ ...prod, upstreamRoutes: prod.upstreamRoutes.slice(1) }, c), /Re-review/)
   assert.throws(() => checkRc1Dispatch(import.meta.dirname, ''), { code: 'ENOENT' })
 })

@@ -318,7 +318,7 @@ foreach ($abi in @('arm64', 'x86_64')) {
 
     # 1b. 引擎 overlay 抽验门禁（0.13.3 W1）：登记表在快照内全量落位（版本精确断言 + presets 在场）
     Write-Host "== 引擎 overlay 抽验（$abi）=="
-    node (Join-Path $Root "scripts\check-engine-overlay.mjs") $snap 2>&1
+    node (Join-Path $Root "scripts\check-engine-overlay.mjs") $snap --abi $abi 2>&1
     if ($LASTEXITCODE -ne 0) { Deny-Abi $abi "引擎 overlay 抽验失败"; continue }
 
     # 1. 插件注入（@dsh-android 专用 + 通用根级包）

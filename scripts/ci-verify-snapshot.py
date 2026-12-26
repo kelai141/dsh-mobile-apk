@@ -24,6 +24,8 @@ import struct
 import sys
 import tarfile
 
+from runtime_peers import runtime_manifest
+
 MACHINES = {0x3E: 'x86_64', 0xB7: 'aarch64', 0x28: 'arm', 0x03: 'i386'}
 # ABI 别名（2026-11-01 实锤，确定性缺陷）：两条构建链传的是 Android 打包口径的 ABI 名
 # （build-apk-013.ps1:529 传 $abi、build-apk.mjs:403 传 ABI，取值域都是 arm64 / x86_64），
@@ -155,7 +157,7 @@ def scan(snapshot: str, expect: str, plugin_dirs, gradle_reader=app_id_from_grad
         manifest_path = os.path.join(d, 'package.json')
         try:
             with open(manifest_path, 'rb') as f:
-                package_bytes = f.read()
+                package_bytes = runtime_manifest(f.read())
             package_name = json.loads(package_bytes)['name']
             if not isinstance(package_name, str) or not re.fullmatch(r'@dsh-android/[^/]+', package_name):
                 raise ValueError('expected an @dsh-android package name')

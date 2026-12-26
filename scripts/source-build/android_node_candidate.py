@@ -6,6 +6,7 @@ import io
 import json
 import lzma
 import os
+import shutil
 from pathlib import Path
 import re
 import subprocess
@@ -207,6 +208,17 @@ def stage(abi, source, out, cache, report):
     report["baseSha256"] = file_sha(source)
     require(report["baseSha256"] == expected["baseTarballs"][abi]["sha256"], "incorrect production base")
     require(source.resolve() != out.resolve() and not out.exists(), "refuse to overwrite an existing base")
+    # The production base already includes the reviewed runtime. Re-verify its
+    # actual ELF graph and bytes instead of injecting Node a second time.
+    if expected["nodeVersion"] == NODE_VERSION:
+        report["runtime"] = LOCK["runtime"][abi]
+        with source.open("rb") as stream:
+            verify(stream, abi, report)
+        with source.open("rb") as src, out.open("xb") as dest:
+            shutil.copyfileobj(src, dest)
+        report["candidateSha256"] = file_sha(out)
+        require(report["candidateSha256"] == report["baseSha256"], "base changed during copy")
+        return
     values = payload(abi, cache, report)
     seen = set()
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:

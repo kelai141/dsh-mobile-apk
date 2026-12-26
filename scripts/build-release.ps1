@@ -207,7 +207,7 @@ if ($LASTEXITCODE -ne 0) { throw "注入后 patch 挂载集校验失败，中止
 foreach ($s in @(@{n='arm64'; f=$armSnap}, @{n='x86_64'; f=$x86Snap})) {
   python (Join-Path $root "scripts\ci-verify-snapshot.py") $s.f $s.n @pluginDirsAll
   if ($LASTEXITCODE -ne 0) { throw ("Final snapshot validation failed: " + $s.n) }
-  node (Join-Path $root "scripts\check-engine-overlay.mjs") $s.f 2>&1 | Select-Object -Last 2
+  node (Join-Path $root "scripts\check-engine-overlay.mjs") $s.f --abi $s.n 2>&1 | Select-Object -Last 2
   if ($LASTEXITCODE -ne 0) { throw ("注入后引擎 overlay 抽验失败: " + $s.n) }
   node (Join-Path $root "scripts\check-snapshot-file-modes.mjs") $s.f 2>&1 | Select-Object -Last 2
   if ($LASTEXITCODE -ne 0) { throw ("注入后快照权限模式校验失败: " + $s.n) }

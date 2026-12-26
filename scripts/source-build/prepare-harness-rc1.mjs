@@ -7,16 +7,18 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSy
 import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { overlayForAbi } from '../lib/overlay-abi.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const write = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const digest = path => sha(readFileSync(path))
-const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? rc1.version)
+const production = candidateLock(read(join(root, 'scripts/contract.json')).baseline)
+const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? production.version)
 const { version, commit } = lock
 const tag = 'dsh-v' + version
-const previous = '0.2.2-rc.3'
+const previous = production.version
 const upstreamRepo = candidateRepo(version)
 const koffiBinary = abi => '@koromix/koffi-android-' + (abi === 'arm64' ? 'arm64' : 'x64')
 const pi = '@earendil-works/pi-ai'
@@ -24,11 +26,11 @@ const patch = 'scripts/patches/upstream/pi-ai-1.9.0.patch'
 const sourcePath = 'patches/@earendil-works__pi-ai@1.9.0.patch'
 
 function reviewedEntries(current, id, delta, oldRepo) {
-  const items = new Map(current.map(entry => [entry[id], { ...entry }]))
-  for (const key of delta.remove) assert(items.delete(key), 'missing old ' + key)
-  for (const row of items.values()) if (row.file) row.file = row.file.replace(oldRepo + '/', 'upstream/')
-  for (const row of delta.upsert) items.set(row[id], { ...row })
-  const entries = [...items.values()].sort((a, b) => a[id].localeCompare(b[id], 'en'))
+  let entries = structuredClone(current)
+  for (const row of entries) if (row.file) row.file = row.file.replace(oldRepo + '/', 'upstream/')
+  const productionHash = id === 'slot' ? production.slots.sha256 : production.rows.sha256
+  assert.equal(sha(JSON.stringify(entries)), productionHash, id + ' production inventory drift')
+  if (id === 'slot' && version === rc1.version) entries = entries.filter(row => row.slot !== 'plugins.item.control')
   assert.equal(sha(JSON.stringify(entries)), delta.sha256, id + ' inventory drift')
   for (const row of entries) if (row.file) row.file = row.file.replace(/^upstream\//, upstreamRepo + '/')
   return { capturedFrom: tag, capturedReason: id === 'slot'
@@ -40,7 +42,7 @@ function reviewedEntries(current, id, delta, oldRepo) {
 export function candidateContract(contract) {
   const c = structuredClone(contract)
   assert.equal(c.baseline, previous)
-  assert.equal(c.upstream.commit, '38a6a5c965aa99ab525161efb7cc5cf1fe62fced')
+  assert.equal(c.upstream.commit, production.commit)
   assert(c.inserted.some(x => x.id === 'android-ui-responsive'), 'requires the Android responsive row rename')
   const deltas = c.runtimeCompat.metadataDeltas.filter(x => x.pkg === 'dshmarketplace-plugin')
   assert.equal(deltas.length, 1)
@@ -71,13 +73,12 @@ export function registerBuildPins(gaps, manifests) {
       .map(([k, v]) => 'devDependencies:' + k + '@' + v).sort()
     assert.deepEqual(pins, expected, 'build pins drifted: ' + repo)
     const entry = gaps.find(x => x.repo === repo)
-    assert(entry && entry.accepted.every(x => x.startsWith('peerDependencies:')), 'missing reviewed dual peers: ' + repo)
+    assert(entry, 'missing reviewed dual peers: ' + repo)
+    assert.deepEqual(entry.accepted.filter(x => x.startsWith('devDependencies:')).sort(), expected, 'unreviewed build pins: ' + repo)
     if (repo === 'dsh-client-ui-responsive') {
       assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '^4.1.0')
-      entry.accepted.push('peerDependencies:@deepseek-ai/cordis@^4.1.0')
+      assert(entry.accepted.includes('peerDependencies:@deepseek-ai/cordis@^4.1.0'))
     }
-    entry.accepted.push(...expected)
-    entry.reason += ' Candidate: compile against the locked production API, validate the dual runtime peers separately.'
   }
 }
 
@@ -85,9 +86,12 @@ export function updateOverlay(m, abi) {
   assert(Object.hasOwn(lock.nodeBases, abi), "invalid ABI")
   assert.equal(sha(JSON.stringify(m.packages)), lock.packagesSha256, 'generated npm inventory drift')
   assert.equal(m.rootPackage.version, version)
-  assert.equal(m.pins[pi], '1.3.0')
+  assert.equal(m.pins[pi], '1.9.0')
   assert.equal(m.requiredUpstreamPatches.length, 1)
   assert.equal(m.requiredUpstreamPatches[0].package, pi)
+  const { vendorTop } = overlayForAbi(m, abi)
+  delete m.vendorByAbi
+  m.vendorTop = vendorTop
   Object.assign(m.packages, lock.components)
   Object.assign(m.vendorTop, lock.vendor, { koffi: '3.2.1', [koffiBinary(abi)]: '3.2.1' })
   Object.assign(m.nested, lock.nested)
@@ -159,7 +163,7 @@ async function main() {
   const c = candidateContract(read(contractPath))
   const gapsPath = join(scripts, 'contract-pin-gaps.json')
   const gaps = read(gapsPath)
-  if (version !== rc1.version) stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins), version)
+  stageCandidatePeers(out, gaps.gaps, Object.keys(lock.devPins), version)
   registerBuildPins(gaps.gaps, Object.fromEntries(Object.keys(lock.devPins).map(repo => [repo, read(join(out, repo, 'package.json'))])))
   node('scripts/source-build/check-package-lock-roots.mjs')
   run(out, 'git', 'clone', '--no-local', '--depth=1', '--branch', tag, realpathSync(opt.upstream), upstream)
@@ -187,7 +191,7 @@ async function main() {
     'dshmarketplace-plugin': 'c2adfaba63a67b03c28d974eb2d69eef7c0cee0800706cd799d607cb43e701a5',
     'dsh-plugin-subscriptions': 'c06092676b8ecdee2499819fb517df9e54d2a1aa00d8d7ec2e8f99d5db2547ea',
   }
-  assert.deepEqual(prepareVendorPeers(out), Object.keys(approved))
+  assert.deepEqual(prepareVendorPeers(out), version === previous ? [] : Object.keys(approved))
   for (const [pkg, expected] of Object.entries(approved)) {
     const dir = 'vendor/' + pkg
     const path = join(out, dir, 'package.json')
@@ -212,8 +216,17 @@ async function main() {
   write(overlay, m)
   const slimPath = join(scripts, 'snapshot-config/slim.json')
   const slim = read(slimPath)
+  // An explicit rollback preview can restore an upstream package retired by RC2.
+  // Any unrelated reintroduction still has to fail the stale-package gate.
+  slim.engineStalePackages = slim.engineStalePackages.filter(({ name }) =>
+    !(Object.hasOwn(production.stale, name) && !Object.hasOwn(lock.stale, name) && m.packages[name] === version))
   for (const [name, lastSeenVersion] of Object.entries(lock.stale)) {
     assert(!m.packages[name] && !m.vendorTop[name] && !m.pins[name], 'retired package is now required: ' + name)
+    const existing = slim.engineStalePackages.find(item => item.name === name)
+    if (existing) {
+      assert.equal(existing.lastSeenVersion, lastSeenVersion)
+      continue
+    }
     slim.engineStalePackages.push({ name, lastSeenVersion, reason: name === '@deepseek-ai/dsh-cua-bundle'
       ? 'Retired in RC2; its desktop-only patch is now owned by web-app.'
       : 'Unreachable in both candidate base closures after DSH settings and AWS changes.' })
@@ -228,16 +241,12 @@ async function main() {
   run(out, 'python3', 'scripts/source-build/check-rc1-assets.py', resolve(opt.assets), opt.abi)
   const registry = join(scripts, 'patches/registry.json')
   const patches = read(registry)
-  assert(!patches.fixtureCompanions.some(x => x.package === '@deepseek-ai/dsh-error'))
-  patches.fixtureCompanions.push({
-    package: '@deepseek-ai/dsh-error', files: ['lib/index.js', 'package.json'],
-    patchIds: ['atomic-stale-lock-F4'], reason: 'Real HarnessError superclass imported by the 0.3 writer-lock guard.',
-  })
-  write(registry, patches)
-  const gradle = join(out, 'app/build.gradle.kts')
-  const config = readFileSync(gradle, 'utf8')
-  assert.equal(config.match(/^    minSdk = 26$/gm)?.length, 1)
-  writeFileSync(gradle, config.replace(/^    minSdk = 26$/m, '    minSdk = 28'))
+  const errors = patches.fixtureCompanions.filter(x => x.package === '@deepseek-ai/dsh-error')
+  assert.equal(errors.length, 1)
+  assert.deepEqual(errors[0].files, ['lib/index.js', 'package.json'])
+  assert.deepEqual(errors[0].patchIds, ['atomic-stale-lock-F4'])
+  const config = readFileSync(join(out, 'app/build.gradle.kts'), 'utf8')
+  assert.equal(config.match(/^    minSdk = 28$/gm)?.length, 1)
   const preview2 = process.env.DSH_RC2_PREVIEW_2 === 'true'
   if (preview2) assert(version === '0.3.0-rc.2' && ['arm64', 'x86_64'].includes(opt.abi), 'invalid preview-2 target')
   const cua91 = process.env.DSH_RC2_CUA91 === 'true'
