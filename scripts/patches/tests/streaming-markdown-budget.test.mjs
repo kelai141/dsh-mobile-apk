@@ -116,6 +116,30 @@ test('rapid appends to one heavy block show the last version at a fixed deadline
   assert.equal(m.children[0].children[0].value, large + 'b'.repeat(63))
 })
 
+test('rewriting or retracting a queued suffix bypasses the deadline and resets append detection', () => {
+  for (const size of [2048, 8192]) {
+    const m = mount(patched)
+    const prefix = 'a'.repeat(size)
+    const first = m.show(prefix)
+    assert.equal(m.show(prefix + 'abcdef'), first)
+    m.advance(3)
+    assert.equal(m.show(prefix + 'XY')[0].children[0].value, prefix + 'XY')
+    assert.equal(m.stats.timers, 0)
+    const second = m.children
+    assert.equal(m.show(prefix + 'XYZ123'), second)
+    assert.equal(m.show(prefix + 'XYZ')[0].children[0].value, prefix + 'XYZ')
+    assert.equal(m.stats.timers, 0)
+    const third = m.children
+    assert.equal(m.show(prefix + 'XYZ456'), third)
+    assert.equal(m.show(prefix + 'XYZ'), third)
+    assert.equal(m.stats.timers, 0)
+    assert.equal(m.show(prefix + 'XYZ7'), third)
+    m.advance(120)
+    assert.equal(m.children[0].children[0].value, prefix + 'XYZ7')
+    assert.equal(m.stats.timers, 0)
+  }
+})
+
 test('only the active tail counts, including lists and tables with no stable prefix', () => {
   for (const content of [
     '- item **emphasis**\n'.repeat(180),

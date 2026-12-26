@@ -6,7 +6,7 @@ import { replaceOnce } from '../lib/replace-once.mjs'
 const marker = 'dsh-mobile history page budget'
 const declaration = 'function paginate(events, beforeSeq, maxMessages, throughSeq, turnWindow) {'
 const originalReturn = '\treturn {\n\t\tevents: events.slice(cut, end),\n\t\thasMore: cut > 0\n\t};'
-const limitedReturn = '\tif (turnWindow !== void 0) cut = SessionLogOffset(dshMobileHistoryCut(events, cut, end));\n' + originalReturn
+const limitedReturn = '\tif (turnWindow !== void 0) cut = SessionLogOffset(dshMobileHistoryCut(events, cut, end, end === throughSeq + 1));\n' + originalReturn
 
 // Walk backwards without slicing the entire upstream window. A candidate owns
 // every source in its suffix, including transitive references and replacement
@@ -14,11 +14,23 @@ const limitedReturn = '\tif (turnWindow !== void 0) cut = SessionLogOffset(dshMo
 // Prefer whole turns, then complete messages. If the newest group alone exceeds
 // either limit, emit it intact so the older-page cursor still makes progress.
 const helpers = String.raw`/* ${marker} */
-function dshMobileHistoryCut(events, first, end) {
+function dshMobileHistoryCut(events, first, end, atHead) {
 	const byteLimit = 512 * 1024;
 	const recordLimit = 1024;
+	// Only the pinned head can identify an open turn. A prepend may simply
+	// end inside a closed turn. Keep its ordinary message cut in that case.
+	let floor = end;
+	if (atHead) {
+		for (let i = end - 1; i >= first; i--) {
+			if (events[i].type === "turn/end") break;
+			if (events[i].type === "turn/start") {
+				floor = i;
+				break;
+			}
+		}
+	}
 	if (end - first > recordLimit) {
-		first = dshMobileHistorySplit(events, first, end, recordLimit, 0);
+		first = dshMobileHistorySplit(events, first, end, recordLimit, 0, floor);
 		if (end - first > recordLimit) return first;
 	}
 	// Nearly all ordinary windows fit even at the worst JSON escape expansion.
@@ -40,12 +52,11 @@ function dshMobileHistoryCut(events, first, end) {
 	for (let i = first; i < end; i++) {
 		remaining -= 26;
 		charge(events[i], 0);
-		if (remaining < 0) return dshMobileHistorySplit(events, first, end, 0, byteLimit - 2);
+		if (remaining < 0) return dshMobileHistorySplit(events, first, end, 0, byteLimit - 2, floor);
 	}
 	return first;
 }
-function dshMobileHistorySplit(events, first, end, recordLimit, bytesLeft) {
-	let sourceFloor = end;
+function dshMobileHistorySplit(events, first, end, recordLimit, bytesLeft, sourceFloor) {
 	let turnCut;
 	let messageCut;
 	let oversized = false;

@@ -8,6 +8,14 @@ export const DRAFT_PERSISTENCE_LIFECYCLE_MARKER = 'dsh-mobile draft lifecycle'
 function createDraftWrites() {
   const owners = new Map()
   const dirty = new Map()
+  // A shell can remount with the same store. Only explicit deletion retires
+  // it synchronously. A discarded store's writer is otherwise reachable
+  // through its subscription or a pending job, never through the owner token.
+  const discarded = typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry(({ name, owner }) => {
+      if (owners.get(name) === owner) owners.delete(name)
+    })
+    : undefined
   function cancel(name) {
     const job = dirty.get(name)
     if (job) {
@@ -47,12 +55,15 @@ function createDraftWrites() {
       if (typeof name !== 'string' || !(name === 'dsh.conversation' || name.startsWith('dsh.conversation.'))) return
       // Reopening the same session must hydrate the last edit before superseding its writer.
       flush(name)
+      const previous = owners.get(name)
+      if (previous) discarded?.unregister(previous)
       const owner = {}
       owners.set(name, owner)
       return owner
     },
     listen(name, owner, write) {
       if (!owner) return write
+      discarded?.register(write, { name, owner }, owner)
       return (state, before) => {
         if (owners.get(name) !== owner) return
         // A clear, a send or any view change writes the complete latest state synchronously.
@@ -79,6 +90,8 @@ function createDraftWrites() {
       return () => {
         if (owners.get(name) !== owner) return
         cancel(name)
+        owners.delete(name)
+        discarded?.unregister(owner)
         remove()
       }
     },

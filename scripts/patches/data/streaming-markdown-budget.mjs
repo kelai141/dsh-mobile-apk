@@ -17,8 +17,11 @@ const done = 'this.lastText=text;this.lastRendered=children;return this.lastRend
 const label = 'const streamLabelsRef=(0,react.useRef)(labels);'
 const end = 'return streamRef.current.render(text)},[text,streaming,labels,fileMentions,pathImages,omitHtml]);'
 const edits = [
-  [entry, '/* ' + marker + ' */nextFrame=0;' + entry +
-    'if(this.nextFrame>performance.now()&&this.lastText!==null&&text.startsWith(this.lastText))return this.lastRendered;'],
+  // The newest input can differ from the parsed text. Update it even on a
+  // rollback to the rendered version so the next append starts there.
+  [entry, '/* ' + marker + ' */nextFrame=0;lastInput=null;render(text){' +
+    'const previous=this.lastInput;this.lastInput=text;if(text===this.lastText)return this.lastRendered;' +
+    'if(this.nextFrame>performance.now()&&previous!==null&&text.startsWith(previous))return this.lastRendered;'],
   [done, 'const active=text.length-this.parser.tailStart;' +
     'this.nextFrame=active>=2048&&this.parser.openFence===null?performance.now()+(active>=8192?120:64):0;' + done],
   // Reuse the renderer's own label identity instead of keeping two copies.

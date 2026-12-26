@@ -61,7 +61,7 @@ function inputModule(source) {
   ].join('\n')
 }
 
-function runtime(usePatch = true) {
+function runtime(usePatch = true, globals = {}) {
   const data = new Map()
   const timers = new Map()
   const window = new EventTarget()
@@ -70,7 +70,7 @@ function runtime(usePatch = true) {
   let clock = 0
   let nextId = 0
   const api = runInNewContext(storeModule(usePatch ? patched : web) + '\n' + inputModule(usePatch ? hooked : conversation), {
-    window, document, Event,
+    window, document, Event, ...globals,
     console: { error() { counts.errors++ } },
     localStorage: {
       getItem: name => data.get(name) ?? null,
@@ -248,6 +248,63 @@ test('new owner hydrates prior edits, old timers, writers and clearPersisted can
   assert.equal(r.counts.errors, 1)
   assert.equal(reopened.getSnapshot().draft, 'over quota')
   assert.equal(r.saved('shared').draft, 'latest')
+})
+
+function observeDraftKeys(FinalizationRegistry) {
+  const maps = new Set()
+  class ObservedMap extends Map {
+    set(key, value) {
+      if (typeof key === 'string' && key.startsWith('dsh.conversation.')) maps.add(this)
+      return super.set(key, value)
+    }
+  }
+  const retained = () => [...maps].reduce((count, map) => count + map.size, 0)
+  return { ...runtime(true, { Map: ObservedMap, FinalizationRegistry }), retained }
+}
+
+test('cleared owners are released immediately and obsolete writers cannot reclaim the key', () => {
+  const r = observeDraftKeys(undefined)
+  for (let i = 0; i < 100; i++) {
+    const item = r.input('released-' + i)
+    assert.equal(r.retained(), 1)
+    item.edit('pending')
+    item.store.clearPersisted()
+    item.unmount()
+    r.api.dispose(item.piece)
+    item.store.actions.setDraft('obsolete')
+    item.store.actions.setView('old view')
+    assert.equal(r.retained(), 0)
+  }
+  r.advance(500)
+  assert.equal(r.timers.size, 0)
+  assert.equal(r.data.size, 0)
+})
+
+test('late collection cannot retire a replacement or erase persisted state', () => {
+  const callbacks = new Map()
+  class Registry {
+    constructor(release) { this.release = release }
+    register(_writer, held, token) { callbacks.set(token, () => this.release(held)) }
+    unregister(token) { return callbacks.delete(token) }
+  }
+  const r = observeDraftKeys(Registry)
+  const first = r.input('shared')
+  first.edit('old')
+  const [late] = callbacks.values()
+  const second = r.input('shared')
+  assert.equal(callbacks.size, 1)
+  second.edit('new')
+  late()
+  first.store.clearPersisted()
+  r.advance(200)
+  assert.equal(r.saved('shared').draft.text, 'new')
+  second.unmount()
+  r.api.dispose(second.piece)
+  const [collect] = callbacks.values()
+  assert.equal(r.retained(), 1)
+  collect()
+  assert.equal(r.retained(), 0)
+  assert.equal(r.api.conversation.create('shared').getSnapshot().draft.text, 'new')
 })
 
 test('remounting the same input publishes its current value without reviving a cleared draft', () => {

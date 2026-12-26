@@ -88,7 +88,7 @@ test('real controller anchors apply exactly once and reject drift or partial pat
   const anchor = 'function paginate(events, beforeSeq, maxMessages, throughSeq, turnWindow) {'
   assert.throws(() => patch.apply(source.replace(anchor, '')), /anchor mismatch/)
   assert.throws(() => patch.apply(source + anchor), /anchor mismatch/)
-  const partial = patched.replace('dshMobileHistoryCut(events, cut, end)', 'cut')
+  const partial = patched.replace(/dshMobileHistoryCut\(events, cut, end[^)]*\)/, 'cut')
   assert.equal(patch.check(partial), false)
   assert.throws(() => patch.apply(partial), /partial patch/)
   assert.equal(patched.slice(patched.indexOf('function entryFor(')), source.slice(source.indexOf('function entryFor(')))
@@ -110,6 +110,53 @@ test('ordinary turns, jumps, exact cuts, empty pages and validation retain RC2 s
   assert.equal(current.projections(observation).values, observation.projections.values)
   assert.throws(() => page(current, observation, { ...window, throughSeq: observation.cursor + 1 }))
   assert.throws(() => page(current, observation, { ...window, maxMessages: 0 }))
+})
+
+test('a pinned running turn keeps its start and remains stoppable across both soft limits', () => {
+  const bundle = readFileSync(versionedFixture('dsh-client-ui-conversation', 'lib', 'client.js'), 'utf8')
+  const { ConversationLocationIndex, ConversationNodeAssembler } = runInNewContext(
+    bundle.slice(bundle.indexOf('var MutableLocationDataSource=class'), bundle.indexOf('function isLocationBoundary(')) +
+    ';({ConversationLocationIndex, ConversationNodeAssembler})',
+  )
+  for (const budget of ['bytes', 'records']) {
+    const fixture = log()
+    fixture.add('turn/start', { turn: 1 })
+    fixture.add('turn/end', { turn: 1 })
+    fixture.add('turn/start', { turn: 2 })
+    fixture.add('user/message', { turn: 2 })
+    fixture.add('step/start', { turn: 2, step: 1 })
+    fixture.toolBatch(2, 1, budget === 'records' ? 520 : 1)
+    if (budget === 'bytes') fixture.events.at(-1).data.message.content = [{ type: 'text', text: 'x'.repeat(530_000) }]
+    fixture.add('step/end', { turn: 2, step: 1 })
+    fixture.add('step/start', { turn: 2, step: 2 })
+    fixture.toolBatch(2, 2, 1)
+    const throughSeq = fixture.observe().cursor
+    const opening = page(current, fixture.observe())
+    fixture.add('turn/end', { turn: 2 })
+    const pages = replay(fixture, { ...window, throughSeq })
+    assert.deepEqual(pages[0], opening)
+    assert.equal(opening.records[0].event.seq, 2)
+    assert.equal(pages.length, 2)
+    const locationIndex = new ConversationLocationIndex()
+    locationIndex.rebuild(opening.records)
+    assert.equal(ConversationNodeAssembler.prototype.openTurn.call({ locationIndex }), 2)
+    assert.ok(page(current, fixture.observe()).records[0].event.seq > 2, 'closed turns can split again')
+  }
+})
+
+test('no start marker or a prepend ending mid-turn still allows message cuts', () => {
+  for (const prepend of [false, true]) {
+    const fixture = log()
+    if (prepend) fixture.add('turn/start', { turn: 1 })
+    fixture.add('user/message', { turn: 1 })
+    for (let i = 0; i < 1100; i++) fixture.add('hook/result')
+    fixture.add('assistant/message', { turn: 1 })
+    const beforeSeq = fixture.events.length
+    if (prepend) fixture.add('turn/end', { turn: 1 })
+    const pages = replay(fixture, { ...window, beforeSeq })
+    assert.equal(pages[0].records.length, 1)
+    assert.equal(pages.length, 2)
+  }
 })
 
 test('ten thousand tool events do not monopolize the opening frame or change the pinned replay', () => {
