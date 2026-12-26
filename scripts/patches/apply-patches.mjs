@@ -58,6 +58,11 @@ import { hasAccountFeedbackEntry, patchAccountFeedbackEntry } from './data/setti
 import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
 import { androidQuotePlacement } from './data/android-quote-placement.mjs'
 import { chatTailMetrics } from './data/chat-tail-metrics.mjs'
+import { conversationInputDock } from './data/conversation-input-dock.mjs'
+import { streamingMarkdownBudget } from './data/streaming-markdown-budget.mjs'
+import { chatNavigationReuse } from './data/chat-navigation-reuse.mjs'
+import { historyPageBudget } from './data/history-page-budget.mjs'
+import { hasDraftPersistence, patchDraftPersistence, hasDraftPersistenceLifecycle, patchDraftPersistenceLifecycle } from './data/draft-persistence.mjs'
 import { incomingWorkspaceHost, incomingWorkspaceMenu } from './data/incoming-workspace-delete.mjs'
 import { sessionDeleteStaging } from './data/session-delete-staging.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -265,6 +270,22 @@ function hasVersionedReadDigests(source) {
 const IMPLS = {
   'android-quote-placement': androidQuotePlacement,
   'chat-tail-metrics': chatTailMetrics,
+  'conversation-input-dock': conversationInputDock,
+  'streaming-markdown-budget': streamingMarkdownBudget,
+  'chat-navigation-reuse': chatNavigationReuse,
+  'history-page-budget': historyPageBudget,
+  'draft-persistence': {
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js',
+    scope: 'engine',
+    check: hasDraftPersistence,
+    apply: patchDraftPersistence,
+  },
+  'draft-persistence-lifecycle': {
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js',
+    scope: 'engine',
+    check: hasDraftPersistenceLifecycle,
+    apply: patchDraftPersistenceLifecycle,
+  },
   'incoming-workspace-delete-host': incomingWorkspaceHost,
   'incoming-workspace-delete-menu': incomingWorkspaceMenu,
   'session-delete-staging': { ...sessionDeleteStaging },

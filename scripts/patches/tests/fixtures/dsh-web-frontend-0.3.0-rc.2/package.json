@@ -1,0 +1,87 @@
+{
+  "name": "@deepseek-ai/dsh-web-frontend",
+  "description": "Web application entry: vite build over the @deepseek-ai/dsh-client-web shell library; dist/ served by apps/cli's dsh web",
+  "version": "0.3.0-rc.2",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
+    "directory": "apps/web"
+  },
+  "type": "module",
+  "exports": {
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/preview.html",
+    "!dist/preview",
+    "src"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-device-hub": "0.3.0-rc.2",
+    "zod": "4.6.6",
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/cordis-plugin-group": "~1.2.0",
+    "@deepseek-ai/dsh-client-modules": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-store": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm-mock-server": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-test-runtime": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-deliverables": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-dockkit": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-web": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-cmdline": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-pwsh-local": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-agent-team": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-webworker-packer": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-webworker-runtime": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-remote-mock": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-projection-cache": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-testkit": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.2",
+    "@types/node": "^22.20.1",
+    "@types/ws": "8.18.1",
+    "http-server": "^14.1.1",
+    "fflate": "^0.8.2",
+    "playwright": "^1.49.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "0.35.5",
+    "typescript": "^6.0.3",
+    "vite": "^6.4.3",
+    "vitest": "^4.1.11",
+    "ws": "8.21.3",
+    "@deepseek-ai/dsh-client-ui-theme": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-workspace-changes": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-subprocess-local": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-auto-review": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-speech-to-text": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-voice-input-bundle": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-read-aloud-bundle": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-cot-translation-bundle": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-plugin-market-bundle": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-experimental-forge-bundle": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.2"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-message-quotes": "0.3.0-rc.2"
+  },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "watch": "vite build --watch --no-emptyOutDir",
+    "build:preview": "pnpm --filter @deepseek-ai/dsh-experimental-webworker-runtime exec tsdown && pnpm --filter @deepseek-ai/dsh-experimental-webworker-packer exec tsdown && vite build && dsh-pack-vfs-image --out dist/preview/vfs-image.tar.gz",
+    "serve:preview": "http-server dist -a 0.0.0.0 -p 4173 -c-1",
+    "render:app-icons": "tsx scripts/render-app-icons.ts"
+  }
+}

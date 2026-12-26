@@ -737,6 +737,70 @@
       "test": "scripts/patches/tests/chat-tail-metrics.test.mjs"
     },
     {
+      "id": "streaming-markdown-budget",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js",
+      "scope": "engine",
+      "summary": "合并大段流式 Markdown 的中间展示，保留短尾、改写、收尾与围栏增量路径",
+      "provenance": "0.3.0-rc.2 的 MarkdownText 仅冻结稳定块，超长连续列表、表格和单段会反复解析全部活跃尾部",
+      "marker": "dsh-mobile streaming markdown budget",
+      "test": "scripts/patches/tests/streaming-markdown-budget.test.mjs"
+    },
+    {
+      "id": "chat-navigation-reuse",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
+      "scope": "engine",
+      "summary": "轮次顺序未变时局部更新导航，换序、前插、重放继续全量校准",
+      "provenance": "0.3.0-rc.2 的 ChatSnapshotBuilder 在单轮步骤边界重访已加载的全部轮次",
+      "marker": "dsh-mobile chat navigation reuse",
+      "test": "scripts/patches/tests/chat-navigation-reuse.test.mjs"
+    },
+    {
+      "id": "history-page-budget",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js",
+      "scope": "engine",
+      "summary": "移动端窗口分页增加记录数和字节软预算，保留游标和不可拆分的事件组",
+      "provenance": "0.3.0-rc.2 的消息数上限未覆盖高密度工具事件",
+      "marker": "dsh-mobile history page budget",
+      "test": "scripts/patches/tests/history-page-budget.test.mjs"
+    },
+    {
+      "id": "draft-persistence",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js",
+      "scope": "engine",
+      "summary": "仅合并会话草稿的持久化写入，所有状态更新和非草稿写入仍同步可见",
+      "provenance": "0.3.0-rc.2 WebView 入口内联了 store 持久化实现，长草稿逐键重复序列化",
+      "marker": "dsh-mobile draft persistence",
+      "test": "scripts/patches/tests/draft-persistence.test.mjs",
+      "targetDiscovery": {
+        "directory": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets",
+        "filenamePrefix": "index-",
+        "contains": [
+          "snapshot store '",
+          "persistence failed:",
+          "@deepseek-ai/dsh-client-store",
+          "clearPersisted:"
+        ]
+      }
+    },
+    {
+      "id": "draft-persistence-lifecycle",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
+      "scope": "engine",
+      "summary": "衔接草稿持久化的实际会话生命周期",
+      "provenance": "0.3.0-rc.2 默认会话绑定需要在切换和退出时完成未写入的修订",
+      "marker": "dsh-mobile draft lifecycle",
+      "test": "scripts/patches/tests/draft-persistence.test.mjs"
+    },
+    {
+      "id": "conversation-input-dock",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
+      "scope": "engine",
+      "summary": "只让输入底部扩展订阅完整草稿，保持插槽参数和输入时序",
+      "provenance": "0.3.0-rc.2 的 ConversationContent 逐次订阅完整输入状态并重复构造会话视图和尺寸控件",
+      "marker": "dsh-mobile conversation input dock",
+      "test": "scripts/patches/tests/conversation-input-dock.test.mjs"
+    },
+    {
       "id": "session-delete-staging",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
       "scope": "engine",

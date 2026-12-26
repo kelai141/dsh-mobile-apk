@@ -4532,18 +4532,22 @@
       },
       "files": [
         "lib/client.js",
+        "lib/index.js",
         "package.json"
       ],
       "fileSha256": {
         "lib/client.js": "342d90e4843ff89d91e6fba1d7ad9749f102bb375480667a6197025466230054",
-        "package.json": "0485ec4ed0d080d2a29e71acf38ffd6d5ff2096cee377fc98564d5821a27ab04"
+        "package.json": "0485ec4ed0d080d2a29e71acf38ffd6d5ff2096cee377fc98564d5821a27ab04",
+        "lib/index.js": "b01d403a8519fe3f1b18fd7f4a1733b345c0465582776f594d8d13b3b0310c28"
       },
       "targets": {
         "lib/client.js": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js",
-        "package.json": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/package.json"
+        "package.json": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/package.json",
+        "lib/index.js": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js"
       },
       "patchIds": [
-        "session-client-time-zone-1950"
+        "session-client-time-zone-1950",
+        "history-page-budget"
       ]
     },
     "dsh-host-frontend-static-0.3.0-rc.2": {
@@ -4745,7 +4749,9 @@
         "package.json": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/package.json"
       },
       "patchIds": [
-        "external-draft-conversation-seam-J1"
+        "external-draft-conversation-seam-J1",
+        "draft-persistence-lifecycle",
+        "conversation-input-dock"
       ]
     },
     "dsh-client-resources-0.3.0-rc.2": {
@@ -4900,7 +4906,8 @@
       "patchIds": [
         "sealed-reasoning-1304",
         "android-quote-placement",
-        "chat-tail-metrics"
+        "chat-tail-metrics",
+        "chat-navigation-reuse"
       ]
     },
     "dsh-ptc-runtime-node-0.3.0-rc.2": {
@@ -5208,6 +5215,56 @@
       "patchIds": [
         "atomic-stale-lock-F4"
       ]
+    },
+    "dsh-client-ui-primitives-0.3.0-rc.2": {
+      "source": "engine-tgz",
+      "engine": "0.3.0-rc.2",
+      "package": "@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.2",
+      "provenance": {
+        "tarballFile": "deepseek-ai-dsh-client-ui-primitives-0.3.0-rc.2.tgz",
+        "tarballSha256": "9d3c770957c73332c241f09424d0ca2a7713f38d65ad463ddffcf712e5c4d40d",
+        "inputKind": "published-tarball"
+      },
+      "files": [
+        "lib/client.js",
+        "package.json"
+      ],
+      "fileSha256": {
+        "lib/client.js": "61ee51dd5af12681961a3c2f7ad7d98596b721c663afb6682c0c3cb281213d2b",
+        "package.json": "a4674c925ad7d6a7791332f51b586a1db931c7743282d5e9d413877559322e85"
+      },
+      "targets": {
+        "lib/client.js": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js",
+        "package.json": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/package.json"
+      },
+      "patchIds": [
+        "streaming-markdown-budget"
+      ]
+    },
+    "dsh-web-frontend-0.3.0-rc.2": {
+      "source": "engine-tgz",
+      "engine": "0.3.0-rc.2",
+      "package": "@deepseek-ai/dsh-web-frontend@0.3.0-rc.2",
+      "provenance": {
+        "tarballFile": "deepseek-ai-dsh-web-frontend-0.3.0-rc.2.tgz",
+        "tarballSha256": "725abd965a6b2126b8e68c254abafcc0c76e803b84a82b90d133b7f7d642a6ff",
+        "inputKind": "published-tarball"
+      },
+      "files": [
+        "dist/assets/index-DhwETCdw.js",
+        "package.json"
+      ],
+      "fileSha256": {
+        "dist/assets/index-DhwETCdw.js": "fa5e7c3de1ce21db37cc95ab88214e12127ddd3f1a25dec898c1fa81a58df504",
+        "package.json": "9ba1c7c92d41e20befdf9ae70ec29449c9486ea00e71167288044cc2b28332a9"
+      },
+      "targets": {
+        "dist/assets/index-DhwETCdw.js": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js",
+        "package.json": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/package.json"
+      },
+      "patchIds": [
+        "draft-persistence"
+      ]
     }
   },
   "capture": {
@@ -5219,6 +5276,6 @@
       ]
     },
     "overlaySha256": "3d098d79d16eb41a1f63b243cbb255770c9818a3f018e2b2f0736f442dae26e4",
-    "registrySha256": "ae150ac0313c2f1cde35f868cf49537cde5149360b444436b6ff5156ecbe8673"
+    "registrySha256": "9ca65a63df5495d80e01b9cdcfb919743cb8677d4575dacf0c389b03c04a3333"
   }
 }
