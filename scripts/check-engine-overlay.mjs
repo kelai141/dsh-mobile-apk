@@ -152,10 +152,13 @@ for (const patch of PATCH_REGISTRY.patches.filter((p) => p.scope === 'engine' &&
   for (const path of [patch.target, ...(patch.additionalTargets ?? [])]) {
     const marker = String(patch.targetMarkers?.[path] ?? patch.marker ?? '').replace(/（.*$/, '').trim()
     if (!marker && !patch.verifier) throw new Error('engine patch missing verification: ' + patch.id)
-    const requiredMarkers = [...(want.get(path)?.requiredMarkers ?? []), ...(path === patch.target ? patch.requiredMarkers ?? [] : [])]
+    const previous = want.get(path)
+    const requiredMarkers = [...(previous?.requiredMarkers ?? []), ...(path === patch.target ? patch.requiredMarkers ?? [] : [])]
+    // Multiple patches can own the same artifact. Exact verifiers run per patch below.
+    if (previous?.marker && !previous.verifier) requiredMarkers.push(previous.marker)
     if (requiredMarkers.some(marker => typeof marker !== 'string' || !marker.trim())) throw new Error('engine patch invalid requiredMarkers: ' + patch.id)
     want.set(path, { kind: 'patch-marker', name: patch.id, version: null, marker, requiredMarkers: [...new Set(requiredMarkers)],
-      verifier: patch.verifier, discovery: path === patch.target ? patch.targetDiscovery : undefined })
+      verifier: patch.verifier, discovery: (path === patch.target ? patch.targetDiscovery : undefined) ?? previous?.discovery })
   }
   if (patch.verifier) {
     // 取包根 = 目标路径里**最靠后**的 /lib/ 或 /dist/ 之前那段。不能写成「有 /lib/ 就用 /lib/」：
