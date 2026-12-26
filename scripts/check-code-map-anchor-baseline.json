@@ -133,8 +133,8 @@
     "app/src/test/java/com/dsharnessmobile/shell/ProcIoTest.kt:27": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ScreenScopeTest.kt:8": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ScreenScopeTest.kt:15": 1,
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:18": 1,
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:83": 1,
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:20": 1,
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:141": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ReverseMigrationTest.kt:14": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ReverseMigrationTest.kt:45": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ReverseMigrationTest.kt:65": 1,
@@ -1078,10 +1078,10 @@
     "app/src/test/java/com/dsharnessmobile/shell/ScreenScopeTest.kt:8": [
       "@Test"
     ],
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:18": [
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:20": [
       "@Test"
     ],
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:83": [
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:141": [
       "@Test"
     ],
     "app/src/test/java/com/dsharnessmobile/shell/SnapshotRefreshStageTest.kt:12": [
