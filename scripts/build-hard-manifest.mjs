@@ -2,7 +2,7 @@
 // Build exact product ownership identities from the final, injected snapshot archive.
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { createReadStream, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 const args = process.argv.slice(2)
@@ -10,20 +10,51 @@ const value = (flag) => { const i = args.indexOf(flag); return i < 0 ? '' : args
 const snapshot = resolve(value('--snapshot'))
 const output = resolve(value('--out'))
 if (!value('--snapshot') || !value('--out')) { console.error('usage: build-hard-manifest.mjs --snapshot <final.tar.xz> --out <manifest.json>'); process.exit(2) }
-const py = String.raw`import json,sys,tarfile,hashlib,posixpath,lzma,shutil,tempfile
+const py = String.raw`import json,sys,tarfile,hashlib,posixpath,lzma
 from contextlib import ExitStack
 archive,out=sys.argv[1:3]
 names=[]
-# Bundle manifests can reference entries in any archive order. Spool the tar once
-# so metadata lookups seek the temporary file instead of replaying decompression.
+# The final compressed archive is the only source of ownership and allocation
+# data. Cache common composition inputs as they pass, not the whole unpacked tar.
+# Unusual patch names and cache overflow use the indexed member on demand.
 with ExitStack() as stack:
-  raw = stack.enter_context(tempfile.TemporaryFile())
+  all_members={}
+  cached={}
+  cache_left=16*1024*1024
   with lzma.open(archive, 'rb') as compressed:
-    shutil.copyfileobj(compressed, raw, length=1024*1024)
-  raw.seek(0)
-  tf = stack.enter_context(tarfile.open(fileobj=raw, mode='r:'))
-  all_members={m.name.lstrip('./'):m for m in tf.getmembers()}
+    with tarfile.open(fileobj=compressed, mode='r|', bufsize=256*1024) as tf:
+      for item in tf:
+        path=item.name.lstrip('./')
+        all_members[path]=item
+        cached.pop(path, None)
+        if item.isfile() and item.size <= cache_left and path.endswith(('/package.json','.yml','.yaml')):
+          cached[path]=tf.extractfile(item).read()
+          cache_left-=item.size
+    # Closing before the XZ footer would miss integrity failures after TAR EOF.
+    while compressed.read(1024*1024): pass
   members={path:m for path,m in all_members.items() if m.isfile()}
+  indexed=None
+  def content(path):
+    global indexed
+    if path in cached: return cached[path]
+    if indexed is None:
+      indexed=stack.enter_context(tarfile.open(archive, mode='r:xz'))
+    return indexed.extractfile(members[path]).read()
+
+  # TAR headers and XZ lengths do not measure space occupied by many small
+  # files. Include parents created implicitly by mkdirs, counting each once.
+  directories={path for path,item in all_members.items() if path and item.isdir()}
+  for path in all_members:
+    parent=posixpath.dirname(path)
+    while parent and parent not in directories:
+      directories.add(parent)
+      parent=posixpath.dirname(parent)
+  links=sum(item.issym() or item.islnk() for item in all_members.values())
+  sizes=[member.size for member in members.values()]
+  storage={'entries':len(sizes)+len(directories)+links, 'dataBytes':sum(sizes), 'allocatedBytes':{}}
+  for block in (1024,2048,4096,8192,16384,32768,65536):
+    blocks=sum((size+block-1)//block for size in sizes)+len(directories)+links
+    storage['allocatedBytes'][str(block)]=blocks*block
   yaml_targets=[
     'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-base/cordis.patch.yml',
     'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml',
@@ -33,7 +64,7 @@ with ExitStack() as stack:
   missing=[path for path in targets if path not in members]
   if missing: raise SystemExit('final snapshot lacks complete Cordis composition inputs: '+', '.join(missing))
   for path in sorted(set(yaml_targets)):
-    text=tf.extractfile(members[path]).read().decode('utf-8')
+    text=content(path).decode('utf-8')
     lines=text.splitlines()
     i=0
     while i<len(lines):
@@ -61,7 +92,7 @@ with ExitStack() as stack:
             if not ident: raise SystemExit('product insert identity has a name but no exact id: '+path+':'+str(start+1))
             names.append({'id':ident,'name':module,'source':path})
       i=end
-  profile=json.loads(tf.extractfile(members['home/.dsh/profiles/web/package.json']).read().decode('utf-8'))
+  profile=json.loads(content('home/.dsh/profiles/web/package.json').decode('utf-8'))
   selected=profile.get('dsh',{}).get('profile',{}).get('bundles')
   if not isinstance(selected,list) or any(not isinstance(name,str) or not name for name in selected):
     raise SystemExit('final web profile has missing or invalid dsh.profile.bundles')
@@ -89,7 +120,7 @@ with ExitStack() as stack:
       if any(path in all_members and (all_members[path].issym() or all_members[path].islnk()) for path in ancestors):
         raise SystemExit('factory bundle resolution crosses archive symlink; refusing incomplete identity source: '+name)
     if package_path is None: raise SystemExit('factory bundle package manifest missing: '+name)
-    package=json.loads(tf.extractfile(members[package_path]).read().decode('utf-8'))
+    package=json.loads(content(package_path).decode('utf-8'))
     if package.get('name') != name or not isinstance(package.get('version'),str) or not package['version']:
       raise SystemExit('factory bundle package identity mismatch: '+name)
     declared=package.get('dsh',{}).get('bundle',{}).get('patch')
@@ -106,7 +137,7 @@ with ExitStack() as stack:
       if not patch_path.startswith(package_root+'/') or patch_path not in members:
         raise SystemExit('factory bundle patch file missing or escapes package: '+name+':'+rel)
       path_bytes=rel.encode('utf-8')
-      patch_bytes=tf.extractfile(members[patch_path]).read()
+      patch_bytes=content(patch_path)
       # Frame path and content lengths so multiple patch files have an unambiguous ordered digest.
       patch_digest.update(len(path_bytes).to_bytes(4,'big')); patch_digest.update(path_bytes)
       patch_digest.update(len(patch_bytes).to_bytes(8,'big')); patch_digest.update(patch_bytes)
@@ -115,7 +146,7 @@ entries={ (row['id'],row['name']):row for row in names }
 if not entries: raise SystemExit('no plugin insert identities found in final snapshot')
 hard=[{'id':row['id'],'name':row['name']} for row in entries.values()]
 profile=[{'id':row['id'],'name':row['name']} for row in entries.values() if row['source']=='home/.dsh/profiles/web/cordis.patch.yml']
-print(json.dumps({'entries':sorted(hard,key=lambda x:(x['name'],x['id'] or '')),'profileEntries':sorted(profile,key=lambda x:(x['name'],x['id'] or '')),'factoryBundles':sorted(bundles,key=lambda x:x['name'])},separators=(',',':')))`
+print(json.dumps({'snapshotStorage':storage,'entries':sorted(hard,key=lambda x:(x['name'],x['id'] or '')),'profileEntries':sorted(profile,key=lambda x:(x['name'],x['id'] or '')),'factoryBundles':sorted(bundles,key=lambda x:x['name'])},separators=(',',':')))`
 const python = process.platform === 'win32' ? 'python' : 'python3'
 const extracted = spawnSync(python, ['-c', py, snapshot, output], { encoding: 'utf8' })
 if (extracted.status !== 0) {
@@ -123,9 +154,12 @@ if (extracted.status !== 0) {
   process.exit(extracted.status ?? 1)
 }
 const result = JSON.parse(extracted.stdout)
-const fingerprint = createHash('sha256').update(readFileSync(snapshot)).digest('hex')
+const digest = createHash('sha256')
+for await (const chunk of createReadStream(snapshot)) digest.update(chunk)
+const fingerprint = digest.digest('hex')
 const manifest = { schema: 2, complete: true, fingerprint, entries: result.entries, profileEntries: result.profileEntries,
   factoryBundles: result.factoryBundles,
+  snapshotStorage: result.snapshotStorage,
   names: [...new Set(result.entries.map((entry) => entry.name))].sort() }
 mkdirSync(dirname(output), { recursive: true })
 writeFileSync(output, JSON.stringify(manifest) + '\n', 'utf8')

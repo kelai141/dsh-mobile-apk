@@ -65,6 +65,66 @@ class LinuxNativeXzTest {
     }
   }
 
+  @Test fun apkSliceUsesNativeDecoderAndCannotReadTheFollowingEntry() {
+    val out = ByteArrayOutputStream()
+    XZOutputStream(out, LZMA2Options(0)).use { it.write(payload) }
+    val encoded = out.toByteArray()
+    val offset = 227L
+    val length = encoded.size.toLong()
+    withArchive(ByteArray(offset.toInt()) + encoded + encoded) { file ->
+      LinuxXzInputStream.openSnapshot(file.path, offset, length).use { input ->
+        assertTrue(input is LinuxXzInputStream)
+        assertArrayEquals(payload, input!!.readBytes())
+        assertEquals(-1, input.read())
+      }
+      assertThrows(IOException::class.java) {
+        // The missing footer bytes are present in the backing APK. The decoder
+        // must still fail because those bytes are outside the declared range.
+        LinuxXzInputStream.openSnapshot(file.path, offset, length - 4).use { it!!.readBytes() }
+      }
+      assertThrows(IOException::class.java) {
+        LinuxXzInputStream.openSnapshot(file.path, offset, file.length())
+      }
+    }
+  }
+
+  @Test fun singleBlockSnapshotCreatesPrivateFilesAndHonorsLimits() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val stage = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "apk-xz").toFile()
+    try {
+      val bytes = ByteArrayOutputStream()
+      XZOutputStream(bytes, LZMA2Options(0)).use { xz ->
+        org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(xz).use { tar ->
+          for ((path, body) in listOf("usr/bin/tool" to "#!sh", "usr/bin/empty" to "", "usr/bin/name" to "#")) {
+            val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(path)
+            entry.size = body.length.toLong()
+            tar.putArchiveEntry(entry)
+            tar.write(body.toByteArray())
+            tar.closeArchiveEntry()
+          }
+        }
+      }
+      withArchive(ByteArray(32) + bytes.toByteArray() + ByteArray(64)) { file ->
+        val asset = SnapshotExtractor.ApkAssetSource(file.path, 32, bytes.size().toLong())
+        fun extract(limits: SnapshotExtractor.Limits) = SnapshotExtractor.extractBundled(
+          asset, bytes.size().toLong(), stage, { _, _ -> }, context.filesDir,
+          plan = SnapshotExtractor.ParallelPlan(4), limits = limits,
+        )
+        val result = extract(SnapshotExtractor.Limits.DEFAULT)
+        assertEquals(SnapshotExtractor.ExtractResult.MODE_NATIVE, result.mode)
+        assertEquals(1, result.threads)
+        assertEquals(5L, result.bytes)
+        for ((name, mode) in listOf("tool" to 448, "empty" to 384, "name" to 384)) {
+          val actual = android.system.Os.stat(File(stage, "usr/bin/$name").path).st_mode and 511
+          assertEquals(name, mode, actual)
+        }
+        assertThrows(IOException::class.java) { extract(SnapshotExtractor.Limits(maxEntries = 2)) }
+      }
+    } finally {
+      SnapshotFs.deletePath(stage)
+    }
+  }
+
   @Test fun checksumDamageAndTruncationFail() {
     val original = archive()
     val damaged = original.clone().apply { this[lastIndex - 8] = (this[lastIndex - 8].toInt() xor 1).toByte() }

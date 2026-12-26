@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 /** 需要体检的出厂 profile（其余 profile 元组不属安装方）。 */
 export const SHIPPED_PROFILES = ['web', 'headless']
@@ -31,7 +31,9 @@ function pruneRetiredPnpmSeed(modules, { name, id, store, lockBefore, lockAfter 
   const tree = join(pnpm, store)
   const dir = stat(pnpm)
   const entry = stat(link)
-  if ((dir && !dir.isDirectory()) || (entry && (!entry.isSymbolicLink() || readlinkSync(link) !== target))) {
+  // Windows readlink returns native separators. Keep the exact relative-path
+  // check on both platforms, including every dot segment.
+  if ((dir && !dir.isDirectory()) || (entry && (!entry.isSymbolicLink() || readlinkSync(link).split(sep).join('/') !== target))) {
     throw new Error('Unexpected retired pnpm seed layout')
   }
 

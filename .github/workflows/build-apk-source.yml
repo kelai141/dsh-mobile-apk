@@ -729,7 +729,7 @@ jobs:
           snapshot_repacked="$GITHUB_WORKSPACE/.deploy-tmp/snapshot-013/arm64/snapshot.source-built.tar.xz"
           (
             cd .deploy-tmp/snapshot-013/arm64/stage/root
-            tar -c --mtime=@1704067200 usr home/.dsh home/.gitconfig 2>/dev/null \
+            tar -c --mtime=@1704067200 --sort=name usr home/.dsh home/.gitconfig 2>/dev/null \
               | xz -T8 -6 > "$snapshot_repacked"
           )
           mv "$snapshot_repacked" "$snapshot_archive"

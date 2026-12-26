@@ -1,14 +1,88 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { pruneHoistedDuplicates, pruneRetiredWebSeed } from './lib/profile-seed.mjs'
+import { pruneReviewedPackages } from './lib/snapshot-slim.mjs'
 
 const stage = JSON.parse(readFileSync(new URL('./snapshot-config/slim.json', import.meta.url))).retiredWebSeed
 const retired = ['dsh-attachment-formats/lib/index.js', 'pdfjs-dist/package.json', 'LICENSE', 'lib/client.js']
 const preserved = ['@napi-rs/canvas/package.json', 'third-party-plugin/package.json', '.pnpm/lock.yaml']
+
+test('实际注入器保留 Android 运行时、未知文件和 PAX 元数据，遇损坏的 XZ 不发布', () => {
+  const python = process.platform === 'win32' ? 'python' : 'python3'
+  for (const script of ['test_android_snapshot_desktop_payload.py', 'test_android_snapshot_archive.py', 'test-inject-retirement.py']) {
+    execFileSync(python, [fileURLToPath(new URL(script, import.meta.url))], { stdio: 'pipe' })
+  }
+})
+
+function sdkFixture(t, overrides = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-reviewed-package-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const name = '@sample/sdk'
+  const version = '1.0.0'
+  const dir = join(root, 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules', name)
+  const contents = {
+    'package.json': JSON.stringify({ name, version, main: './index.js',
+      imports: { '#type': { types: './src/type.cts', default: './index.js' } }, ...overrides }),
+    'LICENSE': 'keep license', 'README.md': 'keep docs',
+    'src/index.ts': 'source', 'index.js': 'module.exports = 1',
+    'index.d.cts': 'declare', 'index.d.mts': 'declare',
+    'src/no-build.ts': 'source only', 'src/type.cts': 'declared import',
+    'src/v4/tests/feature.test.ts': 'test', 'src/locale/en.ts': 'locale',
+  }
+  const hash = createHash('sha256')
+  for (const rel of Object.keys(contents).sort()) {
+    const path = join(dir, rel)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, contents[rel])
+    hash.update(rel + '\0').update(createHash('sha256').update(contents[rel]).digest())
+  }
+  const rule = { name, version, sha256: hash.digest('hex'), sources: true, tests: true }
+  return { root, dir, rule, contents }
+}
+
+test('已核验的包只剥离声明、已编译的源码和选定测试，不动缺失编译件、嵌套包或其他运行时', t => {
+  const { root, dir, rule, contents } = sdkFixture(t)
+  const nested = join(dir, 'node_modules/other/index.d.mts')
+  mkdirSync(dirname(nested), { recursive: true })
+  writeFileSync(nested, 'nested')
+  assert.deepEqual(pruneReviewedPackages(root, [rule]), { removed: 4, retainedPackages: [] })
+  const deleted = new Set(['index.d.mts', 'index.d.cts', 'src/index.ts', 'src/v4/tests/feature.test.ts'])
+  for (const [rel, content] of Object.entries(contents)) {
+    if (deleted.has(rel)) assert.ok(!existsSync(join(dir, rel)), rel)
+    else assert.equal(readFileSync(join(dir, rel), 'utf8'), content, rel)
+  }
+  assert.equal(readFileSync(nested, 'utf8'), 'nested')
+  assert.equal(pruneReviewedPackages(root, [rule]).removed, 0)
+})
+
+test('白名单内的同版本包内容漂移、有链接或来源导出时不裁剪', t => {
+  const { root, dir, rule, contents } = sdkFixture(t)
+  const keep = () => {
+    assert.deepEqual(pruneReviewedPackages(root, [rule]), { removed: 0, retainedPackages: [rule.name] })
+    assert.ok(existsSync(join(dir, 'src/index.ts')))
+  }
+  writeFileSync(join(dir, 'index.js'), 'changed')
+  keep()
+  writeFileSync(join(dir, 'index.js'), contents['index.js'])
+  const other = join(root, 'other')
+  mkdirSync(other)
+  writeFileSync(join(other, 'other.d.mts'), 'protected')
+  symlinkSync(other, join(dir, 'untrusted'), process.platform === 'win32' ? 'junction' : 'dir')
+  keep()
+  assert.equal(readFileSync(join(other, 'other.d.mts'), 'utf8'), 'protected')
+  const exported = sdkFixture(t, { exports: { './src/*': './src/*' } })
+  assert.throws(() => pruneReviewedPackages(exported.root, [exported.rule]), /exposes source/)
+  assert.ok(existsSync(join(exported.dir, 'src/index.ts')))
+  for (const name of ['../outside', '@deepseek-ai/dsh-cua', '@bad/..', 'name/sub']) {
+    assert.throws(() => pruneReviewedPackages(root, [{ ...rule, name }]), /Invalid reviewed/)
+  }
+})
 
 test('退役附件裁剪仅操作摘要匹配的出厂 Web profile 路径', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-attachment-seed-'))

@@ -71,7 +71,6 @@
     "app/src/test/java/com/dsharnessmobile/shell/NotifyCenterChannelTest.kt:33": 2,
     "app/src/test/java/com/dsharnessmobile/shell/SnapshotUserDataTest.kt:84": 2,
     "scripts/check-kotlin-test-count.mjs:143": 1,
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotTransactionTest.kt:319": 1,
     "app/src/test/java/com/dsharnessmobile/shell/WatchdogMarkerConsumeTest.kt:45": 1,
     "app/src/test/java/com/dsharnessmobile/shell/BootPageConsoleRouteTest.kt:114": 1,
     "app/src/test/java/com/dsharnessmobile/shell/WatchdogMarkerConsumeTest.kt:159": 2,
@@ -133,8 +132,8 @@
     "app/src/test/java/com/dsharnessmobile/shell/ProcIoTest.kt:27": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ScreenScopeTest.kt:8": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ScreenScopeTest.kt:15": 1,
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:18": 1,
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:83": 1,
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:20": 1,
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:141": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ReverseMigrationTest.kt:14": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ReverseMigrationTest.kt:45": 1,
     "app/src/test/java/com/dsharnessmobile/shell/ReverseMigrationTest.kt:65": 1,
@@ -1078,10 +1077,10 @@
     "app/src/test/java/com/dsharnessmobile/shell/ScreenScopeTest.kt:8": [
       "@Test"
     ],
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:18": [
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:20": [
       "@Test"
     ],
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:83": [
+    "app/src/test/java/com/dsharnessmobile/shell/SnapshotExtractorTest.kt:141": [
       "@Test"
     ],
     "app/src/test/java/com/dsharnessmobile/shell/SnapshotRefreshStageTest.kt:12": [
@@ -1089,9 +1088,6 @@
     ],
     "app/src/test/java/com/dsharnessmobile/shell/SnapshotRefreshStageTest.kt:38": [
       "fun secondRepairValidationFailureAlsoDiscardsStageBeforeStopping() {"
-    ],
-    "app/src/test/java/com/dsharnessmobile/shell/SnapshotTransactionTest.kt:319": [
-      "assertTrue("
     ],
     "app/src/test/java/com/dsharnessmobile/shell/SnapshotUserDataTest.kt:14": [
       "@Test"
