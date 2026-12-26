@@ -23,7 +23,8 @@ const changes = [
     // the chat pane must only constrain the position of the quote action.
     'const viewportBottom=viewport?viewportTop+viewport.height:(view.innerHeight||visible.bottom);' +
     'const nativeAbove=Math.max(0,selection.top-viewportTop);' +
-    'const nativeFlippedBelow=nativeAbove<clearance&&viewportBottom-selection.bottom>nativeAbove;' +
+    // Keep the complete predicate in the same form before and after Chrome 83 lowering.
+    'const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;' +
     'preferredY=nativeFlippedBelow?visible.top+gap:visible.bottom-gap-size.height;}}'],
   [mount, mount + 'const quoteViewport=view.androidBridge!==void 0?view.visualViewport:null;' +
     'quoteViewport?.addEventListener("resize",schedulePlacement);quoteViewport?.addEventListener("scroll",schedulePlacement);'],

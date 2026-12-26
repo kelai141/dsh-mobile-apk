@@ -60,8 +60,20 @@ test('the snapshot gate rejects the old quote fallback on a cached chat bundle',
   const registry = JSON.parse(readFileSync(new URL('../registry.json',import.meta.url),'utf8'))
   const entry = registry.patches.find(item=>item.id==='android-quote-placement')
   assert.ok(entry.requiredMarkers.length)
-  const stale = patched.replace(/const nativeFlippedBelow=[^;]*;/,'const nativeFlippedBelow=roomBelow>0;')
+  const stale = patched.replace(/const nativeFlippedBelow\s*=[^;]*;/,'const nativeFlippedBelow=roomBelow>0;')
+  assert.notEqual(stale,patched)
   assert.ok(stale.includes(entry.marker))
   assert.ok(entry.requiredMarkers.every(marker=>patched.includes(marker)))
   assert.ok(entry.requiredMarkers.some(marker=>!stale.includes(marker)))
+})
+
+test('the full quote predicate survives the Chrome 83 snapshot transform',()=>{
+  const {patches}=JSON.parse(readFileSync(new URL('../registry.json',import.meta.url),'utf8'))
+  const {requiredMarkers}=patches.find(item=>item.id==='android-quote-placement')
+  // Captured from the staged RC2 chat client after check-browser-syntax-floor --degrade.
+  const emitted='const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;'
+  assert.ok(requiredMarkers.includes(emitted))
+  assert.ok(patched.includes(emitted))
+  const stale=emitted.replace('viewportBottom','visible.bottom')
+  assert.equal(requiredMarkers.every(marker=>stale.includes(marker)),false)
 })
