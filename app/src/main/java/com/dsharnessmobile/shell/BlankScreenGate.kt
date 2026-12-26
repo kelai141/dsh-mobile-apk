@@ -39,6 +39,7 @@ internal data class RenderProbe(
   val text: Int,
   val err: String,
   val bundle: Int,
+  val emptyEntry: Boolean = false,
 ) {
   /** 探针本身没跑成（与「跑了但页面是空的」必须区分）。 */
   val failed: Boolean get() = root == -2
@@ -82,6 +83,7 @@ internal data class RenderProbe(
       text = o.optInt("text", 0),
       err = o.optString("err", ""),
       bundle = o.optInt("bundle", -1),
+      emptyEntry = o.opt("emptyEntry") == true && o.has("root") && o.has("text"),
     )
   }
 }
@@ -187,7 +189,7 @@ internal class BlankScreenGate(
      *   - `err`：`window.__dshBootError` 之类的已捕获错误（没有则空串）。
      *   - `bundle`：已加载的插件 bundle 数（`/plugins/` 资源计数），用于白屏取证。
      */
-    const val PROBE_SCRIPT = """(function(){
+    private const val PROBE_START = """(function(){
   try {
     var root = document.getElementById('root');
     var text = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
@@ -196,10 +198,22 @@ internal class BlankScreenGate(
       var es = performance.getEntriesByType('resource') || [];
       for (var i = 0; i < es.length; i++) { if (es[i].name && es[i].name.indexOf('/plugins/') >= 0) bundle++; }
     } catch (e2) { bundle = -1; }
-    return JSON.stringify({ root: root ? root.children.length : -1, text: text, err: '', bundle: bundle });
+    return JSON.stringify({ root: root ? root.children.length : -1, text: text, err: '', bundle: bundle"""
+    private const val PROBE_END = """ });
   } catch (e) {
     return JSON.stringify({ root: -2, text: 0, err: String(e), bundle: -2 });
   }
 })()"""
+    const val PROBE_SCRIPT = PROBE_START + PROBE_END
+    // Only a confirmed old-engine parse error needs the extra DOM check. Do not
+    // count inline script text as content, or cover a page with textless controls.
+    const val ENTRY_PROBE_SCRIPT = PROBE_START + """, emptyEntry: document.readyState === 'complete' &&
+      !!document.body && typeof document.body.innerText === 'string' && text === 0 &&
+      !Array.prototype.some.call(document.querySelectorAll(
+        '[data-dsh-frame],[data-composer-card],button,input,textarea,select,a[href],[contenteditable],[role="button"],img,video,canvas,iframe,svg'
+      ), function(el) {
+        var rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility === 'visible';
+      })""" + PROBE_END
   }
 }

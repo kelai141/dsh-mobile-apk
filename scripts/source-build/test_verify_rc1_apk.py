@@ -26,6 +26,64 @@ def apk(entries):
 
 
 class CandidateIdentityTest(unittest.TestCase):
+    def test_local_dual_abi_cache_adds_only_the_missing_package_and_rechecks_existing_bytes(self):
+        assets = runpy.run_path(str(Path(__file__).with_name("check-rc1-assets.py")))
+        expected = {"common.tgz": ("common", "1.0"), "arm64.tgz": ("koffi-arm64", "3.2.1")}
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "npm"
+            cache.mkdir()
+            (cache / "common.tgz").write_bytes(b"common")
+            (cache / "x64.tgz").write_bytes(b"other ABI")
+            calls = []
+
+            def download(job):
+                target, spec = job
+                calls.append(spec)
+                target.write_bytes(b"arm64")
+
+            assets["populate_assets"](cache, expected, download=download)
+            self.assertEqual(calls, [])
+            assets["populate_assets"](cache, expected, fill_missing=True, download=download)
+            self.assertEqual(calls, [expected["arm64.tgz"]])
+            self.assertEqual((cache / "x64.tgz").read_bytes(), b"other ABI")
+            approved = sha256("".join(f"{name} {sha256((cache / name).read_bytes()).hexdigest()}\n"
+                                      for name in sorted(expected)).encode()).hexdigest()
+            hashes = assets["stage"](cache, expected, approved, Path(tmp) / "first")
+            self.assertEqual(set(hashes), set(expected))
+            (cache / "common.tgz").write_bytes(b"stale")
+            assets["populate_assets"](cache, expected, fill_missing=True, download=download)
+            self.assertEqual(len(calls), 1)
+            with self.assertRaisesRegex(ValueError, "asset set changed"):
+                assets["stage"](cache, expected, approved, Path(tmp) / "second")
+
+    def test_local_managed_cua_is_dual_abi_and_distinct_from_ci(self):
+        source = "a" * 40
+        env = dict(DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
+        check = verifier["check_local_cua_source"]
+        for abi in ("arm64", "x86_64"):
+            check(abi, "0.3.0-rc.2", source, source, env)
+        for abi, version, head, overrides in [
+            ("x64", "0.3.0-rc.2", source, {}), ("arm64", "0.3.0-rc.4", source, {}),
+            ("arm64", "0.3.0-rc.2", "b" * 40, {}), ("x86_64", "0.3.0-rc.2", source, {"GITHUB_ACTIONS": "true"}),
+            ("arm64", "0.3.0-rc.2", source, {"DSH_CUA_EXPECTED_SCREEN": "real"}),
+            ("arm64", "0.3.0-rc.2", source, {"DSH_CUA_EXPECTED_TIMINGS": "true"}),
+        ]:
+            with self.subTest(abi=abi, version=version, head=head, overrides=overrides), self.assertRaises(ValueError):
+                check(abi, version, source, head, env | overrides)
+        text = ("package: name='com.dsharnessmobile.shell' versionCode='94' "
+                "versionName='0.15.0-preview-cua-local94'\nminSdkVersion:'28'\n")
+        manifest = verifier["check_manifest"]
+        self.assertEqual(manifest(text, local_cua=True), (94, "0.15.0-preview-cua-local94"))
+        with self.assertRaises(ValueError):
+            manifest(text)
+        for key in ["preview2", "cua91", "cua92", "cua93"]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "mixed candidate"):
+                manifest(text, local_cua=True, **{key: True})
+        for bad in [text.replace("94'", "93'"), text.replace("local94", "test93"), text.replace("'28'", "'26'"),
+                    text + "application-debuggable\n"]:
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                manifest(bad, local_cua=True)
+
     def test_managed_flag_is_a_compiled_boolean_attribute(self):
         # AAPT2 2.19-12006047: compiled manifest from link, then dump xmltree.
         xml = ('N: android=http://schemas.android.com/apk/res/android (line=1)\n'
@@ -275,16 +333,19 @@ class CandidateRequestTest(unittest.TestCase):
                 return subprocess.run(["bash", str(script)], cwd=tmp, env=env, capture_output=True).returncode
             git("init", "-q")
             base = commit()
-            git("checkout", "-qb", "marker-side", base)
+            # Both parents have the same marker-free tree. Add the request in
+            # the merge itself so either parent passes every diff/replay check.
+            git("checkout", "-qb", "empty-side", base)
+            side = commit()
+            git("checkout", "-qb", "main-fixture", base)
+            git("merge", "--no-ff", "--no-commit", "-q", "empty-side")
             request = Path(tmp) / "ci/candidates/rc2-arm64-cua-v93.request"
             request.parent.mkdir(parents=True)
             request.write_text("rc2-arm64-managed-code93\n")
-            side = commit()
-            git("checkout", "-qb", "main-fixture", base)
-            git("merge", "--no-ff", "-qm", "one-shot marker", "marker-side")
-            head = git("rev-parse", "HEAD")
+            head = commit()
             self.assertEqual(git("rev-parse", head + "^1"), base)
             self.assertEqual(git("rev-parse", head + "^2"), side)
+            self.assertEqual(git("rev-parse", base + "^{tree}"), git("rev-parse", side + "^{tree}"))
             self.assertEqual(run(head, base), 0)
             self.assertNotEqual(run(head, side), 0)
             self.assertNotEqual(run(head, base, attempt="2"), 0)
@@ -441,7 +502,8 @@ class NativeInventoryTest(unittest.TestCase):
 
 class CuaInventoryTest(unittest.TestCase):
     def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False,
-              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale="", managed=False, packaged_managed=False, bad_capture=""):
+              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale="", managed=False, packaged_managed=False,
+              bad_capture="", omit="", stale_runtime="", wrong_row=False):
         base = "usr/lib/node_modules/@deepseek-ai/dsh/"
         home = "home/.dsh/profiles/"
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
@@ -461,7 +523,18 @@ class CuaInventoryTest(unittest.TestCase):
                  "koffi": "3.2.1", "@koromix/koffi-android-arm64": "3.2.1"}
         def manifest(name, v):
             return json.dumps({"name": name, "version": v}).encode()
+        compiled = {}
         def add(tar, name, data):
+            for profile in ("web", "headless"):
+                prefix = f"{home}{profile}/"
+                if name.startswith(prefix):
+                    rel = name.removeprefix(prefix).removeprefix("node_modules/@dsh-android/dsh-android-phone-control/")
+                    if rel == "cordis.patch.yml" or rel in verifier["MANAGED_RUNTIME"]:
+                        compiled[rel] = sha256(data).hexdigest()
+                        if profile == "headless" and rel == omit:
+                            return
+                        if profile == "headless" and rel == stale_runtime:
+                            data += b"\n"
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
@@ -502,7 +575,10 @@ class CuaInventoryTest(unittest.TestCase):
                     add(tar, base + "node_modules/@deepseek-ai/dsh-" + package + "/" + path,
                         b"stale" if key == stale else b"reviewed")
             for profile in ("web", "headless"):
-                config = "- id: android-phone-control\n"
+                config = ("- insert:\n    - id: android-phone-control\n"
+                          "      name: '@dsh-android/dsh-android-phone-control'\n      config:\n")
+                if wrong_row:
+                    config = config.replace("id: android-phone-control", "id: dummy")
                 plugin = f"{home}{profile}/node_modules/@dsh-android/dsh-android-phone-control/"
                 active = "lib/android-cua-production.mjs" if packaged_managed else "lib/android-cua.mjs" if packaged else "lib/index.js"
                 pkg = {"name": "@dsh-android/dsh-android-phone-control", "type": "module",
@@ -512,9 +588,9 @@ class CuaInventoryTest(unittest.TestCase):
                 add(tar, plugin + "package.json", json.dumps(pkg).encode())
                 add(tar, plugin + "lib/index.js", b"export * from './legacy.js'")
                 if packaged:
-                    config += f"    androidCuaProfile: {'managed-rc2' if packaged_managed else 'virtual-rc2'}\n    screenId: {packaged}\n"
+                    config += f"        androidCuaProfile: {'managed-rc2' if packaged_managed else 'virtual-rc2'}\n        screenId: {packaged}\n"
                     if timings:
-                        config += "    traceTimings: true\n"
+                        config += "        traceTimings: true\n"
                     config += "- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n"
                     implementation = b"@deepseek-ai/dsh-cua android:private-native-control"
                     if bad_impl:
@@ -523,6 +599,8 @@ class CuaInventoryTest(unittest.TestCase):
                     add(tar, plugin + "lib/virtual.mjs", b"fixture")
                     if packaged_managed:
                         add(tar, plugin + "lib/android-cua-production.mjs", b"import './android-cua.mjs'")
+                        add(tar, plugin + "lib/native-bridge.js", b"import './native-client.js'")
+                        add(tar, plugin + "lib/native-client.js", b"fixture")
                 add(tar, f"{home}{profile}/cordis.patch.yml", config.encode())
             if packaged:
                 for peer in ("dsh-cua", "dsh-computer-use"):
@@ -535,7 +613,7 @@ class CuaInventoryTest(unittest.TestCase):
                     tar.addfile(entry)
         bytes_.seek(0)
         with tarfile.open(fileobj=bytes_, mode="r|") as tar:
-            return check_engine(tar, "arm64", version, assets, target, timings, managed=managed)
+            return check_engine(tar, "arm64", version, assets, target, timings, managed=managed, compiled=compiled)
 
     def test_rc5_checks_terminal_code_and_rejects_mixed_packages_and_cua(self):
         args = dict(version="0.3.0-rc.5", target="", packaged="", timings=False)
@@ -590,6 +668,18 @@ class CuaInventoryTest(unittest.TestCase):
                 self.check(**args, **modes)
         with self.assertRaisesRegex(ValueError, "wrong active Android provider"):
             self.check(**args, managed=True, packaged_managed=True, bad_exports=True)
+
+    def test_managed_both_profiles_have_current_compiled_imports_and_bound_config(self):
+        args = dict(target="virtual-1", packaged="virtual-1", timings=False, managed=True, packaged_managed=True)
+        expected = set(verifier["MANAGED_RUNTIME"]) | {"cordis.patch.yml"}
+        self.assertEqual(set(self.check(**args)["androidCua"]["compiled"]), expected)
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            self.check(**args, wrong_row=True)
+        for path in expected:
+            with self.subTest(path=path, case="stale"), self.assertRaisesRegex(ValueError, "stale managed|configuration"):
+                self.check(**args, stale_runtime=path)
+            with self.subTest(path=path, case="missing"), self.assertRaisesRegex(ValueError, "missing"):
+                self.check(**args, omit=path)
 
     def test_cua_manifest_cannot_point_back_to_legacy_or_import_it(self):
         for wrong in ("bad_main", "bad_exports"):

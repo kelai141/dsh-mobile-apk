@@ -1,10 +1,38 @@
 package com.dsharnessmobile.shell.nativecontrol
 
+import com.dsharnessmobile.shell.ScreenScope
+import com.dsharnessmobile.shell.ScreenTargets
 import org.json.JSONObject
 
+/** Before Android 11, only Accessibility's default-display windows can be
+ * attributed to a screen. A connected shell is not a CUA reader there. */
+internal class CuaPlatform(apiLevel: Int) {
+  val realAccessibilityOnly = apiLevel < 30
+
+  // Never widen virtual-only into real. "All" keeps its stored preference,
+  // while discovery and native dispatch see only the usable subset.
+  fun effectiveScope(scope: ScreenScope): ScreenScope =
+    if (realAccessibilityOnly && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope
+
+  fun status(enabled: Boolean, revision: String, scope: ScreenScope, accessibility: Boolean, shell: Boolean): CuaRuntimeStatus {
+    val effective = effectiveScope(scope)
+    val ready = if (realAccessibilityOnly) accessibility && effective.allows(ScreenTargets.REAL) else accessibility || shell
+    return CuaRuntimeStatus(enabled, ready, revision, effective, realAccessibilityOnly)
+  }
+}
+
 /** Discovery is not authorization. The actual gate still checks Rust, the display and the lease. */
-internal data class CuaRuntimeStatus(val enabled: Boolean, val connectorReady: Boolean, val revision: String) {
+internal data class CuaRuntimeStatus(
+  val enabled: Boolean, val connectorReady: Boolean, val revision: String,
+  val scope: ScreenScope = ScreenScope.VIRTUAL_ONLY,
+  private val realAccessibilityOnly: Boolean = false,
+) {
   fun admits(value: String?) = enabled && connectorReady && value != null && revision == value
+  fun allows(screen: String) = enabled && connectorReady &&
+    (screen == ScreenTargets.REAL || screen == ScreenTargets.VIRTUAL) && scope.allows(screen)
+  fun admits(value: String?, screen: String) = admits(value) && allows(screen)
+  fun admits(value: String?, screen: String, reader: String?) =
+    admits(value, screen) && (!realAccessibilityOnly || reader == "a11y")
   fun response() = JSONObject().put("protocolVersion", 1).put("ok", true).put("executed", "no")
     .put("screenId", JSONObject.NULL).put("code", "cua-status").put("enabled", enabled)
     .put("connectorReady", connectorReady).put("revision", revision)
@@ -46,13 +74,13 @@ internal fun cuaCanBegin(allowed: Boolean, systemGranted: Boolean, bound: Boolea
   allowed && systemGranted && !bound && !pending && retryDue
 
 /** A managed CUA target binds all package operations to one verified tree reader. */
-internal fun a11yOperations(managedVirtual: Boolean, gestures: Boolean, screenshots: Boolean,
+internal fun a11yOperations(managed: Boolean, gestures: Boolean, screenshots: Boolean,
   global: Boolean, tree: Boolean): List<String> = buildList {
-  if (!managedVirtual && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
+  if (!managed && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
   // No valid A11y tree = shell may own the entire bound target. A free-standing A11y
   // screenshot would win Rust's A11yPreferred selection and violate the shell reader.
-  if (screenshots && (!managedVirtual || tree)) addAll(listOf("screenshot", "readRegion"))
-  if (global && (!managedVirtual || tree)) add("global")
+  if (screenshots && (!managed || tree)) addAll(listOf("screenshot", "readRegion"))
+  if (global && !managed) add("global")
   if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
 }
 
@@ -61,6 +89,44 @@ internal fun cuaPassiveDisplayBits(raw: Int): Int {
   if (raw < 0) return 0
   val allowed = raw and (2 or 4 or 8)
   return if (allowed and 2 == 0) allowed and 4.inv() else allowed
+}
+
+/** One metadata observation after losing an already verified real window. The
+ * delay and queue time share an absolute budget. No new thread or repeating job. */
+internal class CuaRealRecheck(
+  private val now: () -> Long,
+  private val defer: (Long, Runnable) -> Unit,
+) {
+  private val pending = java.util.concurrent.atomic.AtomicBoolean()
+
+  fun enqueue(running: () -> Boolean, task: (Long, () -> Boolean) -> Unit) {
+    if (!running() || !pending.compareAndSet(false, true)) return
+    val delay = 250L
+    val deadline = now() + delay + 2_250L
+    val current = { running() && now() < deadline }
+    try {
+      defer(delay, Runnable {
+        try {
+          if (current()) task(deadline, current)
+        } finally { pending.set(false) }
+      })
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+      pending.set(false)
+    }
+  }
+}
+
+/** Check the same owner and live grant around the one passive RPC. Recheck
+ * cheap local conditions after authorization, which can itself block on Binder. */
+internal fun recheckCuaReal(
+  facts: NativeShizukuFacts, loss: NativeShizukuFacts.RealLoss, ticket: LinkToken,
+  current: () -> Boolean, authorized: () -> Boolean, probe: () -> Int,
+) {
+  fun valid() = facts.canRecoverReal(loss, ticket) && current()
+  fun admitted() = valid() && authorized() && valid()
+  if (!admitted()) return
+  val bits = probe()
+  if (admitted()) facts.onCuaRealCapabilities(ticket, bits, loss)
 }
 
 /** Old v6 transactions may lack the newer handshake. Only a known unimplemented method
@@ -81,18 +147,25 @@ internal data class PreparedCuaTarget(
 
 /** Deduplicate concurrent initial readiness requests. A late old target cannot replace a new allocation. */
 internal class PreparedCuaObservation {
-  private val latest = java.util.concurrent.atomic.AtomicReference<PreparedCuaTarget?>()
-  fun begin(target: PreparedCuaTarget): Boolean {
+  private var latest: PreparedCuaTarget? = null
+  private var running = false
+  @Synchronized fun begin(target: PreparedCuaTarget): Boolean {
     if (target.displayId <= 0 || target.allocationId <= 0) return false
-    while (true) {
-      val previous = latest.get()
-      if (previous == target || previous != null && (target.allocationId < previous.allocationId ||
-          target.consent < previous.consent || target.generation < previous.generation || target.epoch < previous.epoch ||
-          target.readinessEpoch < previous.readinessEpoch)) return false
-      if (latest.compareAndSet(previous, target)) return true
-    }
+    val previous = latest
+    if (previous != null && ((previous == target && running) ||
+        target.allocationId < previous.allocationId || target.consent < previous.consent ||
+        target.generation < previous.generation || target.epoch < previous.epoch ||
+        target.readinessEpoch < previous.readinessEpoch)) return false
+    latest = target
+    running = true
+    return true
   }
-  fun current(target: PreparedCuaTarget) = latest.get() == target
+  @Synchronized fun current(target: PreparedCuaTarget) = running && latest == target
+  @Synchronized fun finish(target: PreparedCuaTarget) {
+    // Keep the high-water mark. Only the completed attempt may release its own
+    // slot, so stale workers cannot cancel a newer allocation's observation.
+    if (latest === target) running = false
+  }
 }
 
 /** Do not wait for the 10s steady heartbeat after showing a new window. This loop is
@@ -103,7 +176,9 @@ internal fun refreshPreparedCuaReadiness(
   now: () -> Long, current: () -> Boolean, pause: (Long) -> Unit, probe: (Long) -> Boolean,
   finish: Long = now() + CUA_FIRST_WINDOW_BUDGET_MS,
 ): Boolean {
-  for (delay in listOf(0L, 150L, 400L, 800L)) {
+  // Fast negative probes must still cover a window first exposed after 2–3s.
+  // Keep the same absolute budget for slow Binder calls and queued work.
+  for (delay in longArrayOf(0L, 150L, 400L, 800L, 800L, 800L, 400L)) {
     if (!current() || finish - now() <= delay) return false
     if (delay > 0) pause(delay)
     if (!current() || now() >= finish) return false

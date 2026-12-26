@@ -152,5 +152,8 @@ interface ShizukuUserService {
     /** Optional v6: actual window root (tree + node action path) and exact display capture-token metadata.
      * No screenshot pixels, editor content, or coordinate injection. */
     int cuaVirtualCapabilities(int displayId, String alias, long deadlineMs) = 24;
+    /** Optional v6 metadata for the explicitly permitted real display only.
+     * Older services do not provide this evidence and must not be treated as readers. */
+    int cuaRealCapabilities(long deadlineMs) = 25;
 }
 

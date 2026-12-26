@@ -116,6 +116,18 @@
       }
     },
     {
+      "id": "managed-cua-screen-consent",
+      "holder": "壳侧 PhoneControlCua 持有总开关和同意代次，ScreenScopePrefs 保存屏幕范围。插件仅持有本次会话的授权与目标句柄。",
+      "writePath": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/PhoneControlCua.kt",
+      "sourceOfTruth": "AndroidBridge.setPhoneControlStatus 与 setScreenScope 写入的偏好、实际显示分配、无障碍服务绑定、Shizuku 进程授权，以及上游会话策略。",
+      "syncPath": "PhoneControlCua.set / setScope 更新代次并取消过期观察。getCapabilities 返回可选目标，getApp 按真实屏和虚屏分开授权。读取与派发前核对屏幕、显示代次、通道和会话权限，目标丢失或切换后需要新句柄。",
+      "evidence": {
+        "kind": "grep",
+        "file": "dsh-mobile-apk/plugins/dsh-android-phone-control/cua-rc2/test/provider.test.mjs",
+        "pattern": "all screens remain separately authorized"
+      }
+    },
+    {
       "id": "shizuku-privileged-channel",
       "holder": "壳侧（ShizukuTransport / ShizukuUserService / NativeShizukuFacts）+ 原生执行宿主 NativeControlRuntime",
       "writePath": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/ShizukuTransport.kt",

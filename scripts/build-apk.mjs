@@ -28,9 +28,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { mkdirSync, existsSync, rmSync, copyFileSync, cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { assembleApk, verifyApks } from './build-apk-engine.mjs'
+import { BROWSER_TARGET } from './lib/browser-syntax-target.mjs'
 import './lib/apk-node-runtime.cjs'
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-/** Python 命令名：Windows 用 python，Linux/WSL 用 python3，与 build-snapshot-013.mjs 一致。 */
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
 const apkDir = process.env.DSH_APK_DIR || ROOT
 
@@ -351,14 +351,14 @@ try {
     //     使后续构建误用临时降级结果。
     // 故：需要产物级降级的 vendor 三源先复制到 work 下的**暂存副本**再降级，并把暂存路径交给
     // combo 预计算与 inject-all（两处必须同一份，否则 combo 键与注入内容不一致）。
-    // 我方 3 个带 client bundle 的包已在自己构建源里钉了 chrome87（tsdown.client.ts / build-client.mjs），
+    // 内置 client bundle 使用各自构建脚本中与门禁共享的浏览器目标（tsdown.client.ts / build-client.mjs），
     // 不在此处重复降级（重复降级会制造镜像漂移，且无收益）。
     //
     // **顺序硬约束**：必须在 combo 预计算之前——combo 缓存键 = sha256(client.js)，实测同一棵树
     // 「先算 combo」与「降级后再算」的键集合仅 49/62 重叠（13 条键随降级改变）；顺序反了这 13 条
     // 必然 miss（fail-open 静默回退，启动收益归零）。
     // **权威判据仍在下游**：注入完成后的 `--scan <注入后 tar>` 才是判红点，本步只负责把产物改成合规形态。
-    log('浏览器语法下限：注入段降级（暂存副本，chrome87）…')
+    log(`浏览器语法下限：注入段降级（暂存副本，${BROWSER_TARGET}）…`)
     const degradeStaged = join(work, 'degrade-src')
     mkdirSync(degradeStaged, { recursive: true })
     // 默认指向**原源目录**（表示「不降级」）；只有真的降级成功才改指向暂存副本。
@@ -436,7 +436,7 @@ try {
   log('门禁：浏览器语法下限（AST + 双 arm 差分）…')
   run('node', [gate('check-browser-syntax-floor.mjs'), '--scan', snapIn])
   // 同一条产物的第二个方向的证据（0.2.2-rc.1 适配补）：上面那门的判据 2 只证明「不低于 esbuild 的
-  // 口径」，而 esbuild 在 chrome87 下不降类字段（门自己标注过这个边界）。这里用真解析器按 ES2021
+  // 口径」，不能代替对实际输出的语法检查。这里用真解析器按 ES2021
   // 档位逐文件 parse——解析失败即老内核解析期抛 SyntaxError、整模块一行不执行。
   log('门禁：浏览器 ES2021 可解析…')
   run('node', [gate('check-browser-parse-floor.mjs'), '--scan', snapIn])

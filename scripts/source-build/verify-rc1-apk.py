@@ -46,8 +46,15 @@ def check_cua93_source(abi, version, source, env):
             "invalid managed CUA93 provenance or configuration")
 
 
-def check_manifest(text, preview2=False, cua91=False, cua92=False, cua93=False):
-    require(sum((preview2, cua91, cua92, cua93)) <= 1, "mixed candidate identity")
+def check_local_cua_source(abi, version, source, head, env):
+    require(abi in ("arm64", "x86_64") and version == "0.3.0-rc.2" and env.get("GITHUB_ACTIONS") != "true"
+            and re.fullmatch("[a-f0-9]{40}", source) and source == head
+            and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
+            "invalid local managed CUA provenance or configuration")
+
+
+def check_manifest(text, preview2=False, cua91=False, cua92=False, cua93=False, local_cua=False):
+    require(sum((preview2, cua91, cua92, cua93, local_cua)) <= 1, "mixed candidate identity")
     code, name = (90, "0.15.0-preview-2") if preview2 else (87, "0.15.0-preview-test2")
     if cua92:
         code, name = 92, "0.15.0-preview-cua-test92"
@@ -55,6 +62,8 @@ def check_manifest(text, preview2=False, cua91=False, cua92=False, cua93=False):
         code, name = 93, "0.15.0-preview-cua-test93"
     if cua91:
         code, name = 91, "0.15.0-preview-cua-test91"
+    if local_cua:
+        code, name = 94, "0.15.0-preview-cua-local94"
     package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
     for field in ("name='com.dsharnessmobile.shell'", f"versionCode='{code}'", f"versionName='{name}'"):
         require(field in package.split(), "wrong APK identity: " + field)
@@ -101,7 +110,19 @@ def check_managed_manifest(xmltree):
     require(len(values) == 1 and value.fullmatch(values[0]), "managed CUA Android flag is not true")
 
 
-def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, managed=False):
+MANAGED_RUNTIME = ("package.json", "lib/android-cua-production.mjs", "lib/android-cua.mjs",
+                   "lib/virtual.mjs", "lib/native-bridge.js", "lib/native-client.js")
+
+
+def managed_inputs(root):
+    # These are the compiled entry and its local imports. A package manifest
+    # alone does not ensure that both profiles can actually load the provider.
+    plugin = root / "plugins/dsh-android-phone-control"
+    return {name: digest(plugin / name) for name in MANAGED_RUNTIME} | {
+        "cordis.patch.yml": digest(root / "scripts/profile-web.cordis.patch.yml")}
+
+
+def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, managed=False, compiled=None):
     prefix = "usr/lib/node_modules/@deepseek-ai/dsh/"
     native = "android_arm64" if abi == "arm64" else "android_x64"
     koffi = "@koromix/koffi-" + native.replace("_", "-")
@@ -156,6 +177,11 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
     cua_entries = {pkg + "lib/android-cua.mjs" for pkg in phone_packages}
     managed_entries = {pkg + "lib/android-cua-production.mjs" for pkg in phone_packages}
     cua_members = cua_entries | managed_entries | {pkg + "lib/virtual.mjs" for pkg in phone_packages}
+    managed_files = {}
+    if managed:
+        require(compiled and set(compiled) == set(MANAGED_RUNTIME) | {"cordis.patch.yml"}, "missing managed build inputs")
+        managed_files = {pkg + name: compiled[name] for pkg in phone_packages for name in MANAGED_RUNTIME}
+        cua_members.update(managed_files)
     cua_peers = {f"{profile_root}node_modules/@deepseek-ai/dsh-{kind}":
                  f"{prefix}node_modules/@deepseek-ai/dsh-{kind}" for kind in ("cua", "computer-use")}
     seen_cua = set()
@@ -179,6 +205,11 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
                 for row in ("ui-cua", "cua-runtime"):
                     require(f"- id: {row}\n  disabled: true" in text, "desktop CUA not disabled")
             profile_digests[name] = sha256(content).hexdigest()
+            if managed:
+                row = ("    - id: android-phone-control\n      name: '@dsh-android/dsh-android-phone-control'\n"
+                       "      config:\n        androidCuaProfile: managed-rc2\n        screenId: virtual-1\n")
+                require(text.count(row) == 1 and profile_digests[name] == compiled["cordis.patch.yml"],
+                        "wrong managed CUA configuration or profile: " + name)
         if name in phone_manifests | legacy_entries | cua_members | set(cua_peers):
             require(name not in seen_cua, "duplicate Android CUA entry")
             seen_cua.add(name)
@@ -188,19 +219,20 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
                         "wrong Android CUA peer link")
             elif name not in cua_peers:
                 require(entry.isfile() and 0 < entry.size < 1 << 20, "invalid Android CUA provider entry")
+                code = tar.extractfile(entry).read()
+                if name in managed_files:
+                    require(sha256(code).hexdigest() == managed_files[name], "stale managed CUA file: " + name)
                 if name in phone_manifests:
-                    pkg = json.load(tar.extractfile(entry))
+                    pkg = json.loads(code)
                     active = "lib/android-cua-production.mjs" if managed else "lib/android-cua.mjs" if cua_screen else "lib/index.js"
                     require(pkg.get("name") == "@dsh-android/dsh-android-phone-control"
                             and pkg.get("type") == "module" and pkg.get("main") == active
                             and pkg.get("exports") == {".": "./" + active, "./package.json": "./package.json"},
                             "wrong active Android provider manifest: " + name)
                 elif name in managed_entries:
-                    code = tar.extractfile(entry).read()
                     require(managed and b"registerPhoneControlTools" not in code and b"./index.js" not in code
                             and b"./android-cua.mjs" in code, "wrong managed Android CUA entry: " + name)
                 elif name in cua_entries:
-                    code = tar.extractfile(entry).read()
                     require(b"registerPhoneControlTools" not in code and b"./index.js" not in code
                             and b"@deepseek-ai/dsh-cua" in code and b"android:private-native-control" in code,
                             "wrong Android CUA implementation: " + name)
@@ -235,6 +267,8 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
         require(set(profile_digests) == profiles and seen_cua == phone_manifests | legacy_entries | (cua_members if managed else cua_members - managed_entries) | set(cua_peers),
                 "missing Android CUA profile, provider files, or peer links")
         checked["androidCua"] = {"screenId": cua_screen, "traceTimings": cua_timings, "profiles": profile_digests, "mode": "managed-rc2" if managed else "virtual-rc2"}
+        if managed:
+            checked["androidCua"]["compiled"] = compiled
     else:
         require(not any(name.endswith(("/android-cua.mjs", "/android-cua-production.mjs", "/virtual.mjs")) for name in seen_cua),
                 "unexpected Android CUA provider files")
@@ -300,7 +334,7 @@ def main():
     require(proof["overlay"] == digest(Path("scripts/snapshot-config/engine-overlay.json"))
             and proof["contract"] == digest(Path("scripts/contract.json")), "inputs changed after verification")
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
-    aapt = max((p for p in tools.glob("*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
+    aapt = max((p for p in tools.glob("*/aapt2.exe" if os.name == "nt" else "*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
                key=lambda p: tuple(map(int, p.parent.name.split("."))))
     preview2 = os.environ.get("DSH_RC2_PREVIEW_2") == "true"
     if preview2:
@@ -317,9 +351,22 @@ def main():
     cua93 = os.environ.get("DSH_RC2_CUA93") == "true"
     if cua93:
         check_cua93_source(abi, lock["version"], source, os.environ)
-    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True), preview2, cua91, cua92, cua93)
+    local_cua = os.environ.get("DSH_RC2_CUA_LOCAL") == "true"
+    if local_cua:
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        check_local_cua_source(abi, lock["version"], source, head, os.environ)
+    hosted_cua = os.environ.get("DSH_RC2_CUA94") == "true"
+    if hosted_cua:
+        require(lock["version"] == "0.3.0-rc.2" and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1"
+                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid CUA94 configuration")
+        subprocess.run(["node", "scripts/source-build/check-cua94-dispatch.mjs", abi, source], check=True)
+        proof["dispatch"] = {"expectedSha": os.environ["DSH_CUA94_EXPECTED_SHA"],
+                             "workflow": os.environ["GITHUB_WORKFLOW_REF"], "runId": os.environ["GITHUB_RUN_ID"]}
+    managed = cua92 or cua93 or local_cua or hosted_cua
+    identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True),
+                              preview2, cua91, cua92, cua93, local_cua or hosted_cua)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
-    if cua92 or cua93:
+    if managed:
         check_managed_manifest(subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True))
         proof["managedAndroidFlag"] = True
     node = json.loads(Path(f".deploy-tmp/{'arm64' if abi == 'arm64' else 'x64'}-base/node-candidate.json").read_text())
@@ -345,14 +392,15 @@ def main():
         with archive.open("assets/snapshot.tar.xz") as raw, tarfile.open(fileobj=raw, mode="r|xz") as tar:
             engine = check_engine(tar, abi, lock["version"], assets["assets"],
                                   os.environ.get("DSH_CUA_EXPECTED_SCREEN", ""),
-                                  os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "true", managed=cua92 or cua93)
+                                  os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "true", managed=managed,
+                                  compiled=managed_inputs(Path.cwd()) if managed else None)
     proof.update(stage="apk-not-device-tested", apkSha256=node["apkSha256"], nodeVersion=node["version"],
                  node=node, engine=engine, native=native, licenseAssets=licenses, minSdk=28,
                  upstreamAssets=assets["assets"])
     out.mkdir()
     shutil.copyfile(apk, out / apk.name)
     require(digest(out / apk.name) == proof["apkSha256"], "copy changed")
-    if cua91 or cua92 or cua93:
+    if cua91 or managed:
         (out / "SHA256SUMS").write_text(f'{proof["apkSha256"]}  {apk.name}\n')
     (out / "rc1-proof.json").write_text(json.dumps(proof, indent=2) + "\n")
 

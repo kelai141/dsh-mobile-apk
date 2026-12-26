@@ -1,0 +1,81 @@
+name: 原生 CUA 双 ABI 测试包（Code94）
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 本仓 main 当前提交的完整 40 位小写 SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'kelai141/dsh-mobile-apk' && !github.event.repository.fork && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64, x86_64]
+    env:
+      DSH_RC2_CUA94: 'true'
+      DSH_CUA94_EXPECTED_SHA: ${{ inputs.expected_sha }}
+      DSH_CUA94_ABI: ${{ matrix.abi }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: 拉取大文件前核对主干、工作流和输入 SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/source-build/check-cua94-dispatch.mjs "$DSH_CUA94_ABI"
+          test "$(git rev-parse refs/remotes/origin/main)" = "$GITHUB_SHA"
+          git lfs install --local
+          git lfs pull --include="base/base-usr-arm64.tar.xz,base/base-usr-x86_64.tar.xz,base/base-dsh.tar.xz"
+          node scripts/require-lfs-materialized.mjs base/base-usr-{arm64,x86_64}.tar.xz base/base-dsh.tar.xz
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: 准备仓内锁定的 NDK、Rust 和 Android 目标
+        run: node scripts/source-build/setup-apk-native.mjs "$DSH_CUA94_ABI"
+      - name: 仅下载锁定的 Bionilux 正式依赖
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=kelai141/dsh-bionilux
+          lock=scripts/source-build/harness-rc1.json
+          tag=$(jq -er '.bionilux.tag' "$lock")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')" = true
+          test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$(jq -er '.bionilux.source' "$lock")"
+          gh release download "$tag" --repo "$repo" --dir "$RUNNER_TEMP/cua94/loaders" \
+            --pattern bionilux-loader-aarch64.so --pattern bionilux-loader-x86_64.so \
+            --pattern SHA256SUMS --pattern BUILD_INFO.json --pattern linux-release.json
+
+      - name: 构建并核验本次提交的 Code94 测试包
+        id: candidate
+        shell: bash
+        run: bash scripts/source-build/build-managed-cua-local.sh --work-dir "$RUNNER_TEMP/cua94" --abi "$DSH_CUA94_ABI"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsh-mobile-apk-${{ matrix.abi }}-cua-v94
+          path: |
+            ${{ steps.candidate.outputs.directory }}/*.apk
+            ${{ steps.candidate.outputs.directory }}/SHA256SUMS
+            ${{ steps.candidate.outputs.directory }}/rc1-proof.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

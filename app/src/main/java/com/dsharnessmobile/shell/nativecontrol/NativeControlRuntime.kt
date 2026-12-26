@@ -38,6 +38,7 @@ internal object NativeControlRuntime {
           NativeEnvironmentExecution(app, NativePrivilegeExecution(app, androidExecution)))
         if (epoch != desiredEpoch.get()) opened.close() else {
           host = opened
+          activeEpoch = epoch
           observation = observer.scheduleWithFixedDelay({
             if (epoch == desiredEpoch.get()) runCatching {
               // Preparation is separate from the nonblocking facts reader and never prompts.
@@ -58,9 +59,20 @@ internal object NativeControlRuntime {
     }
   }
 
+  @Volatile private var activeEpoch: Long? = null
+  private val realRecheck = CuaRealRecheck({ android.os.SystemClock.elapsedRealtime() }) { delay, task ->
+    observer.schedule(task, delay, TimeUnit.MILLISECONDS)
+  }
+
+  internal fun scheduleRealRecheck(task: (Long, () -> Boolean) -> Unit) {
+    val epoch = activeEpoch ?: return
+    realRecheck.enqueue({ epoch == desiredEpoch.get() && activeEpoch == epoch }, task)
+  }
+
   fun stop() {
     desiredEpoch.incrementAndGet()
     lifecycle.execute {
+      activeEpoch = null
       observation?.cancel(true)
       observation = null
       ShizukuTransport.stopCuaPending()

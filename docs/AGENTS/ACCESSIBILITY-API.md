@@ -180,6 +180,5 @@ phone-control 的私有 Unix socket 到 `NativeControlRuntime`，没有 HTTP 长
 待办：① 无障碍服务输入连接（API 33+）按需再评估，当前聚焦编辑器输入由 Shizuku `ACTION_SET_TEXT` 承担；
 ② 长按已接，展开/折叠/复制/翻页/拖拽等节点动作仍未暴露给模型；③ `takeScreenshotOfWindow`(34) 单窗口观察未接；
 ④ 多窗口：`getWindowsOnAllDisplays()` 与兼容 `WindowPick` 已在代码里，真正的原生窗口选择仍需设备验证；
-⑤ API<30 只支持真实屏 display 0，虚拟屏直接回 `target-unsupported`（`NativeAccessibilityPlatform` 的 API 30 分支），
-低版本真机行为未验。
+⑤ API<30 只支持真实屏 display 0，虚拟屏直接回 `target-unsupported`。托管 CUA 的能力探测、取树和按节点执行均从仅返回默认屏的 [getWindows()](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#getWindows()) 选窗口。[getRootInActiveWindow()](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#getRootInActiveWindow()) 可能来自另一逻辑屏，仅旧版适配保留。API 28、29 即使 Shizuku 已连接，也没有可用的托管树读取接口。仅当用户范围包含真实屏且无障碍在线时，托管 CUA 才可加载。API 30 起按显示编号与窗口编号核对。低版本真机行为未验。
 完整缺口清单维护在 `known-gaps.md`（本文件只登记 API 参考与实现映射）。

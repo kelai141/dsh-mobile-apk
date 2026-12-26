@@ -128,8 +128,8 @@ class NativeShizukuFactsTest {
 
     val base = "app/src/main/java/com/dsharnessmobile/shell/"
     val read = repoFile(base+"PhoneControlCua.kt").readText().substringAfter("private fun read(")
-      .substringBefore("private fun Binding.ready(")
-    assertTrue(read.contains("val shell = ShizukuTransport.cachedCuaShellIdentity()"))
+      .substringBefore("private fun Binding.runtimeStatus(")
+    assertTrue(read.contains("val shell = if (platform.realAccessibilityOnly) null else ShizukuTransport.cachedCuaShellIdentity()"))
     assertFalse(read.contains("NativeShizukuFacts.shared.cuaShellIdentity()"))
     val snapshot = repoFile(base+"ShizukuTransport.kt").readText().substringAfter("internal fun cachedCuaShellIdentity(")
       .substringBefore("internal fun cuaAlreadyAuthorizedShell(")
@@ -242,11 +242,12 @@ class NativeShizukuFactsTest {
     assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{
       attempts++; false
     }))
-    assertEquals(4,attempts)
+    assertEquals(7,attempts)
     assertTrue(now - start < CUA_FIRST_WINDOW_BUDGET_MS)
+    assertTrue(now - start >= 3_000L)
     // A queued request that starts after its original deadline performs no work.
     assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{attempts++; true},finish=now))
-    assertEquals(4,attempts)
+    assertEquals(7,attempts)
     // A positive probe arriving at its deadline cannot become a positive readiness assertion.
     val lateAt = now
     assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{deadline ->
@@ -286,6 +287,26 @@ class NativeShizukuFactsTest {
     assertFalse(state.begin(changedMaster.copy(allocationId=0)))
   }
 
+  @Test fun lateWindowAndFreshSameAllocationRequestDoNotWaitForTheHeartbeat() {
+    val state = PreparedCuaObservation()
+    val first = PreparedCuaTarget(42,7,1,1,1)
+    assertTrue(state.begin(first))
+    assertFalse(state.begin(first.copy()))
+    assertFalse(refreshPreparedCuaReadiness({now},{state.current(first)},{now += it},{false}))
+    state.finish(first)
+    val renewed = first.copy()
+    assertTrue(state.begin(renewed))
+    state.finish(first)
+    val started = now
+    assertTrue(refreshPreparedCuaReadiness({now},{state.current(renewed)},{now += it},{now - started >= 3_000L}))
+    val next = first.copy(displayId=43,allocationId=8)
+    assertTrue(state.begin(next))
+    state.finish(renewed)
+    assertTrue(state.current(next))
+    state.finish(next)
+    assertFalse(state.begin(first))
+  }
+
   @Test fun firstWindowProductionUsesOneExactMetadataProducerAndNoSeedReplay() {
     val root = "app/src/main/java/com/dsharnessmobile/shell/"
     val shell = repoFile(root+"ShizukuTransport.kt").readText()
@@ -293,6 +314,7 @@ class NativeShizukuFactsTest {
       .substringBefore("internal fun observeBoundCua(")
     assertTrue(initial.contains("synchronized(cuaPrepared)"))
     assertTrue(initial.contains("cuaPrepared.begin(target)"))
+    assertTrue(initial.contains("cuaPrepared.finish(target)"))
     assertTrue(initial.contains("VdisplayController.isNativeDisplayAllocationCurrent(\"virtual-1\", id, allocation)"))
     assertTrue(initial.contains("cuaBindingAllowed(app, consent)"))
     assertTrue(initial.contains("CUA_FIRST_WINDOW_BUDGET_MS"))
@@ -318,7 +340,9 @@ class NativeShizukuFactsTest {
     assertTrue(phone.contains("refreshPreparedCua(c.applicationContext, token)"))
     val tree = repoFile(root+"NativeShizukuTree.kt").readText().substringAfter("fun virtualWindowCapabilities(")
       .substringBefore("fun interface Cancellation")
-    assertTrue(tree.contains("Build.VERSION.SDK_INT >= 34 && (lastManagedUi.get() !== ui || lastManagedDisplayId != displayId)"))
+    assertTrue(tree.contains("lastManagedUi.get() !== ui"))
+    assertTrue(tree.contains("Build.VERSION.SDK_INT >= 34 && displayId !in managedDisplays"))
+    assertTrue(tree.contains("managedDisplays.removeAll { it > 0 }"))
     assertTrue(tree.contains("ui.clearCache()"))
     assertTrue(tree.contains("val selected = selectWindow(ui, displayId)"))
   }
@@ -338,6 +362,132 @@ class NativeShizukuFactsTest {
     assertEquals(2,probe({ throw IllegalStateException("legacy unimplemented") },true))
     assertEquals(0,probe({ throw IllegalStateException("legacy unimplemented") },true,false))
     assertEquals(2,oldCalls)
+  }
+
+  @Test fun realMetadataStaysSeparateFromVirtualAndNeverAuthorizesFocusedOrPointInput() {
+    val token = healthy()
+    facts.onRealTapCapability(token,true)
+    facts.onRealTextCapability(token,true)
+    facts.onRealTreeCapability(token,true)
+    facts.onNativeFeatures(token,63)
+    assertTrue(facts.snapshot().getJSONObject("displayOperations").has("0"))
+    assertFalse(facts.snapshotForAllocations(emptyMap()).has("displayOperations"))
+    facts.onCuaRealCapabilities(token,31)
+    assertTrue(facts.snapshotForAllocations(emptyMap()).getJSONObject("displayOperations").has("0"))
+    assertFalse(facts.permitsRealTap(token))
+    assertFalse(facts.permitsRealText(token))
+    assertTrue(facts.permitsDisplay(token,0,"real","snapshot"))
+    assertTrue(facts.permitsDisplay(token,0,"real","click"))
+    assertTrue(facts.permitsDisplay(token,0,"real","setText"))
+    assertTrue(facts.permitsFeature(token,32))
+    assertTrue(facts.permitsFeature(token,8))
+    assertFalse(facts.permitsDisplay(token,0,"virtual-1","snapshot"))
+    assertFalse(facts.permitsCoordinateGesture(token,0,"real"))
+    assertFalse(facts.permitsFocusedText(token,0,"real"))
+    facts.onDisplayCapabilities(token,mapOf(42 to DisplayCapabilities("virtual-1",2,7L)))
+    assertTrue(facts.permitsDisplay(token,42,"virtual-1","snapshot"))
+    assertFalse(facts.permitsDisplay(token,42,"virtual-1","click"))
+    assertTrue(facts.permitsDisplay(token,0,"real","click"))
+    facts.onCuaRealCapabilities(token,8)
+    assertFalse(facts.permitsFeature(token,8))
+    assertFalse(facts.permitsDisplay(token,0,"real","snapshot"))
+    assertTrue(facts.permitsDisplay(token,42,"virtual-1","snapshot"))
+    facts.forgetCuaDisplays()
+    facts.onCuaRealCapabilities(token,14)
+    assertFalse(facts.permitsDisplay(token,0,"real","snapshot"))
+    assertFalse(facts.permitsDisplay(token,42,"virtual-1","snapshot"))
+    val next = facts.token()
+    assertFalse(facts.permitsDisplay(next,0,"real","snapshot"))
+    assertFalse(facts.permitsFeature(next,32))
+    facts.onCuaRealCapabilities(next,14)
+    assertTrue(facts.permitsDisplay(next,0,"real","snapshot"))
+    facts.onGranted(next,false)
+    assertFalse(facts.permitsFeature(next,32))
+  }
+
+  @Test fun realWindowLossWithdrawsTheLeaseBeforeOnePassiveRecheckWithoutTouchingVirtual() {
+    val first = healthy()
+    val identity = facts.cuaShellIdentityForBinding(1, true, 7, 7)
+    facts.onDisplayCapabilities(first, mapOf(42 to DisplayCapabilities("virtual-1", 14, 7)))
+    assertNull(facts.onCuaRealCapabilities(first, 0)) // no prior window
+    assertNull(facts.onCuaRealCapabilities(first, 14))
+    assertEquals(identity, facts.cuaShellIdentity())
+    now++
+    val loss = requireNotNull(facts.onCuaRealCapabilities(facts.token(), 0))
+    val changed = facts.cuaShellIdentityForBinding(1, true, 7, 7)
+    assertTrue(changed != null && identity != changed)
+    assertFalse(facts.permitsDisplay(first, 0, "real", "snapshot"))
+    assertTrue(facts.permitsDisplay(first, 42, "virtual-1", "snapshot"))
+    assertFalse(facts.canRecoverReal(loss, loss.link))
+
+    val work = mutableListOf<Runnable>()
+    val recheck = CuaRealRecheck({ now }) { delay, job -> assertEquals(250L, delay); work.add(job) }
+    var reads = 0
+    var checks = 0
+    fun submit() = recheck.enqueue({ true }) { deadline, current ->
+      assertEquals(2_250L, deadline - now)
+      recheckCuaReal(facts, loss, facts.token(), current, { checks++; true }, { reads++; 14 })
+    }
+    submit()
+    submit()
+    assertEquals(0, reads)
+    now += 250
+    work.single().run()
+    assertEquals(1, reads)
+    assertEquals(2, checks)
+    assertTrue(facts.permitsDisplay(first, 0, "real", "snapshot"))
+    assertTrue(facts.permitsDisplay(first, 42, "virtual-1", "snapshot"))
+    assertEquals(changed, facts.cuaShellIdentity()) // never restore the old lease
+    assertFalse(facts.canRecoverReal(loss, facts.token()))
+    val second = requireNotNull(facts.onCuaRealCapabilities(facts.token(), 0))
+    val lostAgain = facts.cuaShellIdentity()
+    assertNull(facts.onCuaRealCapabilities(facts.token(), 0))
+    assertEquals(lostAgain, facts.cuaShellIdentity())
+    now += 250
+    assertFalse(facts.canRecoverReal(second, facts.token()))
+  }
+
+  @Test fun realRecheckStopsOnExpiryConnectionChangeRevocationOrSupersedingEvidence() {
+    for (failure in listOf("stopped", "queued-too-long", "owner", "uid", "rebound", "scope", "revoked",
+      "grant-after", "stop-during-probe", "deadline", "new-positive", "new-negative", "no-root")) {
+      val f = NativeShizukuFacts(clock = { now })
+      val first = f.tokenAt(1)
+      refreshBoundCua(f, first, { true }, { true }, { true }, { true }, { true }, { 2000 }, { emptyMap() })
+      f.onCuaRealCapabilities(first, 14)
+      val loss = requireNotNull(f.onCuaRealCapabilities(first, 0))
+      val jobs = mutableListOf<Runnable>()
+      val scheduler = CuaRealRecheck({ now }) { _, job -> jobs.add(job) }
+      var running = true
+      var reads = 0
+      scheduler.enqueue({ running }) { deadline, current ->
+        recheckCuaReal(f, loss, f.token(),
+          current = { current() && failure != "owner" },
+          authorized = { failure != "uid" && !(failure == "grant-after" && reads > 0) },
+          probe = {
+            reads++
+            when (failure) {
+              "revoked" -> f.onGranted(f.token(), false)
+              "scope" -> f.forgetCuaDisplays()
+              "stop-during-probe" -> running = false
+              "deadline" -> now = deadline
+              "new-positive" -> f.onCuaRealCapabilities(f.token(), 2)
+              "new-negative" -> assertNull(f.onCuaRealCapabilities(f.token(), 0))
+            }
+            if (failure == "no-root") 0 else 14
+          })
+      }
+      now += 250
+      when (failure) {
+        "stopped" -> running = false
+        "queued-too-long" -> now += 2_250
+        "rebound" -> f.onConnectionLost(2)
+      }
+      jobs.single().run()
+      assertEquals(failure, if (failure in listOf("stopped", "queued-too-long", "owner", "uid", "rebound")) 0 else 1, reads)
+      assertEquals(failure, failure == "new-positive", f.permitsDisplay(f.token(), 0, "real", "snapshot"))
+      assertFalse(failure, f.permitsDisplay(f.token(), 0, "real", "click"))
+      assertEquals(failure, 1, jobs.size)
+    }
   }
 
   @Test fun passiveProbeNeverRunsWindowReadForRevokedOrWrongIdentity() {
