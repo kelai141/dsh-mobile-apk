@@ -30,10 +30,15 @@ test('only Android quote selections leave clearance around the selection; no oth
   for(const opts of [{bridge:false},{quote:false},{point:{x:2,y:4}}]) assert.deepEqual(place(patched,opts),place(source,opts))
 })
 test('multiline selection and clipped visual viewport use the actual visible edge',()=>{
-  assert.equal(place(patched,{line:rect(120,20),selection:rect(120,570)}).top,'38px')
+  assert.equal(place(patched,{line:rect(120,20),selection:rect(120,570)}).top,'656px')
+  assert.equal(place(patched,{line:rect(120,20),selection:rect(120,780)}).top,'656px')
+  assert.equal(place(patched,{line:rect(40,20),selection:rect(40,570)}).top,'38px')
+  assert.equal(place(patched,{line:rect(40,20),selection:rect(-80,700)}).top,'38px')
+  assert.equal(place(patched,{line:rect(40,20),selection:rect(-50,810)}).top,'656px')
   const viewport = {offsetLeft:0,width:400,offsetTop:75,height:230}
   assert.equal(place(patched,{line:rect(92,20),viewport}).top,'184px')
   assert.equal(place(patched,{line:rect(250,20),viewport}).top,'142px')
+  assert.equal(place(patched,{line:rect(115,20),selection:rect(115,130),viewport}).top,'83px')
   assert.equal(place(patched,{line:rect(600,20),viewport}).visibility,'hidden')
 })
 test('original ownership/rect anchor and idempotence; upstream drift fails loudly',()=>{

@@ -18,7 +18,12 @@ const changes = [
     // top. Stay near the passage on tall screens rather than jumping to the footer.
     'const clearance=72;if(roomBelow>=size.height+clearance)preferredY=selection.bottom+clearance;' +
     'else if(roomAbove>=size.height+clearance)preferredY=selection.top-clearance-size.height;' +
-    'else preferredY=roomBelow>=roomAbove?visible.bottom-gap-size.height:visible.top+gap;}'],
+    'else{const viewportTop=viewport?viewport.offsetTop:0;' +
+    // When neither side fits clearance+pill, place at the opposite edge from
+    // Android's native toolbar (above selection.top by default; below selection.bottom
+    // only when top lacks clearance and room remains below).
+    'const nativeFlippedBelow=roomBelow>0&&(roomAbove<=gap*2||selection.top-viewportTop<clearance);' +
+    'preferredY=nativeFlippedBelow?visible.top+gap:visible.bottom-gap-size.height;}}'],
   [mount, mount + 'const quoteViewport=view.androidBridge!==void 0?view.visualViewport:null;' +
     'quoteViewport?.addEventListener("resize",schedulePlacement);quoteViewport?.addEventListener("scroll",schedulePlacement);'],
   [unmount, unmount + 'quoteViewport?.removeEventListener("resize",schedulePlacement);quoteViewport?.removeEventListener("scroll",schedulePlacement);'],
