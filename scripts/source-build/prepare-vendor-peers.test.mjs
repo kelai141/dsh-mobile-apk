@@ -11,7 +11,7 @@ const source = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const write = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 const names = ['dshmarketplace-plugin', 'dsh-plugin-subscriptions']
-const production = '0.3.0-rc.2'
+const production = read(join(source, 'scripts/contract.json')).baseline
 const candidate = '0.3.0-rc.1'
 const target = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
 
@@ -80,7 +80,7 @@ for (const [version, env] of [
 ]) {
   test('real DSH host registration and disposal: ' + version, { skip: !process.env[env] }, t => {
     const { root, stage, contract, manifests } = fixture(t, true)
-    assert.equal(contract.baseline, production, 'run both host probes from the production tree')
+    assert.equal(contract.baseline, production, 'run the host probes from the production tree')
     if (version !== production) {
       for (const manifest of manifests) cpSync(manifest, manifest + '.before')
       stage(version === rc4.version ? rc4 : undefined)
@@ -88,7 +88,7 @@ for (const [version, env] of [
     }
     symlinkSync(resolve(process.env[env], 'node_modules'), join(root, 'node_modules'), 'junction')
     cpSync(join(import.meta.dirname, 'vendor-host-probe.mjs'), join(root, 'probe.mjs'))
-    execFileSync(process.execPath, ['probe.mjs', version], {
+    execFileSync(process.execPath, ['probe.mjs', version, production], {
       cwd: root, stdio: 'inherit', timeout: 30_000,
       env: { HOME: root, USERPROFILE: root, DSH_HOME: root, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     })

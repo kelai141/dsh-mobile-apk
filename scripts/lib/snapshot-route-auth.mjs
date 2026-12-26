@@ -13,7 +13,7 @@ with tarfile.open(sys.argv[1], 'r|*') as archive:
   if not entry.isfile() or entry.size > 16*1024*1024: raise ValueError('invalid route member: '+name)
   out[name]=archive.extractfile(entry).read().decode('utf-8')
 print(json.dumps(out))`
-  const result = spawnSync('python', ['-c', code, snapshot, JSON.stringify(members)], {
+  const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', code, snapshot, JSON.stringify(members)], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   })
   if (result.error || result.status !== 0) throw new Error(result.error?.message ?? String(result.stderr).trim())

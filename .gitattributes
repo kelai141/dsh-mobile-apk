@@ -10,6 +10,10 @@ scripts/**/*.yml text eol=lf
 scripts/**/*.sh text eol=lf
 scripts/**/*.py text eol=lf
 scripts/**/*.ps1 text eol=lf
+# These generated blocks and the PR gate self-test compare exact LF sequences.
+docs/AGENTS/DEPENDENCIES.md text eol=lf
+docs/AGENTS/RUNTIME-PATCHES.md text eol=lf
+.github/workflows/pr-gate.yml text eol=lf
 # Official patches have registered byte digests; checkout must preserve them exactly.
 scripts/patches/upstream/*.patch -text
 # Captured fixture identities and their input manifests are also byte-bound.
