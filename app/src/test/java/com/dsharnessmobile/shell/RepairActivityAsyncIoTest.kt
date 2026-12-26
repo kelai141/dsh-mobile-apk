@@ -117,10 +117,11 @@ class RepairActivityAsyncIoTest {
       repair.contains("RepairModelConfig.load("),
     )
     val open = body("openOrCreateSession")
-    assertFalse("openOrCreateSession 由 onCreate 在主线程直接调用，不得解码模型配置", open.contains("RepairModelConfig"))
+    assertFalse("openOrCreateSession 负责展示已读取的会话，不得解码模型配置", open.contains("RepairModelConfig"))
     assertTrue(
       "打开会话必须仍然创建或读取本地会话",
-      open.contains("RepairConversationStore.load") || open.contains("RepairConversationStore.create"),
+      body("onCreate").substringAfter("worker = Thread", "").contains("RepairConversationStore.create") &&
+        body("loadSession").contains("RepairConversationStore.load"),
     )
   }
 
@@ -149,13 +150,14 @@ class RepairActivityAsyncIoTest {
     )
     assertTrue("会话落盘必须交给后台写线程", save.contains("sessionWriter"))
     val destroy = body("onDestroy")
-    assertTrue(
-      "onDestroy 必须先 flush 再交还控制权，否则切后台/旋转后的最后一笔会话会丢",
-      destroy.contains("sessionWriter.flush("),
-    )
+    assertTrue(destroy.contains("saveCurrentSession(finalSave = true)"))
+    assertTrue(destroy.contains("uiCalls.close()"))
+    assertFalse("销毁不等待落盘", destroy.contains("sessionWriter.flush("))
+    assertTrue("重建应先看同一写入队列的最新内容", body("loadSession").contains("sessionWriter.latest("))
+    assertTrue(body("onCreate").indexOf("RepairConversationStore.list") > body("onCreate").indexOf("worker = Thread"))
     assertTrue(
       "写线程必须通过一个窄接口真正落盘（构造处传入 RepairConversationStore.save）",
-      repair.contains("RepairSessionWriter {") && repair.contains("RepairConversationStore.save(filesDir, session)"),
+      repair.contains("RepairSessionWriter {") && repair.contains("RepairConversationStore.save(app.filesDir, session)"),
     )
   }
 }

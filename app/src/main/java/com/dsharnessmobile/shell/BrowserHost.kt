@@ -168,6 +168,7 @@ internal class BrowserHost(
   }
 
   private val main = Handler(Looper.getMainLooper())
+  private var mainDeadline = Long.MAX_VALUE // Only accessed on the main looper.
 
   // ── 兼容档（process-suffix，WebView<114）执行位 ──────────────────────────
   /** evaluateJs 序号 → 回调（tier-2；回调统一回主线程再派发）。 */
@@ -305,7 +306,6 @@ internal class BrowserHost(
     renderer.setProjectionSize(id, size.first, size.second)
     traceOpen("ui.open.dispatched", id)
     val sent = runCatching {
-      renderer.refreshEndpoint()
       api.openTab(id, token, remoteConfig(tab, size, url))
     }.isSuccess
     if (!sent) {
@@ -385,7 +385,9 @@ internal class BrowserHost(
   private fun remoteSizeFor(tab: Tab): Pair<Int, Int> = tab.owner.lastStageSize
     ?: (dshWebView.width.coerceAtLeast(320) to dshWebView.height.coerceAtLeast(480))
 
-  private fun remoteConfig(tab: Tab, size: Pair<Int, Int>, initialUrl: String?): String = JSONObject()
+  private fun remoteConfig(tab: Tab, size: Pair<Int, Int>, initialUrl: String?, untilMs: Long? = null): String = JSONObject()
+    .put("enginePort", EngineEndpoint.port)
+    .apply { if (untilMs != null) put("untilMs", untilMs) }
     .put("widthPx", size.first).put("heightPx", size.second)
     .put("identityId", tab.identityId).put("ua", tab.identityUa)
     .put("viewportCssWidth", tab.requestedViewport?.width ?: 0)
@@ -1318,12 +1320,13 @@ internal class BrowserHost(
         return null
       }
       if (tab.pendingUiUrl != null) return null
-      rh.refreshEndpoint()
       val size = remoteSizeFor(tab)
       val id = registerRemoteTab(tab)
-      val result = runCatching { rh.renderer?.ensureTab(id, root.windowToken, remoteConfig(tab, size, initialRemoteUrl)) }
-        .getOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() }
-      if (result == null || !result.optBoolean("ok")) {
+      val request = BrowserCallWindow.sync(mainDeadline, SystemClock::elapsedRealtime)
+      val result = if (request.expired()) null else runCatching {
+        rh.renderer?.ensureTab(id, root.windowToken, remoteConfig(tab, size, initialRemoteUrl, request.expiresAt))
+      }.getOrNull()?.let { runCatching { JSONObject(it) }.getOrNull() }
+      if (request.expired() || result == null || !result.optBoolean("ok")) {
         forgetRemoteTab(tab)
         runCatching { rh.renderer?.retireTab(id) }
         workspace.profileError = result?.optString("reason")?.takeIf { it.isNotEmpty() } ?: "browser-renderer-unavailable"
@@ -2679,10 +2682,23 @@ internal class BrowserHost(
 
   private fun <T> onMain(block: () -> T): T? {
     if (Looper.myLooper() == Looper.getMainLooper()) return block()
-    val task = FutureTask(Callable { block() })
-    main.post(task)
+    val deadline = SystemClock.elapsedRealtime() + 2_000L
+    val task = FutureTask(Callable {
+      val previous = mainDeadline
+      mainDeadline = deadline
+      try {
+        if (SystemClock.elapsedRealtime() >= deadline) null else block()
+      } finally {
+        mainDeadline = previous
+      }
+    })
+    if (!main.post(task)) return null
     return try {
-      task.get(2, TimeUnit.SECONDS)
+      task.get((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+    } catch (_: InterruptedException) {
+      task.cancel(false)
+      Thread.currentThread().interrupt()
+      null
     } catch (_: java.util.concurrent.TimeoutException) {
       task.cancel(false)
       null

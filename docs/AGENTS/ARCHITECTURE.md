@@ -15,7 +15,7 @@
 | 文件 | 职责一句话 | 被引用 |
 |---|---|---|
 | MainActivity.kt | 主 WebView 宿主/生命周期/桥接线/insets（手机/宽屏动态top单层消费）/BrowserHost 与 VdisplayHost 生命周期编排 | 几乎所有协作类（构造注入） |
-| GuidePageRenderer.kt | 引导页纯代码 UI 渲染 + GuidePhase 状态机 + 结构化启动诊断/端口重试与SafeMode分流 + WebUI/引导页切换 + APK 自更新交互 | MainActivity |
+| GuidePageRenderer.kt | 引导页纯代码 UI 渲染 + GuidePhase 状态机 + 结构化启动诊断/端口重试与SafeMode分流 + WebUI/引导页切换 + APK 自更新交互。页面重建用 ViewModel 接收准备结果，避免重复修改配置 | MainActivity |
 | GuideChrome.kt | 引导页控件句柄束（GuideChrome/GuideCallbacks 数据类，DsUi 消费方） | GuidePageRenderer、MainActivity、WatchdogV2、EngineService |
 | EngineStartFlow.kt / ForegroundPageRecoveryPolicy.kt | CAS generation/token启动所有权；前台页面generation与一次安静恢复，后台不运行freeze监控；销毁取消caller不取消共享root worker。0.14.8 P1：拿不到所有权时按 destroyed（不启动）/ running（boot-fail 留痕 + 有界等待后续跑）分开处置，不再静默丢弃 | MainActivity、GuidePageRenderer |
 | ConfigTransfer.kt | legacy 配置导入导出未挂载；同文件 DirectoryPickerController 的 SAF 注册仍在用；活动配置读写归 EngineManager→SnapshotUserData | MainActivity（仅选择器） |
@@ -75,9 +75,11 @@
 |---|---|---|
 | EngineManager.kt | 快照部署/指纹刷新（事务化）/引擎 spawn（linker64 回退）/shellEnv/运行时补丁部署/publicRepo 标记快路径与后台预算清理调度 | EngineService、EngineStartFlow、ConsoleSession、MainActivity、UpdateManager、UndoGate |
 | CompileCachePolicy.kt | 快照世代隔离的 `NODE_COMPILE_CACHE`（`snap-<fp12>`）、96 MiB 后台预算裁剪与自动重试清缓存熔断 | EngineManager、EngineStartFlow |
-| EngineService.kt | ServiceEpoch拥有startup/watchdog/undo caller与WakeLockOwner；等待后重复epoch检查；pending最多六次2/4/8/16/30/30秒重查，耗尽不自旋 | BootReceiver、EngineStartFlow、MainActivity、WatchdogV2 |
-| WatchdogV2.kt | 深度探活/熔断指数退避/PARTIAL_WAKE_LOCK + task-done 标记按字节偏移消费（ST-12） | EngineService、BootReceiver、EngineStartFlow、UndoGate、GuideChrome（注释） |
-| UndoGate.kt | 看门狗/启动失败恢复：按当前 transaction-authorized Hard `{id,name}` manifest 判归属；非 Hard 故障只追加 disabled override 保留原配置；整份恢复要求同一 Soft digest 在两次实际引擎 spawn 上通过 authenticated Cordis/preset/session/modelCatalog health | EngineService、EngineStartFlow |
+| EngineService.kt | 前台服务可独立初始化认证。同一服务代次只安装一条守护链，首次检查早于解压完成时由启动流补发就绪信号。通知、任务标记、Linux 维护与诊断各限一份在途工作，销毁时取消 | BootReceiver、EngineStartFlow、MainActivity、WatchdogV2 |
+| WatchdogV2.kt | 健康时每 20 秒探活，冷启动或异常时每 5 秒探活。死亡须同一代两次独立观测，退避和熔断保留跨代加权计数。托管子进程仅有 HTTP 超时达到 18 个标准拍后，每分钟一次加长探活，通知提供手动重启。点击后仍须同代复核 | EngineService、EngineStartFlow |
+| EngineAuth.kt / EngineEndpoint.kt | 仅对已确认的本地端点交换登录状态。同代同端口共享在途结果，最长等待 8.5 秒，调用者中断不会取消其他等待者 | EngineService、EngineProbe、MainActivity、MuxClient |
+| OwnedEngineStop.kt | 停机前记录客体进程身份，按真实经过时间等待退出。中断时保留句柄和未结账本，只有主进程与子代均确认清理后才允许更换端口启动 | EngineManager |
+| UndoGate.kt | 保留配置恢复判据与历史快照。生产看门狗与启动重试均不触发自动回滚，手动重启在确认旧进程已停止后重置重试记录 | EngineStartFlow |
 | SnapshotExtractor.kt | 内嵌 XZ 单块用受限的 liblzma 流，多块按堆余量并行解码。共用 tar 落盘、路径边界检查和仅限属主的执行位判定 | EngineManager、UpdateManager |
 | SnapshotTransaction.kt | 工厂刷新与在线更新共用事务 journal/stage/previous；在线事务仅换 usr、冷启动回滚未健康提交，工厂事务保持原契约 | EngineManager、UpdateManager |
 | SnapshotFs.kt / SnapshotFileMode.kt / SnapshotUserData.kt / SnapshotFingerprintPolicy.kt / ProfilePackageManifest.kt | NOFOLLOW文件原语、权限；迁移marker与活动profile配置保留/传输/旧blank seed隔离；未知 `.dsh` 冲突项默认保留；严格内嵌SHA与durable fingerprint准入；profile manifest merge 与快照刷新共用 | SnapshotTransaction、EngineManager |
@@ -116,7 +118,7 @@
 | NotifyCenter.kt | 引擎事件→系统通知：五类渠道、六类 kind 分流、弹窗/静默形态、自检面 | MainActivity、WatchdogV2、NotifyStore |
 | NotifyStore.kt | `.notify.ndjson` 偏移消费（FileObserver + 字节偏移持久化 + 双读不双发） | NotifyCenter |
 | NotifyBridge.kt | 专用 `$events` 应答流（waterfall 投放 / cancel 撤通知 / $events/result 投递） | NotifyCenter、NotifyDecisionQueue |
-| NotifyDecisionQueue.kt | 决策耐久队列（先落盘再投递、指数退避 ≤60s、失败态可见、NOT_READY 墙钟预算） | NotifyActionReceiver |
+| NotifyDecisionQueue.kt | 决策耐久队列。投递前记录 posting。已确认未发送的结果写盘失败时在本进程暂存重试进度，重启后仅剩 posting 时只提示核对。新入队或恢复时，完整前缀后的残缺末行先随原文备存再修复，完整坏行仍阻止改写 | NotifyActionReceiver |
 | NotifyActionReceiver.kt | 通知动作接收器（回复/选项/批准/拒绝/重试）：outcome 构造 + 入队 + 快速投递，不 startActivity | manifest 注册 |
 | NotifyProbe.kt | 通知面耐久探针（`files/notify-responder.log` 追加 + 轮转） | NotifyBridge |
 | LogCollector.kt | 开发者日志收集（logcat+engine.log + 启动分段插桩；进程级单例） | 全壳日志面 |
@@ -159,6 +161,7 @@ LinuxEnvironmentSection / transport.ts        （ui-responsive，settings.sectio
   ├─ POST /api/android/linux-environment/check|install|reinstall|uninstall|auto-update-on|off
   └─ window.androidBridge.linuxAssetPrepare / linuxAssetPrepareStatus
         └─ LinuxAssetPrepare → LinuxAssetIO.download/debugMappedUrl → LinuxAssetExtractor.extract
+           超时按尝试编号取消。停止期间拒绝新的提交和重试，解压和发布前检查取消状态。
               └─ <DSH_FILES_DIR>/linux-environment/staging/<sha256>/{asset.tar.xz,unpacked/}
 
 dsh-android-linux-env.apply(ctx)              （宿主 Cordis 插件，随 profile 装配）

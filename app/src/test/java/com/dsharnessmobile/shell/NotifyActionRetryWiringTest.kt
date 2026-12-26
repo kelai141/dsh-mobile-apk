@@ -54,7 +54,7 @@ class NotifyActionRetryWiringTest {
       ) + System.lineSeparator(),
     )
 
-    NotifyActionReceiver().onReceive(context, retryIntent("evt-wire"))
+    NotifyActionReceiver { it.run() }.onReceive(context, retryIntent("evt-wire"))
 
     val after = NotifyDecisionQueue.load(context).single { it.requestId == "rid-wire" }
     assertTrue(
@@ -69,7 +69,7 @@ class NotifyActionRetryWiringTest {
   @Test
   fun 没有对应决策时重试不得凭空造一条() {
     val context = filesContext(tempDir())
-    NotifyActionReceiver().onReceive(context, retryIntent("evt-unknown"))
+    NotifyActionReceiver { it.run() }.onReceive(context, retryIntent("evt-unknown"))
     assertEquals("队列里没有这条事件时不得写入任何决策", 0, NotifyDecisionQueue.load(context).size)
   }
 }

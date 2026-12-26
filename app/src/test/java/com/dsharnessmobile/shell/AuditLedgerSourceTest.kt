@@ -64,7 +64,7 @@ class AuditLedgerSourceTest {
   fun `13-渲染断线重连有出路`() {
     val host = source("RemoteRendererHost.kt")
     assertTrue("重连时必须播报 rendererConnected", host.contains("rendererConnected"))
-    val reconnect = host.substringAfter("fun scheduleReconnect(").substringBefore("fun refreshEndpoint(")
+    val reconnect = host.substringAfter("fun scheduleReconnect(").substringBefore("private fun startConfig(")
     assertTrue("兜底重绑须等系统自动恢复，并核对连接与闸门归属",
       reconnect.contains("main.postDelayed") &&
         reconnect.contains("connection === lostConnection && bindLatch === lostLatch && !ready && hasWork()"))

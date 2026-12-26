@@ -36,7 +36,36 @@ class OwnedEngineStopPolicyTest {
     signal: (Int, Int) -> Unit = { _, _ -> },
     sleep: (Long) -> Unit = { _ -> },
     uid: Int = 10123,
-  ) = OwnedEngineStop(procRoot = root, selfPid = 1, selfUid = uid, signal = signal, sleep = sleep)
+  ): OwnedEngineStop {
+    var now = 0L
+    return OwnedEngineStop(
+      procRoot = root, selfPid = 1, selfUid = uid, signal = signal,
+      sleep = { sleep(it); now += it }, nowMs = { now },
+    )
+  }
+
+  @Test fun interruptDuringGraceRetainsTheHostWithoutEscalation() {
+    val handle = FakeHandle(ignoresTerm = true)
+    try {
+      val result = stopper(File("."), sleep = { throw InterruptedException() }).stopTracked(handle)
+      assertTrue(Thread.currentThread().isInterrupted)
+      assertFalse(result.forced)
+      assertTrue(result.handleRetained)
+      assertEquals(0, handle.killCalls)
+    } finally {
+      Thread.interrupted()
+    }
+  }
+
+  @Test fun returningEarlyFromSleepDoesNotSpendTheHostGrace() {
+    var now = 10_000L
+    val handle = FakeHandle(ignoresTerm = true)
+    val result = OwnedEngineStop(
+      selfPid = 1, selfUid = 10123, sleep = { now += minOf(5L, it) }, nowMs = { now },
+    ).stopTracked(handle, graceMs = 537)
+    assertTrue(result.forced)
+    assertEquals(10_537L, now)
+  }
 
   private fun stop(handle: FakeHandle): Pair<OwnedEngineStop.TrackedOutcome, List<Long>> {
     val sleeps = mutableListOf<Long>()
@@ -120,6 +149,23 @@ class OwnedEngineStopPolicyTest {
       OwnedEngineStop.environHasInstanceToken("OTHER=DSH_ENGINE_INSTANCE=gen-b\u0000".toByteArray(), wanted),
     )
     assertFalse(OwnedEngineStop.environHasInstanceToken(ByteArray(0), wanted))
+  }
+
+  @Test fun interruptDuringGuestGraceNeverEscalatesOrSettlesTheLedger() {
+    val root = Files.createTempDirectory("owned-stop-interrupt").toFile()
+    try {
+      proc(root, 101, 100, 10123, 12)
+      val signals = mutableListOf<Int>()
+      val outcome = stopper(root, signal = { _, sig -> signals += sig }, sleep = { throw InterruptedException() })
+        .reap(listOf(OwnedEngineStop.Member(101, 12, 10123)))
+      assertTrue(Thread.currentThread().isInterrupted)
+      assertFalse(outcome.clean)
+      assertEquals(listOf(101), outcome.unverified)
+      assertEquals(listOf(15), signals)
+    } finally {
+      Thread.interrupted()
+      root.deleteRecursively()
+    }
   }
 
   /** stat layout: "pid (comm) state ppid ..." — starttime is field 22 overall. */

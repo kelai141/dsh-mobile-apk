@@ -38,4 +38,29 @@ class LinuxInstallJobTest {
     status.put("injectionActivated", false)
     assertFalse(LinuxInstallJob.healthyInstall(status, version, runtimeId))
   }
+
+  @Test
+  fun onlyProgressAndPhaseChangesRenewAStalledTransfer() {
+    val p = LinuxInstallProgress(0)
+    assertFalse(p.expired(0, "downloading", 10))
+    assertFalse(p.expired(299_999, "downloading", 11))
+    assertFalse(p.expired(400_000, "downloading", 2))
+    assertTrue(p.expired(599_999, "downloading", 11))
+    val active = LinuxInstallProgress(0)
+    repeat(61) { assertFalse(active.expired(it * 240_000L, "downloading", it.toLong())) }
+    assertFalse(active.expired(14_500_000, "extracting", 65))
+    assertTrue(active.expired(16_000_000, "extracting", 65))
+    assertTrue(active.expired(6 * 60 * 60_000L, "extracting", 66))
+  }
+
+  @Test
+  fun repeatedServiceFailuresShareTheSameDeadline() {
+    var now = 0L
+    val budget = UpdateCheckDeadline.after(60_000) { now }
+    assertTrue(budget.timeoutMs(25 * 60_000) == 60_000)
+    now = 59_998
+    assertTrue(budget.timeoutMs(3_000) == 2)
+    now = 60_000
+    assertTrue(runCatching { budget.remainingMs() }.exceptionOrNull() is java.io.InterruptedIOException)
+  }
 }

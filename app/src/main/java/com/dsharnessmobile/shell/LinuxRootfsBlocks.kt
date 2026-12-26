@@ -98,7 +98,10 @@ internal object LinuxRootfsBlocks {
     try {
       return pool.invokeAll(selected.map { span ->
         Callable { span.start to read(span.start, span.length.toInt()) }
-      }).associate { it.get() }
+      }, 2, java.util.concurrent.TimeUnit.MINUTES).associate {
+        if (it.isCancelled) throw IOException("Timed out prefetching XZ blocks")
+        it.get()
+      }
     } catch (error: ExecutionException) {
       throw IOException("Cannot read missing XZ blocks", error.cause)
     } catch (error: InterruptedException) {

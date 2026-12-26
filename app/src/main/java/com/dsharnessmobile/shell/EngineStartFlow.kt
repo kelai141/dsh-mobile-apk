@@ -40,7 +40,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
    */
   @Volatile private var bootStallReported = false
   /** Throttles retries of an engine page that failed while the engine was still booting. */
-  private var lastEnginePageReloadAt = 0L
+  private var lastEnginePageReloadAt = -1L
   @Volatile private var monitorGeneration = 0L
   @Volatile private var updateUiGeneration = 0L
   private val engineMonitorHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -48,7 +48,11 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     override fun run() {
       if (!canRunEngineWork()) return
       if (!activity.pageUiActive || activity.userClosedEngine) return
-      if (RepairState.active || RepairState.retryPending) return
+      if (RepairState.active) return
+      if (RepairState.retryPending) {
+        engineMonitorHandler.postDelayed(this, 3_000)
+        return
+      }
       if (!mayObserveColdStart(RepairState.required(activity), RepairState.coldStartAttemptInFlight())) return
       // CONTRACT §4 闸门：插件装配失败 latch 期内整条前台监控都不再动作。
       // 为什么是整条而不是只挡住 showWeb 那一支：latch 的语义是「页面已定性失败，等用户决策」；
@@ -74,9 +78,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         activity.runOnUiThread {
           if (generation != monitorGeneration || !activity.pageUiActive || !canRunEngineWork()) return@runOnUiThread
           // A repair decision made during the HTTP request revokes this observation too.
-          if (RepairState.retryPending ||
-            !mayObserveColdStart(RepairState.required(activity), RepairState.coldStartAttemptInFlight())) return@runOnUiThread
-          if (flowOwnership.running) {
+          if (!mayObserveColdStart(RepairState.required(activity), RepairState.coldStartAttemptInFlight())) return@runOnUiThread
+          if (RepairState.retryPending || flowOwnership.running) {
             engineMonitorHandler.postDelayed(monitor, 3_000)
             return@runOnUiThread
           }
@@ -93,12 +96,13 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                 if (activity.guideView.visibility == View.VISIBLE || replaced || activity.pageRecovery.reloadPending) {
                   activity.showWeb(probedEngine, probedOwner)
                 } else if (activity.enginePageFailed &&
-                  System.currentTimeMillis() - lastEnginePageReloadAt > ENGINE_PAGE_RELOAD_INTERVAL_MS && EnginePageRetryPolicy.decide(activity.enginePageFailed, true, activity.pageRecovery.foreground, activity.pageRecovery.rendererGone, activity.userClosedEngine, activity.pageRecovery.retryBudgetSpent(currentStartGeneration), 0L, 0L) == EnginePageRetryPolicy.Decision.RETRY
+                  (lastEnginePageReloadAt < 0 || SystemClock.elapsedRealtime() - lastEnginePageReloadAt > ENGINE_PAGE_RELOAD_INTERVAL_MS) &&
+                  EnginePageRetryPolicy.decide(activity.enginePageFailed, true, activity.pageRecovery.foreground, activity.pageRecovery.rendererGone, activity.userClosedEngine, activity.pageRecovery.retryBudgetSpent(currentStartGeneration), 0L, 0L) == EnginePageRetryPolicy.Decision.RETRY
                 ) {
                   // The engine answered only after the WebView had already shown its
                   // error page (long snapshot refresh): retry that navigation instead
                   // of leaving the user on ERR_CONNECTION_REFUSED.
-                  lastEnginePageReloadAt = System.currentTimeMillis()
+                  lastEnginePageReloadAt = SystemClock.elapsedRealtime()
                   // 0.14.1 D3：恢复动作（reload）失败此前**完全静默**——用户继续停在
                   // ERR_CONNECTION_REFUSED 上，而现场没有任何一行说明「我们试过重载但没成功」。
                   // 吞掉无害清理可以，吞掉用户正在等的那个恢复动作不行。
@@ -630,26 +634,35 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     if (!isCurrentEngineFlow(generation)) return
     if (!shouldScheduleAutomaticRetry(RepairState.required(activity), engineRetryCount, RepairState.retryPending)) {
       // Automatic recovery stays bounded. Only an explicit user retry clears the durable gate.
-      if (engineRetryCount >= 2 && !RepairState.required(activity)) requireNativeRepair()
+      if (!RepairState.retryPending && engineRetryCount >= 2 && !RepairState.required(activity)) requireNativeRepair(generation)
       return
     }
-    RepairState.retryPending = true
+    val owner = flowOwnership.tokenFor(generation) ?: return
+    val ticket = RepairState.reserveRetry(owner) ?: return
+    var queued = false
+    try {
+      if (!isCurrentEngineFlow(generation)) return
+      queued = queueEngineRetry(generation, clientFailure, ticket)
+    } finally {
+      if (!queued || !isCurrentEngineFlow(generation)) RepairState.finishRetry(ticket)
+    }
+  }
+
+  private fun queueEngineRetry(generation: Long, clientFailure: Boolean, ticket: RepairState.RetryTicket): Boolean {
     engineRetryCount++
     val delayMs = 5_000L * engineRetryCount
     val attempt = engineRetryCount
     activity.runOnUiThread {
-      if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+      if (!isCurrentEngineFlow(generation) || !RepairState.ownsRetry(ticket)) return@runOnUiThread
       activity.applyGuidePhase(GuidePhase.Starting, UiText.t(activity,
         "启动失败，${delayMs / 1000}s 后重试（$attempt/2）",
         "Startup failed; retrying in ${delayMs / 1000}s ($attempt/2)"),
         startupFailureHint(activity, activity.engineManager.startupDiagnosticCode))
       activity.showGuide()
     }
-    engineMonitorHandler.postDelayed({
-      // issue #1356：**先判世代再清闩**。陈旧的重试 runnable 跨世代执行时，原来会把新一代的
-      // retryPending 清掉——新一代正在等自己的重试窗口，闩被误清后看门狗会在这段窗口里重启引擎。
-      if (!isCurrentEngineFlow(generation)) return@postDelayed
-      RepairState.retryPending = false
+    return engineMonitorHandler.postDelayed({
+      // Only this exact reservation can be released, including when its owner just became stale.
+      if (!RepairState.finishRetry(ticket) || !isCurrentEngineFlow(generation)) return@postDelayed
       if (!RepairState.required(activity)) {
         Thread {
           if (!isCurrentEngineFlow(generation)) return@Thread
@@ -658,7 +671,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
           // without an owned child is a genuine reason to stop retrying.
           if (clientFailure && !activity.engineManager.stopOwnedEngine() &&
             EngineProbe.portReachable(500)) {
-            requireNativeRepair()
+            requireNativeRepair(generation)
             return@Thread
           }
           if (!activity.engineManager.trackedChildAlive() && CompileCachePolicy.shouldPurgeOnRetry(attempt, compileCachePurgedForGeneration)) {
@@ -678,9 +691,10 @@ internal class EngineStartFlow(private val activity: MainActivity) {
   }
 
   /** 两次重试耗尽后不再启动、回滚或自动拔插件，交给独立原生助手。 */
-  private fun requireNativeRepair() {
+  private fun requireNativeRepair(generation: Long = currentStartGeneration) {
+    if (!isCurrentEngineFlow(generation)) return
     RepairState.requireRepair(activity)
-    RepairState.retryPending = false
+    flowOwnership.tokenFor(generation)?.let { RepairState.cancelRetry(it) }
     Thread { activity.engineManager.mirrorDiagnosticsToShared("startup-retries-exhausted") }
       .apply { isDaemon = true; name = "dsh-repair-diagnostics"; start() }
     activity.runOnUiThread {
@@ -700,6 +714,11 @@ internal class EngineStartFlow(private val activity: MainActivity) {
    * engine, then poll until the web service answers.
    */
   fun start(entry: StartEntryPoint = StartEntryPoint.UNSPECIFIED) {
+    if (android.os.Looper.myLooper() !== android.os.Looper.getMainLooper()) {
+      val before = flowOwnership.generation
+      activity.runOnUiThread { if (isCurrentEngineFlow(before)) start(entry) }
+      return
+    }
     if (!canRunEngineWork()) return
     // 冷启自动尝试（0.14.10）：与 MainActivity.startEngineFlow 同一出口语义；RepairState 内部保证每进程一次。
     if (startupEntryDecision(RepairState.required(activity), explicitUserRetry = RepairState.coldStartAutoAttemptAvailable(activity)) ==
@@ -728,13 +747,26 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       deferEngineStartWhileSnapshotTransactionBusy(entry)
       return
     }
+    try {
+      flowOwnership.launchWorker(token) { launchStartupWorker(token) }
+    } catch (t: Throwable) {
+      RepairState.startupInProgress = false
+      Log.e("dsh-shell", "could not start engine worker", t)
+      if (isCurrentEngineFlow(token.generation)) {
+        activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "启动未能开始，请重试", "Startup could not begin. Please retry."))
+        activity.showGuide()
+      }
+    }
+  }
+
+  private fun launchStartupWorker(token: StartupFlowOwnership.Token): Boolean {
     val generation = token.generation
     currentStartGeneration = generation
+    if (!isCurrentEngineFlow(generation)) return false
     RepairState.startupInProgress = true
     activity.engineManager.lastStartRefusalCode = null
     activity.engineManager.lastHardBundleDriftWarnings = emptyList()
     activity.engineManager.lastStartRefusal = null
-    if (!isCurrentEngineFlow(generation)) { flowOwnership.finish(token); return }
     // 新启动世代 = boot-stall 的新 epoch：在此复位（**不在** onPageFinished。
     // onPageFinished 只代表文档加载完，在那里复位会造成同 epoch 重复报，见 L-1）。
     resetBootStall()
@@ -782,20 +814,37 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       }
       if (!ownership.optBoolean("ok")) LogCollector.log("dsh-root", "preboot ownership repair incomplete: " + ownership.optString("reason"))
       if (!isCurrentEngineFlow(generation)) return@Thread
+      val snapshotWait = StartupSnapshotWait(current = { isCurrentEngineFlow(generation) })
+      fun snapshotWaitExpired(): Nothing {
+        requireCurrentEngineFlow(generation)
+        LogCollector.writeBootFail(activity, "snapshot-admission-timeout", "等待启动或快照事务释放超时，本次未继续启动。")
+        activity.runOnUiThread {
+          if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+          activity.applyGuidePhase(GuidePhase.Error,
+            UiText.t(activity, "等待运行时操作超时", "Runtime operation timed out"),
+            UiText.t(activity, "其他启动或更新操作可能仍在进行，请稍后重试。", "Another launch or update may still be in progress. Retry later."))
+          activity.showGuide()
+        }
+        throw java.util.concurrent.CancellationException("snapshot admission timed out")
+      }
+      var observeExisting: Boolean
+      // Every retry re-enters recovery and ownership probing in this generation.
+      admission@ while (true) {
       // FX-210.1（源文档 §3.3 B1 顺序约束）：恢复入口是「服务路径与 Activity 路径」的
       // 共同前置——引擎已被前台服务拉起时重开 app 也要消费 .snapshot-transaction 判据，
       // 因此它必须排在「引擎已在跑」早退之前（顺序由 startupRecoverThenProbe 保证）。
       val engineAlreadyRunning = startupRecoverThenProbe(
         recover = {
           requireCurrentEngineFlow(generation)
-          activity.engineManager.recoverInterruptedRefresh()
+          val recovery = snapshotWait.recover { activity.engineManager.recoverInterruptedRefresh() }
           requireCurrentEngineFlow(generation)
+          if (recovery == StartupRecovery.BUSY) snapshotWaitExpired()
           // 恢复期拒绝必须同时留下诊断证据与用户提示：写结构化码、一次性标记和诊断包；
           // 本轮若仍未收敛，下面直接显示引导页 Error 并阻断探活/启动。恢复后进入引擎页时，
           // MainActivity 也可消费保留的标记，在 DOM 中交付后续提示。
           // 恢复失败时必须阻断探活与启动；事务现场未收敛前不能把当前 live 树当成健康运行时。
           reportRecoveryRejectionIfAny(activity, activity.engineManager.pendingRecoveryFailure) { isCurrentEngineFlow(generation) }
-          if (activity.engineManager.snapshotRecoveryBlocksRuntime()) {
+          if (recovery == StartupRecovery.BLOCKED) {
             activity.runOnUiThread {
               if (!isCurrentEngineFlow(generation)) return@runOnUiThread
           activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "运行时恢复未完成", "Runtime recovery did not finish"), UiText.t(activity, "事务现场已保留；请打开控制台查看恢复失败原因。修复前不会探活或启动运行时。", "The transaction state is preserved. Open the console to see why recovery failed; nothing is probed or started until it is repaired."))
@@ -836,7 +885,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       //
       // 修法取向（issue 建议方案 A）：探活结果**不再是早退的充分条件**，只是「是否需要先停旧引擎」的
       // 一个输入。判据仍然是既有的 snapshotFresh()，不新造口径、不改它的语义。
-      var observeExisting = false
+      observeExisting = false
       if (engineAlreadyRunning) {
         when (alreadyRunningSnapshotDecision(activity.engineManager.snapshotFresh())) {
           // A live child is ownership, not HTTP readiness. Observe it in the same poll
@@ -857,6 +906,10 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             requireCurrentEngineFlow(generation)
             // 停干净是刷新的前置：失败时不进 refreshSnapshot（带活动引擎解压会破坏正在使用的 usr 树），
             // 而是如实停在可读错误页。文案说明**本次刷新未执行**与出口，不宣称已安排刷新。
+            if (!stopped && (EngineManager.STARTING.get() || EngineManager.snapshotRefreshing.get())) {
+              if (!snapshotWait.retry()) snapshotWaitExpired()
+              continue@admission
+            }
             if (!stopped) {
               LogCollector.writeBootFail(
                 activity, "snapshot-refresh-blocked-engine-running",
@@ -951,17 +1004,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
           )
           requireCurrentEngineFlow(generation)
           if (!ok && activity.engineManager.lastRefreshDeferred) {
-            // 0.14.9：另一条启动流正在刷新同一个快照——**让行不是失败**。
-            // 旧实现把 refreshSnapshot 的 false 一律当失败，第二个入口（新 Activity / 重开应用）
-            // 会写 boot-fail 并显示「运行时更新失败」，而刷新其实还在持有者线程里正常进行。
-            // 这里只留一行让行记录并退出本线程：刷新完成后由持有者拉起引擎；若持有者已随
-            // Activity 销毁，下一次入口的探活会接手。
-            LogCollector.writeBootFail(
-              activity, "snapshot-refresh-deferred",
-              "本次启动请求撞上正在进行的快照刷新，已让行（非失败）：未重复解压、未改动运行时；"
-                + "由持有刷新的启动流在完成后拉起引擎。",
-            )
-            return@Thread
+            // The owner may only be starting an old engine. Re-probe before deciding to stop it.
+            if (!snapshotWait.retry()) snapshotWaitExpired()
+            continue@admission
           }
           if (!ok) {
             // 任务 19：失败终态落盘（快照解压失败是「启动起不来」的已知成因之一）。
@@ -987,12 +1032,11 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                 + (refreshCause?.let { " cause=" + it.javaClass.name + ": " + (it.message ?: "无消息") } ?: ""),
               refreshCause,
             )
-            activity.runOnUiThread {
-              if (!isCurrentEngineFlow(generation)) return@runOnUiThread
-              // The local boot-failure record above is sufficient here. Avoid copying
-              // more diagnostics to a full volume or recommending plugin removal.
-              if (refusalCode == EngineManager.REFUSAL_STORAGE_FULL) {
-                val retryMiB = SnapshotTransaction.spaceRefusal(refreshCause)?.retryMiB
+            if (refusalCode == EngineManager.REFUSAL_STORAGE_FULL) {
+              // Only the local boot record is safe when the volume is full.
+              val retryMiB = SnapshotTransaction.spaceRefusal(refreshCause)?.retryMiB
+              activity.runOnUiThread {
+                if (!isCurrentEngineFlow(generation)) return@runOnUiThread
                 activity.applyGuidePhase(
                   GuidePhase.Error,
                   UiText.t(activity, "存储空间不足", "Low storage"),
@@ -1000,28 +1044,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
                   else activity.getString(R.string.ds_start_storage_full),
                 )
                 activity.showGuide()
-                return@runOnUiThread
               }
-              // 0.13.1 W3：解压失败此前零落盘（engine.log 尚不存在、仅 logcat），镜像现场到共享目录。
-              // review C5：文案按**实际落点**回填（共享不可写时回落私有目录，不再写死 Documents 路径）。
-              val dir = activity.engineManager.mirrorDiagnosticsToShared("snapshot-refresh-failed")
-              // S1-5：**诊断包路径不进标题**。旧实现把 `diagnosticsLocationHint(dir)`
-              // （「诊断包已存至 /storage/emulated/0/Documents/dshdata/diagnostics/...」）拼进
-              // 18sp 的标题里，在窄屏上把标题撑成三行，而真正该一眼看到的是「失败了」。
-              // 现在标题只说事实，路径挪到 13sp 的副文案里（可换行，且不抢视觉重心）。
-              activity.applyGuidePhase(
-                GuidePhase.Error,
-                UiText.t(activity, "运行时更新失败", "Runtime update failed"),
-                // 缺陷 D（fx-2）：这两个显式 hint 会**覆盖** defaultHint，所以安全模式引导
-                // 必须在这里也带上——否则「运行时更新失败」屏的按钮已改成安全模式入口，
-                // 文案却还在让人「重试」，两者对不上。
-                startupFailureHint(activity, activity.engineManager.startupDiagnosticCode) + "\n" +
-                  diagnosticsLocationHint(dir) +
-                  UiText.t(activity, "。可复制该路径，或打开控制台查看 engine.log。",
-                    ". Copy that path, or open the console to read engine.log.") +
-                  activity.getString(R.string.ds_safe_hint_short),
-              )
-              activity.showGuide()
+            } else {
+              reportSnapshotRefreshFailure(generation)
             }
             return@Thread
           }
@@ -1038,12 +1063,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       // 「进程在预算内死亡」，两次重试后落持久修复门。
       val startOutcome = if (observeExisting) EngineStartOutcome.STARTED else activity.engineManager.startEngine()
       if (startOutcome == EngineStartOutcome.DEFERRED_REFRESHING) {
-        LogCollector.writeBootFail(
-          activity, "engine-start-deferred-refresh",
-          "本次启动请求撞上正在进行的快照刷新，已让行（非失败）：未 spawn、未置 STARTING、未计重试预算；"
-            + "由持有刷新的启动流在完成后拉起引擎。",
-        )
-        return@Thread
+        if (!snapshotWait.retry()) snapshotWaitExpired()
+        continue@admission
       }
       if (startOutcome == EngineStartOutcome.REFUSED) {
         requireCurrentEngineFlow(generation)
@@ -1057,7 +1078,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // 落盘已**下沉**到 EngineManager.startEngine() 的统一收口 refuse()（7 条出口全走它），
         // 所以这里不再重复写——设备实测过重复版本会一次拒启写两条同 stage 记录，
         // 反而让 boot-fail.log 的条数失真。此处只保留「转交原生修复」这层语义。
-        requireNativeRepair()
+        requireNativeRepair(generation)
         return@Thread
       }
         // 任务 19：失败终态落盘（此前这条路径**零落盘**——用户反馈第一条的真因）。
@@ -1112,6 +1133,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // #118 建议7：失败不清零计数时自动重试（Error 页不再需要手动点重试）。
         scheduleEngineRetry(generation)
         return@Thread
+      }
+      break@admission
       }
       // Poll for the web service with process-alive semantics (0.13.0 D1): cold boot takes
       // 20-45s (EngineManager START_COOLDOWN_MS comment); the old hard 30s budget fired
@@ -1233,18 +1256,20 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // The observer accepted a real response inside the deadline, not mere process/TCP liveness.
         LogCollector.markListen(activity)
         LogCollector.markFirstHttp(activity)
-        // Preserve the original delivery owner and timing on the cold start path only.
-        // Reattaching a fresh process never starts a second delivery or takes its queue lock.
-        if (!observeExisting) {
-          requireCurrentEngineFlow(generation)
-          try { FileIncoming.flushPending(activity) } catch (_: Throwable) {}
-        }
         // task-79：启动成功 ⇒ 清掉「运行时树损坏」标记（若不成功，标记留着供诊断与后续决策）。
         clearRuntimeTreeDamageMarker(activity) { isCurrentEngineFlow(generation) }
         requireCurrentEngineFlow(generation)
         startEngineService()
         applyShizukuKeepAlive(generation)
-        activity.runOnUiThread { if (isCurrentEngineFlow(generation)) activity.showWeb(readyEngine, readyOwner) }
+        activity.runOnUiThread {
+          if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+          activity.showWeb(readyEngine, readyOwner)
+          // Only a cold start owns delivery. Neither the queue nor its network I/O delays presentation.
+          if (!observeExisting) {
+            if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+            FileIncoming.flushPendingAsync(activity)
+          }
+        }
       } else {
         // 进程还活着或另一路仍在准备，但本轮等待结束仍未就绪（异常慢）：灰色提示而非红色错误，不触发回退——
         // 引擎仍在启动，3s engineMonitorRunnable 会兜底切界面。
@@ -1292,7 +1317,13 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       }
     }
     token.attach(caller)
-    caller.start()
+    try {
+      caller.start()
+      return true
+    } catch (t: Throwable) {
+      token.detach(caller)
+      throw t
+    }
   }
 
   /**
@@ -1567,11 +1598,45 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     }
   }
 
+  private val refreshDiagnosticsRunning = java.util.concurrent.atomic.AtomicBoolean()
+
+  /** The failure and recovery controls are useful even if shared storage has stalled. */
+  private fun reportSnapshotRefreshFailure(generation: Long) {
+    val reason = startupFailureHint(activity, activity.engineManager.startupDiagnosticCode)
+    val safeHint = activity.getString(R.string.ds_safe_hint_short)
+    val initialHint = reason + "\n" + UiText.t(activity, "可打开控制台查看 engine.log。", "Open the console to read engine.log.") + safeHint
+    activity.runOnUiThread {
+      if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+      activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "运行时更新失败", "Runtime update failed"), initialHint)
+      activity.showGuide()
+    }
+    if (!refreshDiagnosticsRunning.compareAndSet(false, true)) return
+    try {
+      Thread {
+        try {
+          if (!isCurrentEngineFlow(generation)) return@Thread
+          val dir = runCatching { activity.engineManager.mirrorDiagnosticsToShared("snapshot-refresh-failed") }.getOrNull()
+          activity.runOnUiThread {
+            if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+            val location = if (!UiText.isEnglish(activity)) diagnosticsLocationHint(dir)
+              else if (dir == null) "Could not save diagnostics." else "Diagnostics saved to " + dir.absolutePath
+            activity.guideRenderer.replaceFailureHint(initialHint, reason + "\n" + location + safeHint)
+          }
+        } finally {
+          refreshDiagnosticsRunning.set(false)
+        }
+      }.apply { name = "dsh-refresh-diagnostics"; isDaemon = true }.start()
+    } catch (t: Throwable) {
+      refreshDiagnosticsRunning.set(false)
+      Log.w("dsh-shell", "could not schedule refresh diagnostics", t)
+    }
+  }
+
   private val foregroundServiceStartQueued = java.util.concurrent.atomic.AtomicBoolean(false)
 
   /** Request foreground protection after the current Activity lifecycle callback returns. */
   fun startEngineService() {
-    if (!canRunEngineWork() || flowOwnership.destroyed || EngineService.instance != null) return
+    if (!canRunEngineWork() || flowOwnership.destroyed) return
     if (!foregroundServiceStartQueued.compareAndSet(false, true)) return
     // Requesting during onResume starts Android's service deadline while the same
     // main thread is still restoring views, overlays and picker state. Queue the
@@ -1579,7 +1644,11 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     activity.window.decorView.post {
       foregroundServiceStartQueued.set(false)
       if (!canRunEngineWork() || flowOwnership.destroyed || activity.isFinishing ||
-        activity.isDestroyed || EngineService.instance != null) return@post
+        activity.isDestroyed) return@post
+      EngineService.instance?.let {
+        it.requestWatchdog()
+        return@post
+      }
       try {
         activity.startForegroundService(Intent(activity, EngineService::class.java))
       } catch (_: Exception) {
@@ -1632,25 +1701,60 @@ internal class EngineStartFlow(private val activity: MainActivity) {
    * 停失败（`stopOwnedEngine()` 返回 false）的处理与 [restart] 一字不差：不继续、如实回执。
    */
   internal fun restartOwnedEngineForSafeMode() {
-    if (!canRunEngineWork()) return
+    val token = beginSafeModeWork() ?: return
     // **必须离开 UI 线程**：本方法由 GuidePageRenderer.enterSafeMode 的 postDelayed 在**主线程**上调用，
     // 而下面每一步都有真实阻塞——liveRuntimeComplete() 遍历运行时树（文件系统 IO）、
     // stopOwnedEngine() 内含最长 1s 的端口/归属探活。原地调用就是一条真实的 ANR 路径
     // （与 enterSafeMode 里 maybeRecoverFromIncompleteLiveRuntime 的同一教训）。
-    Thread {
+    val worker = Thread {
       try {
-        performSafeModeRestart()
+        if (RootMaintenanceLease.outstanding(activity.applicationContext) != null || RootExecutionFence.maintenanceActive) {
+          activity.runOnUiThread {
+            if (safeModeCurrent(token)) activity.guideRenderer.applyGuideHint(
+              UiText.t(activity, "维护尚未完成，暂不重启。", "Maintenance is still in progress. Restart deferred."))
+          }
+          return@Thread
+        }
+        performSafeModeRestart(token)
       } catch (t: Throwable) {
+        if (!safeModeCurrent(token)) return@Thread
         Log.e("dsh-shell", "safe mode restart failed", t)
         LogCollector.writeBootFail(activity, "safe-mode-restart-failed",
           "安全模式重启线程抛出未捕获异常：" + t.javaClass.simpleName + ": " + (t.message ?: "无消息"), t)
+        activity.runOnUiThread {
+          if (safeModeCurrent(token)) activity.applyGuidePhase(GuidePhase.Error,
+            UiText.t(activity, "安全模式重启失败，请重试。", "Safe mode restart failed. Please retry."))
+        }
+      } finally {
+        token.detach(Thread.currentThread())
+        finishSafeModeWork(token)
       }
-    }.apply { isDaemon = true; name = "dsh-safe-mode-restart" }.start()
+    }.apply { isDaemon = true; name = "dsh-safe-mode-restart" }
+    try {
+      token.attach(worker)
+      worker.start()
+    } catch (t: Throwable) {
+      token.detach(worker)
+      finishSafeModeWork(token)
+      Log.e("dsh-shell", "could not schedule safe mode restart", t)
+      if (safeModeCurrent(token)) activity.guideRenderer.applyGuideHint(
+        UiText.t(activity, "无法开始安全模式重启，请重试。", "Could not start the safe mode restart. Please retry."))
+    }
   }
 
+  internal fun beginSafeModeWork(): StartupFlowOwnership.Token? {
+    if (!canRunEngineWork() || RepairState.required(activity)) return null
+    return flowOwnership.begin(StartEntryPoint.SAFE_MODE_RESTART)
+  }
+
+  internal fun safeModeCurrent(token: StartupFlowOwnership.Token): Boolean =
+    isCurrentEngineFlow(token.generation) && !RepairState.required(activity)
+
+  internal fun finishSafeModeWork(token: StartupFlowOwnership.Token) = flowOwnership.finish(token)
+
   /** [restartOwnedEngineForSafeMode] 的线程体（**非 UI 线程**；判据与动作都在这里）。 */
-  private fun performSafeModeRestart() {
-    if (!canRunEngineWork()) return
+  private fun performSafeModeRestart(token: StartupFlowOwnership.Token) {
+    if (!safeModeCurrent(token)) return
     val engine = activity.engineManager
     // P1（定位报告 §2.3/§7）：**动任何东西之前**先看快照事务是否正在进行（跨进程真源
     // = 事务 journal 文件，比本 Activity 实例的内存态客观——MainActivity 未声明 launchMode，
@@ -1658,7 +1762,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     // 「8-12 分钟没有引擎」，正是社区现象「点了安全模式、引擎没起来」。故此处**一步都不动**，
     // 只如实回执 + 有界等待事务收口，收口后再走同一条「先停旧、再起新」。
     if (SnapshotTransaction.readMarker(activity.filesDir) != null) {
-      awaitSnapshotTransactionThenRestartSafeMode()
+      awaitSnapshotTransactionThenRestartSafeMode(token)
       return
     }
     val liveComplete = engine.liveRuntimeComplete()
@@ -1673,13 +1777,14 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         "安全模式重启被拒（decision=" + preDecision + "）：live 运行时树不完整，未停止也未重启引擎；" +
           "安全模式的插件改动本次不生效。停在可读错误页",
       )
-      activity.runOnUiThread { applySafeModeRestartHint(preDecision) }
+      activity.runOnUiThread { if (safeModeCurrent(token)) applySafeModeRestartHint(preDecision) }
       return
     }
     // 中间态：旧进程即将停止 / 新进程尚未就绪——**不得**显示成已就绪。
     activity.runOnUiThread {
-      if (canRunEngineWork()) applySafeModeRestartHint(preDecision)
+      if (safeModeCurrent(token)) applySafeModeRestartHint(preDecision)
     }
+    if (!safeModeCurrent(token)) return
     val stopped = try { engine.stopOwnedEngine() } catch (t: Throwable) {
       LogCollector.writeBootFail(activity, "safe-mode-restart-stop-failed",
         "安全模式重启：停止旧引擎时抛出 " + t.javaClass.simpleName + ": " + (t.message ?: "无消息"), t)
@@ -1693,14 +1798,14 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         "安全模式重启被拒（decision=" + decision + "）：" + EngineProbe.ENGINE_AUTHORITY + " 未被归属到本壳或旧引擎停止失败，" +
           "未执行启动以免覆盖未知监听器；安全模式的插件改动本次不生效",
       )
-      activity.runOnUiThread { applySafeModeRestartHint(decision) }
+      activity.runOnUiThread { if (safeModeCurrent(token)) applySafeModeRestartHint(decision) }
       return
     }
     // 归零既有账本：用户显式要求「以 safe 状态运行」，就该真的发起一次启动尝试，
     // 而不是被上一次失败的降级闸门挡住（与手动重试同口径）。
+    if (!safeModeCurrent(token)) return
     engineRetryCount = 0
     engine.clearRefreshLedger()
-    activity.clearEngineWebViewCache("safe-mode-restart")
     // P2（定位报告 §4/§7）：**成功/进入面**留痕。既有四个失败 stage（refused / not-owned /
     // stop-failed / failed）都在失败分支上，成功面此前只写 LogCollector.log——而采集器默认关
     // （DevLogPrefs 默认 false），dsh-day.log 恒 absent ⇒ 安全模式重启的成功面在诊断包里
@@ -1713,7 +1818,13 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       "安全模式重启进入启动流（decision=" + preDecision + "）：本壳托管的旧引擎已停，正以安全模式清单重建运行时",
     )
     LogCollector.log("dsh-shell", "safe mode restart: owned engine stopped, starting with the safe profile (decision=" + preDecision + ")")
-    activity.startEngineFlow(entry = StartEntryPoint.SAFE_MODE_RESTART)
+    activity.runOnUiThread {
+      if (!safeModeCurrent(token)) return@runOnUiThread
+      activity.clearEngineWebViewCache("safe-mode-restart")
+      // The UI can run before the worker's finally. Release this exact owner before beginning the new one.
+      finishSafeModeWork(token)
+      activity.startEngineFlow(entry = StartEntryPoint.SAFE_MODE_RESTART)
+    }
   }
 
   /**
@@ -1729,7 +1840,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
    * （提交点是「先写指纹、后清 marker」，Lead 实测该窗口本身约 25s）。超预算**不当失败**：
    * 事务仍在跑时如实落一条 timeout 痕迹并复用同一相位文案，让用户知道还在等而不是坏了。
    */
-  private fun awaitSnapshotTransactionThenRestartSafeMode() {
+  private fun awaitSnapshotTransactionThenRestartSafeMode(token: StartupFlowOwnership.Token) {
     val engine = activity.engineManager
     val liveComplete = engine.liveRuntimeComplete()
     val snapshotFresh = engine.snapshotFresh()
@@ -1745,7 +1856,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     )
     // 如实相位：此刻**旧引擎仍在跑**（我们还没停），事务也在跑。不得出现「已就绪」。
     activity.runOnUiThread {
-      if (canRunEngineWork()) applySafeModeRestartHint(preDecision, waitText)
+      if (safeModeCurrent(token)) applySafeModeRestartHint(preDecision, waitText)
     }
     LogCollector.log("dsh-shell", "safe mode restart deferred: snapshot transaction in progress (decision=" + preDecision + ")")
     LogCollector.writeBootFail(
@@ -1755,7 +1866,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
     )
     val settled = awaitSnapshotTransactionSettled(
       transactionActive = { SnapshotTransaction.readMarker(activity.filesDir) != null },
-      current = { canRunEngineWork() },
+      current = { safeModeCurrent(token) },
     )
     if (!settled) {
       LogCollector.writeBootFail(
@@ -1766,9 +1877,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       )
       return
     }
-    if (!canRunEngineWork()) return
+    if (!safeModeCurrent(token)) return
     // 事务已收口：按同一判据重算一次（live/快照在等待期间可能已变），再走既有的先停后启。
-    performSafeModeRestart()
+    performSafeModeRestart(token)
   }
 
   /**
@@ -1964,11 +2075,13 @@ internal class StartupFlowOwnership(
     fun detach(caller: Thread) { callers.remove(caller) }
     fun cancel() {
       cancelled.set(true)
+      RepairState.cancelRetry(this)
       for (caller in callers) caller.interrupt()
     }
   }
   private data class State(val generation: Long = 0, val token: Token? = null, val running: Boolean = false, val destroyed: Boolean = false)
   private val state = java.util.concurrent.atomic.AtomicReference(State())
+  val generation: Long get() = state.get().generation
   val destroyed: Boolean get() = state.get().destroyed
   val running: Boolean get() = state.get().running
 
@@ -1994,6 +2107,16 @@ internal class StartupFlowOwnership(
         probe("flow.begin granted generation=" + token.generation + " caller=" + callerLabel() + " entry=" + entry.label())
         return token
       }
+    }
+  }
+
+  /** Setup failures remain the caller's responsibility until the worker has actually started. */
+  fun launchWorker(token: Token, launch: () -> Boolean) {
+    var handedOff = false
+    try {
+      handedOff = launch()
+    } finally {
+      if (!handedOff) finish(token)
     }
   }
 
@@ -2596,7 +2719,7 @@ internal fun bootStallElapsedMs(startedAt: Long, now: Long): Long =
 internal fun awaitSnapshotTransactionSettled(
   budgetMs: Long = SNAPSHOT_TRANSACTION_WAIT_BUDGET_MS,
   pollStepMs: Long = SNAPSHOT_TRANSACTION_WAIT_POLL_STEP_MS,
-  now: () -> Long = { System.currentTimeMillis() },
+  now: () -> Long = { SystemClock.elapsedRealtime() },
   sleep: (Long) -> Unit = { ms -> if (ms > 0L) Thread.sleep(ms) },
   transactionActive: () -> Boolean,
   current: () -> Boolean = { true },
@@ -2605,8 +2728,39 @@ internal fun awaitSnapshotTransactionSettled(
   while (true) {
     if (!current()) return false
     if (!transactionActive()) return true
-    if (now() >= deadline) return false
-    sleep(pollStepMs)
+    val remaining = deadline - now()
+    if (remaining <= 0L) return false
+    sleep(minOf(pollStepMs, remaining))
+  }
+}
+
+/** One monotonic deadline per startup, shared by recovery, refresh and launch contention.
+ * Both callers are interruptible workers. Never wait while holding transactionStateLock. */
+internal class StartupSnapshotWait(
+  private val current: () -> Boolean,
+  private val budgetMs: Long = SNAPSHOT_TRANSACTION_WAIT_BUDGET_MS,
+  private val stepMs: Long = SNAPSHOT_TRANSACTION_WAIT_POLL_STEP_MS,
+  private val now: () -> Long = SystemClock::elapsedRealtime,
+  private val sleep: (Long) -> Unit = Thread::sleep,
+) {
+  private val deadline = now() + budgetMs
+
+  fun retry(): Boolean {
+    if (!current()) return false
+    val remaining = deadline - now()
+    if (remaining <= 0L) return false
+    sleep(minOf(stepMs, remaining))
+    return current() && now() < deadline
+  }
+
+  fun recover(attempt: () -> StartupRecovery): StartupRecovery {
+    while (current()) {
+      val result = attempt()
+      if (!current()) break
+      if (result != StartupRecovery.BUSY) return result
+      if (!retry()) break
+    }
+    return StartupRecovery.BUSY
   }
 }
 
@@ -2717,7 +2871,7 @@ internal fun decideNoTransactionRetry(
 internal fun awaitEngineHttpReady(
   budgetMs: Long = ENGINE_BOOT_BUDGET_MS,
   pollStepMs: Long = ENGINE_BOOT_POLL_STEP_MS,
-  now: () -> Long = { System.currentTimeMillis() },
+  now: () -> Long = { SystemClock.elapsedRealtime() },
   sleep: (Long) -> Unit = { ms -> if (ms > 0L) Thread.sleep(ms) },
   probe: () -> Boolean = {
     try {
@@ -2735,8 +2889,9 @@ internal fun awaitEngineHttpReady(
     if (probe()) return true
     // 进程已死：再等也不会就绪（spawn 失败/瞬间退出），提前把控制权交回调用方。
     if (!processAlive()) return false
-    if (now() >= deadline) return false
-    sleep(pollStepMs)
+    val remaining = deadline - now()
+    if (remaining <= 0L) return false
+    sleep(minOf(pollStepMs, remaining))
   }
 }
 

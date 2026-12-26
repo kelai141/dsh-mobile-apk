@@ -157,7 +157,7 @@ object EngineProbe {
     if (EngineEndpoint.awaitingBind || EngineEndpoint.port <= 0) return JSONObject()
       .put("running", false).put("listening", false).put("auth", "unknown")
       .put("error", "awaiting-endpoint")
-    val start = System.currentTimeMillis()
+    val start = android.os.SystemClock.elapsedRealtime()
     return try {
       // Proxy.NO_PROXY: bypass the system proxy selector (see class doc, #118).
       val conn = URL(ENGINE_URL).openConnection(Proxy.NO_PROXY) as HttpURLConnection
@@ -194,7 +194,7 @@ object EngineProbe {
             EngineAuthState.UNKNOWN -> "unknown"
           })
           .put("listening", true)
-          .put("latencyMs", System.currentTimeMillis() - start)
+          .put("latencyMs", android.os.SystemClock.elapsedRealtime() - start)
       } finally {
         conn.disconnect()
       }
@@ -326,11 +326,15 @@ object EngineProbe {
    */
   fun portReachable(timeoutMs: Int = 1000): Boolean {
     // 端口 0 是「尚未绑定」哨兵，绝不能拿去 Socket 连接（会误连 0 或被系统改写）。
-    if (EngineEndpoint.awaitingBind || EngineEndpoint.port <= 0) return false
+    return localPortReachable(EngineEndpoint.port, timeoutMs)
+  }
+
+  internal fun localPortReachable(port: Int, timeoutMs: Int): Boolean {
+    if (port !in 1..65535) return false
     return try {
       val sock = Socket(Proxy.NO_PROXY)
       try {
-        sock.connect(InetSocketAddress(ENGINE_HOST, ENGINE_PORT), timeoutMs)
+        sock.connect(InetSocketAddress(ENGINE_HOST, port), timeoutMs)
         true
       } finally {
         try { sock.close() } catch (_: Exception) {}

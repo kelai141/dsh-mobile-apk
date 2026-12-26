@@ -9,6 +9,9 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
@@ -158,7 +161,7 @@ object EngineAuth {
     return logBelongsToCurrentGeneration(createdMs, generationStartMs)
   }
 
-  @Volatile private var cached: String? = null
+  private val cookieWrites = EngineCookieWrites()
 
   /**
    * 本代引擎 spawn 起点（epoch ms）；0 = 未知，token 提取必须 fail closed。
@@ -214,17 +217,11 @@ object EngineAuth {
   /** 观测到的引擎 cookie 时窗（毫秒）；null = 尚未观测到。 */
   @Volatile private var observedMaxAgeMs: Long? = null
 
-  /** Current cookie (memory cache first), or null when none is stored. */
+  /** SharedPreferences already caches values in memory. A second cache can race a 401. */
   fun cookie(context: Context): String? {
     if (!EngineEndpoint.confirmed) return null
-    cached?.let { if (stillValid(it)) return it }
-    val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val stored = prefs.getString(KEY_COOKIE, null)
-    if (stored != null && stillValid(stored)) {
-      cached = stored
-      return stored
-    }
-    return null
+    return context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getString(KEY_COOKIE, null)?.takeIf(::stillValid)
   }
 
   /**
@@ -275,8 +272,7 @@ object EngineAuth {
   fun handleUnauthorizedBound(): String? = ctx()?.let { refresh(it, force = true) }
 
   /** Drop the stored cookie (key rotation / data clear / 401). */
-  fun invalidate(context: Context) {
-    cached = null
+  fun invalidate(context: Context) = cookieWrites.invalidate {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().remove(KEY_COOKIE).apply()
   }
@@ -285,12 +281,13 @@ object EngineAuth {
    * Best-effort cookie refresh: P0 token exchange, P1 mint fallback.
    * Safe on any background thread; synchronous and never throws.
    *
-   * FX-210.5 硬约束：本函数内含同步 HTTP（交换 4s connect + 4s read）并持本对象锁，
-   * 锁排队可叠加到 ~16s——**禁止在主线程调用**（壳侧 onCreate/onResume 调用点已迁后台）。
+   * 同代同端口只交换一次，调用者各自有界等待。仍禁止在主线程调用。
    * 失败态以结构化原因（reason/latencyMs）进壳侧开发日志，绝不落 token/cookie 值。
    * @return a fresh cookie, or null (refresh failed — retried by later callers).
    */
   fun refresh(context: Context): String? = refresh(context, force = false)
+
+  private val login = EngineLoginFlight()
 
   /**
    * @param force true = 该 cookie 已被服务端拒绝（401/403）：本地 expiresAt 检查**不构成**
@@ -300,33 +297,41 @@ object EngineAuth {
    */
   internal fun refresh(context: Context, force: Boolean): String? {
     refreshReportedEndpoint()
-    if (!EngineEndpoint.confirmed) return null
-    val startedAt = System.currentTimeMillis()
+    val generation = EngineEndpoint.confirmedGeneration
+    if (generation <= 0L) return null
+    val authority = AUTHORITY
+    fun current() = EngineEndpoint.confirmedGeneration == generation && AUTHORITY == authority
+    val startedAt = android.os.SystemClock.elapsedRealtime()
     val app = context.applicationContext
-    synchronized(this) {
-      val cachedCookie = cookie(app)
-      if (mayReuseCachedCookie(force, cachedCookie)) return cachedCookie
-      if (force) invalidate(app)
-      val exchanged = exchangeFromLogToken(app)
-      if (exchanged != null) {
-        store(app, exchanged)
-        Log.i(TAG, "cookie acquired via token exchange")
-        return exchanged
-      }
-      val minted = mintFromCredentials(app)
-      if (minted != null) {
-        store(app, minted)
-        Log.i(TAG, "cookie minted from credentials grant")
-        return minted
-      }
-      Log.w(TAG, "cookie refresh failed (no token line, exchange error, or credentials record absent)")
-      LogCollector.log(
-        TAG,
-        "cookie refresh failed: reason=no-token-line-or-exchange-error-or-missing-credentials latencyMs=" +
-          (System.currentTimeMillis() - startedAt),
-      )
-      return null
-    }
+    val cachedCookie = if (force) null else cookie(app)
+    if (mayReuseCachedCookie(force, cachedCookie) && current()) return cachedCookie
+    var ticket = 0L
+    return login.await(
+      generation, authority, current = ::current,
+      acquire = {
+        if (force) invalidate(app)
+        ticket = cookieWrites.begin()
+        val exchanged = exchangeFromLogToken(app, generation, authority)
+        if (exchanged != null) {
+          Log.i(TAG, "cookie acquired via token exchange")
+          exchanged
+        } else {
+          val minted = if (current()) mintFromCredentials(app) else null
+          if (minted != null) {
+            Log.i(TAG, "cookie minted from credentials grant")
+          } else {
+            LogCollector.log(
+              TAG,
+              "cookie refresh failed: reason=no-token-line-or-exchange-error-or-missing-credentials latencyMs=" +
+                (android.os.SystemClock.elapsedRealtime() - startedAt),
+            )
+          }
+          minted
+        }
+      },
+      publish = { value -> cookieWrites.publish(ticket) { if (current()) store(app, value) } },
+      force = force,
+    )
   }
 
   /** The launch token from the active engine.log only, when its generation is proven. */
@@ -335,9 +340,10 @@ object EngineAuth {
 
   // ── P0: current engine.log token → 303 Set-Cookie ──────────────────────
 
-  private fun exchangeFromLogToken(app: Context): String? {
-    val token = tokenFromCurrentLog(File(app.filesDir, "engine.log"), generationStartAt) ?: return null
-    return exchange(app, token)
+  private fun exchangeFromLogToken(app: Context, generation: Long, authority: String): String? {
+    val token = tokenFromCurrentLog(File(app.filesDir, "engine.log"), generation) ?: return null
+    if (generation != EngineEndpoint.confirmedGeneration || authority != AUTHORITY) return null
+    return exchange(authority, token)
   }
 
   /** Production extractor, also exercised with real temporary files by JVM tests. */
@@ -372,10 +378,10 @@ object EngineAuth {
     }
   }
 
-  private fun exchange(context: Context, token: String): String? {
+  private fun exchange(authority: String, token: String): String? {
     var conn: HttpURLConnection? = null
     return try {
-      conn = URL("$BASE_URL/?token=$token").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+      conn = URL("http://$authority/?token=$token").openConnection(Proxy.NO_PROXY) as HttpURLConnection
       conn.instanceFollowRedirects = false // capture the 303 Set-Cookie ourselves
       conn.connectTimeout = 4000
       conn.readTimeout = 4000
@@ -497,7 +503,6 @@ object EngineAuth {
   }
 
   private fun store(context: Context, cookie: String) {
-    cached = cookie
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().putString(KEY_COOKIE, cookie).apply()
   }
@@ -511,5 +516,102 @@ object EngineAuth {
       attempted = true
       return refresh() != null
     }
+  }
+}
+
+/** Only the preference edit is serialized. Network exchanges and timed waits stay outside. */
+internal class EngineCookieWrites {
+  private var epoch = 0L
+  @Synchronized fun begin(): Long = ++epoch
+  @Synchronized fun invalidate(clear: () -> Unit) {
+    epoch++
+    clear()
+  }
+  @Synchronized fun publish(ticket: Long, save: () -> Unit) {
+    if (epoch == ticket) save()
+  }
+}
+
+/** One exchange per endpoint. Waiting callers never hold the admission lock or cancel other waiters. */
+internal class EngineLoginFlight(
+  private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+  private val executor: Executor = java.util.concurrent.ThreadPoolExecutor(
+    0, 2, 15, TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue<Runnable>(),
+    java.util.concurrent.ThreadFactory { task -> Thread(task, "dsh-engine-login").apply { isDaemon = true } },
+  ),
+) {
+  private class Exchange(val generation: Long, val authority: String, val deadline: Long) {
+    lateinit var job: FutureTask<String?>
+    @Volatile var publishing = false
+  }
+  @Volatile private var active: Exchange? = null
+
+  fun await(
+    generation: Long,
+    authority: String,
+    current: () -> Boolean,
+    waitMs: Long = MAX_AGE_MS,
+    acquire: () -> String?,
+    publish: (String) -> Unit,
+    force: Boolean = false,
+  ): String? {
+    if (Thread.currentThread().isInterrupted || waitMs <= 0L) return null
+    val start = now()
+    val candidate = Exchange(generation, authority, start + MAX_AGE_MS)
+    val flight = synchronized(this) {
+      if (!current()) return null
+      val previous = active
+      if (previous != null && previous.generation == generation && previous.authority == authority &&
+        !previous.job.isDone && !(force && previous.publishing) && start < previous.deadline) {
+        previous
+      } else {
+        previous?.job?.cancel(false)
+        candidate.job = FutureTask<String?> {
+          fun valid() = active === candidate && current() && now() < candidate.deadline && !candidate.job.isCancelled
+          try {
+            val value = if (valid()) acquire() else null
+            if (value != null && valid()) {
+              // The cache may already be visible to a request that receives a rejection.
+              candidate.publishing = true
+              if (!valid()) return@FutureTask null
+              publish(value)
+              value
+            } else null
+          } finally {
+            synchronized(this) { if (active === candidate) active = null }
+          }
+        }
+        active = candidate
+        candidate
+      }
+    }
+    if (flight === candidate) {
+      try {
+        executor.execute(flight.job)
+      } catch (_: java.util.concurrent.RejectedExecutionException) {
+        flight.job.cancel(false)
+        synchronized(this) { if (active === flight) active = null }
+        return null
+      }
+    }
+    val remaining = minOf(start + waitMs, flight.deadline) - now()
+    if (remaining <= 0L) return null
+    return try {
+      flight.job.get(remaining, TimeUnit.MILLISECONDS)?.takeIf { current() && now() < flight.deadline }
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      null
+    } catch (_: java.util.concurrent.TimeoutException) {
+      null
+    } catch (_: java.util.concurrent.CancellationException) {
+      null
+    } catch (_: java.util.concurrent.ExecutionException) {
+      null
+    }
+  }
+
+  private companion object {
+    // 4 s connect + 4 s read, with a small allowance for local log and preference I/O.
+    const val MAX_AGE_MS = 8_500L
   }
 }

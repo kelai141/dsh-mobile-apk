@@ -202,7 +202,9 @@ internal class DownloadSaver(private val activity: MainActivity, private val dsh
     }
     val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
       ?: throw java.io.IOException("无法创建下载文件")
-    try {
+    publishDownload(discard = {
+      check(activity.contentResolver.delete(uri, null, null) == 1) { "Download cleanup did not remove its row" }
+    }) {
       activity.contentResolver.openOutputStream(uri)?.use { out ->
         val buf = ByteArray(64 * 1024)
         var total = 0L
@@ -217,9 +219,6 @@ internal class DownloadSaver(private val activity: MainActivity, private val dsh
       values.clear()
       values.put(MediaStore.Downloads.IS_PENDING, 0)
       activity.contentResolver.update(uri, values, null, null)
-    } catch (t: Throwable) {
-      activity.contentResolver.delete(uri, null, null)
-      throw t
     }
     return filename
   }
@@ -302,3 +301,13 @@ internal class DownloadSaver(private val activity: MainActivity, private val dsh
 
 /** HEAD 预检判定（只回状态码、不触发下载；issue #919 壳侧一半）。 */
 internal fun isSessionExportPreflight(method: String): Boolean = method == "HEAD"
+
+/** A newly inserted pending row must become visible before the UI acknowledges the export. */
+internal fun publishDownload(discard: () -> Unit, writeAndPublish: () -> Int) {
+  try {
+    if (writeAndPublish() != 1) throw java.io.IOException("下载文件未发布 / Download was not published")
+  } catch (failure: Throwable) {
+    try { discard() } catch (cleanup: Throwable) { failure.addSuppressed(cleanup) }
+    throw failure
+  }
+}

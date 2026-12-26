@@ -26,9 +26,10 @@ it('只按剩余 IME 遮挡缩短页面外框，旧壳没有遮挡变量时保�
   expect(COMPOSER_INSETS_CSS).toMatch(/\[data-dsh-frame\]\s*\{\s*height: max\(0px, calc\(100% - var\(--dsh-visible-ime-overlap, 0px\)\)\)/)
 })
 
-it('开合期间使用动画控制器持有的布局高度，并裁剪会话内容', () => {
-  expect(COMPOSER_INSETS_CSS).toMatch(/html\[data-dsh-ime-transition\]\s*\{[^}]*var\(--dsh-page-ime-layout, var\(--dsh-android-page-ime-target, 0px\)\)/)
-  expect(COMPOSER_INSETS_CSS).toMatch(/\[data-dsh-ime-motion\]\s*\{[^}]*clip-path: inset\(0\)/)
+it('页面直接采用目标遮挡，缺失时回退到实际遮挡，不平移和裁剪历史', () => {
+  expect(COMPOSER_INSETS_CSS).toContain('--dsh-visible-ime-overlap: var(--dsh-android-page-ime-target, var(--dsh-android-page-ime-overlap, 0px))')
+  expect(COMPOSER_INSETS_CSS).not.toContain('data-dsh-ime-motion')
+  expect(COMPOSER_INSETS_CSS).not.toContain('--dsh-page-ime-layout')
 })
 
 it('WebView 83 能解析键盘开合两态的外框与设置页规则，并固定焦点输入区', () => {

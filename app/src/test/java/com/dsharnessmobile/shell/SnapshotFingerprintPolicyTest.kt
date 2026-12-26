@@ -65,7 +65,7 @@ class SnapshotFingerprintPolicyTest {
     assertTrue(refresh.contains("refreshSnapshotInternal(onProgress"))
     assertTrue(refresh.indexOf("snapshotFingerprintProblem()") < refresh.indexOf("refreshSnapshotInternal(onProgress"))
     assertTrue(refresh.contains("lastRefreshFailureCode = problem.failureCode"))
-    val spawn = manager.substringAfter("fun startEngine(").substringBefore("private fun ")
+    val spawn = manager.substringAfter("private fun startEngineGuarded(").substringBefore("private fun ")
     assertTrue(spawn.contains("snapshotFingerprintProblem()"))
     assertTrue(spawn.indexOf("snapshotFingerprintProblem()") < spawn.indexOf("snapshotRefreshing.get()"))
     val presentation = source("MainActivity.kt").substringAfter("internal fun showWeb()").substringBefore("internal fun reloadEnginePage()")

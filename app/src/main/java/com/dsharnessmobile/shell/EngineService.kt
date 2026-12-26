@@ -23,15 +23,20 @@ class EngineService : Service() {
   private lateinit var engineManager: EngineManager
   private class ServiceEpoch {
     val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
-    val startupQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    val startupRequests = ServiceStartupRequests()
     val startupCaller = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
     val startupFuture = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<*>?>(null)
     val undoCaller = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
     val watchdog = java.util.concurrent.atomic.AtomicReference<ScheduledExecutorService?>(null)
     val wakeOwner = WatchdogV2.WakeLockOwner()
     val ownershipRetry = StartupOwnershipRetryBudget()
+    val work = WatchdogWorkQueue()
+    val slowAlert = SlowEngineAlert()
+    @Volatile var shownAlertId: String? = null
+    var restarts = 0
+    var nextTickAt = 0L
     var nextRestartAllowedAt = 0L
-    var lastDeathMirrorAt = 0L
+    @Volatile var lastDeathMirrorAt = -1L
     /** 上一拍读到的 live 流长度（§6.2「turn 在跑」的活动信号；增长即视为有活动）。 */
     var lastLiveFeedLength = -1L
     /** 上一拍开始时刻（§6.3 标准拍折算用；0 = 尚未拍过一次，按一个标准拍处理）。 */
@@ -48,6 +53,8 @@ class EngineService : Service() {
     // Promote before preferences, manager construction or other initialization;
     // slow disk/class loading must not spend that deadline before notification.
     startForeground(NOTIFICATION_ID, buildNotification())
+    // BootReceiver and START_STICKY can start the service before any Activity exists.
+    EngineAuth.initContext(applicationContext)
     // review C9：userShutdown 是持久状态的进程内镜像——新进程必须先恢复磁盘上的真值，
     // 否则开机/系统重启后（START_STICKY 重投递或 BootReceiver 拉起）「用户已手动关停」被遗忘。
     userShutdown = isUserShutdownPersisted(this)
@@ -65,20 +72,38 @@ class EngineService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_RESTART_SLOW) {
+      val epoch = serviceEpoch.get()
+      if (epoch == null || !isEpochCurrent(epoch) || epoch.watchdog.get() == null) {
+        // A stale notification cannot arm a new service after shutdown.
+        if (userShutdown || epoch == null || !epoch.startupRequests.busy()) stopSelfResult(startId)
+        return START_NOT_STICKY
+      }
+      epoch.slowAlert.request(intent.getStringExtra(EXTRA_ALERT_ID))
+      return START_STICKY
+    }
     if (!userShutdown) {
       // Root maintenance/transaction recovery must never wait on the Service main thread.
-      if (!serviceDestroyed) {
-        val epoch = serviceEpoch.get() ?: ServiceEpoch().let { candidate ->
-          if (serviceEpoch.compareAndSet(null, candidate)) candidate else serviceEpoch.get()
-        }
-        if (epoch != null && epoch.startupQueued.compareAndSet(false, true)) scheduleStartup(epoch, 0L)
-      }
+      requestWatchdog()
     } else {
       serviceEpoch.get()?.let { retireEpoch(it) }
       // 用户停机/划掉关闭后的 START_STICKY 重投递：不再常驻（撤前台通知、允许进程结束）。
       if (intent == null) { stopSelf(); return START_NOT_STICKY }
     }
     return START_STICKY
+  }
+
+  /** The instance can predate extraction. Keep one ready signal even if its first check is still running. */
+  internal fun requestWatchdog() {
+    if (serviceDestroyed || userShutdown || instance !== this) return
+    val epoch = serviceEpoch.get() ?: ServiceEpoch().let { candidate ->
+      if (serviceEpoch.compareAndSet(null, candidate)) candidate else serviceEpoch.get()
+    } ?: return
+    if (isEpochCurrent(epoch) && epoch.startupRequests.request()) scheduleStartup(epoch, 0L)
+  }
+
+  private fun startupUnavailable(epoch: ServiceEpoch) {
+    if (isEpochCurrent(epoch) && epoch.startupRequests.unavailable()) scheduleStartup(epoch, 0L)
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -93,7 +118,7 @@ class EngineService : Service() {
     // Closing the standalone attachment picker removes its task as well.
     if (!OverlayService.isMainTaskIntent(rootIntent)) return
     try {
-      FileIncoming.cleanupTmp(this)
+      FileIncoming.cleanupTmpAsync(this)
     } catch (_: Exception) {
     }
     try {
@@ -161,7 +186,7 @@ class EngineService : Service() {
           try { if (isEpochCurrent(epoch)) ensureEngine(epoch) }
           catch (t: Throwable) {
             if (isEpochCurrent(epoch)) {
-              epoch.startupQueued.set(false)
+              startupUnavailable(epoch)
               Log.e("dsh-engine", "service startup failed", t)
             }
           }
@@ -215,9 +240,8 @@ class EngineService : Service() {
     if (previous >= 0L && liveLength > previous) {
       noteWakeActivity()
     }
-    val nowMs = System.currentTimeMillis()
-    val bootAgeMs = nowMs - EngineManager.lastStartAttemptAt
-    if (engineManager.engineProcessAlive() && bootAgeMs in 0 until EngineManager.START_COOLDOWN_MS) {
+    val bootAgeMs = EngineManager.bootAgeMs()
+    if (engineManager.trackedChildAlive() && bootAgeMs in 0 until EngineManager.START_COOLDOWN_MS) {
       noteWakeActivity()
     }
   }
@@ -235,6 +259,7 @@ class EngineService : Service() {
   private fun scheduleWatchdogTick(epoch: ServiceEpoch, exec: ScheduledExecutorService, delayMs: Long) {
     if (!isEpochCurrent(epoch) || epoch.watchdog.get() !== exec) return
     try {
+      epoch.nextTickAt = android.os.SystemClock.elapsedRealtime() + delayMs
       exec.schedule({ watchdogTick(epoch, exec) }, delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
     } catch (_: java.util.concurrent.RejectedExecutionException) {
       // 停机竞态：执行器已关闭。旧链按「不再重排」终止，无副作用。
@@ -248,8 +273,8 @@ class EngineService : Service() {
    * 结论延后 3 倍——而它正是破坏性恢复的入口条件。
    */
   private fun isBootingWindow(): Boolean {
-    if (!engineManager.engineProcessAlive()) return false
-    val age = System.currentTimeMillis() - EngineManager.lastStartAttemptAt
+    if (!engineManager.trackedChildAlive()) return false
+    val age = EngineManager.bootAgeMs()
     return age in 0 until EngineManager.START_COOLDOWN_MS
   }
 
@@ -260,6 +285,8 @@ class EngineService : Service() {
     epoch.startupCaller.getAndSet(null)?.interrupt()
     epoch.undoCaller.getAndSet(null)?.interrupt()
     epoch.watchdog.getAndSet(null)?.shutdownNow()
+    epoch.work.close()
+    epoch.slowAlert.update(null)
     WatchdogV2.releaseWakeLock(epoch.wakeOwner)
   }
 
@@ -277,20 +304,24 @@ class EngineService : Service() {
     }
     if (!ownership.optBoolean("ok")) LogCollector.log("dsh-root", "service preboot ownership repair incomplete: " + ownership.optString("reason"))
     if (!isEpochCurrent(epoch)) return
-    val ready = engineManager.engineReady
+    // SWAPPING can leave usr/bin/node absent between the two renames. Recover first.
+    val recovery = StartupSnapshotWait(current = { isEpochCurrent(epoch) }).recover {
+      engineManager.recoverInterruptedRefresh()
+    }
     if (!isEpochCurrent(epoch)) return
-    if (!ready) { epoch.startupQueued.set(false); return }
-    // FX-210.1：恢复入口是「服务路径与 Activity 路径」的共同前置——引擎已被前台服务拉起
-    // 时重开 app 也要消费 .snapshot-transaction 判据（此前只在 Activity 启动流内、且在
-    // 「引擎已在跑」早退之后）。幂等：无事务时只是一次 stat。
-    engineManager.recoverInterruptedRefresh()
-    // Recovery can wait in root/Binder/disk; never install after that wait without a new epoch check.
-    if (!isEpochCurrent(epoch)) return
-    if (engineManager.snapshotRecoveryBlocksRuntime()) {
-      Log.e("dsh-engine", "startup held: snapshot recovery journal remains unresolved")
-      epoch.startupQueued.set(false)
+    if (recovery == StartupRecovery.BUSY) {
+      Log.w("dsh-engine", "service startup timed out waiting for snapshot admission")
+      startupUnavailable(epoch)
       return
     }
+    if (recovery == StartupRecovery.BLOCKED) {
+      Log.e("dsh-engine", "startup held: snapshot recovery journal remains unresolved")
+      startupUnavailable(epoch)
+      return
+    }
+    val ready = engineManager.engineReady
+    if (!isEpochCurrent(epoch)) return
+    if (!ready) { startupUnavailable(epoch); return }
     // §6.2：启动窗口本身算活动（口径三类之一）——先记租约再取锁，否则租约空时取到的锁
     // 下一拍就会被放掉，等于没取。
     noteWakeActivity()
@@ -298,6 +329,7 @@ class EngineService : Service() {
     if (!isEpochCurrent(epoch)) { WatchdogV2.releaseWakeLock(epoch.wakeOwner); return }
     val exec = Executors.newSingleThreadScheduledExecutor()
     if (!epoch.watchdog.compareAndSet(null, exec)) { exec.shutdownNow(); return }
+    epoch.startupRequests.installed()
     if (!isEpochCurrent(epoch)) { retireEpoch(epoch); return }
     try {
       // §6.3：把第一拍挂上调度链（此后每拍由 watchdogTick 自己按状态重排）。
@@ -321,7 +353,6 @@ class EngineService : Service() {
     var nextDelayMs = WatchdogV2.ACTIVE_TICK_MS
     try {
       if (!isEpochCurrent(epoch) || epoch.watchdog.get() !== exec) return
-      val now = System.currentTimeMillis()
       // §6.3（0.14.10）：本拍实际经过多久 → 折算成多少个「标准拍（5 秒）」记账。
       // 阶梯阈值（30s/60s/90s）都按 5 秒拍标定：健康态退到 20 秒一拍后，若仍按「一拍 = 一个
       // 阶梯单位」计数，30 秒的阶梯会变成 120 秒。issue #1357：时钟必须单调（与唤醒锁同域）。
@@ -330,17 +361,31 @@ class EngineService : Service() {
       // 并给 gap（旧实现封顶 6 拍 ⇒ 两拍就把 DEGRADED_HTTP 推满 12 拍熔断）。
       // 首拍（lastWatchdogTickAt = 0）仍按一个标准拍处理：不能把它当成「隔了很久」。
       val mono = android.os.SystemClock.elapsedRealtime()
+      val now = mono
       val tickMs = if (epoch.lastWatchdogTickAt <= 0L) 0L else mono - epoch.lastWatchdogTickAt
       epoch.lastWatchdogTickAt = mono
+      val lateMs = mono - epoch.nextTickAt
+      if (lateMs >= 1_000) LogCollector.log("dsh-watchdog", "tick lateMs=" + lateMs)
       val accounting = WatchdogV2.tickAccounting(tickMs)
       val units = accounting.units
       if (accounting.gap) LogCollector.log("dsh-watchdog", accounting.log)
       // 本拍探活状态（用于定下一拍节奏；异常拍保持非健康节奏）。
       var tickState: WatchdogV2.ProbeState? = null
+      // NT-09：同一个异步槽先消费新信道，再读旧标记。慢盘跨拍时两者一起合并。
+      fun enqueueNotifications(withMarkers: Boolean) {
+        enqueueWork(epoch, WatchdogJob.NOTIFY) {
+          drainWatchdogNotifications(
+            drain = { NotifyStore.drainTick(this) },
+            allowMarkers = { withMarkers && isEpochCurrent(epoch) },
+            consumeMarkers = { WatchdogV2.consumeTaskDoneMarkers(this) },
+          )
+        }
+      }
       // 启动流正在排队重试或修复助手持有闸门时，后台不得同时重启、回撤或改写
       // 正在被修复的运行时。保留通知消费与唤醒锁续期：它们不解耦地改写运行时状态。
       if (RepairState.required(this) || RepairState.active || RepairState.retryPending) {
-        NotifyStore.drainTick(this)
+        enqueueNotifications(withMarkers = false)
+        updateSlowAlert(epoch, null)
         if (!isEpochCurrent(epoch)) return
         noteWakeActivityForTick(epoch)
         WatchdogV2.refreshWakeLock(this, epoch.wakeOwner)
@@ -352,22 +397,25 @@ class EngineService : Service() {
         // （issue #1354：探活、自动重启、通知 drain 一起停摆，直到 Service 重建）。
         return
       }
-      // P1（0.14.1 通知停摆修复）：通知信道消费的**兜底驱动**（`NotifyStore` 的 drainTick）。
-      // 它必须在本拍的任何状态判定之前执行——引擎 HEALTHY 时也要消费，而在 DEAD/DEGRADED 各态下
-      // 更是唯一活着的消费者（真机停摆现场：`.notify.ndjson` 一直在长，而事件驱动的消费一条也没
-      // 投出去，只有这条 5 s 心跳的日志还在更新）。幂等 + 一次 stat，不改本拍语义，失败也不冒泡。
-      NotifyStore.drainTick(this)
       if (!isEpochCurrent(epoch)) return
+      enqueueNotifications(withMarkers = true)
       // §6.2：本拍开始前先刷新活动信号（turn 在跑 / 启动或重启窗口）。它必须在
       // planTick 之前——refreshWake 是 planTick 的前置副作用，读到的是本拍的租约状态。
       noteWakeActivityForTick(epoch)
       if (!isEpochCurrent(epoch)) return
-      val state = WatchdogV2.assessProbe(this) { isEpochCurrent(epoch) }
+      val generation = EngineManager.sharedEngineInstanceToken
+      val child = EngineManager.liveOwnedBootToken()
+      // Take the choice before probing. A tap during a probe always waits for another observation.
+      val userRestart = epoch.slowAlert.takeRequest(child)
+      val state = WatchdogV2.assessProbe(this) { isEpochCurrent(epoch) && generation == EngineManager.sharedEngineInstanceToken }
       tickState = state
-      if (!isEpochCurrent(epoch)) return
+      if (!isEpochCurrent(epoch) || generation != EngineManager.sharedEngineInstanceToken) return
       if (state == WatchdogV2.ProbeState.HEALTHY) {
-        LinuxInstallJob.resumePending(this)
-        LinuxInstallJob.scheduleAutomaticUpdate(this)
+        enqueueWork(epoch, WatchdogJob.LINUX) {
+          if (generation != EngineManager.sharedEngineInstanceToken) return@enqueueWork
+          LinuxInstallJob.resumePending(this)
+          if (isEpochCurrent(epoch)) LinuxInstallJob.scheduleAutomaticUpdate(this)
+        }
       }
       // UndoGate 的历史健康记录在 0.14.8 起不再更新：插件已退役，壳侧不再运行自动 undo。
       // 急救 CLI 与已有快照仍保留给用户手动恢复。
@@ -381,7 +429,7 @@ class EngineService : Service() {
         nextRestartAllowedAt = epoch.nextRestartAllowedAt,
         engineReady = engineManager.engineReady,
         engineProcessAlive = engineManager.engineProcessAlive(),
-        bootAgeMs = now - EngineManager.lastStartAttemptAt,
+        bootAgeMs = EngineManager.bootAgeMs(now),
         restartDeadConfirmations = restartDeadConfirmations,
         // 【issue #274 ①】端口归属的**生产口径**。
         //
@@ -398,15 +446,17 @@ class EngineService : Service() {
         // #1576：必须用「托管子进程是否活着」，不能用 engineProcessAlive()（它在无句柄时退回端口可达性，恒真）。
         portOwnedByApp = engineManager.trackedChildAlive(),
         feedProbe = { healthy -> if (isEpochCurrent(epoch)) engineManager.onEngineProbe(healthy) },
-        consumeMarkers = { if (isEpochCurrent(epoch)) WatchdogV2.consumeTaskDoneMarkers(this) },
+        consumeMarkers = {}, // 已与本拍的 drainTick 一起提交，不能再独立调度。
         refreshWake = { if (isEpochCurrent(epoch)) WatchdogV2.refreshWakeLock(this, epoch.wakeOwner) },
         // 自动 undo 主代理已断开运行调用（0.14.8）：看门狗只做探活与受控重启。
         // UndoGate 类保留为历史实现，手动急救入口不受影响。
         undoReady = { false },
-        callerCurrent = { isEpochCurrent(epoch) },
+        callerCurrent = { isEpochCurrent(epoch) && generation == EngineManager.sharedEngineInstanceToken },
         // §6.3：按本拍真实间隔折算的标准拍数记账（20 秒拍 = 4 个标准拍）。
         units = units,
         observedBoot = { EngineManager.watchdogBootObserved() },
+        userRequestedSlowRestart = userRestart && child != null && EngineManager.liveOwnedBootToken() == child,
+        sampleGeneration = generation,
       )
       if (!isEpochCurrent(epoch)) return
       // §6.3：只有健康且不在冷启动窗口时才用 20 秒拍；DEGRADED_*/DEAD/冷启动一律回到
@@ -417,24 +467,27 @@ class EngineService : Service() {
         LogCollector.log("dsh-watchdog", line)
       }
       if (!isEpochCurrent(epoch)) return
+      updateSlowAlert(epoch, child.takeIf { plan.action == WatchdogV2.TickAction.REVIEW })
       when (plan.action) {
         WatchdogV2.TickAction.IDLE -> {
           epoch.nextRestartAllowedAt = 0L
         }
-        WatchdogV2.TickAction.HOLD -> Unit
+        WatchdogV2.TickAction.HOLD, WatchdogV2.TickAction.REVIEW -> Unit
         WatchdogV2.TickAction.UNDO -> Unit
         WatchdogV2.TickAction.RESTART -> {
-          val mayRestart = { isEpochCurrent(epoch) && !EngineManager.watchdogBootObserved() }
+          val mayRestart = {
+            isEpochCurrent(epoch) && !EngineManager.watchdogBootObserved() &&
+              generation == EngineManager.sharedEngineInstanceToken &&
+              !RepairState.required(this) && !RepairState.active && !RepairState.retryPending
+          }
           if (!mayRestart()) return
-          if (plan.force) {
-            engineManager.mirrorDiagnosticsToShared("engine-boot-hung")
-            LogCollector.log("dsh-watchdog", "tracked child exceeded boot deadline; forcing one controlled restart")
-          } else if (now - epoch.lastDeathMirrorAt >= DEATH_MIRROR_INTERVAL_MS) {
-            // review C5：确认死亡的常态重启也镜像现场（10 分钟节流）——后台崩溃循环下
-            // 旧实现只在 force 档镜像，轮转几拍后原始 engine.log 已被滚掉，取证现场丢失。
-            val dir = engineManager.mirrorDiagnosticsToShared("engine-died")
-            if (dir != null) epoch.lastDeathMirrorAt = now
-            LogCollector.log("dsh-watchdog", "engine death diagnostics: " + (dir?.absolutePath ?: "unavailable"))
+          if (plan.force || epoch.lastDeathMirrorAt < 0L || now - epoch.lastDeathMirrorAt >= DEATH_MIRROR_INTERVAL_MS) {
+            enqueueWork(epoch, WatchdogJob.DIAGNOSTICS) {
+              // enqueueWork checks service ownership. A successful restart may already have changed the child.
+              val dir = engineManager.mirrorDiagnosticsToShared(if (plan.force) "engine-boot-hung" else "engine-died")
+              if (dir != null && !plan.force) epoch.lastDeathMirrorAt = now
+              LogCollector.log("dsh-watchdog", "recovery diagnostics: " + (dir?.absolutePath ?: "unavailable"))
+            }
           }
           if (!isEpochCurrent(epoch)) return
           // §6.2：重启窗口算活动——noteWakeActivity 内部即按新租约重取唤醒锁
@@ -446,12 +499,14 @@ class EngineService : Service() {
           if (startOutcome == EngineStartOutcome.DEFERRED_WATCHDOG) return
           val requested = startOutcome == EngineStartOutcome.STARTED
           if (!isEpochCurrent(epoch)) return
+          if (requested && EngineManager.liveOwnedBootToken()?.let { it != generation } == true) epoch.restarts++
           val delayMs = WatchdogV2.nextDelayMs()
-          epoch.nextRestartAllowedAt = now + delayMs
+          epoch.nextRestartAllowedAt = android.os.SystemClock.elapsedRealtime() + delayMs
           LogCollector.log(
             "dsh-watchdog",
             "restart requested after confirmed failure #" + WatchdogV2.effectiveFailureCount() +
-              " (accepted=" + requested + ", outcome=" + startOutcome + ", next eligible in " + delayMs + "ms)",
+              " (accepted=" + requested + ", actualRestarts=" + epoch.restarts + ", outcome=" + startOutcome +
+              ", next eligible in " + delayMs + "ms)",
           )
         }
       }
@@ -473,7 +528,40 @@ class EngineService : Service() {
     }
   }
 
-  private fun buildNotification(): android.app.Notification {
+  private fun enqueueWork(epoch: ServiceEpoch, job: WatchdogJob, block: () -> Unit) {
+    if (!isEpochCurrent(epoch)) return
+    epoch.work.submit(job) {
+      if (!isEpochCurrent(epoch)) return@submit
+      val started = android.os.SystemClock.elapsedRealtime()
+      try {
+        block()
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+      } catch (t: Throwable) {
+        if (isEpochCurrent(epoch)) Log.w("dsh-watchdog", "background job failed: " + job, t)
+      } finally {
+        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+        if (elapsed >= 500) LogCollector.log("dsh-watchdog", "job=" + job + " elapsedMs=" + elapsed)
+      }
+    }
+  }
+
+  private fun updateSlowAlert(epoch: ServiceEpoch, child: String?) {
+    val id = epoch.slowAlert.update(child)
+    if (id == epoch.shownAlertId) return
+    android.os.Handler(mainLooper).post {
+      if (!isEpochCurrent(epoch) || epoch.slowAlert.id() != id || epoch.shownAlertId == id) return@post
+      if (child != null && EngineManager.liveOwnedBootToken() != child) return@post
+      runCatching {
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, buildNotification(id))
+        epoch.shownAlertId = id
+      }.onFailure { Log.w("dsh-watchdog", "could not update the foreground notification", it) }
+    }
+  }
+
+  private fun buildNotification(): android.app.Notification = buildNotification(null)
+
+  private fun buildNotification(alertId: String?): android.app.Notification {
     val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     if (Build.VERSION.SDK_INT >= 26) {
       manager.createNotificationChannel(NotificationChannel("engine", UserCopy.APP_NAME + UiText.t(this, " 引擎", " engine"), NotificationManager.IMPORTANCE_LOW))
@@ -482,16 +570,30 @@ class EngineService : Service() {
       this, 0, Intent(this, MainActivity::class.java),
       PendingIntent.FLAG_IMMUTABLE,
     )
-    return NotificationCompat.Builder(this, "engine")
+    val builder = NotificationCompat.Builder(this, "engine")
       .setSmallIcon(android.R.drawable.stat_notify_chat)
       .setContentTitle(UserCopy.APP_NAME + UiText.t(this, " 引擎运行中", " engine is running"))
       .setContentText(UiText.t(this, UserCopy.APP_NAME + " 正在后台工作", UserCopy.APP_NAME + " is working in the background"))
       .setContentIntent(pending)
       .setOngoing(true)
-      .build()
+      .setOnlyAlertOnce(true)
+    if (alertId != null) {
+      val intent = Intent(this, EngineService::class.java)
+        .setAction(ACTION_RESTART_SLOW)
+        .putExtra(EXTRA_ALERT_ID, alertId)
+      val restart = PendingIntent.getService(
+        this, 1, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT,
+      )
+      builder.setContentTitle(UiText.t(this, "引擎响应较慢", "Engine responding slowly"))
+        .setContentText(UiText.t(this, "仍在检查。重启会中断当前任务。", "Still checking. Restarting will interrupt active tasks."))
+        .addAction(0, UiText.t(this, "重启并中断任务", "Restart and interrupt tasks"), restart)
+    }
+    return builder.build()
   }
 
   companion object {
+    private const val ACTION_RESTART_SLOW = "com.dsharnessmobile.shell.RESTART_SLOW_ENGINE"
+    private const val EXTRA_ALERT_ID = "slow_alert_id"
     private const val NOTIFICATION_ID = 2
     /** 常态死亡镜像的节流窗（review C5）：看门狗每 5s 一拍，崩溃循环下不能每拍都打包。 */
     private const val DEATH_MIRROR_INTERVAL_MS = 10 * 60 * 1000L
@@ -535,6 +637,101 @@ class EngineService : Service() {
  * 若不复查，用户只能重启设备）。调用方在预算耗尽后按此节拍继续静默复查。
  */
 internal const val SLOW_OWNERSHIP_RECHECK_MS = 300_000L
+
+/** Idle → starting → installed. Concurrent ready signals collapse to one follow-up check on failure. */
+internal class ServiceStartupRequests {
+  private var running = false
+  private var pending = false
+  private var installed = false
+
+  @Synchronized fun request(): Boolean {
+    if (installed) return false
+    if (running) {
+      pending = true
+      return false
+    }
+    running = true
+    return true
+  }
+
+  @Synchronized fun unavailable(): Boolean {
+    running = pending && !installed
+    pending = false
+    return running
+  }
+
+  @Synchronized fun installed() {
+    installed = true
+    running = false
+    pending = false
+  }
+
+  @Synchronized fun busy() = running || installed
+}
+
+/** The notification contains a disposable id, never the child's ownership token. */
+internal class SlowEngineAlert {
+  private var child: String? = null
+  private var alertId: String? = null
+  private var requested = false
+
+  @Synchronized fun id() = alertId
+
+  @Synchronized fun update(liveChild: String?): String? {
+    if (child != liveChild) {
+      child = liveChild
+      alertId = liveChild?.let { java.util.UUID.randomUUID().toString() }
+      requested = false
+    }
+    return alertId
+  }
+
+  @Synchronized fun request(id: String?) {
+    if (id != null && id == alertId) requested = true
+  }
+
+  @Synchronized fun takeRequest(liveChild: String?): Boolean {
+    val accepted = requested && child != null && child == liveChild
+    requested = false
+    return accepted
+  }
+}
+
+internal enum class WatchdogJob { NOTIFY, LINUX, DIAGNOSTICS }
+
+/** 新信道在 dispatch 时才置位。慢消费返回后须重新检查服务是否仍持有这一拍。 */
+internal fun drainWatchdogNotifications(
+  drain: () -> Unit,
+  allowMarkers: () -> Boolean,
+  consumeMarkers: () -> Unit,
+) {
+  drain()
+  if (allowMarkers()) consumeMarkers()
+}
+
+/** One pending or running item per kind. No work ever runs on the submitting watchdog thread. */
+internal class WatchdogWorkQueue {
+  private val slots = WatchdogJob.values().associateWith { java.util.concurrent.atomic.AtomicBoolean() }
+  private val executor = java.util.concurrent.ThreadPoolExecutor(
+    2, 2, 30L, TimeUnit.SECONDS,
+    java.util.concurrent.ArrayBlockingQueue<Runnable>(slots.size),
+    java.util.concurrent.ThreadFactory { task -> Thread(task, "dsh-watchdog-work").apply { isDaemon = true } },
+  ).apply { allowCoreThreadTimeOut(true) }
+
+  fun submit(job: WatchdogJob, block: () -> Unit): Boolean {
+    val busy = slots.getValue(job)
+    if (!busy.compareAndSet(false, true)) return false
+    return try {
+      executor.execute { try { block() } finally { busy.set(false) } }
+      true
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+      busy.set(false)
+      false
+    }
+  }
+
+  fun close() { executor.shutdownNow() }
+}
 
 /** Six delayed retries per Service epoch; exhaustion falls back to a slow recheck instead of spinning/replaying. */
 internal class StartupOwnershipRetryBudget {

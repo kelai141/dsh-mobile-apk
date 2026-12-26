@@ -285,29 +285,27 @@ internal object SafeMode {
     // left with "dsh safe failed" and no next step.
     permissionFailure(patch, homePatch, selectedAutoDir)?.let { return Result(false, it) }
     if (!selectedAutoDir.exists() && !selectedAutoDir.mkdirs()) return Result(false, "无法创建安全模式目录：" + selectedAutoDir.absolutePath)
-    // issue #982：`phase=writing` 重入时，live patch 可能**已经是上一轮 ⑤ 写进去的过滤结果**。
-    // 现象：用户看到「进入失败」会再点一次按钮，而每次点击都传新 id（GuidePageRenderer 的 newId()）。
-    // 真因：旧实现照旧用新 id 另造备份，把这份过滤结果当「进入前原文」记进状态；此后 off 整份
-    // 还原的是最小化清单 —— 第三方插件条目再也回不来（首轮原字节还在 recovery/ 里，但状态不指向它）。
-    // 修法：重入且**原备份仍然有效**（文件在场 + 哈希与状态里的 backupSha256 匹配，复用既有
-    // loadBackup 的同一套校验口径）时，沿用原备份与原 sha：不覆盖备份文件、状态里的 backup 字段
-    // 回到原值。只有原备份缺失或哈希不匹配时才另造新备份 —— 保住今天「首轮没留下可用备份」的兜底。
-    val writingReentry = existingState != null &&
-      existingState!!.optString("phase", "") == PHASE_WRITING &&
-      existingState!!.optString("backup", "").isNotBlank()
-    // 读一次、核一次、用这一次读到的字节（与 loadBackup 的 read-once 纪律同款，避免核完再重开）。
-    val reusableBackup: Pair<File, ByteArray>? = if (writingReentry) {
-      val priorPath = existingState!!.optString("backup", "")
-      val priorSha = existingState!!.optString("backupSha256", "")
-      val priorId = existingState!!.optString("snapshotId", "")
-      val prior = backupFor(selectedAutoDir, priorPath, priorId, "safe-mode-backup-")
-      val priorBytes = prior?.let { runCatching { if (it.isFile && it.canRead()) it.readBytes() else null }.getOrNull() }
-      // 首轮 patch 缺席时会备份合成空清单（见 [EMPTY_PATCH_BYTES]）；那不是用户原文，复用它会让
-      // 退出后写回一份凭空的 `[]`。这种情形走兜底分支另造备份，与「原备份不可用」同口径。
-      val usable = prior != null && priorBytes != null && priorSha.isNotBlank() &&
-        !priorBytes.contentEquals(EMPTY_PATCH_BYTES) && sha256(priorBytes) == priorSha
-      if (usable) prior!! to priorBytes!! else null
+    // writing 期间的三个 live 文件可能只写入了一部分。只能重用首次进入的整组原件，
+    // 包括合法的 [] 与缺失文件。任一原件及其独立恢复副本均损坏时，保留现场拒绝重写。
+    val prior = existingState?.takeIf { it.optString("phase") == PHASE_WRITING &&
+      (it.has("backup") || it.has("backupSha256") || it.has("patchExisted")) }
+    fun verifiedBackup(pathKey: String, prefix: String, suffix: String = ".yml"): Pair<File, ByteArray>? {
+      val state = prior ?: return null
+      val path = backupFor(selectedAutoDir, state.optString(pathKey), state.optString("snapshotId"),
+        prefix, suffix) ?: return null
+      val sha = state.optString(pathKey + "Sha256")
+      if (sha.isBlank()) return null
+      return loadBackup(path, selectedAutoDir, sha)?.let { path to it }
+    }
+    val reusableBackup = if (prior != null) {
+      verifiedBackup("backup", "safe-mode-backup-")
+        ?: return Result(false, "安全模式首次备份不可用，已保留现场并拒绝重试。")
     } else null
+    val homeExisted = prior?.optBoolean("homeExisted", prior.optString("homeBackup").isNotBlank())
+      ?: homePatch.isFile
+    if (prior != null && homeExisted && verifiedBackup("homeBackup", "safe-mode-home-backup-") == null) {
+      return Result(false, "安全模式 home 级首次备份不可用，已保留现场并拒绝重试。")
+    }
     val backup = reusableBackup?.first ?: File(selectedAutoDir, "safe-mode-backup-$id.yml")
     val homeBackup = File(selectedAutoDir, "safe-mode-home-backup-$id.yml")
     val packageFile = File(patch.parentFile, "package.json")
@@ -315,7 +313,12 @@ internal object SafeMode {
     if (packageExists && !Files.isRegularFile(packageFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
       return Result(false, "profile package.json 不是普通文件，已拒绝安全模式；live 文件未修改。")
     }
-    val packageBytes = if (packageExists) runCatching { packageFile.readBytes() }.getOrElse {
+    val packageBytes = if (prior != null) {
+      if (prior.optBoolean("pkgExisted", prior.optString("pkgBackup").isNotBlank())) {
+        verifiedBackup("pkgBackup", "safe-mode-pkg-", ".json")?.second
+          ?: return Result(false, "安全模式 package.json 首次备份不可用，已保留现场并拒绝重试。")
+      } else null
+    } else if (packageExists) runCatching { packageFile.readBytes() }.getOrElse {
       return Result(false, "无法读取 profile package.json，已拒绝安全模式；live 文件未修改。")
     } else null
     val packageSelection = try {
@@ -325,15 +328,16 @@ internal object SafeMode {
     }
     val recoveryDir = recoveryDir(selectedAutoDir)
     if (!recoveryDir.exists() && !recoveryDir.mkdirs()) return Result(false, "无法创建安全模式独立恢复目录：" + recoveryDir.absolutePath)
-    val homeExisted = homePatch.isFile
     var homeSha = ""
     return try {
       // issue #982：重入复用原备份时，`original` 必须是**首次进入前**的字节，不能是 live patch
       // 当前的内容（那已经是上一轮 ⑤ 写进去的过滤结果）。字节只从这里来，后面 ⑤ 的过滤与回执
       // 都基于它，因此整条链路都回到真原文。
       val original = reusableBackup?.second ?: if (patch.isFile) patch.readBytes() else EMPTY_PATCH_BYTES
-      // 复用分支不重写备份文件：覆盖它就等于把首轮原文替换成过滤结果，正是本条要修的事。
-      if (reusableBackup == null) atomicWrite(backup, original)
+      // 当主备份损坏，仅允许用经摘要核验的独立副本修复它。
+      if (reusableBackup == null || !backup.isFile || !backup.readBytes().contentEquals(original)) {
+        atomicWrite(backup, original)
+      }
       // ③ 校验：备份必须真的落盘且与原文件逐字节相同（只信 readBytes 的结果，不信任 writeBytes 没抛）。
       if (!backup.isFile || !backup.readBytes().contentEquals(original)) {
         return Result(false, "安全模式备份校验失败（备份与原文不一致），已放弃进入——未改动任何文件")
@@ -380,6 +384,8 @@ internal object SafeMode {
           .put("by", "shell-guide-button")
           .put("backup", backup.absolutePath)
           .put("backupSha256", originalSha)
+          .put("patchExisted", patch.isFile)
+          .put("pkgExisted", packageBytes != null)
           .put("homeBackup", homeBackup.absolutePath)
           .put("homeBackupSha256", homeSha)
           .put("homeExisted", homeExisted)
@@ -473,7 +479,8 @@ internal object SafeMode {
     val packageFile = if (pkgBackup != null) File(patch.parentFile, "package.json") else null
     return try {
       // 整份还原 —— 不用「合并/只删我们加的」，因为任何增量还原都可能留下半态。
-      atomicWrite(patch, patchBytes)
+      if (st.optBoolean("patchExisted", true)) atomicWrite(patch, patchBytes)
+      else Files.deleteIfExists(patch.toPath())
       if (homeBackup != null) atomicWrite(homePatch, homeBytes!!)
       if (packageFile != null) atomicWrite(packageFile, pkgBytes!!)
       if (stateFile.exists() && !stateFile.delete()) error("无法清除安全模式状态文件")

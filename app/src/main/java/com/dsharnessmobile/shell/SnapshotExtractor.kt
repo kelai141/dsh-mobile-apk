@@ -4,6 +4,7 @@ import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.channels.Channels
@@ -317,14 +318,14 @@ object SnapshotExtractor {
     plan: ParallelPlan = ParallelPlan.production(),
     limits: Limits = Limits.DEFAULT,
   ): ExtractResult {
+    ensureExtractionActive()
     val index = try {
       source.open().use { input ->
         SeekableXZInputStream(input, XZ_MEMORY_KIB).use { it.streamCount to it.blockCount }
       }
-    } catch (e: org.tukaani.xz.XZIOException) {
-      // Never reinterpret a corrupt/unsupported index or a memory limit as an I/O retry.
-      throw e
     } catch (e: IOException) {
+      ensureExtractionActive()
+      if (!canRetryDecode(e)) throw e
       // No tar data has been written. An intermittent random read failure can
       // still be recovered by reopening the asset for one sequential pass.
       val bytes = try {
@@ -335,6 +336,7 @@ object SnapshotExtractor {
       }
       return ExtractResult(bytes, ExtractResult.MODE_FALLBACK, 1)
     }
+    ensureExtractionActive()
     if (index.first == 1 && index.second == 1 && source is ApkAssetSource) {
       val native = source.openNativeOrNull()
       if (native != null) {
@@ -348,7 +350,7 @@ object SnapshotExtractor {
   }
 
   /**
-   * 并行解压：从**可随机访问**的 xz 源按块并行解码，失败自动回落单线程。
+   * 从可随机访问的 xz 源按块并行解码，仅解码器自身的可恢复 I/O 失败允许单线程重试。
    *
    * @param source 可 seek 的 xz 字节源（生产见 [ApkAssetSource]；每个 worker 各开一份）。
    * @param plan 并行计划；[ParallelPlan.threads] 小于 2 时**直接走单线程**（不做无谓封装）。
@@ -363,6 +365,7 @@ object SnapshotExtractor {
     limits: Limits = Limits.DEFAULT,
     plan: ParallelPlan = ParallelPlan.production(),
   ): ExtractResult {
+    ensureExtractionActive()
     if (plan.threads < 2) {
       val bytes = extractSequentialFromSource(source, totalBytes, dest, onProgress, runtimeRoot, limits)
       return ExtractResult(bytes, ExtractResult.MODE_SEQUENTIAL, 1)
@@ -380,8 +383,9 @@ object SnapshotExtractor {
           + " durMs=" + (android.os.SystemClock.elapsedRealtime() - startedMs),
       )
       return ExtractResult(bytes, ExtractResult.MODE_PARALLEL, plan.threads)
-    } catch (t: Throwable) {
-      // 回落到同一 stage 再写一次。普通文件用 CREATE_NEW，遇到旧条目只移除叶节点。
+    } catch (t: ParallelDecodeFailure) {
+      // 只降级并行解码器自身的可恢复 I/O 错误。取消、资源耗尽、写盘和归档校验失败直接上抛。
+      ensureExtractionActive()
       Log.w(
         TAG,
         "parallel xz decode failed after " + (android.os.SystemClock.elapsedRealtime() - startedMs)
@@ -391,6 +395,23 @@ object SnapshotExtractor {
       val bytes = extractSequentialFromSource(source, totalBytes, dest, onProgress, runtimeRoot, limits)
       return ExtractResult(bytes, ExtractResult.MODE_FALLBACK, 1)
     }
+  }
+
+  private class ParallelDecodeFailure(cause: IOException) : IOException("parallel XZ read failed", cause)
+
+  private fun ensureExtractionActive() {
+    if (Thread.currentThread().isInterrupted) throw InterruptedIOException("snapshot extraction interrupted")
+  }
+
+  private fun canRetryDecode(cause: IOException): Boolean = when (cause) {
+    is InterruptedIOException, is java.nio.channels.ClosedByInterruptException,
+    is java.io.EOFException, is org.tukaani.xz.XZIOException -> false
+    else -> true
+  }
+
+  private fun decodeFailure(cause: Throwable): Nothing {
+    if (cause is IOException && canRetryDecode(cause)) throw ParallelDecodeFailure(cause)
+    throw cause
   }
 
   /**
@@ -479,7 +500,9 @@ object SnapshotExtractor {
         val padding = ByteArray(8192)
         var remaining = 1024 * 1024
         while (true) {
+          ensureExtractionActive()
           val n = stream.read(padding)
+          if (n == 0) throw IOException("no progress reading snapshot padding")
           if (n < 0) break
           remaining -= n
           if (remaining < 0 || (0 until n).any { padding[it] != 0.toByte() }) {
@@ -646,7 +669,9 @@ object SnapshotExtractor {
       // Never consult bytes left in the shared array by a previous file.
       var initial = 0
       while (initial < 4) {
+        ensureExtractionActive()
         val n = tar.read(buffer, initial, buffer.size - initial)
+        if (n == 0) throw IOException("no progress reading snapshot file")
         if (n < 0) break
         initial += n
       }
@@ -656,7 +681,9 @@ object SnapshotExtractor {
       open(target, exec).use { out ->
         if (initial > 0) out.write(buffer, 0, initial)
         while (true) {
+          ensureExtractionActive()
           val n = tar.read(buffer)
+          if (n == 0) throw IOException("no progress reading snapshot file")
           if (n < 0) break
           remaining -= n
           if (remaining < 0) throw IOException("snapshot entry exceeds declared size")
@@ -699,6 +726,7 @@ object SnapshotExtractor {
     val writer = EntryWriter(dest)
     var entry: TarArchiveEntry? = tar.nextEntry
     while (entry != null) {
+      ensureExtractionActive()
       // 解压上限（审查 §5.11 / S-10）：本层自认是「沙盒边界」（在线更新走明文 HTTP 可篡改），
       // 但旧实现只防了路径穿越，**没防解压炸弹**——xz 炸弹/海量小文件足以撑爆 /data 并长时间占 CPU。
       // 上限按快照真实体量的 3–5 倍留余量（实测：条目 ~6 万、解压后 ~2.5 GB、单文件最大 ~200 MB）。
@@ -776,6 +804,7 @@ object SnapshotExtractor {
   internal class ParallelXzInputStream(
     private val source: SnapshotSeekableSource,
     threads: Int,
+    private val nanoTime: () -> Long = System::nanoTime,
   ) : InputStream() {
 
     /**
@@ -817,6 +846,8 @@ object SnapshotExtractor {
     internal companion object {
       /** 限流窗口，供测试断言与说明引用。 */
       internal fun lookaheadLimit(): Int = LOOKAHEAD_BLOCKS
+      private val IDLE_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(2)
+      private val END_OF_BLOCK = ByteArray(0)
     }
 
     private fun resetCache(cache: ResettableArrayCache) {
@@ -829,6 +860,7 @@ object SnapshotExtractor {
     private val finished: Array<AtomicBoolean>
     private val failures: Array<AtomicReference<Throwable>>
     private val dispatched = AtomicInteger(0)
+    private val lookahead = java.util.concurrent.Semaphore(LOOKAHEAD_BLOCKS)
     private val pool: ExecutorService
 
     private var blockIndex = 0
@@ -850,6 +882,8 @@ object SnapshotExtractor {
           val count = stream.blockCount
           for (i in 0 until count) sizes += stream.getBlockSize(i)
         }
+      } catch (e: IOException) {
+        decodeFailure(e)
       } finally {
         resetCache(probeCache)
       }
@@ -862,12 +896,13 @@ object SnapshotExtractor {
       pool = Executors.newFixedThreadPool(workerCount) { runnable ->
         Thread(runnable, "dsh-xz-decode").apply { isDaemon = true }
       }
-      // 【护栏】下面这个 execute 循环与 pool 的创建之间**不得插入任何可能抛异常的语句**：
-      // 构造函数中途抛时 parallelStream 从未赋值，extractParallel 的 catch 拿不到这个池，
-      // 已启动的 worker 会泄漏。当前不可达（新建池的 execute 不会拒绝），故不加 try/finally
-      // （那会是未被测试覆盖的死代码）；将来若要在此插入逻辑，必须先 pool.shutdownNow() 再抛。
-      for (i in 0 until workerCount) {
-        pool.execute { pump() }
+      // If worker submission fails during construction, the caller cannot close this pool.
+      try {
+        repeat(workerCount) { pool.execute { pump() } }
+      } catch (t: Throwable) {
+        closed = true
+        pool.shutdownNow()
+        throw t
       }
     }
 
@@ -882,23 +917,16 @@ object SnapshotExtractor {
      */
     private fun pump() {
       while (!closed) {
-        val index = dispatched.getAndIncrement()
-        if (index >= blockSizes.size) return
-        awaitConsumerCloseEnough(index)
-        if (closed) return
-        decodeBlock(index)
-      }
-    }
-
-    /** 等到消费者推进到「本块不得超过 [LOOKAHEAD_BLOCKS] 块之前」，或流被关闭。 */
-    private fun awaitConsumerCloseEnough(index: Int) {
-      while (!closed && index >= blockIndexRead.get() + LOOKAHEAD_BLOCKS) {
         try {
-          Thread.sleep(2L)
+          // 按真正消费完的 block 释放前瞻额度，不在等待期间反复调度 worker。
+          lookahead.acquire()
         } catch (_: InterruptedException) {
           Thread.currentThread().interrupt()
           return
         }
+        val index = dispatched.getAndIncrement()
+        if (index >= blockSizes.size || closed) return
+        decodeBlock(index)
       }
     }
 
@@ -915,6 +943,7 @@ object SnapshotExtractor {
               val want = minOf(CHUNK_BYTES.toLong(), remaining).toInt()
               val read = stream.read(buffer, 0, want)
               if (read < 0) throw java.io.EOFException("truncated XZ block $index")
+              if (read == 0) throw IOException("no progress reading XZ block $index")
               remaining -= read
               queues[index].put(buffer.copyOf(read))
             }
@@ -927,31 +956,41 @@ object SnapshotExtractor {
         failures[index].set(t)
       } finally {
         finished[index].set(true)
+        // 消费者可能已在空队列上等待。满队列无需唤醒，消费者排空后会看到 finished。
+        queues[index].offer(END_OF_BLOCK)
       }
     }
 
     /** 取下一片；null = 整条流结束。块内失败**如实抛出**（由 extractParallel 回落单线程）。 */
     private fun nextChunk(): ByteArray? {
+      val waitingSince = nanoTime()
       while (true) {
+        ensureExtractionActive()
+        if (closed) throw InterruptedIOException("parallel XZ stream closed")
         if (blockIndex >= blockSizes.size) return null
         val queue = queues[blockIndex]
-        if (finished[blockIndex].get()) {
-          // The worker publishes the failure before setting finished. Read in
-          // that order here, even if the previous poll timed out concurrently.
-          val failure = failures[blockIndex].get()
-          if (failure != null) throw IOException("并行 xz 解码在第 " + blockIndex + " 块失败", failure)
-          queue.poll()?.let { return it }
+        val done = finished[blockIndex].get()
+        failures[blockIndex].get()?.let { decodeFailure(it) }
+        val ready = queue.poll()
+        if (ready != null && ready !== END_OF_BLOCK) return ready
+        if (!done && ready === END_OF_BLOCK) continue
+        if (done) {
           blockIndex += 1
           blockIndexRead.set(blockIndex)
+          lookahead.release()
           continue
+        }
+        // 只计消费者真正等下一块数据的时间，不把慢盘写入或正常的队列反压算作超时。
+        if (nanoTime() - waitingSince >= IDLE_LIMIT_NANOS) {
+          throw IOException("parallel XZ decode stalled at block $blockIndex")
         }
         val piece = try {
           queue.poll(100, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
+        } catch (e: InterruptedException) {
           Thread.currentThread().interrupt()
-          throw IOException("并行 xz 解码被中断")
+          throw InterruptedIOException("parallel XZ decode interrupted").apply { initCause(e) }
         }
-        if (piece != null) return piece
+        if (piece != null && piece !== END_OF_BLOCK) return piece
       }
     }
 

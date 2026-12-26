@@ -2,124 +2,113 @@ package com.dsharnessmobile.shell
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
-/**
- * 会话快照的**单线程写盘器**（#1017）。
- *
- * 缺陷形态：`RepairActivity.saveCurrentSession()` 在**调用线程**上把 history+events 序列化
- * 并原子落盘，还会顺带重写 index.json 与做一次 prune 目录扫描。调用点里 onCreate 之后的
- * 自动开修、切会话、关模型面板、onDestroy 全在主线程——等于把整份会话 JSON 的序列化与
- * 文件 IO 压在首帧和交互路径上。
- *
- * 为什么不能简单扔进一个共享线程池：会话写入有**顺序语义**。切会话时是「先存旧会话、
- * 再加载新会话」，若允许两笔并发，旧快照可能后落盘覆盖新快照，用户看到的就是
- * 「切换会话后内容还是上一个会话的」。所以本类的契约是：
- *  1. **同一时刻只有一次写盘**：`writing` 标志保证任意两笔 save 不重叠，任何时刻盘上的
- *     内容都是某一笔完整快照，而不是两笔交错后的混合；
- *  2. **最新覆盖**：提交之间只保留最后一笔快照。每笔提交都是提交时刻的完整会话，
- *     丢掉被顶掉的旧快照是「更新的替换更旧的」，不是丢增量；
- *  3. **退出必须 flush**：`flush()` 等到最近一笔真正落盘；超时则在调用线程兜底写完，
- *     进程被回收（onDestroy）时不允许丢最后一笔；
- *  4. **失败隔离**：单笔写失败只记账，不阻塞后续快照落盘。
- *
- * 线程模型：`submit` 在锁内只换引用并（首次）起线程，O(1) 且不碰磁盘；真正的序列化与
- * 落盘发生在名为 `dsh-repair-session-writer` 的守护线程上，且**不持锁执行**——
- * 主线程提交时不会被在途写盘阻塞。
- */
+/** 只有同一个会话的完整快照才能互相替代。锁内不做文件 IO，也不等待主线程。 */
 internal class RepairSessionWriter(private val save: (RepairConversation) -> Unit) {
-
-  // 必须用 java.lang.Object 的监视器：Any() 上不存在 wait/notifyAll。
   private val lock = java.lang.Object()
-  private var pending: RepairConversation? = null
-  private var writer: Thread? = null
-  private var writing = false
-  private var failure: Throwable? = null
+  private val pending = linkedMapOf<String, RepairConversation>()
+  private val failures = linkedMapOf<String, Throwable>()
+  private var inFlight: RepairConversation? = null
+  private var running = false
 
-  /** 提交一笔完整快照；立即返回，落盘在写线程上串行发生。 */
   fun submit(session: RepairConversation) {
     synchronized(lock) {
-      pending = session
-      if (writer == null) {
-        val worker = Thread({ drain() }, THREAD_NAME).apply { isDaemon = true }
-        writer = worker
-        worker.start()
+      pending[session.id] = session
+      if (!running) {
+        running = true
+        Thread(::drain, "dsh-repair-session-writer").apply { isDaemon = true }.start()
       }
-      lock.notifyAll()
     }
   }
 
-  /**
-   * 等「此刻之前提交的所有快照」落盘。
-   * 返回 true = 最新一笔已在盘上；false = 超时或写盘出错。
-   * 超时且当前没有在途写盘时，在调用线程上把最后一笔同步写完（退出路径宁慢不丢）。
-   */
-  fun flush(timeoutMs: Long = DEFAULT_FLUSH_TIMEOUT_MS): Boolean {
-    val deadline = System.currentTimeMillis() + timeoutMs
+  // 旋转或立刻切回旧会话时，盘上的版本可能落后一笔。读取方只对副本做修改。
+  fun latest(id: String): RepairConversation? = synchronized(lock) {
+    pending[id] ?: inFlight?.takeIf { it.id == id }
+  }
+
+  /** 给后台调用者和测试的有界等待。超时不接管写入，也不丢弃队列。 */
+  fun flush(timeoutMs: Long = 2_000L): Boolean {
+    val budget = TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0L))
+    val started = System.nanoTime()
     synchronized(lock) {
-      while (pending != null || writing || writer != null) {
-        val remaining = deadline - System.currentTimeMillis()
-        if (remaining <= 0) break
+      while (running) {
+        val remaining = budget - (System.nanoTime() - started)
+        if (remaining <= 0L) return false
         try {
-          lock.wait(remaining)
+          TimeUnit.NANOSECONDS.timedWait(lock, remaining)
         } catch (_: InterruptedException) {
           Thread.currentThread().interrupt()
-          break
+          return false
         }
       }
-      if (pending == null && !writing && writer == null) return failure == null
-      // 兜底：只在没有在途写盘时取走最后一笔，避免与写线程交错成「旧覆盖新」。
-      if (writing) return false
-      val last = pending
-      pending = null
-      if (last == null) return failure == null
-      return try {
-        save(last)
-        failure = null
-        true
-      } catch (error: Throwable) {
-        failure = error
-        false
-      }
+      return failures.isEmpty()
     }
   }
 
-  /** 最近一次写盘失败；供诊断与测试断言，全部成功时为 null。 */
-  internal fun lastFailure(): Throwable? = synchronized(lock) { failure }
+  internal fun lastFailure(): Throwable? = synchronized(lock) { failures.values.lastOrNull() }
 
   private fun drain() {
     while (true) {
-      val snapshot: RepairConversation
-      synchronized(lock) {
-        val next = pending
+      val snapshot = synchronized(lock) {
+        val next = pending.values.firstOrNull()
         if (next == null) {
-          if (writer === Thread.currentThread()) writer = null
+          running = false
           lock.notifyAll()
           return
         }
-        pending = null
-        writing = true
-        snapshot = next
+        pending.remove(next.id)
+        inFlight = next
+        next
       }
-      try {
-        save(snapshot)
-        // 成功一笔就清掉上一笔的失败：failure 描述的必须是**最近一笔**的结果，
-        // 否则一次历史失败会让后续每次 flush 恒返回 false（退出判据失去意义）。
-        synchronized(lock) { failure = null }
-      } catch (error: Throwable) {
-        // 一笔失败不能吞掉后续快照：每一笔都是完整会话，下一笔仍要落盘。
-        synchronized(lock) { failure = error }
-      } finally {
-        synchronized(lock) {
-          writing = false
-          lock.notifyAll()
-        }
+      val failure = runCatching { save(snapshot) }.exceptionOrNull()
+      synchronized(lock) {
+        inFlight = null
+        failures.remove(snapshot.id)
+        if (failure != null) failures[snapshot.id] = failure
       }
     }
   }
+}
 
-  private companion object {
-    const val THREAD_NAME = "dsh-repair-session-writer"
-    const val DEFAULT_FLUSH_TIMEOUT_MS = 2_000L
+/** 页面退出时唤醒后台调用者。已排队的旧任务即使稍后上主线程也不会执行。 */
+internal class RepairUiCalls(private val timeoutMs: Long = 5_000L) {
+  private val calls = mutableSetOf<FutureTask<*>>()
+  private var closed = false
+
+  fun <T> call(post: (Runnable) -> Unit, block: () -> T): T {
+    val task = FutureTask { block() }
+    synchronized(calls) {
+      if (closed) throw InterruptedException()
+      calls.add(task)
+    }
+    try {
+      post(task)
+      return task.get(timeoutMs, TimeUnit.MILLISECONDS)
+    } catch (_: CancellationException) {
+      throw InterruptedException()
+    } catch (_: TimeoutException) {
+      throw InterruptedException("Repair UI timed out")
+    } catch (error: ExecutionException) {
+      val cause = error.cause
+      if (cause is InterruptedException) throw cause
+      throw RuntimeException(cause)
+    } finally {
+      task.cancel(false)
+      synchronized(calls) { calls.remove(task) }
+    }
+  }
+
+  fun close() {
+    synchronized(calls) {
+      closed = true
+      calls.forEach { it.cancel(false) }
+      calls.clear()
+    }
   }
 }
 

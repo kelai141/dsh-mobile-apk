@@ -62,7 +62,7 @@ internal object PluginPatchOffline {
   }
 
   /** insert 组内的一条子条目：行区间 + 自身 id/name/disabled。 */
-  private class Span(val start: Int, val end: Int, val id: String?, val name: String?, val disabled: Boolean?)
+  private class Span(val id: String?, val name: String?, val disabled: Boolean?, val disabledLine: Int?)
 
   private fun spans(lines: List<String>, block: Block): List<Span> {
     val body = (block.start + 1 until block.end).mapNotNull { index ->
@@ -77,15 +77,20 @@ internal object PluginPatchOffline {
       var id: String? = if (head?.groupValues?.get(2) == "id") unquote(head.groupValues[3]) else null
       var name: String? = if (head?.groupValues?.get(2) == "name") unquote(head.groupValues[3]) else null
       var disabled: Boolean? = null
+      var disabledLine: Int? = null
       for (index in headLine + 1 until end) {
         val key = KEY.matchEntire(clean(lines[index])) ?: continue
         if (key.groupValues[1].length != itemIndent + 2) continue
         when (key.groupValues[2]) {
+          "id" -> if (id == null) id = unquote(key.groupValues[3])
           "name" -> if (name == null) name = unquote(key.groupValues[3])
-          "disabled" -> disabled = key.groupValues[3].trim().substringBefore(' ').toBooleanStrictOrNull()
+          "disabled" -> {
+            disabledLine = index
+            disabled = DISABLED_ROW.matchEntire(clean(lines[index]))?.groupValues?.get(2)?.toBooleanStrictOrNull()
+          }
         }
       }
-      Span(headLine, end, id, name, disabled)
+      Span(id, name, disabled, disabledLine)
     }
   }
 
@@ -104,7 +109,7 @@ internal object PluginPatchOffline {
       when (key.groupValues[2]) {
         "name" -> name = unquote(key.groupValues[3])
         "disabled" -> {
-          disabled = key.groupValues[3].trim().substringBefore(' ').toBooleanStrictOrNull()
+          disabled = DISABLED_ROW.matchEntire(clean(lines[index]))?.groupValues?.get(2)?.toBooleanStrictOrNull()
           disabledLine = index
         }
       }
@@ -155,51 +160,30 @@ internal object PluginPatchOffline {
     if (wanted.isEmpty()) return null
     val lines = patchText.split("\n").toMutableList()
     val all = blocks(lines)
-    val overrideRows = all.filterNot { it.insert }.mapNotNull { overrides(lines, it) }
-    val targetOverride = overrideRows.lastOrNull { row ->
-      row.id == wanted && (row.name == null || name == null || row.name == name) && row.disabled != null
+    // A stale row, an empty document and ambiguous identities must never manufacture an override.
+    val span = all.filter { it.insert }.flatMap { spans(lines, it) }.singleOrNull { it.id == wanted } ?: return null
+    if (span.name != name) return null
+    val targetOverride = all.filterNot { it.insert }.mapNotNull { overrides(lines, it) }.lastOrNull { row ->
+      row.id == wanted && (row.name == null || name == null || row.name == name) && row.disabledLine != null
     }
-    val overrideLine = targetOverride?.disabledLine
-    if (targetOverride != null && overrideLine != null) {
-      // disabled 标记的语义是「停用」：期望启用 ⇒ 目标值 false。
-      if (targetOverride.disabled == !enabled) return null
-      lines[overrideLine] = rewriteDisabled(lines[overrideLine], !enabled)
+    val line = targetOverride?.disabledLine ?: span.disabledLine
+    if (line != null) {
+      val disabled = if (targetOverride != null) targetOverride.disabled else span.disabled
+      if (disabled == null || disabled == !enabled) return null
+      // Only change the direct field already classified above. Nested config keys can have the same name.
+      val value = DISABLED_ROW.matchEntire(clean(lines[line]))?.groups?.get(2) ?: return null
+      lines[line] = lines[line].replaceRange(value.range, (!enabled).toString())
       return lines.joinToString("\n")
-    }
-    // 定位插入条目（与读取侧同一判据）。已存在其它插件而目标不在其中 ⇒ 拒绝写入，绝不凭 id 猜目标。
-    val managed = all.filter { it.insert }.flatMap { spans(lines, it) }
-    val span = managed.firstOrNull { it.id == wanted && (name == null || it.name == name) }
-    if (managed.isNotEmpty() && span == null) return null
-    // 条目自身带 disabled 行时改那一行：改的是「这个插入条目」，语义与上游 patch.ts 一致。
-    if (span != null && span.disabled != null) {
-      if (span.disabled == !enabled) return null
-      for (index in span.start + 1 until span.end) {
-        if (!DISABLED_ROW.matches(clean(lines[index]))) continue
-        lines[index] = rewriteDisabled(lines[index], !enabled)
-        return lines.joinToString("\n")
-      }
-      return null
     }
     // 启用而当前没有任何禁用痕迹：已经是启用态，不制造多余的覆盖条目。
     if (enabled) return null
     val newline = if (patchText.contains("\r\n")) "\r\n" else "\n"
     val tail = StringBuilder()
-    // 覆盖块之间留一个空行，避免与前一条的 config 缩进粘连；空清单（[]）直接续写。
-    if (patchText.isNotEmpty() && !patchText.trimEnd().endsWith("[]")) tail.append(newline)
+    tail.append(newline)
     tail.append("- id: ").append(quote(wanted)).append(newline)
     name?.takeIf { it.isNotBlank() }?.let { tail.append("  name: ").append(quote(it)).append(newline) }
     tail.append("  disabled: true").append(newline)
     return patchText + tail.toString()
-  }
-
-  /** 只改写 disabled: 的取值，保留缩进与行尾注释。 */
-  private fun rewriteDisabled(line: String, want: Boolean): String {
-    val cr = if (line.endsWith('\r')) "\r" else ""
-    val body = if (cr.isEmpty()) line else line.dropLast(1)
-    val match = DISABLED_ROW.matchEntire(body) ?: return line
-    val comment = match.groupValues[3]
-    val suffix = if (comment.isBlank()) "" else " " + comment
-    return match.groupValues[1] + "disabled: " + want + suffix + cr
   }
 
   /**

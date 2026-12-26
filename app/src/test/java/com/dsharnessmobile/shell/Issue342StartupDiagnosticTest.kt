@@ -55,7 +55,10 @@ class Issue342StartupDiagnosticTest {
       .substringBefore("private val freezeHandler")
     assertTrue(monitor.contains("lastStartRefusalCode == EngineManager.REFUSAL_PORT_FOREIGN) return"))
     assertTrue(monitor.contains("lastStartRefusalCode == EngineManager.REFUSAL_PORT_FOREIGN) return@runOnUiThread"))
-    assertEquals(2, Regex("if \\(flowOwnership.running\\)").findAll(monitor).count())
+    assertTrue(monitor.contains("if (flowOwnership.running)"))
+    assertTrue(monitor.contains("if (RepairState.retryPending || flowOwnership.running)"))
+    assertTrue(monitor.substringAfter("if (RepairState.retryPending)").substringBefore("return")
+      .contains("engineMonitorHandler.postDelayed(this, 3_000)"))
   }
 
   @Test fun `retry ownership prevents monitor promotion until startup completes`() {
@@ -75,7 +78,14 @@ class Issue342StartupDiagnosticTest {
   @Test fun `foreign listeners use OS allocation and do not bypass owned child cleanup`() {
     val start = source("EngineManager.kt").substringAfter("fun startEngine(").substringBefore("fun settingsDocumentPath")
     assertTrue(start.contains("if (availability == EngineProbe.EngineAvailability.PORT_FOREIGN) 0 else port"))
-    assertTrue(start.contains("if (managedProcessAlive && !killExistingEngine())"))
+    val replacement = start.substringAfter("if (managedProcessAlive) {").substringBefore("val preludeProbe")
+    assertTrue(replacement.contains("when (killExistingEngine())"))
+    assertTrue(replacement.contains("ReplacementStop.PORT_BUSY -> bindPort = 0"))
+    assertTrue(replacement.contains("ReplacementStop.UNSETTLED -> return refuse("))
+    val stop = source("EngineManager.kt").substringAfter("private fun killExistingEngine()").substringBefore("private fun captureDomainForStop")
+    assertTrue(stop.indexOf("domain == null") in 0 until stop.indexOf("stopper.stopTracked"))
+    assertTrue(stop.indexOf("!persistDomain(token, domain)") in 0 until stop.indexOf("stopper.stopTracked"))
+    assertTrue(stop.indexOf("!reapGeneration(") in 0 until stop.indexOf("ReplacementStop.PORT_BUSY"))
     assertTrue(start.contains("EngineEndpoint.beginBinding()"))
     assertTrue(start.contains("\"DSH_MOBILE_MANAGED_ENGINE\" to \"1\""))
     assertTrue(start.indexOf("lastStartRefusal = null") < start.indexOf("snapshotFingerprintProblem()"))

@@ -6,6 +6,21 @@ import org.junit.Test
 
 /** 编排接线反证：并非Android运行验收，JVM只验证生产连接不再断路。 */
 class OverlayV2IntegrationTest {
+  @Test fun liveRotationDrainsOnlyTheUnconsumedTailOfThePreviousFile() {
+    val file = File.createTempFile("live-rotation", ".ndjson")
+    try {
+      val seen = "{\"kind\":\"tool_call\"}\n"
+      val finished = "{\"kind\":\"turn_end\"}"
+      file.writeText(seen + finished + "\n")
+      val offset = seen.toByteArray().size.toLong()
+      assertTrue(readRotatedLive(file, offset, "first") { "third" }.lines.isEmpty())
+      val batch = readRotatedLive(file, offset, "first") { "first" }
+      assertEquals(listOf(finished), batch.lines)
+      assertEquals(file.length(), offset + batch.consumed)
+      assertTrue(readRotatedLive(file, offset + batch.consumed, "first") { "first" }.lines.isEmpty())
+    } finally { file.delete() }
+  }
+
   private fun source(name: String): String = listOf(
     File("src/main/java/com/dsharnessmobile/shell", name),
     File("app/src/main/java/com/dsharnessmobile/shell", name),
@@ -21,7 +36,7 @@ class OverlayV2IntegrationTest {
     assertTrue(teardown.contains("languagePrefs.unregisterOnSharedPreferenceChangeListener(languageListener)"))
     assertTrue(teardown.contains("liveSink = null"))
     assertTrue(teardown.contains("cachedV2?.destroy()"))
-    assertTrue(source("OverlayLiveFeed.kt").contains("svc.liveSink?.invoke(liveEventOf(j))"))
+    assertTrue(source("OverlayLiveFeed.kt").contains("svc.liveSink?.invoke(event)"))
   }
   @Test fun statusFilterRunsBeforeAdoptingEventAgent() {
     val service = source("OverlayService.kt").substringAfter("internal fun applyAgentStatus(")
@@ -386,5 +401,21 @@ class OverlayV2IntegrationTest {
     assertTrue(source("OverlayV2.kt").contains("private var hostForeground = OverlayHostVisibility.foreground"))
     assertTrue(source("OverlayHostVisibility.kt").contains("app.registerActivityLifecycleCallbacks(this)"))
     assertTrue(source("MainActivity.kt").contains("OverlayHostVisibility.install(application)"))
+  }
+
+  @Test fun backgroundParserPreservesOrderAndTurnOutcomeAcrossMultipleFrames() {
+    val rows = List(75) { n ->
+      """{"k":"tool_call","s":"session-a","name":"tool","callId":"$n","args":"{\"command\":\"run\"}"}"""
+    } + listOf("malformed", """{"k":"turn_end","s":"session-a","kind":"error","ok":true}""",
+      """{"k":"turn_end","s":"session-b","ok":false}""")
+    val parsed = parseLiveEvents(rows)
+    assertTrue(parsed.size == 77)
+    assertTrue(parsed.take(75).map { it.event.callId } == List(75) { it.toString() })
+    assertTrue(parsed.first().event.summary == "run")
+    assertTrue(parsed[75].completion == turnEndLabel("error"))
+    assertTrue(parsed.last().completion == "结果未知")
+    val ui = source("OverlayLiveFeed.kt").substringAfter("private fun applyLive(").substringBefore("internal data class")
+    assertFalse(ui.contains("JSONObject("))
+    assertTrue(ui.contains("postFrameCallback"))
   }
 }

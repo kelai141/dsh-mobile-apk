@@ -41,14 +41,17 @@ class RuntimePruneWiringTest {
       function.substring(0, sleepAt).contains("liveFingerprint()"),
     )
 
-    val critical = balancedBlock(function, "synchronized(transactionStateLock)")
-    val decisionAt = critical.indexOf("CompileCachePolicy.delayedRuntimePruneGeneration(")
-    assertTrue("decision must be in the critical section", decisionAt > 0)
-    assertTrue(critical.contains("factoryTransactionActive = snapshotRefreshing.get()"))
-    assertTrue(critical.contains("onlineUpdateActive = onlineUpdateActive.get()"))
-    assertTrue(critical.contains("currentFingerprint = liveFingerprint()"))
-    assertTrue("stale generation deletion must follow the decision", critical.indexOf("pruneStaleGenerations", decisionAt) > decisionAt)
-    assertTrue("active generation eviction must follow the decision", critical.indexOf("pruneCompileCacheDir", decisionAt) > decisionAt)
-    assertTrue("prune must target the validated child, never the cache root fallback", critical.contains("File(cacheRoot, activeGen)"))
+    val decision = function.substringAfter("fun currentGeneration()").substringBefore("val activeGen =")
+    assertTrue(decision.contains("CompileCachePolicy.delayedRuntimePruneGeneration("))
+    assertTrue(decision.contains("factoryTransactionActive = snapshotRefreshing.get()"))
+    assertTrue(decision.contains("onlineUpdateActive = onlineUpdateActive.get()"))
+    assertTrue(decision.contains("currentFingerprint = liveFingerprint()"))
+    assertTrue(function.contains("synchronized(transactionStateLock) { currentGeneration() }"))
+    val guarded = balancedBlock(function.substringAfter("fun whileCurrent("), "synchronized(transactionStateLock)")
+    assertTrue(guarded.indexOf("currentGeneration() != activeGen") in 1 until guarded.indexOf("action()"))
+    assertFalse(guarded.contains("pruneStaleGenerations"))
+    assertFalse(guarded.contains("pruneCompileCacheDir"))
+    assertTrue(function.contains("pruneStaleGenerations(cacheRoot, activeGen, ::whileCurrent)"))
+    assertTrue(function.contains("pruneCompileCacheDir(File(cacheRoot, activeGen), whileCurrent = ::whileCurrent)"))
   }
 }

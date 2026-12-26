@@ -252,7 +252,12 @@ internal class OverlayAttachProxyActivity : androidx.activity.ComponentActivity(
         return@execute
       }
       raw.delete()
-      runOnUiThread { handOff(target, KIND_CAMERA) }
+      runOnUiThread {
+        handOff(KIND_CAMERA) {
+          val dir = FileIncoming.tmpWorkspace(applicationContext)
+          target.inputStream().use { FileIncoming.stageIncoming(dir, FileIncoming.sanitizeName(target.name), it) }
+        }
+      }
     }
   }
 
@@ -262,21 +267,17 @@ internal class OverlayAttachProxyActivity : androidx.activity.ComponentActivity(
     OverlayAttachmentBus.pickerReturned(sessionId, requestId)
     // copyIn 是既有来件管线的唯一拷贝入口（有界拷贝 + 归属断言 + 重名处理），不自己再写一份。
     processing = true
-    pickedMediaType = overlayAttachmentMediaType(kind, try { contentResolver.getType(uri) } catch (_: Throwable) { null })
     cameraIo.execute {
-      val copied = runCatching { FileIncoming.copyIn(this, uri) }.getOrNull()
+      val media = overlayAttachmentMediaType(kind, try { contentResolver.getType(uri) } catch (_: Throwable) { null })
       runOnUiThread {
-        if (copied == null) fail("copy-failed") else handOff(copied, kind)
+        pickedMediaType = media
+        handOff(kind) { FileIncoming.copyIn(applicationContext, uri) }
       }
     }
   }
 
-  /**
-   * 把已落在**临时工作区**的文件交给既有来件管线，并回执给悬浮输入区。
-   *
-   * @param file 拍照成品（在 cacheDir/attachments）或 copyIn 的返回值（已在临时工作区）。
-   */
-  private fun handOff(file: File, handOffKind: String) {
+  /** 预留从复制前开始，一直保留至引擎回复，关闭悬浮窗或复制失败也必须释放。 */
+  private fun handOff(handOffKind: String, stage: () -> File?) {
     if (completed || isDestroyed) return
     val context = applicationContext
     val selectedKind = kind
@@ -284,23 +285,22 @@ internal class OverlayAttachProxyActivity : androidx.activity.ComponentActivity(
     val selectedRequest = requestId
     val mediaType = overlayAttachmentMediaType(handOffKind, pickedMediaType)
     cameraIo.execute {
-      val staged = runCatching {
-        val dir = FileIncoming.tmpWorkspace(context)
-        if (file.parentFile?.canonicalFile == dir.canonicalFile) file
-        else {
-          val dest = File(dir, FileIncoming.uniqueName(dir, FileIncoming.sanitizeName(file.name)))
-          file.copyTo(dest)
-        }
-      }.getOrElse { error ->
+      val lease = FileIncoming.reserveCopy()
+      val staged = runCatching { requireNotNull(stage()) }.getOrElse { error ->
+        lease.close()
         LogCollector.log("dsh-overlay", "attachment staging failed: " + error.javaClass.simpleName)
         runOnUiThread { fail("copy-failed") }
         return@execute
       }
       runOnUiThread {
-        if (completed || isDestroyed) return@runOnUiThread
+        if (completed || isDestroyed) {
+          lease.close()
+          return@runOnUiThread
+        }
         stagedName = staged.name
         completed = true
         FileIncoming.processTargetedIncomingPath(context, staged, selectedSession, selectedRequest, mediaType) { accepted ->
+          lease.close()
           // A lost POST reply may have enqueued this exact request.
           if (!accepted) LogCollector.log("dsh-overlay", "attachment queue receipt unconfirmed")
           OverlayAttachmentBus.deliver(selectedKind, staged.name, "attachment-pending", selectedSession, selectedRequest)

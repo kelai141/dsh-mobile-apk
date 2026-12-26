@@ -78,4 +78,53 @@ class NotifyTailWithoutNewlineTest {
     assertEquals(bytes("{\"a\":1}\n").size.toLong(), consumed)
     assertTrue("尾部换行不得产生空记录", lines.none { it.isEmpty() })
   }
+
+  @Test fun multibyteRecordAcrossPagesWaitsForRealEndAndPreservesFollowingEvent() {
+    val dir = kotlin.io.path.createTempDirectory("notify-frames").toFile()
+    try {
+      val source = java.io.File(dir, "events")
+      val prefix = "{\"text\":\"" + "中".repeat(100_000)
+      val tail = "\"}\n{\"kind\":\"approval\"}\n"
+      source.writeText(prefix)
+      java.io.RandomAccessFile(source, "r").use { raf ->
+        val first = NotifyStore.readFrames(raf, 0, raf.length()) { error("partial record") }
+        assertEquals(0L, first.consumed)
+        source.appendText(tail)
+        val full = NotifyStore.readFrames(raf, 0, raf.length()) { error("valid record") }
+        assertEquals((prefix + tail).trimEnd().lines(), full.lines)
+        assertEquals(raf.length(), full.consumed)
+      }
+      source.writeText(prefix + "\"}")
+      java.io.RandomAccessFile(source, "r").use { raf ->
+        val closed = NotifyStore.readFrames(raf, 0, raf.length(), atEof = true) { error("closed frame") }
+        assertEquals(listOf(prefix + "\"}"), closed.lines)
+      }
+      assertTrue(NotifyStore.sourceChanged(100L, 102L, "1:2", "1:3"))
+      assertEquals(NotifyStore.DrainStep.Read(0L, NotifyStore.READ_CAP_BYTES),
+        NotifyStore.drainStep(0L, Int.MAX_VALUE.toLong() + 100L))
+    } finally { dir.deleteRecursively() }
+  }
+
+  @Test fun oversizedRecordCanOnlyAdvanceAfterQuarantine() {
+    val dir = kotlin.io.path.createTempDirectory("notify-overflow").toFile()
+    try {
+      val source = java.io.File(dir, "events")
+      val large = "x".repeat(NotifyStore.MAX_RECORD_BYTES + 42)
+      val next = "{\"kind\":\"approval\"}"
+      source.writeText(large)
+      java.io.RandomAccessFile(source, "r").use { raf ->
+        assertEquals(0L, NotifyStore.readFrames(raf, 0, raf.length()) { error("still writing") }.consumed)
+        source.appendText("\n" + next + "\n")
+        assertTrue(runCatching {
+          NotifyStore.readFrames(raf, 0, raf.length()) { throw java.io.IOException() }
+        }.isFailure)
+        val saved = NotifyStore.readFrames(raf, 0, raf.length()) {
+          assertEquals(large + "\n", NotifyStore.saveOversize(dir, raf, 0, it).readText())
+        }
+        assertEquals((large.length + 1).toLong(), saved.consumed)
+        val after = NotifyStore.readFrames(raf, saved.consumed, raf.length()) { error("normal") }
+        assertEquals(listOf(next), after.lines)
+      }
+    } finally { dir.deleteRecursively() }
+  }
 }

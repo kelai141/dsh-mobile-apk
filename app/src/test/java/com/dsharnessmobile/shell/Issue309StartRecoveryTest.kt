@@ -146,7 +146,8 @@ class Issue309StartRecoveryTest {
     // 所以 contains("startWithArgs(") **恒为假**——它守不住任何东西。改成真正有判别力的判据：
     // 「拒启分支在 return false 之前不得出现任何 spawn 调用」（切片改为整个 gate-A if 块）。
     val manager = code("EngineManager.kt")
-    val gateA = between(manager, "if (!liveRuntimeComplete()) {", "lastStartRefusalConfirmed = confirmed")
+    val gateA = between(manager.substringAfter("private fun startEngineGuarded("),
+      "if (!liveRuntimeComplete()) {", "lastStartRefusalConfirmed = confirmed")
     assertFalse(
       "闸门 A 拒启路径直到取证为止不得 spawn（否则互锁的成因就变了）",
       gateA.contains("startWithArgs("),
@@ -157,7 +158,7 @@ class Issue309StartRecoveryTest {
     // issue #657 把这条出口收口成 `return refuse(...)`（统一落盘）后，语义完全等价、
     // 拒启仍然立即返回，旧断言却判红。这正是「源码形态断言在重构时制造假红」的典型：
     // 守的是写法，不是行为。现改为「拒启段必须 return」，两种写法都算数。
-    val refusalTail = between(manager, "lastStartRefusalEvidence = liveRuntimeEvidence(missing, confirmed)", "val now = System.currentTimeMillis()")
+    val refusalTail = between(manager, "lastStartRefusalEvidence = liveRuntimeEvidence(missing, confirmed)", "val hard = PluginMounts.ensureHard(")
     assertTrue(
       "拒启必须立即 return（不得续跑到 spawn 段）",
       refusalTail.contains("return false") || refusalTail.contains("return refuse("),
@@ -321,7 +322,8 @@ class Issue309StartRecoveryTest {
     // 且全程没碰 liveRuntimeEvidence 与 invalidateSnapshotFreshness ⇒ 守不住任何东西。
     // 改成断言真正的性质，三段各对应一个可被改坏的实现细节：
     val manager = code("EngineManager.kt")
-    val gateA = between(manager, "if (!liveRuntimeComplete()) {", "return false")
+    val gateA = between(manager.substringAfter("private fun startEngineGuarded("),
+      "if (!liveRuntimeComplete()) {", "return refuse(null, lastStartRefusal")
     // ① 闸门 A 里必须**先探测一次**，且日志与判据共用这一次结果（不得各算一遍）。
     assertTrue("拒启时必须取证", gateA.contains("RuntimeTree.missingEntries("))
     assertTrue(
@@ -332,7 +334,7 @@ class Issue309StartRecoveryTest {
     )
     // ② 判据必须来自同一次探测的 confirmed，而不是重新算一遍。
     assertTrue("判据必须复用 confirmed", gateA.contains("lastStartRefusalConfirmed = confirmed"))
-    // ③ 闸门 A 的整段（到 return false 为止）不得出现删指纹——删指纹只能发生在恢复函数里，
+    // ③ 闸门 A 的整段（到拒绝返回为止）不得出现删指纹——删指纹只能发生在恢复函数里，
     //    于是「取证先于删除」由**函数边界**保证，而不是靠注释声称。
     assertFalse("闸门 A 内不得删指纹（取证必须发生在删除之前）", gateA.contains("invalidateSnapshotFreshness"))
     val flow = code("EngineStartFlow.kt")

@@ -281,19 +281,21 @@ internal class RepairTools(
       // A live child may still hold the old tree open. Stop only a child whose
       // ownership is proven; an unknown listener is never termination authority.
       val stopped = engine.stopOwnedEngine()
-      if (!stopped && EngineProbe.portReachable(500)) {
-        throw RepairFailure("refresh-refused", EngineProbe.ENGINE_AUTHORITY + " 由未归属进程占用；拒绝刷新运行时")
+      if (!stopped) {
+        throw RepairFailure("refresh-refused", "未能确认引擎已停止，拒绝刷新运行时")
       }
       if (generation.get() != callGeneration) throw RepairFailure("cancelled", "刷新已取消")
       engine.clearRefreshLedger()
-      val refreshed = engine.refreshSnapshot({ _, _ -> }, { _ -> })
+      val refreshed = engine.refreshSnapshot({ _, _ -> }, { _ -> }, forceRebuild = true)
       if (generation.get() != callGeneration) throw RepairFailure("cancelled", "刷新已取消")
       val status = engineStatus()
       status.put("refreshed", refreshed)
       status.put("lastRefreshFailure", safeText(engine.lastRefreshFailure?.message))
       status.put("lastRefreshFailureCode", safeText(engine.lastRefreshFailureCode))
       status.put("refreshDeferred", engine.lastRefreshDeferred)
-      status.put("snapshotFresh", engine.snapshotFresh())
+      val fresh = engine.snapshotFresh()
+      status.put("snapshotFresh", fresh)
+      status.put("ok", refreshed && fresh && status.optBoolean("runtimeComplete"))
       status.put("cancelled", generation.get() != callGeneration)
       return status
     } finally {

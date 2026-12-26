@@ -20,7 +20,7 @@
  * 壳侧变量缺失时（桌面/旧壳）回落到保守值，再回落到 0px。
  *
  * The Android host reports keyboard overlap without resizing the WebView.
- * The keyboard motion owns the settled layout overlap. Older hosts supply the current overlap.
+ * Use the native destination immediately. Older hosts supply current overlap.
  *
  * #1782（用户真机 V2425A 1260x2800）：**键盘展开 + 输入框里有附件**时，输入框被抬到
  * 特别高。实测 ime=0px 时同样复现，问题出在
@@ -121,11 +121,7 @@ html[data-dsh-ime] {
 }
 
 html[data-dsh-ime-transition] {
-  --dsh-visible-ime-overlap: var(--dsh-page-ime-layout, var(--dsh-android-page-ime-target, 0px));
-}
-
-[data-dsh-ime-motion] {
-  clip-path: inset(0);
+  --dsh-visible-ime-overlap: var(--dsh-android-page-ime-target, var(--dsh-android-page-ime-overlap, 0px));
 }
 
 /* WebView 83 drops the whole selector when it contains :is(). */

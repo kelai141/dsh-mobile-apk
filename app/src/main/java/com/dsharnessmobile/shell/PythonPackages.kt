@@ -1,6 +1,9 @@
 package com.dsharnessmobile.shell
 
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /**
  * 用户 Python 包的**落点重定向 + 一次性搬迁**（issue #963 第 3 步）。
@@ -39,6 +42,7 @@ import java.io.File
 internal object PythonPackages {
   /** 用户包区目录名（位于 `filesDir` 下，**不在** `usr` 里 —— 那里会被整目录替换）。 */
   internal const val USER_DIR_NAME = "python-packages"
+  internal const val RECOVERY_DIR_NAME = "python-packages-recovery"
 
   // 迁移**刻意不用**幂等标记：标记会让"标记写下之后又装进 usr 的包"永远搬不动
   // （repairProfilePatch 的教训是"必须用独立标记"，但那条前提是"修复本身只该发生一次"）。
@@ -148,8 +152,13 @@ internal object PythonPackages {
       "legacy-home" to legacyDefaultUserSite(homeDir, minor),
       "previous" to File(File(File(File(filesDir, SnapshotTransaction.PREVIOUS_NAME), "usr"), "lib"), "python" + minor + "/site-packages"),
     )
-    for ((label, source) in sources) {
-      if (!source.isDirectory) continue
+    val recovery = File(filesDir, RECOVERY_DIR_NAME)
+    val retries = if (Files.isDirectory(recovery.toPath(), NOFOLLOW_LINKS)) {
+      recovery.listFiles()?.filter { Files.isDirectory(it.toPath(), NOFOLLOW_LINKS) }
+        ?.sortedBy { it.name }?.map { "recovery/" + it.name to File(it, "lib/python$minor/site-packages") }.orEmpty()
+    } else emptyList()
+    for ((label, source) in sources + retries) {
+      if (!Files.isDirectory(source.toPath(), NOFOLLOW_LINKS)) continue
       val entries = try {
         source.listFiles()?.sortedBy { it.name } ?: emptyList()
       } catch (t: Throwable) {
@@ -160,7 +169,7 @@ internal object PythonPackages {
         // 工厂条目留在原地：搬走它们等于从 usr 里挖掉 pip 自己的 dist-info。
         if (isFactoryEntry(entry.name, extraFactory)) continue
         val destination = File(target, entry.name)
-        if (destination.exists()) {
+        if (Files.exists(destination.toPath(), NOFOLLOW_LINKS)) {
           // 不覆盖：用户可能已在新布局里重装过同名包，覆盖等于拿旧字节顶掉新字节。
           conflicts += label + "/" + entry.name
           continue
@@ -175,6 +184,34 @@ internal object PythonPackages {
       }
     }
     return MigrationResult(moved, conflicts, failures)
+  }
+
+  /**
+   * 清除旧 usr 前的最后一道保护。无论新 Python 能否启动，都要检查每个旧次版本。
+   * 逐项同盘改名，不向有冲突的用户目录写入，不需要复制整棵树的额外空间。
+   * 任何失败向上传递，阻止清除原树和事务日志。下次 migrate 只重试匹配的次版本。
+   */
+  internal fun preserveBeforeReclaim(filesDir: File, oldUsr: File) {
+    val lib = File(oldUsr, "lib")
+    if (!Files.isDirectory(oldUsr.toPath(), NOFOLLOW_LINKS) || Files.notExists(lib.toPath(), NOFOLLOW_LINKS)) return
+    if (!Files.isDirectory(lib.toPath(), NOFOLLOW_LINKS)) throw IOException("invalid old Python library: $lib")
+    val recovery by lazy {
+      val root = File(filesDir, RECOVERY_DIR_NAME)
+      Files.createDirectories(root.toPath())
+      if (!Files.isDirectory(root.toPath(), NOFOLLOW_LINKS)) throw IOException("invalid recovery directory: $root")
+      Files.createTempDirectory(root.toPath(), "usr-").toFile()
+    }
+    val pythonDirectory = Regex("""python3\.\d+""")
+    for (python in lib.listFiles() ?: throw IOException("cannot enumerate $lib")) {
+      if (!python.name.matches(pythonDirectory) ||
+        !Files.isDirectory(python.toPath(), NOFOLLOW_LINKS)) continue
+      val site = File(python, "site-packages")
+      if (Files.notExists(site.toPath(), NOFOLLOW_LINKS) || Files.isSymbolicLink(site.toPath())) continue
+      for (entry in site.listFiles() ?: throw IOException("cannot enumerate $site")) {
+        if (isFactoryEntry(entry.name)) continue
+        defaultMove(entry, File(recovery, "lib/" + python.name + "/site-packages/" + entry.name))
+      }
+    }
   }
 
   /**

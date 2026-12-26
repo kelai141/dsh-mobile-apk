@@ -67,14 +67,18 @@ class RepairSessionWriterTest {
   fun `a failed write does not stop later snapshots`() {
     val saved = Collections.synchronizedList(mutableListOf<String>())
     val writer = RepairSessionWriter { session ->
-      if (session.id == "boom") throw IllegalStateException("disk full")
+      if (session.title == "boom") throw IllegalStateException("disk full")
       saved += session.id
     }
     writer.submit(conversation("boom"))
     assertFalse("失败必须被记账", writer.flush(10_000))
     writer.submit(conversation("next"))
-    assertTrue("后续快照仍要能落盘（每笔都是完整会话）", writer.flush(10_000))
-    assertTrue("后续快照必须真的写下去", saved.contains("next"))
+    assertFalse("不能让 B 成功覆盖 A 的失败", writer.flush(10_000))
+    assertTrue(saved.contains("next"))
+    assertEquals("disk full", writer.lastFailure()?.message)
+    writer.submit(conversation("boom").copy(title = "recovered"))
+    assertTrue(writer.flush(10_000))
+    assertEquals(null, writer.lastFailure())
   }
 
   @Test
@@ -127,5 +131,64 @@ class RepairSessionWriterTest {
     assertTrue("放行后 flush 必须成功", writer.flush(10_000))
     assertEquals("全程任意时刻只允许一笔在写", 1, maxConcurrent.get())
     assertEquals("每笔快照只写一次", 2, calls.get())
+  }
+
+  @Test
+  fun `switching sessions while A is blocked preserves the last revision of both`() {
+    val started = CountDownLatch(1)
+    val resume = CountDownLatch(1)
+    val saved = mutableListOf<String>()
+    val writer = RepairSessionWriter {
+      if (it.title == "A0") {
+        started.countDown()
+        check(resume.await(10, TimeUnit.SECONDS))
+      }
+      saved.add(it.title)
+    }
+    val a = conversation("A")
+    writer.submit(a.copy(title = "A0"))
+    try {
+      assertTrue(started.await(10, TimeUnit.SECONDS))
+      assertEquals("A0", writer.latest("A")?.title)
+      writer.submit(a.copy(title = "A1"))
+      writer.submit(a.copy(title = "A2"))
+      writer.submit(conversation("B").copy(title = "B0"))
+      assertEquals("A2", writer.latest("A")?.title)
+      assertFalse(writer.flush(0))
+    } finally {
+      resume.countDown()
+    }
+    assertTrue(writer.flush(10_000))
+    assertEquals(listOf("A0", "A2", "B0"), saved)
+    assertEquals(null, writer.latest("A"))
+  }
+
+  @Test
+  fun `closing the activity releases waiters and invalidates queued UI callbacks`() {
+    val calls = RepairUiCalls(60_000)
+    val posted = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+    val ran = AtomicBoolean()
+    val result = java.util.concurrent.FutureTask {
+      runCatching { calls.call({ posted.put(it) }) { ran.set(true) } }.exceptionOrNull()
+    }
+    Thread(result).apply { isDaemon = true }.start()
+    val late = checkNotNull(posted.poll(5, TimeUnit.SECONDS))
+    calls.close()
+    assertTrue(result.get(5, TimeUnit.SECONDS) is InterruptedException)
+    late.run()
+    assertFalse(ran.get())
+    assertTrue(runCatching { calls.call({ it.run() }) { ran.set(true) } }.exceptionOrNull() is InterruptedException)
+    assertFalse(ran.get())
+  }
+
+  @Test
+  fun `a stalled UI expires without executing later and normal calls still work`() {
+    val calls = RepairUiCalls(0)
+    lateinit var delayed: Runnable
+    var ran = false
+    assertTrue(runCatching { calls.call({ delayed = it }) { ran = true } }.exceptionOrNull() is InterruptedException)
+    delayed.run()
+    assertFalse(ran)
+    assertEquals(42, calls.call({ it.run() }) { 42 })
   }
 }

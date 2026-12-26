@@ -15,7 +15,7 @@ internal class MainWebImeLayout(
   private var windowHeight = 0
   private var rootBottom = 0
 
-  // Cache the coordinate space outside the per-frame IME callback.
+  // Refresh on layout, destination and final insets, never on animator ticks.
   fun refreshWindowBounds() {
     if (Build.VERSION.SDK_INT >= 30) {
       windowHeight = window.windowManager.currentWindowMetrics.bounds.height()

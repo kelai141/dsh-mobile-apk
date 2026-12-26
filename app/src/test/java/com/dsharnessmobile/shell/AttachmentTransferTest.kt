@@ -82,8 +82,12 @@ class AttachmentTransferTest {
       val pending = AttachmentTransfer.stage(dir, original.name) { assertEquals(next, it) }
       pending.stream.use { it.write(byteArrayOf(1, 2)) }
       assertFalse(next.exists())
-      assertTrue(dir.listFiles()!!.any { it.isHidden && it.name.endsWith(".part") })
+      // Android/Linux hides dotfiles. Windows File.isHidden reads a DOS flag.
+      val part = dir.listFiles()!!.single { it.name.endsWith(".part") }
+      assertTrue(part.name.startsWith(".dsh-"))
+      assertArrayEquals(byteArrayOf(1, 2), part.readBytes())
       pending.publish()
+      assertFalse(part.exists())
       assertEquals("old", original.readText())
       assertArrayEquals(byteArrayOf(1, 2), next.readBytes())
       val cancelled = AttachmentTransfer.stage(dir, original.name) { fail() }

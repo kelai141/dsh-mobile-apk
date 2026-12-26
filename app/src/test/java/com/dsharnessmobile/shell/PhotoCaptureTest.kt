@@ -423,13 +423,13 @@ class PhotoCaptureTest {
     // 用户要求「压缩失败 → 保留原图并报错」。反证：失败分支里不得出现 raw.delete()。
     val controller = codeOnly(source("PhotoCaptureController.kt"))
     val failureBranch = controller.substringAfter("if (bytes == null || bytes <= 0L) {")
-      .substringBefore("return@Thread")
+      .substringBefore("return@execute")
     assertFalse("压缩失败分支不得删原图", failureBranch.contains("job.raw.delete()"))
     assertTrue("压缩失败必须报 compress-failed 码",
       failureBranch.contains("PhotoCapture.CODE_COMPRESS_FAILED"))
     // 成功分支才删原图。
-    val successPart = controller.substringAfter("// 压缩成功 → 原图使命完成")
-    assertTrue("压缩成功后才删原图", successPart.contains("job.raw.delete()"))
+    val successPart = controller.substringAfter("if (admitted) {")
+    assertTrue("持久入队后才删原图", successPart.contains("job.raw.delete()"))
     // 失败分支必须**真的改名**进保留位，并把新路径报出去（issue #995）。
     // 只 return 不删是不够的：下一次拍照的 sweepOld 认不出它，承诺当场作废。
     assertTrue("压缩失败分支必须调用 keepRaw 把原图移进保留位",
@@ -473,7 +473,7 @@ class PhotoCaptureTest {
       controller.contains("Collections.synchronizedSet(mutableSetOf<String>())"))
     // 登记必须在起线程之前：起线程之后再登记会有窗口期让并发的 sweepOld 抢在前面。
     val register = controller.indexOf("inFlightRawNames.add(job.raw.name)")
-    val start = controller.indexOf("Thread({")
+    val start = controller.indexOf("cameraIo.execute {", register)
     assertTrue("登记与起线程都必须存在", register >= 0 && start >= 0)
     assertTrue("登记必须在起线程之前", register < start)
     assertTrue("线程结束必须注销（否则同名原图永远清不掉）",
@@ -575,7 +575,7 @@ class PhotoCaptureTest {
       "入口必须每次重算过期（不是只在恢复时算一次）",
       controller.contains("PhotoCapture.isPendingStale(inFlight.startedAt, System.currentTimeMillis())"),
     )
-    assertTrue("过期后必须删掉原图并清在途状态", controller.contains("inFlight.raw.delete()"))
+    assertTrue("过期后应保留有内容的原图，清空等待状态", controller.contains("PhotoCapture.keepRaw(inFlight.raw)") && controller.contains("clearPendingState(inFlight.route)"))
     assertTrue("过期后必须回结构化失败而不是静默", controller.contains("\"pending-stale\""))
   }
 }

@@ -162,7 +162,10 @@ internal object SnapshotUserData {
    *
    * @returns 首个违规的 (行号从 1 起, 命中的标签原文)，无违规返回 null。
    */
-  internal fun firstExecutableTag(document: List<String>): Pair<Int, String>? {
+  internal fun firstExecutableTag(document: List<String>): Pair<Int, String>? =
+    firstExecutableTag(document.asSequence())
+
+  private fun firstExecutableTag(document: Sequence<String>): Pair<Int, String>? {
     val pattern = Regex("""!!?\s*js\b""", RegexOption.IGNORE_CASE)
     document.forEachIndexed { index, line ->
       val code = line.substringBefore("#")
@@ -171,8 +174,10 @@ internal object SnapshotUserData {
     }
     return null
   }
+  internal const val MAX_IMPORT_BYTES = 8L * 1024 * 1024
+
   @Synchronized
-  fun importConfiguration(dshRoot: File, sharedRoot: File): File {
+  fun importConfiguration(dshRoot: File, sharedRoot: File, afterValidation: () -> Unit = {}): File {
     val target = configurationDocument(dshRoot)
     val source = File(File(File(sharedRoot, "exports"), "config"), target.name)
     require(source.isFile && !Files.isSymbolicLink(source.toPath())) {
@@ -181,15 +186,38 @@ internal object SnapshotUserData {
     require(target.isFile && !Files.isSymbolicLink(target.toPath())) { "活动配置尚未生成，请等待引擎初始化后再导入" }
     // issue #1566：**先校验，再备份，再落盘**。顺序要紧——旧实现是「先备份活动配置、再覆盖」，
     // 若把校验放在备份之后，一次被拒的导入仍会用坏文档顶掉上一份好备份，等于二次损失。
-    val offending = firstExecutableTag(source.readLines())
-    require(offending == null) {
-      val where = if (offending == null) "" else "第 " + offending.first + " 行（" + offending.second + "）"
-      "拒绝导入：exports/config/" + target.name + " 含执行型 YAML 标签 " + where +
-        "。这类标签会被引擎以 eval 求值（等价于以应用身份执行任意代码），" +
-        "而 exports/ 目录任意应用可写。请移除 !!js 标签后重新导入。"
+    val staged = File.createTempFile(".import-", ".tmp", target.parentFile)
+    try {
+      // 公共源只打开一次，限额在读取时执行。核验和发布均使用同一私有临时件。
+      Files.newInputStream(source.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS).use { input ->
+        staged.outputStream().use { output ->
+          val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+          var total = 0L
+          while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            total += n
+            require(total <= MAX_IMPORT_BYTES) { "配置文件超过 8 MiB，已拒绝导入" }
+            output.write(buffer, 0, n)
+          }
+          output.fd.sync()
+        }
+      }
+      val offending = staged.useLines { firstExecutableTag(it) }
+      require(offending == null) {
+        val where = if (offending == null) "" else "第 " + offending.first + " 行（" + offending.second + "）"
+        "拒绝导入：exports/config/" + target.name + " 含执行型 YAML 标签 " + where +
+          "。这类标签会被引擎以 eval 求值（等价于以应用身份执行任意代码），" +
+          "而 exports/ 目录任意应用可写。请移除 !!js 标签后重新导入。"
+      }
+      afterValidation()
+      replaceConfiguration(target, File(target.parentFile, target.name + ".import-backup"))
+      Files.move(staged.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      AtomicFileReplace.syncParentDir(target)
+    } finally {
+      Files.deleteIfExists(staged.toPath())
     }
-    replaceConfiguration(target, File(target.parentFile, target.name + ".import-backup"))
-    replaceConfiguration(source, target)
     return target
   }
 

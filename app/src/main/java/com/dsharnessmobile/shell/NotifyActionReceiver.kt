@@ -6,6 +6,8 @@ import android.content.Intent
 import androidx.core.app.RemoteInput
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /**
  * 通知动作接收器（0.14.0-preview §6.3.1 / NT-15、NT-16、NT-17）：
@@ -14,16 +16,18 @@ import org.json.JSONObject
  * 四条硬约束：
  *  1. **全程不 startActivity**（Android 12+ trampoline 禁令）：动作只入队 + 广播回传；
  *     需要用户看详情时由用户点「打开会话」那条 contentIntent（点击通知拉起 Activity 是允许的）。
- *  2. **onReceive 预算 10s**（超时 ANR，goAsync 不延长）→ 只做「先落盘入队 + 快速尝试一次投递」，
- *     重活交给 NotifyDecisionQueue 的退避重试。
+ *  2. goAsync 仅覆盖后台入账和调度。广播回执不等待 HTTP 投递或重试。
  *  3. **manifest 声明 exported=false + 显式 Intent**（component 指向本包 receiver）：
  *     外部应用无法构造有效动作（显式 Intent 只能由本包 PendingIntent 发出）。
  *  4. 回复文本经 RemoteInput 的 ClipData 注入 → 动作 PendingIntent 必须 FLAG_MUTABLE
  *     （只有回复动作开 mutable；见 NotifyCenter.actionPending）。
  */
-class NotifyActionReceiver : BroadcastReceiver() {
+class NotifyActionReceiver(private val worker: Executor = actionWorker) : BroadcastReceiver() {
 
   companion object {
+    private val actionWorker = Executors.newSingleThreadExecutor { task ->
+      Thread(task, "notify-action-journal").apply { isDaemon = true }
+    }
     /** 显式 Intent 的 action（仅本包 PendingIntent 使用；不构成对外接口）。 */
     const val ACTION_NOTIFY_ACTION = "com.dsharnessmobile.shell.action.NOTIFY_ACTION"
 
@@ -89,7 +93,7 @@ class NotifyActionReceiver : BroadcastReceiver() {
       LogCollector.log(NotifyDecisionQueue.TAG, "notify action ignored (no eventId): " + action)
       return
     }
-    if (action != ACTION_RETRY) {
+    val decision = if (action != ACTION_RETRY) {
       val outcome = outcomeFor(
         action,
         intent.getStringExtra(EXTRA_OPTION),
@@ -102,43 +106,58 @@ class NotifyActionReceiver : BroadcastReceiver() {
         return
       }
       val requestId = NotifyDecisionQueue.requestIdFor(eventId, kind, outcome.toString())
-      NotifyDecisionQueue.enqueue(
-        app,
-        NotifyDecisionQueue.Decision(requestId, eventId, kind, outcome.toString(), System.currentTimeMillis()),
-      )
-    } else {
-      // issue #1621：重试必须**重新入队**再投递，不能只 flush —— 对已超 NOT_READY 预算的
-      // FAILED 决策，光 flush 会立刻再判一次失败，用户点了「重试」却又收到一条「提交失败」。
-      val rearmed = try {
-        NotifyDecisionQueue.retryFailed(app, eventId)
-      } catch (t: Throwable) {
-        LogCollector.log(NotifyDecisionQueue.TAG, "notify action retry rearm failed: " + t.message)
-        false
-      }
-      LogCollector.log(
-        NotifyDecisionQueue.TAG,
-        "notify action retry: eventId=" + eventId + " rearmed=" + rearmed,
-      )
-    }
-    // 冷启动路径（进程被动作广播拉起）：先确保消费点与应答流在线，再尝试投递。
-    // 这里**不**启动前台服务（R9：从动作广播启动 FGS 是否豁免后台限制 [未确证]，
-    // 设计上不依赖）；引擎未就绪时交给退避重试 + 下次引擎就绪时补投。
+      NotifyDecisionQueue.Decision(requestId, eventId, kind, outcome.toString(), System.currentTimeMillis())
+    } else null
+    val pending = goAsync()
     try {
-      NotifyStore.start(app)
-      NotifyBridge.start(app)
-    } catch (t: Throwable) {
-      LogCollector.log(NotifyDecisionQueue.TAG, "notify action warm start failed: " + t.message)
-    }
-    // 先落盘再发送：入队已完成，这里只做一次快速尝试（后台线程；网络不得在主线程）
-    val pendingResult = goAsync()
-    Thread {
-      try {
-        NotifyDecisionQueue.flush(app)
-      } catch (t: Throwable) {
-        LogCollector.log(NotifyDecisionQueue.TAG, "notify action flush failed: " + t.message)
-      } finally {
-        try { pendingResult.finish() } catch (_: Throwable) {}
+      worker.execute {
+        try {
+          val accepted = if (decision != null) {
+            when (NotifyDecisionQueue.admit(app, decision)) {
+              NotifyDecisionQueue.Admission.UNAVAILABLE -> false
+              // A previous broadcast can die after journaling, before waking the bridge.
+              NotifyDecisionQueue.Admission.DUPLICATE, NotifyDecisionQueue.Admission.QUEUED -> true
+            }
+          } else NotifyDecisionQueue.retryFailed(app, eventId)
+
+          if (!accepted) {
+            showRetryHint(app)
+            return@execute
+          }
+          try {
+            NotifyStore.start(app)
+            NotifyBridge.start(app)
+          } catch (t: Throwable) {
+            LogCollector.log(NotifyDecisionQueue.TAG, "notify action warm start failed: " + t.javaClass.simpleName)
+          }
+          // Network timeouts can outlast the broadcast budget. The journal survives worker interruption.
+          Thread {
+            try { NotifyDecisionQueue.flush(app) } catch (e: Exception) {
+              LogCollector.log(NotifyDecisionQueue.TAG, "notify action flush failed: " + e.javaClass.simpleName)
+            }
+          }.apply { isDaemon = true; name = "notify-action" }.start()
+        } catch (e: Exception) {
+          LogCollector.log(NotifyDecisionQueue.TAG, "notify action failed: " + e.javaClass.simpleName)
+          showRetryHint(app)
+        } finally {
+          pending?.finish()
+        }
       }
-    }.apply { isDaemon = true; name = "notify-action" }.start()
+    } catch (failure: java.util.concurrent.RejectedExecutionException) {
+      pending?.finish()
+      showRetryHint(app)
+    }
+  }
+
+  /** No durable decision exists yet. Keep the original interaction and its reply button usable. */
+  private fun showRetryHint(app: Context) {
+    LogCollector.log(NotifyDecisionQueue.TAG, "notify decision not queued; retry required")
+    runCatching {
+      android.os.Handler(android.os.Looper.getMainLooper()).post {
+        android.widget.Toast.makeText(app, UiText.t(app,
+          "应答未保存，请重试或回会话核对", "Reply not saved. Retry or check the conversation."),
+          android.widget.Toast.LENGTH_LONG).show()
+      }
+    }
   }
 }

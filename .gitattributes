@@ -27,6 +27,8 @@ LICENSES/** -text
 # The upstream browser stylesheet is retained verbatim under its source manifest.
 dsh-client-ui-responsive/src/client/mobile/upstream-browser/view/Browser.module.css -text
 # Cross-language fixtures and source-extracted compatibility tests require LF.
+app/src/main/java/com/dsharnessmobile/shell/Overlay*.kt text eol=lf
+app/src/main/java/com/dsharnessmobile/shell/MainActivity.kt text eol=lf
 plugins/dsh-android-bridge/test/fixtures/screen-scope-cases.json -text
 app/src/test/resources/screen-scope/screen-scope-cases.json -text
 dsh-host-web-compat/lib/*.js text eol=lf

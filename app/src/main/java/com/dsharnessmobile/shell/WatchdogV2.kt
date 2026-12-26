@@ -60,10 +60,8 @@ object WatchdogV2 {
   const val DEGRADED_RESTART_AFTER_MS = DEGRADED_RESTART_CONFIRMATIONS.toLong() * STANDARD_TICK_MS
 
   /**
-   * 「慢」的宽限拍数（issue #274 ①）：slowProbe 否决破坏性动作的**上界**。
-   *
-   * 为什么需要上界而不是无条件否决：真机上半死引擎的探活形态也是超时，与长 turn 的单次观测
-   * 无法区分；无条件否决会让真卡死的引擎永远救不回来（破坏 0.14.1 锁存盲区回归）。
+   * 持续超时达到宽限时，给仍在运行的引擎较长探活机会，并开放用户手动恢复入口。
+   * 超时本身不能证明任务已经停止，生产路径不能仅凭它中断长任务。
    * 3 倍阶梯 = 18 个标准拍 = 90 秒，与 START_COOLDOWN_MS 的冷启动预算同量级。
    */
   const val DEGRADED_SLOW_GRACE_TICKS = DEGRADED_RESTART_CONFIRMATIONS * 3
@@ -114,6 +112,12 @@ object WatchdogV2 {
   var consecutiveFailures = 0
     private set
 
+  /** Elapsed units drive the circuit, but one observation is always just one death sample. */
+  @Volatile internal var consecutiveDeadSamples = 0
+    private set
+  private var deadSampleGeneration: String? = null
+  private var nextLongProbeAt = 0L
+
   @Volatile
   var consecutiveDegradedHttp = 0
     private set
@@ -155,6 +159,8 @@ object WatchdogV2 {
    */
   fun recordProbe(state: ProbeState, signature: String? = lastLogSignature, units: Int = 1) {
     val u = units.coerceAtLeast(1)
+    consecutiveDeadSamples = if (state == ProbeState.DEAD) consecutiveDeadSamples + 1 else 0
+    if (state != ProbeState.DEGRADED_HTTP) nextLongProbeAt = 0L
     consecutiveFailures = if (state == ProbeState.DEAD) consecutiveFailures + u else 0
     consecutiveDegradedHttp = nextDegradedCount(state, consecutiveDegradedHttp, u)
     consecutivePluginTreeFailures = nextPluginTreeCount(state, signature, consecutivePluginTreeFailures, u)
@@ -179,8 +185,21 @@ object WatchdogV2 {
 
   fun degradedHttpTripped(): Boolean = consecutiveDegradedHttp >= DEGRADED_RESTART_CONFIRMATIONS
 
+  /** A foreground re-entry must not bypass the slow-probe veto. */
+  internal fun degradedRestartAllowed(): Boolean = degradedHttpTripped() &&
+    (!lastProbeTimedOut || strongEvidenceForDestructiveRecovery(lastLogTail))
+
+  internal fun probeTimeoutMs(now: Long, timedOut: Boolean = lastProbeTimedOut): Int {
+    if (!timedOut || consecutiveDegradedHttp < DEGRADED_SLOW_GRACE_TICKS || now < nextLongProbeAt) return 2_500
+    nextLongProbeAt = now + 60_000L
+    return 5_000
+  }
+
   fun reset() {
     consecutiveFailures = 0
+    consecutiveDeadSamples = 0
+    deadSampleGeneration = null
+    nextLongProbeAt = 0L
     consecutiveDegradedHttp = 0
     consecutivePluginTreeFailures = 0
     lastLogSignature = null
@@ -292,7 +311,7 @@ object WatchdogV2 {
 
   fun assessProbe(context: Context, callerCurrent: () -> Boolean = { true }): ProbeState {
     if (!callerCurrent()) return ProbeState.DEAD
-    val probe = EngineProbe.check(2_500)
+    val probe = EngineProbe.check(probeTimeoutMs(android.os.SystemClock.elapsedRealtime()))
     if (!callerCurrent()) return ProbeState.DEAD
     // 「超时」与「拒绝」是两种病因：前者是慢，后者是死。记下来供证据面使用。
     lastProbeTimedOut = probe.optString("error", "") == "timeout"
@@ -362,6 +381,8 @@ object WatchdogV2 {
      */
     units: Int = 1,
     observedBoot: () -> Boolean = { false },
+    userRequestedSlowRestart: Boolean = false,
+    sampleGeneration: String? = null,
   ): TickPlan {
     if (!callerCurrent()) return TickPlan(TickAction.HOLD)
     // ── 前置副作用（#210.3/#210.4）：与状态分类无关，先于一切早退 ──
@@ -369,6 +390,10 @@ object WatchdogV2 {
     if (!callerCurrent()) return TickPlan(TickAction.HOLD)
     // Keep notifications and health bookkeeping; do not open the restart circuit
     // from a live child still being observed by foreground startup.
+    // A replacement needs its own observations, including when foreground boot
+    // protection just started. Keep weighted failures for crash-loop backoff.
+    if (deadSampleGeneration != sampleGeneration) consecutiveDeadSamples = 0
+    deadSampleGeneration = sampleGeneration
     val protectedBoot = state != ProbeState.HEALTHY && observedBoot()
     if (!protectedBoot) recordProbe(state, logSignature, units)
     consumeMarkers()
@@ -384,32 +409,13 @@ object WatchdogV2 {
     if (degradedLadderTripped) {
       // 计数单位是标准拍（5 秒），故这里同时给出秒数——降频后「拍」的字面量会误导排障。
       logs += "DEGRADED_HTTP 连续 " + consecutiveDegradedHttp + " 个标准拍（约 " +
-        (consecutiveDegradedHttp.toLong() * STANDARD_TICK_MS / 1000L) + "s；端口可连但 HTTP 持续失败）→ 升级为受控重启"
+        (consecutiveDegradedHttp.toLong() * STANDARD_TICK_MS / 1000L) + "s；端口可连但 HTTP 持续失败）"
     }
-    // 【issue #274 ①】破坏性动作的证据门。**本条只作用于「强杀一个还活着的进程」这一件事**
-    // （下面的 RESTART 分支），不拦 undo、也不拦「重启一个已经死掉的进程」。
-    //
-    // 为什么不能拿「日志里没有强证据」当否决理由：logSignature 只在与已知签名（插件树失败/
-    // uncaught）匹配时才非空，**其常态就是 null**（生产也一样）。拿它做前提会让半死引擎
-    // 永久救不回来，直接破坏 0.14.1 的锁存盲区回归（halfDeadEngineStillReachesUndo…）——
-    // 那条防线要求「托管进程活着但 HTTP 永不健康」时 undo 仍能在预算用尽后介入。
-    //
-    // 因此判据取**正向证据**（指认「是慢、不是死」或「占着端口的不是我们」），而不是
-    // 「缺少证据」：
-    //   · [slowProbe]：本次探活**超时**（引擎在忙 / 磁盘慢）⇒ 它可能就是没死，先不动它；
-    //   · 端口**由他进程持有** ⇒ 重启我们不解决问题（该处理的是那个占用者）——这条**无上界**（它是硬事实）。
-    // 注意 `error=refused`（端口没开）**不算**慢——那是真的死，必须能走恢复流程。
+    // Unknown listeners never authorize destructive recovery. A refused connection
+    // is separate from an open port whose HTTP request merely exceeded the budget.
     val portForeign = portOwnedByOtherProcess(portOwnedByApp)
-    // 「慢」的否决是**有界宽限**，不是永久封锁 —— 这一点是刻意的，理由如下：
-    //
-    // 真机上半死引擎（进程在、HTTP 永远不健康）的探活形态**同样是超时**，与「长 turn 导致的
-    // 慢」在单次观测里无法区分。若把 slowProbe 做成无条件否决，就再也救不回真正卡死的引擎，
-    // 直接破坏 0.14.1 锁存盲区回归（halfDeadEngineStillReachesUndo…：它要求托管进程存活时
-    // undo 仍能在预算用尽后介入）——那是**生产语义**，不是测试注入口径。
-    //
-    // 所以宽限只覆盖「比常态阶梯长得多」的一段：阶梯 6 拍（30s）到达时先不动手，
-    // 继续观察；慢若持续到 [DEGRADED_SLOW_GRACE_TICKS] 拍（= 3 倍阶梯，约 90s）仍无改善，
-    // 视为真卡死，放行破坏性动作。这既消掉 #274 的「30s 慢响应就回滚」，又不制造死局。
+    // The production service disables automatic undo. At the slow threshold it
+    // offers an explicit choice and keeps probing, including while the circuit is open.
     val slowGraceExhausted = consecutiveDegradedHttp >= DEGRADED_SLOW_GRACE_TICKS
     // 强证据（EADDRINUSE / 插件树装配失败 / uncaught）**解除**「慢」这条否决：
     // 它把「探活超时」从「可能只是在忙」变成「确知引擎坏了」。
@@ -433,10 +439,10 @@ object WatchdogV2 {
     // 「confirmed-dead sample」这一档是给**进程死亡**留的观察期；插件树挂死形态下 consecutiveFailures
     // 恒为 0（那是 DEAD 专用计数），不放行的话这里会永远 HOLD，undo 决策同样到不了。
     if (!degradedLadderTripped && !pluginTreeHung(state, logSignature) &&
-      consecutiveFailures < restartDeadConfirmations) {
+      consecutiveDeadSamples < restartDeadConfirmations) {
       return TickPlan(
         TickAction.HOLD,
-        listOf("confirmed-dead sample " + consecutiveFailures + "/" + restartDeadConfirmations + "; observing before restart"),
+        listOf("confirmed-dead sample " + consecutiveDeadSamples + "/" + restartDeadConfirmations + "; observing before restart"),
       )
     }
     // 冷启动预算内的托管子进程：任何破坏性动作（含配置回滚）都推迟到它用满预算之后，
@@ -475,6 +481,13 @@ object WatchdogV2 {
     if (undoReady()) {
       return TickPlan(TickAction.UNDO, logs + ("auto-undo trigger after confirmed failures=" + effectiveFailureCount()))
     }
+    if (degradedLadderTripped && engineProcessAlive && portOwnedByApp == true &&
+      slowProbe && slowGraceExhausted && !strongEvidence) {
+      if (userRequestedSlowRestart) {
+        return TickPlan(TickAction.RESTART, logs + "slow engine: user requested restart, timeout reconfirmed", force = true)
+      }
+      return TickPlan(TickAction.REVIEW, logs + "slow engine: probing with extended timeout, awaiting explicit user recovery")
+    }
     // 熔断守的是「undo 不可用时不得盲目反复重启」。插件树挂死是例外：此时 undo 可能被 30 分钟重试窗
     // 闸掉，若再被熔断锁进 HOLD，就再也没有任何自动路径（引擎不会自愈、也永远等不到 HEALTHY 去解锁）
     // ——只剩手动重启。放行重启（仍受退避节流）比锁死好；坏配置下次启动照旧失败，但至少不是死局。
@@ -493,6 +506,8 @@ object WatchdogV2 {
     IDLE,
     /** 本拍不动作（未就绪 / 观察窗 / 熔断打开 / 启动冷却 / 重启节流）。 */
     HOLD,
+    /** HTTP timeouts alone permit another probe and a user choice, never an automatic kill. */
+    REVIEW,
     /** 触发配置层急救回撤（UndoGate）。 */
     UNDO,
     /** 请求受控重启（force = 托管子进程仍在场，须换进程）。 */

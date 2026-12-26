@@ -1,6 +1,8 @@
 package com.dsharnessmobile.shell
 
 import java.io.File
+import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,16 +14,72 @@ import org.junit.Test
  */
 class RetryPendingEpochTest {
 
-  @Test
-  fun `先判世代再清闩`() {
-    val src = File(File("src/main/java/com/dsharnessmobile/shell"), "EngineStartFlow.kt").readText()
-    val start = src.indexOf("engineMonitorHandler.postDelayed({")
-    assertTrue("找不到重试 runnable", start > 0)
-    val body = src.substring(start, start + 600)
-    val guard = body.indexOf("if (!isCurrentEngineFlow(generation)) return@postDelayed")
-    val clear = body.indexOf("RepairState.retryPending = false")
-    assertTrue("回调里必须有世代守卫", guard > 0)
-    assertTrue("retryPending 的清闩点必须存在", clear > 0)
-    assertTrue("世代守卫必须先于清闩（否则陈旧回调会清掉新一代的闩）", guard < clear)
+  @After fun clear() = RepairState.resetProcessStateForTest()
+
+  @Test fun refreshErrorIsPresentedBeforeTheWorkerCopiesDiagnostics() {
+    val flow = File("src/main/java/com/dsharnessmobile/shell/EngineStartFlow.kt").readText()
+      .substringAfter("private fun reportSnapshotRefreshFailure(").substringBefore("private val foregroundServiceStartQueued")
+    val worker = Regex("""(?m)^ +Thread \{""").find(flow)?.range?.first ?: error("missing background worker")
+    val copy = flow.indexOf("mirrorDiagnosticsToShared(")
+    assertTrue(flow.indexOf("activity.showGuide()") in 0 until worker)
+    assertTrue(worker in 0 until copy)
+    assertTrue(flow.indexOf("if (!isCurrentEngineFlow(generation))", copy) in copy until flow.indexOf("replaceFailureHint("))
+  }
+
+  @Test fun waitUsesOnlyElapsedTimeAndClampsTheLastSleep() {
+    var elapsed = 1_000L
+    var wall = 5_000L
+    val waits = mutableListOf<Long>()
+    assertFalse(awaitSnapshotTransactionSettled(
+      budgetMs = 1_025, pollStepMs = 1_000, now = { elapsed },
+      sleep = { waits += it; elapsed += it; wall += if (waits.size == 1) -60_000 else 120_000 },
+      transactionActive = { true },
+    ))
+    assertTrue(wall > 5_000)
+    assertTrue(waits == listOf(1_000L, 25L))
+  }
+
+  @Test fun destroyedActivityReleasesOnlyItsOwnRetry() {
+    val first = StartupFlowOwnership()
+    val owner = first.begin()!!
+    first.finish(owner)
+    val stale = RepairState.reserveRetry(owner)!!
+    first.invalidate(destroy = true)
+    assertFalse(RepairState.retryPending)
+    // Activity generations may have the same numeric value.
+    val next = StartupFlowOwnership().begin()!!
+    val current = RepairState.reserveRetry(next)!!
+    owner.cancel()
+    assertFalse(RepairState.finishRetry(stale))
+    assertTrue(RepairState.ownsRetry(current))
+    assertTrue(RepairState.finishRetry(current))
+  }
+
+  @Test fun aLaterStartCancelsAQueuedRetryEvenIfTheRunnableNeverFires() {
+    val flow = StartupFlowOwnership()
+    val owner = flow.begin()!!
+    flow.finish(owner)
+    val stale = RepairState.reserveRetry(owner)!!
+    assertTrue(RepairState.retryPending)
+    val next = flow.begin()!!
+    assertFalse(RepairState.retryPending)
+    val current = RepairState.reserveRetry(next)!!
+    assertFalse(RepairState.finishRetry(stale))
+    assertTrue(RepairState.finishRetry(current))
+  }
+
+  @Test fun setupFailureAndCancelledLaunchReleaseOwnershipBeforeAnotherStart() {
+    val flow = StartupFlowOwnership()
+    val first = flow.begin()!!
+    assertTrue(runCatching { flow.launchWorker(first) { error("view setup failed") } }.isFailure)
+    assertFalse(flow.running)
+    val second = flow.begin()!!
+    flow.launchWorker(second) { false }
+    assertFalse(flow.running)
+    val third = flow.begin()!!
+    flow.launchWorker(third) { true }
+    assertTrue(flow.running)
+    flow.finish(third)
+    assertFalse(flow.running)
   }
 }

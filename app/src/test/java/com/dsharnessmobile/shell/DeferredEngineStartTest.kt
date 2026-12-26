@@ -259,13 +259,13 @@ class DeferredEngineStartTest {
     val defer = flow.substringAfter("private fun deferEngineStartWhileSnapshotTransactionBusy(")
       .substringBefore("private val deferredStartRunnable")
     assertTrue("必须读事务 journal（跨进程真源）", defer.contains("SnapshotTransaction.readMarker(activity.filesDir)"))
-    val safe = flow.substringAfter("private fun performSafeModeRestart()")
+    val safe = flow.substringAfter("private fun performSafeModeRestart(token:")
       .substringBefore("private fun applySafeModeRestartHint(")
     assertTrue(
       "安全模式重启必须**在停旧引擎之前**判事务（先停会让用户白等 8-12 分钟没有引擎）",
       safe.indexOf("SnapshotTransaction.readMarker(activity.filesDir)") in 0 until safe.indexOf("engine.stopOwnedEngine()"),
     )
-    assertTrue("事务在场时必须走等待路径，不得直接继续", safe.contains("awaitSnapshotTransactionThenRestartSafeMode()"))
+    assertTrue("事务在场时必须走等待路径，不得直接继续", safe.contains("awaitSnapshotTransactionThenRestartSafeMode(token)"))
     // 续跑必须同时满足「事务收口」与「所有权空出来」，否则又撞回 L700（等于把丢弃换成忙等）。
     val runnable = flow.substringAfter("private val deferredStartRunnable")
       .substringBefore("private fun canRunEngineWork")

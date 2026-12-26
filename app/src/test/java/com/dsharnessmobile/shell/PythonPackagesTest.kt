@@ -227,4 +227,64 @@ class PythonPackagesTest {
     assertFalse(PythonPackages.isFactoryEntry("tzdata-2026.6.dist-info"))
     assertFalse("前缀对但后缀不对", PythonPackages.isFactoryEntry("pip-26.2.2.dist-info.bak"))
   }
+
+  @Test
+  fun cleanupKeepsOldMinorConflictsAndRetriesThemOnlyWhenTheDestinationIsFree() {
+    val root = Files.createTempDirectory("python-packages-recovery").toFile()
+    try {
+      val usr = File(root, "usr")
+      val home = File(root, "home")
+      val previous = SnapshotTransaction.previousRoot(root)
+      File(usr, "lib/python3.15/site-packages").mkdirs()
+      val old = File(previous, "usr/lib/python3.14/site-packages/local/a.py")
+      old.parentFile!!.mkdirs()
+      old.writeText("previous package")
+      val blocked = File(root, PythonPackages.USER_DIR_NAME).apply { writeText("cannot mkdir") }
+      assertTrue(PythonPackages.migrate(root, usr, home).failures.isNotEmpty())
+      SnapshotTransaction.finish(root)
+      assertFalse(previous.exists())
+      val archive = File(root, PythonPackages.RECOVERY_DIR_NAME).walkTopDown().single { it.name == "a.py" }
+      assertEquals("previous package", archive.readText())
+      blocked.delete()
+      PythonPackages.migrate(root, usr, home)
+      assertTrue(archive.isFile)
+      Files.move(File(usr, "lib/python3.15").toPath(), File(usr, "lib/python3.14").toPath())
+      val dst = File(PythonPackages.userSiteDir(root, "3.14"), "local/a.py")
+      dst.parentFile!!.mkdirs()
+      dst.writeText("new package")
+      assertTrue(PythonPackages.migrate(root, usr, home).conflicts.single().startsWith("recovery/"))
+      assertEquals("new package", dst.readText())
+      assertEquals("previous package", archive.readText())
+      SnapshotFs.deletePath(dst.parentFile!!)
+      assertTrue(PythonPackages.migrate(root, usr, home).moved.single().startsWith("recovery/"))
+      assertEquals("previous package", dst.readText())
+      assertFalse(archive.exists())
+      assertFalse(PythonPackages.migrate(root, usr, home).touched)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun failedPreservationRetainsTheJournalAndOriginalUntilAFollowupCanFinish() {
+    val root = Files.createTempDirectory("python-finish-retained").toFile()
+    try {
+      val previous = SnapshotTransaction.previousRoot(root)
+      val pkg = File(previous, "usr/lib/python3.14/site-packages/example.py")
+      pkg.parentFile!!.mkdirs()
+      pkg.writeText("must survive")
+      SnapshotTransaction.writeMarker(root, SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPED, "fp", 1L))
+      val blocked = File(root, PythonPackages.RECOVERY_DIR_NAME).apply { writeText("blocked") }
+      assertTrue(runCatching { SnapshotTransaction.finish(root) }.isFailure)
+      assertEquals("must survive", pkg.readText())
+      assertEquals(SnapshotTransaction.Phase.SWAPPED, SnapshotTransaction.readMarker(root)?.phase)
+      blocked.delete()
+      SnapshotTransaction.finish(root)
+      assertNull(SnapshotTransaction.readMarker(root))
+      assertFalse(previous.exists())
+      assertEquals("must survive", blocked.walkTopDown().single { it.name == "example.py" }.readText())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
 }

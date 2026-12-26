@@ -219,4 +219,85 @@ class PhotoPendingRecoveryTest {
     assertTrue("构造时必须尝试恢复", source.contains("restorePendingState"))
     assertTrue("终局路径必须清掉落盘状态", source.contains("clearPendingState"))
   }
+
+  @Test fun resultHandoffSurvivesNextCaptureAndCanResumeTheExactOriginalRouteAtEveryBoundary() {
+    val root = tempDir()
+    try {
+      val files = File(root, "files").apply { mkdirs() }
+      val cache = File(root, "cache").apply { mkdirs() }
+      val raw = File(PhotoCapture.routedRawDir(cache), "raw-1.jpg").apply { writeText("original") }
+      val target = File(PhotoCapture.routedOutputDir(cache), "photo-1.jpg")
+      val route = CameraCaptureRoute("request-original", "session-aaaa1111-original")
+      val pending = PhotoCapture.routedPendingStateFile(files)
+      pending.writeText(PhotoCapture.encodePending(raw, target, 10L, route))
+      val expected = PhotoCapture.decodePending(pending.readText())!!
+      assertTrue(PhotoCapture.capturedFiles(files)!!.isEmpty())
+      assertTrue(runCatching {
+        PhotoCapture.confirmCapture(files, expected.copy(route = CameraCaptureRoute("request-other", null)))
+      }.isFailure)
+      assertTrue(pending.isFile)
+      val marker = PhotoCapture.confirmCapture(files, expected)
+      assertFalse(pending.exists())
+      assertEquals(listOf(marker), PhotoCapture.capturedFiles(files))
+      assertEquals(expected, PhotoCapture.readCaptured(marker, files, cache))
+      pending.writeText(PhotoCapture.encodePending(File(raw.parentFile, "raw-2.jpg"),
+        File(target.parentFile, "photo-2.jpg"), 20L, CameraCaptureRoute("request-next", null)))
+      target.writeText("converted")
+      PhotoCapture.sweepOld(target.parentFile!!, raw.parentFile!!, keep = 0, exclude = setOf(raw.name, target.name))
+      assertEquals("original", raw.readText())
+      assertEquals("converted", target.readText())
+      assertEquals(expected, PhotoCapture.readCaptured(marker, files, cache))
+
+      val ctx = object : android.content.ContextWrapper(null) {
+        override fun getFilesDir() = files
+        override fun getCacheDir() = cache
+      }
+      val workspace = FileIncoming.tmpWorkspace(ctx)
+      val dir = FileIncoming.cameraFilesDir(workspace)!!
+      val name = "photo-" + route.requestId + ".jpg"
+      val staged = target.inputStream().use { FileIncoming.stageIncoming(dir, name, it, reuse = true) }
+      assertEquals(staged, FileIncoming.stagedCameraFile(workspace, route))
+      assertTrue(staged.setLastModified(1_000_000L))
+      FileIncoming.sweepExpired(ctx)
+      assertEquals("converted", staged.readText())
+      assertEquals(staged, target.inputStream().use { FileIncoming.stageIncoming(dir, name, it, reuse = true) })
+      assertTrue(runCatching {
+        FileIncoming.stageIncoming(dir, name, "different".byteInputStream(), reuse = true)
+      }.isFailure)
+      assertEquals("converted", staged.readText())
+      repeat(2) { assertTrue(FileIncoming.enqueuePending(ctx, staged.absolutePath, route.code)) }
+      val ledger = FileIncoming.cameraPendingFile(files)
+      assertEquals(listOf(route.code to staged.absolutePath), FileIncoming.readPending(ledger, routesOnly = true))
+      var receipts = 0
+      assertTrue(FileIncoming.flushLedgers(listOf(ledger to true)) { path, _, original ->
+        assertEquals(route, original)
+        assertEquals(staged.absolutePath, path)
+        receipts++
+        true
+      })
+      assertEquals(1, receipts)
+      assertTrue(marker.delete())
+      assertTrue(PhotoCapture.capturedFiles(files)!!.isEmpty())
+      assertEquals("request-next", PhotoCapture.decodePending(pending.readText())!!.route!!.requestId)
+    } finally { root.deleteRecursively() }
+  }
+
+  @Test fun recoveryRefusesAnUnconfirmedOrMisroutedCapture() {
+    val root = tempDir()
+    try {
+      val files = File(root, "files").apply { mkdirs() }
+      val cache = File(root, "cache").apply { mkdirs() }
+      val raw = File(PhotoCapture.routedRawDir(cache), "raw-3.jpg")
+      val target = File(PhotoCapture.routedOutputDir(cache), "photo-3.jpg")
+      val route = CameraCaptureRoute("request-first", null)
+      val pending = PhotoCapture.routedPendingStateFile(files)
+      pending.writeText(PhotoCapture.encodePending(raw, target, 10L, route))
+      assertNull(PhotoCapture.readCaptured(pending, files, cache))
+      val marker = PhotoCapture.confirmCapture(files, PhotoCapture.decodePending(pending.readText())!!)
+      marker.writeText(PhotoCapture.encodePending(raw, target, 10L, CameraCaptureRoute("request-wrong", null)))
+      assertNull(PhotoCapture.readCaptured(marker, files, cache))
+      marker.writeText(PhotoCapture.encodePending(raw, File(files, target.name), 10L, route))
+      assertNull(PhotoCapture.readCaptured(marker, files, cache))
+    } finally { root.deleteRecursively() }
+  }
 }

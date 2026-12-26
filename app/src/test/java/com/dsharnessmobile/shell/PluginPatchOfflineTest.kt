@@ -104,9 +104,66 @@ class PluginPatchOfflineTest {
   }
 
   @Test
-  fun `空清单时追加覆盖仍是合法 YAML 序列`() {
-    val next = PluginPatchOffline.setEnabled("[]\n", "bad-plugin", null, false)!!
-    assertEquals("[]\n- id: bad-plugin\n  disabled: true\n", next)
+  fun refuseMissingOrAmbiguousPlugin() {
+    for (text in listOf("", "[]\n", "- id: bad-plugin\n  disabled: false\n", patch + patch)) {
+      assertNull(PluginPatchOffline.setEnabled(text, "bad-plugin", null, false))
+    }
+  }
+
+  @Test fun changesOnlyParsedDirectFieldIncludingReversedKeysAndCRLF() {
+    val text = "- insert:\r\n    - name: demo\r\n      id: x\r\n      config:\r\n        disabled: false\r\n" +
+      "      disabled:   false    # direct\r\n"
+    val expected = text.replace("   false    # direct", "   true    # direct")
+    assertEquals(expected, PluginPatchOffline.setEnabled(text, "x", "demo", false))
+    assertEquals(text, PluginPatchOffline.setEnabled(expected, "x", "demo", true))
+  }
+
+  @Test fun offlineCommitRefusesReadFailureStaleTextAndBadStaging() {
+    val dir = java.nio.file.Files.createTempDirectory("offline-commit").toFile()
+    val file = java.io.File(dir, "patch.yml")
+    try {
+      for (scenario in listOf("read", "stage", "changed")) {
+        file.writeText(patch)
+        val rejected = runCatching {
+          OfflinePatchCommit.update(file, hard, "bad-plugin", "@user/bad-plugin", false) { input ->
+            when {
+              scenario == "read" -> throw java.io.IOException("temporary")
+              input != file && scenario == "stage" -> "[]\n"
+              else -> {
+                if (input != file && scenario == "changed") file.appendText("# changed by another writer\n")
+                OfflinePatchCommit.read(input)
+              }
+            }
+          }
+        }
+        assertTrue(scenario, rejected.isFailure)
+        assertEquals(patch + if (scenario == "changed") "# changed by another writer\n" else "", file.readText())
+        assertEquals(listOf(file.name), dir.list()?.toList())
+      }
+      file.writeBytes(byteArrayOf(-1))
+      assertTrue(runCatching { OfflinePatchCommit.read(file) }.isFailure)
+    } finally { dir.deleteRecursively() }
+  }
+
+  @Test fun simultaneousEditsKeepBothChanges() {
+    val dir = java.nio.file.Files.createTempDirectory("offline-concurrent").toFile()
+    val workers = java.util.concurrent.Executors.newFixedThreadPool(2)
+    try {
+      val file = java.io.File(dir, "patch.yml").apply { writeText(patch) }
+      val start = java.util.concurrent.CyclicBarrier(2)
+      val tasks = PluginPatchOffline.rows(patch, hard).map { row ->
+        workers.submit<Boolean> {
+          start.await(5, java.util.concurrent.TimeUnit.SECONDS)
+          OfflinePatchCommit.update(file, hard, row.id, row.name, !row.enabled)
+        }
+      }
+      tasks.forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(PluginPatchOffline.rows(patch, hard).map { it.copy(enabled = !it.enabled) },
+        PluginPatchOffline.rows(file.readText(), hard))
+    } finally {
+      workers.shutdownNow()
+      dir.deleteRecursively()
+    }
   }
 
   /**

@@ -48,7 +48,11 @@ internal object CompileCachePolicy {
    * Removes stale `snap-*` generations and legacy un-scoped top-level cache entries under
    * [cacheRoot] while preserving [activeGenerationName] and never following symlinks.
    */
-  fun pruneStaleGenerations(cacheRoot: File, activeGenerationName: String?): Int {
+  fun pruneStaleGenerations(
+    cacheRoot: File,
+    activeGenerationName: String?,
+    whileCurrent: (() -> Unit) -> Boolean = { action -> action(); true },
+  ): Int {
     if (activeGenerationName == null) return 0
     if (!cacheRoot.isDirectory || SnapshotFs.isSymbolicLink(cacheRoot)) return 0
     val children = cacheRoot.listFiles() ?: return 0
@@ -56,8 +60,18 @@ internal object CompileCachePolicy {
     for (child in children) {
       if (SnapshotFs.isSymbolicLink(child)) continue
       if (child.name == activeGenerationName) continue
-      SnapshotFs.deletePath(child)
-      if (!SnapshotFs.exists(child)) removed += 1
+      // 锁内仅改名，令旧代与后续同名活跃代分离。递归删除在准入锁外执行。
+      val retired = File(cacheRoot, ".retired-" + java.util.UUID.randomUUID())
+      var detached = false
+      val current = whileCurrent {
+        if (!SnapshotFs.isSymbolicLink(cacheRoot) && !SnapshotFs.isSymbolicLink(child)) {
+          detached = child.renameTo(retired)
+        }
+      }
+      if (!current) break
+      if (!detached) continue
+      SnapshotFs.deletePath(retired)
+      if (!SnapshotFs.exists(retired)) removed += 1
     }
     return removed
   }

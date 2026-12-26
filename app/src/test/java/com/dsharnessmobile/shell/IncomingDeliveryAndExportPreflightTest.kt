@@ -139,11 +139,9 @@ class IncomingDeliveryAndExportPreflightTest {
     assertTrue("IO 执行器必须是单线程（拷贝段靠它串行，这是既有设计）",
       code.contains("newSingleThreadExecutor"))
     assertTrue("必须另有独立的重试执行器", code.contains("deliveryRetryExecutor"))
-    assertTrue("重试执行器不得也是单线程（否则等于没搬）",
-      Regex("deliveryRetryExecutor[^=]*=[\\s\\S]{0,160}newCachedThreadPool").containsMatchIn(code))
-    val retryBody = code.substringAfter("private fun retryDelivery(")
-      .substringBefore("private fun enqueuePending(")
-    assertTrue("重试循环必须在 retryDelivery 内", retryBody.contains("flushPending(context)"))
+    assertTrue("所有来件合并为一个非阻塞调度任务", code.contains("newSingleThreadScheduledExecutor"))
+    assertFalse("不能为每个附件单开睡眠线程", code.contains("Thread.sleep(") || code.contains("newCachedThreadPool"))
+    assertTrue("重试执行器必须消费队列", code.contains("deliveryRetryExecutor.schedule({ runRetry(context) }"))
     for (entry in listOf("fun processIncomingIntent(", "fun processIncomingPath(")) {
       val body = code.substringAfter(entry).substringBefore("\n  }")
       assertFalse(entry + " 不得内联 Thread.sleep 重试循环（那会占住单线程）",
@@ -159,30 +157,35 @@ class IncomingDeliveryAndExportPreflightTest {
     assertTrue("重试总预算必须仍是 20s", code.contains("deliveryRetryBudgetMs = 20_000L"))
     assertTrue("重试间隔必须仍是 4s", code.contains("deliveryRetryIntervalMs = 4_000L"))
     assertTrue("重试必须仍然存在（不得靠删掉重试来消除阻塞）", code.contains("flushPending(context)"))
-    assertTrue("重试必须仍持有投递预留计数（否则划掉应用会清掉在途来件）",
-      Regex("retryDelivery[\\s\\S]{0,500}activeDeliveries\\.incrementAndGet\\(\\)").containsMatchIn(code))
+    assertTrue("退避时钟必须是单调时钟", code.contains("SystemClock.elapsedRealtime() + deadlineMs"))
+    assertTrue("重试间隔期间由持久化待投递清单保护文件", code.contains("pendingPaths(context) ?: return"))
   }
 
-  /**
-   * FX-211.2 的**常驻负控**：retryDelivery 必须在 finally 里归还投递预留计数。
-   *
-   * 为什么单列一条而不是只在 PR 里贴一次负控：去掉 finally 不会让任何功能立刻坏掉，
-   * 只会在「划掉应用」的竞态里静默丢件——那是最难在真机上复现的一类缺陷。所以把「去掉就必须红」
-   * 这件事固化下来：本用例断言 finally 存在、且 decrementAndGet 在 finally 块内（不是只在 try 尾部）。
-   *
-   * 实测负控：删掉 finally { activeDeliveries.decrementAndGet() } ⇒ 本用例红（见 W3ShellContractTest
-   * 同名契约的注释里记录的失败原文）。
-   */
   @Test
   fun `重试必须在 finally 里归还投递预留计数`() {
     val code = codeOnly(source("FileIncoming.kt"))
-    val retryBody = code.substringAfter("private fun retryDelivery(")
-      .substringBefore("private fun enqueuePending(")
+    val retryBody = code.substringAfter("internal fun flushLedgers(").substringBefore("internal fun retainUnqueued(")
     val inc = retryBody.indexOf("activeDeliveries.incrementAndGet()")
     val finallyAt = retryBody.indexOf("finally")
     val dec = retryBody.indexOf("activeDeliveries.decrementAndGet()")
     assertTrue("重试必须先持有预留计数", inc >= 0)
     assertTrue("必须有 finally 块", finallyAt > inc)
     assertTrue("预留计数必须在 finally 里归还（不是只在 try 尾部）", dec > finallyAt)
+  }
+
+  @Test fun exportRequiresExactlyOnePublishedRowAndCleansOnlyFailedWrites() {
+    var discards = 0
+    publishDownload({ discards++ }) { 1 }
+    assertTrue(discards == 0)
+    for (rows in listOf(0, 2)) {
+      assertTrue(runCatching { publishDownload({ discards++ }) { rows } }.isFailure)
+    }
+    val original = java.io.IOException("write")
+    val result = runCatching {
+      publishDownload({ discards++; error("delete") }) { throw original }
+    }
+    assertTrue(result.exceptionOrNull() === original)
+    assertTrue(original.suppressed.size == 1)
+    assertTrue(discards == 3)
   }
 }

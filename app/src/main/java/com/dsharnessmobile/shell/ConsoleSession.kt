@@ -60,7 +60,9 @@ class ConsoleSession(private val context: Context) {
     fun onExit(code: Int)
   }
 
-  private var process: Process? = null
+  // 仅保护进程归属，不与可能阻塞于管道的 inputLock 串用。
+  private val lifecycleLock = Any()
+  @Volatile private var process: Process? = null
   // 2026-10-25 审计 M1：closed/generation 由 UI 线程写、读线程与 restart 读——补 @Volatile。
   @Volatile private var closed = false
   @Volatile private var generation = 0
@@ -127,7 +129,10 @@ class ConsoleSession(private val context: Context) {
     // 而不是只能靠推断。默认路径一个字节都不变。
     val shellOverride = ConsoleShellOverride.resolve(context)
 
-    val gen = ++generation
+    val gen = synchronized(lifecycleLock) {
+      if (closed) return false
+      ++generation
+    }
     return try {
       fun build(argv: List<String>, hasProtocol: Boolean): ProcessBuilder =
         ProcessBuilder(argv).also { p ->
@@ -183,14 +188,18 @@ class ConsoleSession(private val context: Context) {
       }
       // M-c4：start 由后台线程执行，onDestroy 可能与 spawn 竞速——closed 已置位时当场回收，
       // 不留孤儿（destroy 会递增 generation，此后所有回调自然作废）。
-      if (closed) {
+      val accepted = synchronized(lifecycleLock) {
+        if (closed || generation != gen) false else {
+          ptyReady = false
+          usingPty = canUsePty
+          process = proc
+          true
+        }
+      }
+      if (!accepted) {
         runCatching { proc.destroyForcibly() }
-        listener.onStatus(State.FAILED, "控制台已随界面关闭")
         return false
       }
-      process = proc
-      ptyReady = false
-      usingPty = canUsePty
       stripper.reset()
       if (canUsePty) {
         // 中继 stderr 的专职 drain（I6）：首块进日志（native/linker 报错可诊断），其余丢弃防刷屏。
@@ -349,7 +358,7 @@ class ConsoleSession(private val context: Context) {
     // EOF 兜底（I4 同族）：PTY 模式下 exit 帧已报过就不再重复；error 后中继自退没有
     // exit 帧，EOF 是唯一退出信号——旧实现只给非 PTY 路径报 onExit，死会话永远「就绪」。
     if (generation == gen) {
-      synchronized(inputLock) { if (generation == gen) ptyReady = false }
+      synchronized(lifecycleLock) { if (generation == gen) ptyReady = false }
       if (!canUsePty || !exitSeenByReader) listener.onExit(code)
     }
   }
@@ -419,8 +428,12 @@ class ConsoleSession(private val context: Context) {
         return@synchronized false
       }
     }
-    ptyReady = true
-    true
+    synchronized(lifecycleLock) {
+      if (closed || generation != gen || process !== proc) false else {
+        ptyReady = true
+        true
+      }
+    }
   }
 
   /** Serializes protocol frames with handshake replay and ordinary input. */
@@ -450,9 +463,9 @@ class ConsoleSession(private val context: Context) {
   }
 
   fun restart(listener: Listener): Boolean {
-    generation += 1
-    destroy()
-    closed = false
+    // restart 已在启动线程运行，先收回上一代。页面退出后不允许重新打开。
+    detach(permanent = false)?.let { stopRelay(it) }
+    if (closed) return false
     stripper.reset()
     synchronized(inputLock) { pendingInput.setLength(0) }
     return start(listener)
@@ -465,29 +478,41 @@ class ConsoleSession(private val context: Context) {
    * 只 destroy 中继会留下「pty 已关、bash 还在跑」的孤儿（vim/top 实测残留）。
    */
   fun destroy() {
-    closed = true
-    // M-c4：与后台 start 竞速时作废在途会话的回调（读线程的 generation 判据随之失效）。
-    generation += 1
-    val proc = process
+    val old = detach(permanent = true) ?: return
+    Thread({ stopRelay(old) }, "dsh-console-stop").apply { isDaemon = true }.start()
+  }
+
+  private data class Detached(val proc: Process, val pty: Boolean, val startedNs: Long)
+
+  private fun detach(permanent: Boolean): Detached? = synchronized(lifecycleLock) {
+    if (permanent) closed = true
+    generation++
+    val proc = process ?: return@synchronized null
+    val old = Detached(proc, ptyReady, System.nanoTime())
     process = null
-    if (proc != null) {
-      if (ptyReady) {
-        // C1：kill 帧必须直写局部 proc——旧实现此刻已把字段置 null，而 send 读的是字段，
-        // kill 协议沦为死代码：实际回收只剩 SIGKILL 中继，vim/top 的 PTY 子进程全部残留。
-        try {
-          proc.outputStream.write(ConsolePty.KILL_MESSAGE.toByteArray(Charsets.UTF_8))
-          proc.outputStream.flush()
-        } catch (_: Throwable) {
-        }
-        // 给中继短窗按协议回收 PTY 子进程；不给窗的话紧随的 destroy 会与 kill 帧竞争。
-        try {
-          proc.waitFor(500, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-          Thread.currentThread().interrupt()
-        }
+    ptyReady = false
+    usingPty = false
+    old
+  }
+
+  /** 写 kill 和等退出共用一个短窗。管道满时由独立的关闭线程终止中继。 */
+  private fun stopRelay(old: Detached) {
+    val proc = old.proc
+    try {
+      if (old.pty) {
+        Thread({
+          runCatching {
+            proc.outputStream.write(ConsolePty.KILL_MESSAGE.toByteArray(Charsets.UTF_8))
+            proc.outputStream.flush()
+          }
+        }, "dsh-console-kill").apply { isDaemon = true }.start()
+        val left = TimeUnit.MILLISECONDS.toNanos(500) - (System.nanoTime() - old.startedNs)
+        if (left > 0 && proc.waitFor(left, TimeUnit.NANOSECONDS)) return
       }
-      ptyReady = false
-      proc.destroy()
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+    } finally {
+      runCatching { proc.destroy() }
     }
   }
 
