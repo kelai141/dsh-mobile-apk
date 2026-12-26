@@ -554,3 +554,16 @@ Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/act
 ### RC2 ARM64 managed CUA code93 候选
 
 仅在最终 main 首次单独新增 `ci/candidates/rc2-arm64-cua-v93.request`（固定一行 `rc2-arm64-managed-code93`）时触发。前置检查必须在 LFS 之前确认实际 checkout SHA、main 推送、前一提交为第一父提交、无历史请求、无其他文件改动，且仅 Actions 第一次运行（拒绝 rerun）；拒绝其他安装号/后缀/ABI/引擎或混用 code91/92 参数，也不开放手动重放。本次使用 `0.15.0-preview-cua-test93` / code93 / ARM64、RC2 managed 入口及历史 v1/v2/v3 签名；最终 APK 验证真实 Manifest typed bool、两个打包 profile、实际包入口与官方依赖。仅上传 APK、证明、SHA256SUMS；不发 Release。包内证明不等价于 ARM64 真机验收。 若首次工作流在上传前失败或被取消，原请求仍被消耗；不得 rerun、删后重加或挪用 code92 的恢复入口。如确需出包，另经审批新增绑定修复后精确主干的独立一次性恢复请求。
+
+## 本地构建带原生手机控制的 RC2 测试包
+
+在 Linux 或 WSL 的普通 Git 检出根目录执行。先将本次源码提交到本地分支。准备 Node 24、Python 3.11+、JDK 17、Linux Android SDK（`ANDROID_HOME`、API 36、Build Tools）、`native/phone-control-core/build-config.json` 指定的 NDK、Rust 和两种 Android target，并拉取 `base/*.tar.xz` 的 LFS 实体。
+
+```bash
+bash scripts/source-build/build-managed-cua-local.sh --work-dir /tmp/dsh-cua --abi both
+```
+
+- `--abi` 也接受 `x86_64`、`arm64`。脚本从当前 HEAD 创建独立的 Linux 浅检出，每个 ABI 单独构建。工作目录放在仓外，WSL 推荐使用 ext4。快照阶段在各自检出的 `.deploy-tmp/snapshot-013/<abi>/stage` 中执行，避免与同机其他构建共用解压目录。
+- 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与 RC2 锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
+- 专用测试身份为 `0.15.0-preview-cua-local94`、versionCode 94、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 managed-rc2，快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
+- 产物位于本次 `managed-local94.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。

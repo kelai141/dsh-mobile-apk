@@ -149,10 +149,12 @@ def main():
     contract = json.loads((ROOT / "scripts/contract.json").read_text())
     expected = inventory(overlay)
     assets = Path(sys.argv[1])
-    if not assets.exists():
-        assets.mkdir()
+    if not assets.exists() or os.environ.get("DSH_RC2_CUA_LOCAL") == "true":
+        # The two ABI closures share a cache except for their own Koffi tarball.
+        # Fetch only missing members, then recheck the entire pinned set below.
+        assets.mkdir(exist_ok=True)
         with ThreadPoolExecutor(6) as pool:
-            list(pool.map(fetch, [(assets / f, spec) for f, spec in expected.items()]))
+            list(pool.map(fetch, [(assets / f, spec) for f, spec in expected.items() if not (assets / f).exists()]))
     cache = ROOT / ".deploy-tmp/engine-overlay"
     hashes = stage(assets, expected, lock["assetsSha256"][sys.argv[2]], cache)
     report = inspect(cache, expected, ROOT / contract["upstreamRepo"], lock)

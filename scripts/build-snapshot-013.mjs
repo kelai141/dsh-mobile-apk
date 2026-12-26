@@ -26,7 +26,7 @@ import { installAndroidSessionFlock } from './source-build/install-android-sessi
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const ABI = process.argv[2] ?? 'arm64'
 if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snapshot-013.mjs <arm64|x86_64>'); process.exit(1) }
-
+const localCua = process.env.DSH_RC2_CUA_LOCAL === 'true' && (await import('./source-build/harness-candidate.mjs')).localCuaStage(ROOT, ABI)
 // ── 0. Windows 宿主自动转入 WSL 内执行（0.13.5 W5）────────────────────────
 // 依据（2026-09-10 实测）：同一 125 MB 基座解压在 ext4 是 3.5 s、在 9p(/mnt/d) 是 86.8 s
 // （CPU 时间相同，差 25 倍）；而 Windows 经 \\wsl.localhost 访问 ext4 的小文件 I/O 反而比
@@ -35,7 +35,7 @@ if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snap
 // 只有最终 tar.xz 写回 D:。故 Windows 上直接把自己重新执行进 WSL。
 // DSH_NO_WSL_REEXEC=1 跳过（调试/无 WSL 环境回退到旧的 D: 工作区）。
 if (process.platform === 'win32' && process.env.DSH_NO_WSL_REEXEC !== '1') {
-  const forwarded = Object.fromEntries(['DSH_SNAPSHOT_STAGE', 'SOURCE_DATE_EPOCH', 'DSH_INJECT_PRESET', 'DSH_ANDROID_SESSION_FLOCK']
+  const forwarded = Object.fromEntries(['DSH_SNAPSHOT_STAGE', 'SOURCE_DATE_EPOCH', 'DSH_INJECT_PRESET', 'DSH_ANDROID_SESSION_FLOCK', 'DSH_RC2_CUA_LOCAL', 'DSH_CANDIDATE_VERSION']
     .filter((key) => process.env[key]).map((key) => [key, process.env[key]]))
   const command = wslNodeCommand(wslPath(ROOT), 'scripts/build-snapshot-013.mjs', [ABI], forwarded)
   log0('Windows 宿主 → 转入 WSL 内执行（工作区落 ext4）')
@@ -341,7 +341,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   // 施加后复查（防 exit 0 但补丁缺席的半成品；包含精确多文件 verifier）
   const checked = execSync(`node "${script}" "${stageRoot}" --check --scope engine`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   process.stdout.write(checked)
-  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true') {
+  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true' || localCua) {
     const { patchManagedAgentLoop } = await import('../plugins/dsh-android-phone-control/cua-rc2/stage.mjs')
     patchManagedAgentLoop(stageRoot)
     log('managed RC2 CUA pre-capture lifecycle seam verified')

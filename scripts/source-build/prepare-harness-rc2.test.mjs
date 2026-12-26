@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { stage } from '../../plugins/dsh-android-phone-control/cua-rc2/stage.mjs'
-import { candidateLock, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
+import { candidateLock, localCuaIdentity, localCuaStage, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
 import { rc1RoutePolicy } from './rc1-route-policy.mjs'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
 
@@ -96,6 +96,39 @@ test('RC2 is opt-in, main only, not combinable with other candidates or release 
   assert.match(workflow, /上传 APK 产物[^\n]+\n +if: .* !inputs.harness_rc1 && !inputs.harness_rc2 /)
 })
 
+test('local managed CUA is opt-in and binds both ABIs to the isolated RC2 profile', t => {
+  const dir = temp(t)
+  const inputs = join(dir, '.deploy-tmp/rc1-inputs.json')
+  const manifest = join(dir, 'plugins/dsh-android-phone-control/package.json')
+  for (const file of [inputs, manifest]) mkdirSync(dirname(file), { recursive: true })
+  const env = { DSH_RC2_CUA_LOCAL: 'true', DSH_CANDIDATE_VERSION: rc2.version }
+  assert.equal(localCuaStage(dir, 'arm64', {}), false)
+  for (const key of ['GITHUB_ACTIONS', 'DSH_RC2_PREVIEW_2', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93']) {
+    assert.throws(() => localCuaIdentity('arm64', rc2.version, { ...env, [key]: 'true' }), /invalid local/)
+  }
+  assert.throws(() => localCuaIdentity('arm64', rc1.version, env), /invalid local/)
+  assert.throws(() => localCuaIdentity('x64', rc2.version, env), /invalid local/)
+  for (const abi of ['arm64', 'x86_64']) {
+    const identity = localCuaIdentity(abi, rc2.version, env)
+    assert.deepEqual(identity, { versionCode: 94, versionName: '0.15.0-preview-cua-local94' })
+    const proof = { ...identity, stage: 'inputs-only', version: rc2.version, commit: rc2.commit, abi }
+    const pkg = { main: 'lib/android-cua-production.mjs', exports: { '.': './lib/android-cua-production.mjs' } }
+    writeFileSync(inputs, JSON.stringify(proof))
+    writeFileSync(manifest, JSON.stringify(pkg))
+    assert.equal(localCuaStage(dir, abi, env), true)
+    for (const drift of [{ abi: 'mixed' }, { versionCode: 93 }, { versionName: '0.15.0-preview-cua-test93' },
+      { commit: rc1.commit }, { stage: 'apk-not-device-tested' }]) {
+      writeFileSync(inputs, JSON.stringify({ ...proof, ...drift }))
+      assert.throws(() => localCuaStage(dir, abi, env), /expected isolated/)
+    }
+    writeFileSync(inputs, JSON.stringify(proof))
+    for (const drift of [{ main: 'lib/index.js' }, { exports: { '.': './lib/index.js' } }]) {
+      writeFileSync(manifest, JSON.stringify({ ...pkg, ...drift }))
+      assert.throws(() => localCuaStage(dir, abi, env), /expected isolated/)
+    }
+  }
+})
+
 test('RC2 CUA gate builds the parent and primes the offline Rust fixture outside the staging tree', () => {
   const workflow = readFileSync(join(root, '.github/workflows/build-apk.yml'), 'utf8')
   const gate = workflow.split('plugin=plugins/dsh-android-phone-control')[1].split('opts=()')[0]
@@ -103,7 +136,7 @@ test('RC2 CUA gate builds the parent and primes the offline Rust fixture outside
   assert.match(gate, /\(\s+cd "\$test_root"[^]*install-project-dependencies\.mjs[^]*npm --prefix "\$plugin" run build[^]*cargo fetch --locked[^]*cd "\$plugin\/cua-rc2"\s+npm ci --ignore-scripts\s+CUA_NATIVE_FIXTURE=1 npm test\s+\)\s*$/)
 })
 
-test('execution map covers the default tree and both isolated Android CUA timing modes', t => {
+test('execution map covers the default, managed and both isolated Android CUA timing modes', t => {
   // Use the same checker and stage as build-apk.yml, before staging the engine or running Gradle.
   // Copy tracked inputs only: no LFS bases, installed dependencies or compiled lib.
   const dir = temp(t)
@@ -123,10 +156,13 @@ test('execution map covers the default tree and both isolated Android CUA timing
   const generated = ['src/android-cua.mjs', 'src/virtual.mjs'].map(name => join(dir, phone, name))
   assert(generated.every(file => !existsSync(file)))
   check()
-  for (const timings of [false, true]) {
-    stage(dir, 'virtual-1', timings)
+  for (const [timings, managed] of [[false, false], [true, false], [false, true]]) {
+    stage(dir, 'virtual-1', timings, managed)
     assert(generated.every(file => existsSync(file)))
+    const entry = join(dir, phone, 'src/android-cua-production.mjs')
+    assert.equal(existsSync(entry), managed)
     check()
+    if (managed) rmSync(entry)
     for (const file of generated) rmSync(file)
     for (const path of [profile, phone + 'package.json', phone + 'tsconfig.json']) copyFileSync(join(root, path), join(dir, path))
   }
