@@ -2,6 +2,8 @@ package com.dsharnessmobile.shell
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -78,6 +80,62 @@ class SnapshotExtractorTest {
     tar.putArchiveEntry(entry)
     tar.write(body)
     tar.closeArchiveEntry()
+  }
+
+  @Test
+  fun oneBlockApkUsesBoundedJavaDecoderWithoutAndroidAndReusesBuffersSafely() {
+    val root = Files.createTempDirectory("snapshot-apk-range").toFile()
+    try {
+      val files = linkedMapOf(
+        "usr/bin/elf" to byteArrayOf(0x7f, 69, 76, 70),
+        "usr/bin/short" to byteArrayOf(0x7f),
+        "usr/bin/script" to "#!sh".toByteArray(),
+        "usr/bin/hash" to "#".toByteArray(),
+        "usr/bin/empty" to byteArrayOf(),
+        "usr/share/large" to ByteArray(196609) { it.toByte() },
+      )
+      val asset = archive { tar -> files.forEach { (name, bytes) -> writeEntry(tar, name, bytes) } }.readBytes()
+      val apk = File(root, "app.apk").apply { writeBytes(ByteArray(91) + asset + ByteArray(123)) }
+      val dest = File(root, "stage").apply { mkdir() }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 91, asset.size.toLong())
+      repeat(2) {
+        val result = SnapshotExtractor.extractBundled(
+          source, asset.size.toLong(), dest, { _, _ -> }, root, SnapshotExtractor.ParallelPlan(4),
+        )
+        assertEquals(SnapshotExtractor.ExtractResult.MODE_SEQUENTIAL, result.mode)
+        assertEquals(1, result.threads)
+        assertEquals(files.values.sumOf { it.size.toLong() }, result.bytes)
+        files.forEach { (name, body) ->
+          val target = File(dest, name)
+          assertArrayEquals(name, body, target.readBytes())
+          if (SnapshotFileMode.supportsPosixPermissions(target)) {
+            val expected = if (name.endsWith("/elf") || name.endsWith("/script")) "rwx------" else "rw-------"
+            assertEquals(name, expected, PosixFilePermissions.toString(Files.getPosixFilePermissions(target.toPath())))
+          }
+        }
+      }
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun existingSymlinkIsReplacedWithoutModifyingItsTarget() {
+    val root = Files.createTempDirectory("snapshot-leaf-link").toFile()
+    try {
+      org.junit.Assume.assumeTrue(SnapshotFileMode.supportsPosixPermissions(root))
+      val live = File(root, "user-data").apply { writeText("untouched") }
+      val dest = File(root, "stage").apply { mkdir() }
+      val link = File(dest, "entry")
+      Files.createSymbolicLink(link.toPath(), live.toPath())
+      val compressed = archive { writeEntry(it, "entry", "fresh".toByteArray()) }
+      SnapshotExtractor.extract(compressed, 0L, dest, { _, _ -> })
+      assertEquals("untouched", live.readText())
+      assertFalse(Files.isSymbolicLink(link.toPath()))
+      assertEquals("fresh", link.readText())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
   }
 
   @Test
@@ -201,6 +259,146 @@ class SnapshotExtractorTest {
       "重定位后的路径穿越仍必须被沙箱边界拦截",
       SnapshotExtractor.isLinkTargetAllowed(escaped, File(runtime999), "$runtime999/.stage", runtime999),
     )
+  }
+
+  @Test
+  fun oversizedDictionaryDoesNotBypassMemoryLimitOnJavaFallback() {
+    val root = Files.createTempDirectory("snapshot-xz-memory").toFile()
+    try {
+      val bytes = archive { writeEntry(it, "usr/marker", byteArrayOf(1)) }.readBytes()
+      // The fixture has one LZMA2 filter and no declared block sizes. Declare
+      // a 96 MiB dictionary without needing a large encoder in this test.
+      val block = 12
+      val crcOffset = block + (bytes[block].toInt() and 0xff) * 4
+      assertEquals(0, bytes[block + 1].toInt())
+      assertEquals(0x21, bytes[block + 2].toInt())
+      assertEquals(1, bytes[block + 3].toInt())
+      bytes[block + 4] = 29
+      val crc = java.util.zip.CRC32().apply { update(bytes, block, crcOffset - block) }.value
+      for (i in 0 until 4) bytes[crcOffset + i] = (crc ushr (8 * i)).toByte()
+      val apk = File(root, "fixture.apk").apply { writeBytes(bytes) }
+      val dest = File(root, "stage").apply { mkdir() }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+      val error = runCatching {
+        SnapshotExtractor.extractBundled(source, apk.length(), dest, { _, _ -> }, root)
+      }.exceptionOrNull()
+      assertTrue("expected XZ memory limit, got $error", error is org.tukaani.xz.MemoryLimitException)
+      assertTrue(dest.listFiles()!!.isEmpty())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun bundledJavaDecoderDrainsTheStreamAndRejectsNonzeroTrailingData() {
+    val root = Files.createTempDirectory("snapshot-xz-trailing").toFile()
+    try {
+      val apk = File(root, "fixture.apk")
+      org.apache.commons.compress.compressors.xz.XZCompressorOutputStream(apk.outputStream()).use {
+        it.write(ByteArray(32 * 1024)) // Empty tar plus more than one full padding record.
+        it.write(1)
+      }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+      val error = runCatching {
+        SnapshotExtractor.extractBundled(source, apk.length(), File(root, "stage"), { _, _ -> }, root)
+      }.exceptionOrNull()
+      assertTrue("expected a trailing data error, got $error", error is java.io.IOException)
+      assertEquals("unexpected data after snapshot tar", error?.message)
+      val fallback = runCatching {
+        apk.inputStream().use { SnapshotExtractor.extract(it, apk.length(), root, { _, _ -> }) }
+      }.exceptionOrNull()
+      assertEquals("unexpected data after snapshot tar", fallback?.message)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun tarEndRecordsAndAdjacentPaddingAreNotSilentlySkipped() {
+    val root = Files.createTempDirectory("snapshot-tar-end").toFile()
+    try {
+      fun checkTail(tail: ByteArray, accepted: Boolean) {
+        val apk = File(root, "fixture.apk")
+        org.apache.commons.compress.compressors.xz.XZCompressorOutputStream(apk.outputStream()).use {
+          it.write(tail)
+        }
+        val source = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+        val bundled = runCatching {
+          SnapshotExtractor.extractBundled(source, apk.length(), File(root, "stage"), { _, _ -> }, root)
+        }
+        val sequential = runCatching {
+          apk.inputStream().use { SnapshotExtractor.extract(it, apk.length(), root, { _, _ -> }) }
+        }
+        for (result in listOf(bundled, sequential)) {
+          if (accepted) result.getOrThrow()
+          else assertTrue("invalid tar trailer accepted: ${tail.size}", result.exceptionOrNull() is java.io.IOException)
+        }
+      }
+      // Two empty 512-byte records terminate an empty archive. The reader must
+      // not skip the following bytes up to Commons Compress's 10 KiB boundary.
+      checkTail(ByteArray(1024), true)
+      checkTail(ByteArray(10240), true)
+      checkTail(ByteArray(1025).apply { this[1024] = 42 }, false)
+      checkTail(ByteArray(10240).apply { this[1024] = 42 }, false)
+      checkTail(ByteArray(1024).apply { this[512] = 42 }, false)
+      checkTail(ByteArray(1023), false)
+      checkTail(ByteArray(512), false)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun bundledIndexReadCanRecoverOnceBeforeWriting() {
+    val root = Files.createTempDirectory("snapshot-xz-index").toFile()
+    try {
+      val apk = File(root, "fixture.apk")
+      apk.writeBytes(archive { writeEntry(it, "usr/marker", byteArrayOf(7)) }.readBytes())
+      val input = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+      var opens = 0
+      val source = SnapshotSeekableSource {
+        if (++opens == 1) throw java.io.IOException("transient index read")
+        input.open()
+      }
+      val dest = File(root, "stage")
+      val result = SnapshotExtractor.extractBundled(source, apk.length(), dest, { _, _ -> }, root)
+      assertEquals(SnapshotExtractor.ExtractResult.MODE_FALLBACK, result.mode)
+      assertEquals(2, opens)
+      assertArrayEquals(byteArrayOf(7), File(dest, "usr/marker").readBytes())
+      opens = 0
+      val corrupt = SnapshotSeekableSource {
+        opens++
+        throw org.tukaani.xz.CorruptedInputException("invalid index")
+      }
+      val error = runCatching {
+        SnapshotExtractor.extractBundled(corrupt, apk.length(), dest, { _, _ -> }, root)
+      }.exceptionOrNull()
+      assertTrue(error is org.tukaani.xz.CorruptedInputException)
+      assertEquals(1, opens)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun rejectsSparseTarBeforeOpeningItsTarget() {
+    val root = Files.createTempDirectory("snapshot-sparse").toFile()
+    try {
+      val input = archive { tar ->
+        val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(
+          "usr/sparse", org.apache.commons.compress.archivers.tar.TarConstants.LF_GNUTYPE_SPARSE,
+        )
+        tar.putArchiveEntry(entry)
+        tar.closeArchiveEntry()
+      }
+      val error = runCatching {
+        SnapshotExtractor.extract(input, input.available().toLong(), root, { _, _ -> })
+      }.exceptionOrNull()
+      assertTrue("expected sparse entry rejection, got $error", error?.message?.contains("sparse file") == true)
+      assertFalse(File(root, "usr/sparse").exists())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
   }
 
 }

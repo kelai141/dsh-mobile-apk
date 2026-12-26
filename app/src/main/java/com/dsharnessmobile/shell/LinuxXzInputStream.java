@@ -8,7 +8,7 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream;
 
-/** Streaming XZ reader for verified Linux archives on Android. */
+/** Streaming XZ reader for verified Linux archives and bounded APK assets on Android. */
 final class LinuxXzInputStream extends InputStream {
     private static final int BUFFER_BYTES = 64 * 1024;
 
@@ -32,6 +32,7 @@ final class LinuxXzInputStream extends InputStream {
 
     private final FileInputStream source;
     private final long startPosition;
+    private final boolean snapshot;
     private final ByteBuffer buffer = ByteBuffer.allocateDirect(BUFFER_BYTES);
     private long nativeState;
     private long delivered;
@@ -43,19 +44,49 @@ final class LinuxXzInputStream extends InputStream {
         if (!(source instanceof FileInputStream) || !"Dalvik".equals(System.getProperty("java.vm.name")) || !Library.AVAILABLE) {
             return new XZCompressorInputStream(source);
         }
-        return new LinuxXzInputStream((FileInputStream) source);
+        return new LinuxXzInputStream((FileInputStream) source, 0);
     }
 
-    private LinuxXzInputStream(FileInputStream source) throws IOException {
-        this.source = source;
-        startPosition = source.getChannel().position();
-        buffer.limit(0);
-        try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.dup(source.getFD())) {
-            openNative(descriptor.getFd());
+    /**
+     * Open only the STORED asset, never a second copy in files/. A null result
+     * requests the caller's bounded Java decoder before any tar entries were written.
+     */
+    static LinuxXzInputStream openSnapshot(String apkPath, long offset, long length) throws IOException {
+        if (!"Dalvik".equals(System.getProperty("java.vm.name")) || !Library.AVAILABLE) return null;
+        FileInputStream file = new FileInputStream(apkPath);
+        LinuxXzInputStream result = null;
+        boolean ready = false;
+        try {
+            if (offset < 0 || length <= 0 || offset > file.getChannel().size() - length) {
+                throw new EOFException("Invalid XZ asset range");
+            }
+            file.getChannel().position(offset);
+            result = new LinuxXzInputStream(file, length);
+            // The sole block declares its dictionary before any output.
+            result.fill();
+            ready = true;
+            return result;
+        } catch (MemoryLimitException limit) {
+            return null;
+        } finally {
+            if (!ready) {
+                if (result == null) file.close();
+                else result.close();
+            }
         }
     }
 
-    private native void openNative(int descriptor) throws IOException;
+    private LinuxXzInputStream(FileInputStream source, long snapshotLength) throws IOException {
+        this.source = source;
+        snapshot = snapshotLength != 0;
+        startPosition = source.getChannel().position();
+        buffer.limit(0);
+        try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.dup(source.getFD())) {
+            openNative(descriptor.getFd(), snapshotLength);
+        }
+    }
+
+    private native void openNative(int descriptor, long snapshotLength) throws IOException;
     private native int fillNative(ByteBuffer buffer) throws IOException;
     private native void closeNative() throws IOException;
 
@@ -85,6 +116,8 @@ final class LinuxXzInputStream extends InputStream {
             buffer.limit(count);
             eof = count == 0;
         } catch (MemoryLimitException limit) {
+            // The standalone fallback can read to EOF. Never apply it to an APK slice.
+            if (snapshot) throw limit;
             resumeWithJavaDecoder();
         }
     }

@@ -36,6 +36,7 @@ const CAP_DEFAULT = 8
 /** 受约束的构建脚本（代码行里不得出现吃满型线程参数）。 */
 const CONSTRAINED = [
   'scripts/build-snapshot-013.mjs',
+  'scripts/lib/snapshot-archive.mjs',
   'scripts/build-apk-013.ps1',
   'scripts/build-apk.mjs',
   'scripts/inject-all.py',
@@ -171,17 +172,19 @@ function runChecks() {
   // ── 3. 消费面：构建链真的用了这个常量 ────────────────────────────────
   console.log('== 3. 构建链消费上限常量（否则常量是死代码） ==')
   const snap = readOrNull('scripts/build-snapshot-013.mjs')
-  if (snap === null) {
-    check('build-snapshot-013.mjs 在场', false)
+  const archive = readOrNull('scripts/lib/snapshot-archive.mjs')
+  if (snap === null || archive === null) {
+    check('构建器与归档模块都在场', false)
   } else {
     check('build-snapshot-013.mjs import 了 ' + CAP_NAME,
       new RegExp("import\\s*\\{[^}]*\\b" + CAP_NAME + "\\b[^}]*\\}\\s*from\\s*'\\./lib/shell\\.mjs'").test(snap))
-    const uses = (codeOnly(snap).match(/-T\$\{XZ_THREADS\}|-dT\$\{XZ_THREADS\}/g) ?? []).length
-    check('build-snapshot-013.mjs 的 xz 调用使用 ${' + CAP_NAME + '}（实测 ' + uses + ' 处）', uses >= 2,
-      '至少要覆盖「解压基座」与「归档压缩」两处多线程 xz')
+    check('基座解压与归档压缩都使用 ' + CAP_NAME,
+      codeOnly(snap).includes('xz -dT${XZ_THREADS}') &&
+      codeOnly(archive).includes('xz -T${XZ_THREADS} -6 -c') &&
+      /import\s*\{[^}]*\bXZ_THREADS\b[^}]*\}\s*from\s*'\.\/shell\.mjs'/.test(codeOnly(archive)))
     // 反向：代码里不得再有裸数字线程参数（写死 8 也不行——那就不是单一常量了）
-    const hardcoded = (codeOnly(snap).match(/-T\d+|-dT\d+/g) ?? []).filter((s) => !s.includes('${'))
-    check('build-snapshot-013.mjs 无写死的线程数字（须走常量）', hardcoded.length === 0,
+    const hardcoded = (codeOnly(snap + '\n' + archive).match(/-T\d+|-dT\d+/g) ?? []).filter((s) => !s.includes('${'))
+    check('构建器与归档模块均无写死的线程数字（须走常量）', hardcoded.length === 0,
       '命中: ' + hardcoded.join(', '))
   }
   const apk = readOrNull('scripts/build-apk-013.ps1')
@@ -250,9 +253,10 @@ function selfTest() {
 
   // ② 反向：把 -T0 塞回可执行代码 → 必须判红（用真实读取路径复现判据，不复制逻辑）
   const realSnap = readFileSync(join(ROOT, 'scripts', 'build-snapshot-013.mjs'), 'utf8')
-  const brokenSnap = realSnap.replace(`xz -T\${XZ_THREADS} -6`, 'xz -T0 -6')
+  const realArchive = readFileSync(join(ROOT, 'scripts', 'lib', 'snapshot-archive.mjs'), 'utf8')
+  const brokenSnap = realArchive.replace(`xz -T\${XZ_THREADS} -6`, 'xz -T0 -6')
   probe('反向对照：归档压缩改回 -T0 时判据命中（判红）',
-    brokenSnap !== realSnap
+    brokenSnap !== realArchive
     && codeOnly(brokenSnap).split('\n').some((l) => /-[dT]?T0\b/.test(l)))
 
   // ③ 反向：注释里的 -T0 不得算违规（防门禁自伤）
@@ -287,7 +291,9 @@ function selfTest() {
   // ⑥ 正向：常量确实被构建器消费（防死代码）
   probe('正向对照：构建器 import 并使用了 XZ_THREADS',
     /import\s*\{[^}]*\bXZ_THREADS\b[^}]*\}\s*from\s*'\.\/lib\/shell\.mjs'/.test(realSnap)
-    && (realSnap.match(/-T\$\{XZ_THREADS\}|-dT\$\{XZ_THREADS\}/g) ?? []).length >= 2)
+    && codeOnly(realSnap).includes('xz -dT${XZ_THREADS}')
+    && /import\s*\{[^}]*\bXZ_THREADS\b[^}]*\}\s*from\s*'\.\/shell\.mjs'/.test(codeOnly(realArchive))
+    && codeOnly(realArchive).includes('xz -T${XZ_THREADS} -6 -c'))
 
   const bad = st.filter(([, ok]) => !ok)
   console.log(bad.length === 0
