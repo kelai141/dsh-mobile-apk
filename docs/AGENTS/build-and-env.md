@@ -38,7 +38,7 @@ npm --prefix plugins\dsh-android-<pkg> run build
 ```
 
 > **多线程/并行优先铁律（2026-09-08 用户定例，改任何构建脚本都适用）**：编译、构建、打包、归档、解压**一律使用多线程脚本**，不得用单线程等价命令替代——目的就是省掉一切可以省掉的构建时间。现行落点：
-> - 快照归档先用 GNU tar 的 `--sort=name` 和固定 mtime 写出中间 tar，单独检查退出码，再用 `xz -T8 -6` 压缩（默认上限 8 线程，由 `DSH_CPU_THREADS` 覆写）。同目录下不同版本的 ICU 和 OpenSSL 因而可以共享字典内容；
+> - 快照归档使用 GNU tar 的 `--sort=name` 和固定 mtime，通过管道直接送给 `xz -T8 -6`（默认 8 线程，由 `DSH_CPU_THREADS` 覆写）。`scripts/lib/snapshot-archive.mjs` 分别核对两段退出码，保留两边的错误信息。整个未压缩的 tar 无需落盘。
 > - 快照/基座解压 `xz -dT8 | tar -x`（与构建线程上限一致）（多线程解压，替代 `tar -xJf` 的单线程解码）；
 > - 最终注入 `inject-all.py` 用 Python LZMA 顺序读取和压缩，保留发布档单块 XZ preset 9，避免拆块后不同版本的库丢失共享字典。开发档 `-Fast` 使用单 ABI 和 `DSH_INJECT_PRESET=1`；
 > - gradle `org.gradle.parallel=true` / `caching` / `configuration-cache`（`gradle.properties`）；
@@ -217,6 +217,7 @@ The snapshot builder checks both cached and downloaded Termux packages against t
 
 1. **取代码**：检出 `kelai141/dsh-mobile-apk`，准备 Git LFS 基座与只读上游，按 `scripts/contract.json` 固定版本与提交。
 2. **构建快照**（仅 Windows 需 WSL）：`node scripts\build-snapshot-013.mjs <arm64|x86_64>`——Termux 源装配 + TARGETS 预装 + pnpm + 权威 cordis patch 覆盖 + 瘦身 + 归档（产物 snapshot.tar.xz + snapshot.sha256）。
+   第 8 步先撤回旧产物和指纹。压缩完成后，对 `snapshot.tar.xz.part` 一次流式解码，核对不少于 4 个标准许可文本、零条旧 Termux 前缀软链、唯一且非空的 `usr/.dsh-shebang-scripts.txt`，并读完 XZ 尾部。随后独立运行 `check-perf-instrumentation.mjs --require` 复核出厂配置。全部通过后流式计算 SHA-256，依次将归档与指纹改为正式文件名。失败时先查日志中的 `tar=`、`xz=` 和原始诊断。
 3. **一键打包**：`pwsh -File scripts\build-apk-013.ps1 -Suffix ""` → `out\v<版本>\dsh-mobile-apk-v<ver>-<abi>.apk`；门禁失败会中断并提示（清单见第 2 节）。
 4. **ABI 核对（坑 18）**：`aapt dump badging <apk>` 看 native-code，或解快照 tar 读 `usr/bin/node` 的 ELF e_machine（**62=x86_64，183=arm64**）——与目标设备一致再装。
 5. **装机**：真机 `adb -s <serial> install -r -t out\v<版本>\...apk`（同签名 debug.keystore，坑 10）；模拟器 `adb -s 127.0.0.1:16416 install -r -t ...-x86_64.apk`。**首装/指纹变 → refreshSnapshot 全量重解压（真机 ≈2-4 分钟、模拟器 ~8 分钟），勿杀进程（坑 37）**。

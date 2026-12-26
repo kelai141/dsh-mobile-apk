@@ -9,20 +9,21 @@
 //
 // 【判据分三层，缺一层就留假绿余地】
 //   ① 纯函数层：换行归一化不得吃掉续行反斜杠；pipefail 默认加且幂等、可显式退出。
-//   ② 真实 shell 层（负控 + 放行例）：真的跑段化归档，用缺成员的 stage 造 tar 失败。
-//      负控要求非 0（旧一行管道是 0）；放行例要求完整 stage 仍 0 且成员读得出来。
-//   ③ 源码形状层：构建器 archive 段不得回退成「tar 直接接管道」，且两段都取退出码。
+//   ② 真实执行生产归档函数，覆盖 tar / xz 独立失败、产物复核失败与新旧字节对照。
+//   ③ 结构断言保证管道后立即读取 PIPESTATUS，避免只看最终退出码。
 //
 // ② 需要 bash + tar + xz：Linux 原生跑；Windows 经 WSL 跑（与构建器 sh() 同一路径）。
 // 拿不到 shell 时**显式 skip 并打印原因**，不得静默当通过。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { shStatus, toOneLine, withPipefail, wslPath } from './lib/shell.mjs'
+import { shStatus, toOneLine, withPipefail, wslPath, XZ_THREADS } from './lib/shell.mjs'
+import { inspectSnapshotArchive, writeSnapshotArchive } from './lib/snapshot-archive.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const BUILDER = join(ROOT, 'scripts', 'build-snapshot-013.mjs')
@@ -64,7 +65,7 @@ const needsShell = { skip: shellAvailable ? false : '本机没有 bash + tar + x
 
 test('sh() defaults to pipefail so a failing first pipe segment is not masked by the last one', needsShell, () => {
   // 这是 #1074 的**最底层**判据：管道里第一段失败必须冒出来。
-  // 只有这一条能证明「默认值」本身没被悄悄改回 false —— 段化归档不走管道，测不到它。
+  // 单独证明通用 shell 的默认值没被改回 false，归档还会检查每段退出码。
   const failingFirstSegment = 'tar -c --mtime=@1 /nonexistent-member-dsh-1074 2>/dev/null | xz -T2 -6 > /dev/null'
   assert.notEqual(shStatus(failingFirstSegment).status, 0,
     '默认档必须带 pipefail：否则 tar 失败被 xz 的 0 掩盖（缺陷本体）')
@@ -75,72 +76,163 @@ test('sh() defaults to pipefail so a failing first pipe segment is not masked by
   assert.equal(shStatus('echo hi | cat').status, 0, '健康管道不得因 pipefail 默认值被误判')
 })
 
-/** 段化归档：tar 取自己的退出码，xz 再单独压。与构建器改后的形状一一对应。 */
-const runArchive = (stageRoot, archive) => {
-  const tarTo = archive + '.tar'
-  const tarStage = shStatus('cd "' + wslPath(stageRoot) + '" && tar -c --mtime=@1704067200 --sort=name usr home/.dsh home/.gitconfig > "' + wslPath(tarTo) + '"')
-  if (tarStage.status !== 0) return { status: tarStage.status, stage: 'tar', stderr: tarStage.stderr }
-  const xzStage = shStatus('xz -T8 -6 -c "' + wslPath(tarTo) + '" > "' + wslPath(archive) + '"')
-  return { status: xzStage.status, stage: 'xz', stderr: xzStage.stderr }
-}
-
-const makeStage = (root, { gitconfig }) => {
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'archive space-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
   const stage = join(root, 'stage', 'root')
+  const archive = join(root, 'snapshot.tar.xz')
+  const sidecar = join(root, 'snapshot.sha256')
+  const paths = [archive, archive + '.part', sidecar, sidecar + '.part', join(root, 'snapshot.tar')]
+  // 上一轮残件必须随本轮开工失效。失败也不能把旧指纹恢复给打包链。
+  for (const path of paths) writeFileSync(path, 'stale')
   mkdirSync(join(stage, 'usr', 'share', 'LICENSES'), { recursive: true })
   mkdirSync(join(stage, 'home', '.dsh'), { recursive: true })
-  // 4 个 LICENSES + home/.dsh 足以让归档后的三道自检（licCount>=4、0 条旧前缀软链、
-  // profile 清单）**全部放行**——这正是 #1074 的要害：只有 tar 自己的退出码能发现成员缺失。
-  for (const n of ['A', 'B', 'C', 'D']) writeFileSync(join(stage, 'usr', 'share', 'LICENSES', n + '.txt'), n)
-  writeFileSync(join(stage, 'home', '.dsh', 'settings.yaml'), 'settings\n')
-  if (gitconfig) writeFileSync(join(stage, 'home', '.gitconfig'), '[safe]\n\tdirectory = *\n')
-  return stage
+  for (const n of ['A', 'B', 'C', 'D']) writeFileSync(join(stage, 'usr/share/LICENSES', n + '.txt'), n)
+  writeFileSync(join(stage, 'home/.dsh/settings.yaml'), 'settings\n')
+  writeFileSync(join(stage, 'home/.gitconfig'), '[safe]\n\tdirectory = *\n')
+  writeFileSync(join(stage, 'usr/.dsh-shebang-scripts.txt'), 'bin/a\nbin/b')
+  const clean = () => assert.deepEqual(paths.filter(path => existsSync(path)), [])
+  const build = (check = () => assert.fail('前置校验失败时不得继续核对出厂配置')) =>
+    writeSnapshotArchive(stage, archive, check, () => {})
+  return { root, stage, archive, sidecar, clean, build }
 }
 
-test('negative control: a missing archive member fails the tar stage and names the member', needsShell, () => {
-  const root = mkdtempSync(join(tmpdir(), 'archive-exit-'))
-  try {
-    const stage = makeStage(root, { gitconfig: false })
-    const result = runArchive(stage, join(root, 'snapshot.tar.xz'))
-    assert.notEqual(result.status, 0, 'tar 缺成员必须以非 0 结束（旧管道写法这里报 0）')
-    assert.equal(result.stage, 'tar', '失败必须发生在 tar 段，不能被 xz 段掩盖')
-    assert.match(result.stderr, /gitconfig/, '报错必须指向真因（缺的那个成员），不能只说「失败」')
-    // 缺陷本体反证：同一份 stage 走旧的一行管道，退出码是 0 —— 证明判据不是空转。
-    const legacyCmd = 'cd "' + wslPath(stage) + '" && tar -c --mtime=@1704067200 usr home/.dsh home/.gitconfig 2>/dev/null | xz -T8 -6 > "' + wslPath(join(root, 'legacy.tar.xz')) + '"'
-    const legacy = shStatus(legacyCmd, { pipefail: false })
-    assert.equal(legacy.status, 0, '旧写法（无 pipefail）对残缺归档报 0：缺陷仍可复现，判据有判别力')
-  } finally { rmSync(root, { recursive: true, force: true }) }
+test('缺成员时精确报告 tar 状态和成员名，即使 xz 成功也不得发布', needsShell, async t => {
+  const f = fixture(t)
+  rmSync(join(f.stage, 'home/.gitconfig'))
+  await assert.rejects(f.build(), error => {
+    assert.match(error.message, /gitconfig/)
+    assert.match(error.message, /tar=2 xz=0/)
+    return true
+  })
+  f.clean()
+  const legacyCmd = 'cd "' + wslPath(f.stage) + '" && tar -c --mtime=@1704067200 usr home/.dsh home/.gitconfig 2>/dev/null | xz -T2 -6 > /dev/null'
+  assert.equal(shStatus(legacyCmd, { pipefail: false }).status, 0, '同一缺件用旧写法误报成功')
 })
 
-test('pass case: a complete stage still archives successfully and keeps every member', needsShell, () => {
-  const root = mkdtempSync(join(tmpdir(), 'archive-ok-'))
-  try {
-    const stage = makeStage(root, { gitconfig: true })
-    const archive = join(root, 'snapshot.tar.xz')
-    const result = runArchive(stage, archive)
-    assert.equal(result.status, 0, '完整 stage 必须归档成功（防「一律拒」的粗暴实现）: ' + result.stderr)
-    // 放行例不能只看退出码：成员必须真能列出来（含负控里缺掉的那个）
-    const list = shStatus('tar -tf "' + wslPath(archive) + '"')
-    assert.equal(list.status, 0)
-    assert.match(list.stdout, /home\/\.gitconfig/)
-    assert.match(list.stdout, /usr\/share\/LICENSES\/A\.txt/)
-  } finally { rmSync(root, { recursive: true, force: true }) }
+test('xz 自身出错时保留原始诊断和两段退出码，清除临时输出', needsShell, async t => {
+  const f = fixture(t)
+  const previous = { XZ_OPT: process.env.XZ_OPT, WSLENV: process.env.WSLENV }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value == null) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  process.env.XZ_OPT = '--dsh-invalid-xz-option'
+  if (process.platform === 'win32') process.env.WSLENV = 'XZ_OPT:' + (previous.WSLENV ?? '')
+  await assert.rejects(f.build(), error => {
+    assert.match(error.message, /dsh-invalid-xz-option/)
+    assert.match(error.message, /tar=\d+ xz=1/)
+    return true
+  })
+  f.clean()
 })
 
-// ── ③ 源码形状层 ───────────────────────────────────────────────────────
-test('builder archives tar and xz as two stages that each report their own exit code', () => {
-  const text = readFileSync(BUILDER, 'utf8')
-  const code = text.split('\n').filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n')
-  // 负控（源码形状）：任何「tar -c … | …」行都判红 —— 那正是缺陷本体
-  const piped = code.split('\n').filter((l) => /tar\s+-c\b[^\n]*\|/.test(l))
-  assert.deepEqual(piped, [], '归档 tar 不得直接接管道：管道退出码归最后一段，tar 的失败会被吞掉')
-  // 正向：两段都在，且各自取退出码、非 0 必须中止
-  assert.match(code, /tar\s+-c[^\n]*>\s*"\$\{wslPath\(archiveTar\)\}"/, 'tar 段必须落中间件并以自己的退出码为准')
-  assert.match(code, /tar\s+-c[^\n]*--sort=name usr home\/\.dsh home\/\.gitconfig/, '归档目录顺序必须固定')
+test('完整归档与分段产物逐字节相同，核对时尚未公布成品和指纹', needsShell, async t => {
+  const f = fixture(t)
+  const tar = wslPath(join(f.root, 'previous.tar'))
+  const old = join(f.root, 'previous.tar.xz')
+  const previous = process.env.SOURCE_DATE_EPOCH
+  t.after(() => {
+    if (previous == null) delete process.env.SOURCE_DATE_EPOCH
+    else process.env.SOURCE_DATE_EPOCH = previous
+  })
+  const epoch = '1723456789'
+  process.env.SOURCE_DATE_EPOCH = epoch
+  const before = shStatus(`cd "${wslPath(f.stage)}" && tar -c --mtime=@${epoch} --sort=name usr home/.dsh home/.gitconfig > "${tar}"`)
+  assert.equal(before.status, 0, before.stderr)
+  const compress = shStatus(`xz -T${XZ_THREADS} -6 -c "${tar}" > "${wslPath(old)}"`)
+  assert.equal(compress.status, 0, compress.stderr)
+  let checks = 0
+  const sha = await f.build(part => {
+    checks++
+    assert.equal(part, f.archive + '.part')
+    assert.ok(existsSync(part))
+    assert.match(shStatus('tar -xOf "' + wslPath(part) + '" home/.gitconfig').stdout, /\[safe\]/)
+    for (const path of [f.archive, f.sidecar, join(f.root, 'snapshot.tar')]) assert.ok(!existsSync(path))
+  })
+  assert.equal(checks, 1)
+  assert.deepEqual(readFileSync(f.archive), readFileSync(old))
+  assert.equal(sha, createHash('sha256').update(readFileSync(old)).digest('hex'))
+  assert.equal(readFileSync(f.sidecar, 'utf8'), sha)
+  for (const path of [f.archive, f.sidecar]) assert.ok(!existsSync(path + '.part'))
+  const list = shStatus('tar -tf "' + wslPath(f.archive) + '"')
+  assert.equal(list.status, 0)
+  assert.match(list.stdout, /home\/\.gitconfig/)
+  assert.match(list.stdout, /usr\/share\/LICENSES\/A\.txt/)
+})
+
+test('许可、脚本清单或独立出厂配置核验失败都撤销整组产物', needsShell, async t => {
+  const f = fixture(t)
+  const license = join(f.stage, 'usr/share/LICENSES/D.txt')
+  rmSync(license)
+  await assert.rejects(f.build(), /LICENSES.*3/)
+  f.clean()
+  writeFileSync(license, 'D')
+  writeFileSync(join(f.stage, 'usr/.dsh-shebang-scripts.txt'), '')
+  await assert.rejects(f.build(), /shebang-scripts/)
+  f.clean()
+  writeFileSync(join(f.stage, 'usr/.dsh-shebang-scripts.txt'), 'bin/a\n')
+  await assert.rejects(f.build(async () => { throw new Error('A1 failed') }), /A1 failed/)
+  f.clean()
+})
+
+test('指纹改名遇到同名目录时保留报错，撤回已改名的归档和剩余临时文件', needsShell, async t => {
+  const f = fixture(t)
+  await assert.rejects(f.build(() => mkdirSync(f.sidecar)), error => {
+    assert.equal(error.cause?.syscall, 'rename')
+    assert.equal(error.cause.dest, f.sidecar)
+    return true
+  })
+  rmSync(f.sidecar, { recursive: true })
+  f.clean()
+})
+
+test('直接复核压缩产物时拒绝旧 Termux 软链、非唯一清单与截断的 XZ 尾部', t => {
+  const { root } = fixture(t)
+  const generate = String.raw`
+import io, lzma, os, sys, tarfile
+for kind in ['link', 'duplicate', 'truncated']:
+    path = os.path.join(sys.argv[1], kind)
+    with lzma.open(path, 'wb', preset=1) as output:
+        with tarfile.open(fileobj=output, mode='w|') as archive:
+            paths = ['usr/share/LICENSES/' + n + '.txt' for n in 'ABCD']
+            paths += ['usr/.dsh-shebang-scripts.txt'] * (2 if kind == 'duplicate' else 1)
+            for name in paths:
+                member = tarfile.TarInfo(name)
+                member.size = 1
+                archive.addfile(member, io.BytesIO(b'x'))
+            if kind == 'link':
+                member = tarfile.TarInfo('usr/bin/old-tool')
+                member.type = tarfile.SYMTYPE
+                member.linkname = '/data/data/com.termux/files/usr/bin/bash'
+                archive.addfile(member)
+        output.write(bytes(512 * 1024))
+    if kind == 'truncated':
+        os.truncate(path, os.path.getsize(path) - 2)
+`
+  const result = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', generate, root], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const check = name => inspectSnapshotArchive(join(root, name), () => {})
+  assert.throws(() => check('link'), /Termux.*\nusr\/bin\/old-tool/)
+  assert.throws(() => check('duplicate'), /shebang-scripts/)
+  assert.throws(() => check('truncated'), /EOFError|LZMAError/)
+})
+
+// ── ③ 接线与执行顺序 ─────────────────────────────────────────────────────
+test('构建器必须调用实际归档函数并从同一条管道立即取得两段状态', () => {
+  const builder = readFileSync(BUILDER, 'utf8')
+  const code = readFileSync(join(ROOT, 'scripts/lib/snapshot-archive.mjs'), 'utf8')
+    .split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n')
+  assert.match(builder, /^const sha = await writeSnapshotArchive\(join\(STAGE, 'root'\), archive,/m)
+  assert.match(builder, /'check-perf-instrumentation\.mjs'\), '--require', '--snapshot', part/)
+  assert.match(code, /tar -c --mtime=@[^\n]*--sort=name usr home\/\.dsh home\/\.gitconfig 2>&3 \| xz -T\$\{XZ_THREADS\} -6 -c > "\$3"[^\n]*\n\s*'codes=\("\$\{PIPESTATUS\[@\]\}"\)/)
+  assert.match(code, /codes\[0\] != 0 \|\| codes\[1\] != 0/)
+  assert.match(code, /if \(result\.status !== 0\) throw/)
+  assert.equal(code.match(/tarfile\.open\(/g)?.length, 1)
+  assert.match(code, /createReadStream\(part\)/)
   const sourceBuild = readFileSync(join(ROOT, '.github', 'workflows', 'build-apk-source.yml'), 'utf8')
   assert.match(sourceBuild, /^\s*tar\s+-c[^\n]*--sort=name usr home\/\.dsh home\/\.gitconfig/m,
     '源码构建补齐 pnpm 后重新打包时也必须固定目录顺序')
-  assert.match(code, /shStatus\(`[^`]*archiveTar/, 'tar 段必须经 shStatus 取状态（sh() 只看抛不抛异常）')
-  assert.match(code, /xz\s+-T\$\{XZ_THREADS\}[^\n]*-c[^\n]*archiveTar/, 'xz 段必须单读中间件再压')
-  assert.match(code, /tarRun\.status\s*!==\s*0/, 'tar 非 0 必须显式中止')
-  assert.match(code, /xzRun\.status\s*!==\s*0/, 'xz 非 0 必须显式中止')
 })

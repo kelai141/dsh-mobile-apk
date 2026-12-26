@@ -1459,148 +1459,19 @@ log('清单驱动裁剪完成（treeDelete + extensionDelete）')
 execSync(`${PYTHON} scripts/fix-shebang.py "${U}" ${NEW_PREFIX} "${SHEBANG_MANIFEST}" --manifest-only`, { encoding: 'utf8', stdio: 'inherit' })
 
 // ── 8. 归档 ────────────────────────────────────────────────────────────
+import { writeSnapshotArchive } from './lib/snapshot-archive.mjs'
 log('归档 snapshot.tar.xz…')
 const archive = join(OUT_DIR, 'snapshot.tar.xz')
-// 预删最终产物与它的 sha256（issue #1185）：本轮若在归档段之前/之中失败，
-// 目录里不得留着「上一轮的成功产物 + 上一轮的 sha256」，否则下游会把它当成本轮结果。
-// 成功路径上 archive 由 rename 重新落位、sha256 在归档后重写。
-rmSync(archive, { force: true })
-rmSync(join(OUT_DIR, 'snapshot.sha256'), { force: true })
-// 固定各目录成员顺序，让不同版本的 ICU / OpenSSL 留在同一 XZ 字典窗口内。归档根和顺序不变。
-// 2c 提速（2026-09-05 实测）：tar -cJf 单线程 xz → tar -c | xz -T<n> 多线程（同 preset 档，
-// 743MB tar 380s 级 → 48s；产物字节因分块并行而不同，sha256 由下游重算，一致性门禁不受影响）。
-// **并发上限 8（0.14.1 用户拍板，系统级约束）**：原为 `-T0`（吃满 16 逻辑核），会把开发机撑满，
-// 导致同时运行的 MuMu 模拟器卡顿/系统不稳——而「模拟器优先」是铁律 2，构建与模拟器实测常并行。
-// 改为 8（= 物理核数）；出处与理由见 `scripts/lib/shell.mjs` 的 XZ_THREADS（单一常量，禁各处再写死）。
-// 可复现性（2026-09-08）：tar 记录的是 stage 树的 mtime（= 每次构建的解压时刻），会让**内容
-// 完全相同的两次构建**产出不同 sha256 → 设备每次都判定「快照变了」并重解压（模拟器实测每次
-// 多花 3-5 分钟）。统一 `--mtime=@<固定纪元>`（GNU tar）后，同一输入的产物字节稳定；inject-all.py
-// 新增文件同样取固定 mtime（SOURCE_DATE_EPOCH 可覆写）。
-const SOURCE_DATE_EPOCH = process.env.SOURCE_DATE_EPOCH ?? '1704067200'
-// 归档 = **两段而不是一条流水线**（issue #1074）。原因不是风格，是判据：
-// 旧写法 `tar … 2>/dev/null | xz … > snapshot.tar.xz` 即使 sh() 已开 pipefail 也不够——
-// 真因有两层：
-//   ① 管道状态默认只看最后一段（xz）。xz 对「读到的残缺流」照样 exit 0，于是 tar 层面的
-//      失败（成员缺失 / 文件不可读 / 读到一半被改）全部不可见；
-//   ② 即便开了 pipefail，`2>/dev/null` 也把**唯一的现场**（tar 报的到底是哪个成员）扔了，
-//      事后只能看到「某处失败」。
-// 改成分段执行：tar 先落 tar 中间件，明确拿它自己的退出码；这一段的 stderr 不再丢弃，
-// 失败时把 tar 的原话带进报错。xz 再单独压，压缩失败同样中止。
-// 中间件长度上限：完整快照 tar 约 700MB 级（xz 后 300MB 级），不能用内存缓冲承接。
-const archiveTar = join(OUT_DIR, 'snapshot.tar')
-rmSync(archiveTar, { force: true })
-const tarRun = shStatus(`cd "${wslPath(join(STAGE, 'root'))}" && tar -c --mtime=@${SOURCE_DATE_EPOCH} --sort=name usr home/.dsh home/.gitconfig > "${wslPath(archiveTar)}"`)
-if (tarRun.status !== 0) {
-  // tar 非 0 = 归档成员不齐（典型：home/.gitconfig 没生成、某成员读到一半被改）。
-  // 此时**不得**继续算 sha256：那份残缺归档会被指纹化并作为构建输入发出去（issue #1074 实证）。
-  console.error(`归档失败：tar 退出码 ${tarRun.status}（成员不齐或不可读，残缺归档不得进入指纹与发布）`)
-  console.error((tarRun.stderr || tarRun.stdout || '').trim().split('\n').slice(-20).join('\n'))
-  rmSync(archiveTar, { force: true })
-  process.exit(1)
-}
-// 先压到**临时名**，成功后再 rename 到最终路径（issue #1185）。
-//
-// 旧实现直接 `xz … > snapshot.tar.xz`：xz 中途失败（磁盘满、被中断、输入读到一半）时，
-// 最终路径上留着**截断的 .tar.xz**，而失败分支只删了 tar 中间件。后果有两层：
-//   ① 下游拿到一个能读开头、解到一半才报错的「快照」，报错点离真因很远；
-//   ② 上一轮成功时写的 snapshot.sha256 还在，与这份残件对不上，
-//      指纹门禁要么误报「快照被改过」，要么（若重算）把残件当成合法输入。
-// 临时名 + rename 让「最终路径存在」等价于「xz 完整成功」，不需要失败分支去补救；
-// 而「失败时连最终产物一起清」仍有一个窗口期（xz 写到一半时最终路径上是残件），
-// 进程被强杀就补不上。
-const archivePart = archive + '.part'
-rmSync(archivePart, { force: true })
-const xzRun = shStatus(`xz -T${XZ_THREADS} -6 -c "${wslPath(archiveTar)}" > "${wslPath(archivePart)}"`)
-if (xzRun.status !== 0) {
-  console.error(`归档失败：xz 压缩退出码 ${xzRun.status}（tar 中间件在 ${archiveTar}）`)
-  console.error((xzRun.stderr || xzRun.stdout || '').trim().split('\n').slice(-20).join('\n'))
-  // 残件与中间件都清掉：最终路径与临时路径都不得留任何快照文件。
-  rmSync(archivePart, { force: true })
-  rmSync(archiveTar, { force: true })
-  process.exit(1)
-}
-// 中间件只在归档段存在：留着会与 xz 产物混淆成第二份「快照」（体积也翻倍）。
-rmSync(archiveTar, { force: true })
-// 成功才落到最终路径；rename 同盘原子，不会出现「最终路径半截」的中间态。
-renameSync(archivePart, archive)
-log(`归档 ${(statSync(archive).size / 1024 / 1024).toFixed(1)} MB`)
-const sha = createHash('sha256').update(readFileSync(archive)).digest('hex')
-writeFileSync(join(OUT_DIR, 'snapshot.sha256'), sha)
-// 归档后自检（2026-08-23：x86 曾出现「stage 有、归档无」的 LICENSES 目录怪癖——防再犯）。
-// 2026-08-24 修复（两次实锤，三个错误方案依次排除）：
-//   1) wsl tar -tf | grep -c 经 execSync 捕获时：localhost 代理噪音行混入 → Number(整串) NaN；
-//   2) 正则 /(\d+)/ 提取 → WSL 输出经 execSync 的编码畸变（UTF-16 字节穿插）→ 匹配为 0/null；
-//   3) 直接读归档字节匹配路径 → xz 为压缩流，路径名非明文 → 0。
-// 结论：必须**流式解压 tar** 再数条目——构建环境已有 Python（inject-snapshot.py 用 lzma/tarfile
-// 流式处理快照），自检改用 Python 一行（无 WSL、无编码畸变、无压缩明文问题）。
-let licCount = 0
-try {
-  // 结论：必须**流式解压 tar** 再数条目——用构建环境的 Python（Windows 本地 python / WSL 内 python3；
-  // 0.13.5 W5 起整个构建在 WSL 内跑，命令名必须按平台选择，否则 exit 127）直接开归档流式统计。
-  const archiveWin = archive.replace(/\\/g, '/')
-  const py = `import lzma,tarfile; t=tarfile.open(${JSON.stringify(archiveWin)},'r'); n=[x for x in t.getnames() if x.startswith('usr/share/LICENSES/') and x.endswith('.txt')]; print(len(n))`
-  licCount = Number(execSync(PYTHON + ' -c ' + JSON.stringify(py), { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim())
-} catch (e) {
-  console.error(`  [LICENSES 归档自检执行失败] ${String(e)}`)
-}
-if (!(licCount >= 4)) {
-  console.error(`归档内缺 GNU 标准许可文本（LICENSES/*.txt 仅 ${licCount} 个）——快照不可发布`)
-  process.exit(1)
-}
-log(`归档内 LICENSES 自检通过（${licCount} 个标准文本）`)
-// 归档内软链自检（0.14.1 P0，与「LICENSES 归档缺件」同型：stage 对而归档错）：
-// 归档里**不得存在**任何指向旧 Termux 前缀的软链 —— 设备侧提取器必然丢弃它们
-// （SnapshotExtractor.isLinkTargetAllowed 的沙箱边界），留着就是「构建机看得见、设备上没有」的
-// 幽灵缺失。撤掉 8a4 的净化后再构建 → 此处必红（实测 arm64 111 / x86_64 113 条）。
-let termuxLinks = 0
-let termuxSamples = []
-try {
-  const pyLink = `import tarfile; t=tarfile.open(${JSON.stringify(archive.replace(/\\/g, '/'))},'r');`
-    + ` b=[m.name for m in t if m.issym() and m.linkname.startswith('/data/data/com.termux')];`
-    + ` print(len(b)); print('\\n'.join(b[:5]))`
-  const out = execSync(PYTHON + ' -c ' + JSON.stringify(pyLink), { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim().split('\n')
-  termuxLinks = Number(out[0] || 0)
-  termuxSamples = out.slice(1).filter((l) => l !== '')
-} catch (e) {
-  console.error(`  [软链归档自检执行失败] ${String(e)}`)
-  termuxLinks = -1
-}
-if (termuxLinks !== 0) {
-  console.error(`归档内仍有 ${termuxLinks} 条旧 Termux 前缀软链（设备侧必然丢弃）——快照不可发布`)
-  for (const s of termuxSamples) console.error('  ' + s)
-  process.exit(1)
-}
-log('归档内软链自检通过（0 条旧 Termux 前缀软链）')
-// 归档内脚本清单自检：壳侧 SnapshotPrefixRewrite 只在 <files>/usr/.dsh-shebang-scripts.txt
-// 存在时才走清单路径。构建期若把清单写错地方（上一版就写在 stage 根、且文件名不同），
-// 构建日志照样打印「清单已生成」，设备侧却永远回落全树遍历——收益静默归零。
-// 这里对**产物**复核成员存在与非空，缺了就拒绝出快照。
-let manifestLines = -1
-try {
-  const pyManifest = `import tarfile; t=tarfile.open(${JSON.stringify(archive.replace(/\\/g, '/'))},'r');`
-    + ` m=[x for x in t.getmembers() if x.name=='usr/.dsh-shebang-scripts.txt'];`
-    + ` print(len(m)); print(len(t.extractfile(m[0]).read().decode('utf-8','replace').splitlines()) if m and m[0].isfile() else 0)`
-  const out = execSync(PYTHON + ' -c ' + JSON.stringify(pyManifest), { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).trim().split('\n')
-  manifestLines = Number(out[0] || 0) === 1 ? Number(out[1] || 0) : -1
-} catch (e) {
-  console.error(`  [脚本清单归档自检执行失败] ${String(e)}`)
-}
-if (manifestLines <= 0) {
-  console.error('归档内缺 usr/.dsh-shebang-scripts.txt（或为空）——壳侧清单路径永不命中，首启仍会全树遍历')
-  process.exit(1)
-}
-log(`归档内脚本清单自检通过（${manifestLines} 条）`)
-// 出厂 profile 清单对账（P-AC-01，--require 严格档）：归档内 profiles/{web,headless}/package.json 必须
-// bundles 非空且无死键。stage 段已体检过，此处是对**产物**的复核——stage 正确而归档缺件
-// 的同型缺陷此前在 LICENSES 上实锤过一次。
-const perfGate = spawnSync(process.execPath,
-  [join(ROOT, 'scripts', 'check-perf-instrumentation.mjs'), '--require', '--snapshot', archive, '--abi', ABI],
-  { encoding: 'utf8' })
-if (perfGate.status !== 0) {
-  console.error('出厂 profile 清单对账失败（归档内 profile 缺 bundles 或带上游已不读的死键）——拒绝出快照')
-  console.error((perfGate.stdout + perfGate.stderr).split('\n').filter((l) => l.startsWith('FAIL')).join('\n'))
-  process.exit(1)
-}
-log('A1 出厂 profile 清单对账通过（归档内 profiles/{web,headless} bundles 非空、无死键）')
+// 归档命令和三项内容校验由同一入口执行。A1 也只核对实际压缩文件，失败时撤销临时输出。
+const sha = await writeSnapshotArchive(join(STAGE, 'root'), archive, (part) => {
+  const perfGate = spawnSync(process.execPath,
+    [join(ROOT, 'scripts', 'check-perf-instrumentation.mjs'), '--require', '--snapshot', part, '--abi', ABI],
+    { encoding: 'utf8' })
+  if (perfGate.status !== 0) {
+    throw new Error('出厂 profile 清单对账失败，拒绝出快照\n' +
+      [perfGate.error, perfGate.signal, perfGate.stdout, perfGate.stderr].filter(Boolean).join('\n'))
+  }
+  log('A1 出厂 profile 清单对账通过（归档内 profiles/{web,headless} bundles 非空、无死键）')
+}, log)
 log(`完成: ${archive} (${(statSync(archive).size / 1024 / 1024).toFixed(1)} MB, sha256=${sha.slice(0, 12)}…)`)
 log('后续步骤：注入插件（inject-snapshot.py）→ 门禁（elf-check/ci-verify-snapshot 语义）→ 打包装入 APK')
