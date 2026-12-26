@@ -52,28 +52,28 @@ const REQUIRED = [
     label: '归档：tar 打包 + xz 压缩产出 snapshot.tar.xz',
     needle: 'tar -c --mtime=@',
     // tar 的输入根必须同时包含 usr 与 home/.dsh（否则打出的快照缺半边装配面）
-    deps: ['usr home/.dsh'],
+    deps: ['--sort=name usr home/.dsh home/.gitconfig', 'PIPESTATUS[@]', 'xz -T${XZ_THREADS} -6 -c', 'compress(stageRoot, part)'],
     why: '删掉它 = 构建器不再产出 tar，打包链会静默复用陈旧快照',
   },
   {
     id: 'sha256-sidecar',
     label: '归档：snapshot.sha256 落盘（指纹随产物同批写出）',
-    needle: "writeFileSync(join(OUT_DIR, 'snapshot.sha256'",
-    deps: ["createHash('sha256')"],
+    needle: 'writeFileSync(sidecarPart, sha)',
+    deps: ["createHash('sha256')", 'createReadStream(part)', "join(dirname(archive), 'snapshot.sha256')", 'renameSync(part, archive)', 'renameSync(sidecarPart, sidecar)'],
     why: '指纹不落盘 = 下游指纹门禁的声明值恒陈旧',
   },
   {
     id: 'licenses-selfcheck',
     label: '归档后自检：归档内 LICENSES 标准文本计数（防「stage 有、归档无」）',
     needle: 'usr/share/LICENSES/',
-    deps: ['tarfile.open'],
+    deps: ['tarfile.open', 'inspectSnapshotArchive(part, log)', 'licenses >= 4', 'links !== 0', 'manifests !== 1', 'lines > 0'],
     why: '此自检正是历史上「stage 有归档无」怪癖的防线，被删即该缺陷可复发',
   },
   {
     id: 'a1-out-of-band-check',
     label: '归档后对账：A1 出厂声明值（patchReload）按**产物**复核',
     needle: 'check-perf-instrumentation.mjs',
-    deps: ['--snapshot'],
+    deps: ["'--require', '--snapshot', part", 'await checkProfiles(part)'],
     why: 'seed 只保证 stage 正确；对产物的复核被删则「stage 对、归档缺件」无门禁',
   },
   {
@@ -109,7 +109,7 @@ const REQUIRED = [
 
 function runChecks() {
   if (!existsSync(BUILDER)) { check('构建器在场: scripts/build-snapshot-013.mjs', false); return }
-  const text = readFileSync(BUILDER, 'utf8')
+  const text = builderText()
   const views = scanText(text)
 
   console.log('== 1. 产出面构造在场（每条都要求依赖符号可解析） ==')
@@ -125,7 +125,7 @@ function runChecks() {
       check(r.label, false, detail)
       continue
     }
-    const missingDeps = (r.deps ?? []).filter((d) => !text.includes(d))
+    const missingDeps = (r.deps ?? []).filter((d) => !views.clean.includes(d))
     check(r.label, missingDeps.length === 0,
       missingDeps.length > 0 ? '构造在场但上游依赖缺失: ' + missingDeps.join(', ') : undefined)
   }
@@ -285,6 +285,14 @@ function needlePresence(rawText, needle) {
   return { ok: false, kind: 'dead-constant', detail: [...new Set(deadNames)].join(', ') }
 }
 
+// 只在真实导入且第 8 步确实调用时展开归档模块。孤立的辅助模块不能替已删的接线作证。
+function builderText(text = readFileSync(BUILDER, 'utf8')) {
+  const { code, clean } = scanText(text)
+  if (!clean.includes("import { writeSnapshotArchive } from './lib/snapshot-archive.mjs'") ||
+      !code.includes('const sha = await writeSnapshotArchive(')) return text
+  return text + '\n' + readFileSync(join(HERE, 'lib', 'snapshot-archive.mjs'), 'utf8')
+}
+
 /** slim.json 的某个键是否被**代码位置**消费（注释/字符串里提到不算）。 */
 function slimKeyConsumed(codeText, key) {
   return codeText.includes('SLIM.' + key)
@@ -330,7 +338,7 @@ function selfTest() {
     slimKeyConsumed(codeOf(join2('const s = ', "'", 'SLIM.treeDelete', "'", '\n')), 'treeDelete') === false)
 
   // ③ 当前真实构建器必须全绿（正向对照）
-  const text = readFileSync(BUILDER, 'utf8')
+  const text = builderText()
   const missingNow = REQUIRED.filter((r) => needlePresence(text, r.needle).ok === false)
   probe('正向对照：当前构建器的产出面构造全部在场（缺=' + missingNow.length + '）', missingNow.length === 0)
   const slim = JSON.parse(readFileSync(SLIM, 'utf8'))
@@ -340,6 +348,9 @@ function selfTest() {
   probe('正向对照：现有 slim 键全部在代码位置被消费（死键=' + deadNow.length + '）', keys.length > 0 && deadNow.length === 0)
 
   // ④ 尾部删除整段归档后必须判红（0.14.0 事故原形）
+  const unhooked = readFileSync(BUILDER, 'utf8').replace('await writeSnapshotArchive(', 'await other(')
+  probe('反向对照：删除实际调用时，辅助模块在场也不可放行',
+    !needlePresence(builderText(unhooked), tarNeedle).ok)
   const cut = text.replace(/\n\/\/ ── 8\. 归档[\s\S]*$/, '\n')
   const missingAfterCut = REQUIRED.filter((r) => needlePresence(cut, r.needle).ok === false)
   probe('反向对照：尾部删掉归档段后，产出面判据必须判红（实测缺=' + missingAfterCut.length + '）', missingAfterCut.length >= 4)

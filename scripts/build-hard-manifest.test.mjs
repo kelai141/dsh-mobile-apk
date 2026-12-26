@@ -81,6 +81,47 @@ test('hard manifest binds exact inserts and selected factory bundle patches to f
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
 })
 
+test('storage inventory rounds files independently and counts implicit parents and links once', () => {
+  const read = fixture => {
+    const run = spawnSync(process.execPath, [generator, '--snapshot', fixture.archive, '--out', fixture.output], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    const manifest = JSON.parse(readFileSync(fixture.output, 'utf8'))
+    assert.equal(manifest.fingerprint, createHash('sha256').update(readFileSync(fixture.archive)).digest('hex'))
+    return manifest.snapshotStorage
+  }
+  const base = fixture()
+  const extra = fixture('', { patchFiles: {
+    ...Object.fromEntries(factoryPatches), 'other/tiny': 'x', 'other/full': 'y'.repeat(4096),
+    'other/over': 'z'.repeat(4097), 'other/empty': '',
+  } })
+  const linked = fixture('', { installBundleSymlink: true })
+  try {
+    const before = read(base)
+    const after = read(extra)
+    assert.equal(after.entries - before.entries, 5)
+    assert.equal(after.dataBytes - before.dataBytes, 8194)
+    assert.equal(after.allocatedBytes['4096'] - before.allocatedBytes['4096'], 5 * 4096)
+    assert.equal(after.allocatedBytes['16384'] - before.allocatedBytes['16384'], 4 * 16384)
+    assert.equal(read(linked).allocatedBytes['4096'] - before.allocatedBytes['4096'], 4096)
+  } finally {
+    for (const f of [base, extra, linked]) rmSync(f.dir, { recursive: true, force: true })
+  }
+})
+
+test('a patch outside the streaming metadata cache still uses the declared content and order', () => {
+  const files = [['custom/without-extension', 'custom patch\n'], ...factoryPatches]
+  const f = fixture('', {
+    bundlePackage: { name: factoryName, version: '1.2.3', dsh: { bundle: { patch: files.map(([name]) => name) } } },
+    patchFiles: Object.fromEntries(files),
+  })
+  try {
+    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stderr)
+    const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
+    assert.equal(manifest.factoryBundles[0].patchSha256, bundleHash(files))
+  } finally { rmSync(f.dir, { recursive: true, force: true }) }
+})
+
 test('factory digest uses a golden, ordered, path-and-content-bound encoding', () => {
   const expected = bundleHash(factoryPatches)
   assert.equal(expected, 'bdcb30e4206cb3058c8f762907fa3044b95374d9dcc988c353e824e54f0db709')
