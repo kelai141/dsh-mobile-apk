@@ -887,6 +887,10 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   const [createMessage, setCreateMessage] = useState<string | null>(null)
   const [scopeRead, refreshScope] = useShellState(readScope, phoneStateOptions)
   const [vdisplay, refreshVdisplay] = useShellState(readVdisplay, phoneStateOptions)
+  const virtualActive = vdisplay.state === 'active'
+  // A test-page receipt belongs to one display. Keep creation failures across
+  // ordinary refreshes while no display exists, including ready → blocked.
+  useEffect(() => { setCreateMessage(null) }, [virtualActive, vdisplay.displayId])
   const [shizuku, refreshShizuku] = useShellState(readShizuku, phoneStateOptions)
   const [scaleRead, refreshScale] = useShellState(readScale, phoneStateOptions)
   const [floatRead, refreshFloat] = useShellState(readFloat, phoneStateOptions)
@@ -1308,6 +1312,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       const raw = window.androidBridge?.forceDestroyVdisplay?.()
       const parsed = raw ? JSON.parse(raw) as { ok?: boolean; code?: string } : undefined
       const ok = parsed?.ok === true
+      if (ok) setCreateMessage(null)
       setForceMsg(ok
         ? { ok: true, text: tr('已强制销毁全部虚拟屏。', 'All virtual screens were destroyed.') }
         : { ok: false, text: tr('销毁失败：', 'Destroy failed: ') + describeCallReason(parsed?.code), code: String(parsed?.code ?? 'unknown') })

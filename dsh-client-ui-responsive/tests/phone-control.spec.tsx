@@ -249,6 +249,65 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).not.toContain('创建虚拟屏')
   })
 
+  it.each([
+    { lang: 'zh', panel: '虚拟屏设置', open: '打开测试页', requested: '已请求打开本地测试页',
+      destroy: '强制销毁虚拟屏', destroyed: '已强制销毁全部虚拟屏', ready: '可创建',
+      create: '创建虚拟屏', denied: 'Android 拒绝创建虚拟屏' },
+    { lang: 'en', panel: 'Virtual screen settings', open: 'Open test page', requested: 'Test page requested',
+      destroy: 'Force destroy virtual screens', destroyed: 'All virtual screens were destroyed', ready: 'Ready',
+      create: 'Create virtual screen', denied: 'Android refused virtual screen creation' },
+  ])('销毁虚拟屏后以当前状态替换测试页提示，保留后续建屏失败原因（$lang）', async (copy) => {
+    document.documentElement.lang = copy.lang
+    let state = 'active'
+    const status = () => JSON.stringify({ managed: true, enabled: true, connectorReady: true, accessibility: true,
+      shell: false, supportsReal: true, scope: 'virtual-only' })
+    const forceDestroyVdisplay = vi.fn(() => { state = 'ready'; return JSON.stringify({ ok: true }) })
+    const el = await renderView({
+      getPhoneControlStatus: status, setPhoneControlStatus: status, getScreenScope: () => 'virtual-only',
+      vdisplayStatus: () => JSON.stringify(state === 'active' ? { state, displayId: 7 } : { state }),
+      vdisplayCreate: () => {
+        state = 'blocked'
+        return JSON.stringify({ ok: false, code: 'cua-virtual-android-denied' })
+      },
+      vdisplayReviewPage: () => JSON.stringify({ requested: true }), forceDestroyVdisplay,
+    }, copy.panel)
+    await act(async () => { buttonByText(el, copy.open).click() })
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(copy.requested)
+    const button = buttonByText(el, copy.destroy)
+    for (let i = 0; i < 3; i++) await act(async () => { button.click() })
+    expect(forceDestroyVdisplay).toHaveBeenCalledTimes(1)
+    expect(el.textContent).toContain(copy.destroyed)
+    expect(el.querySelector('[role="status"]')?.textContent).toBe(copy.ready)
+    await act(async () => { buttonByText(el, copy.create).click() })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(copy.denied)
+  })
+
+  it('销毁虚拟屏失败显示真实原因，换屏后再回到原编号不复述旧的测试页提示', async () => {
+    let displayId = 7, requested = true
+    const status = () => JSON.stringify({ managed: true, enabled: true, connectorReady: true, accessibility: false,
+      shell: true, supportsReal: true, scope: 'all' })
+    const el = await renderVdisplay({
+      getPhoneControlStatus: status, setPhoneControlStatus: status, getScreenScope: () => 'all',
+      vdisplayStatus: () => JSON.stringify({ state: 'active', displayId }),
+      vdisplayReviewPage: () => JSON.stringify({ requested }),
+      forceDestroyVdisplay: () => JSON.stringify({ ok: false, code: 'vdisplay-destroy-failed' }),
+    })
+    await act(async () => { buttonByText(el, '打开测试页').click() })
+    const button = buttonByText(el, '强制销毁虚拟屏')
+    for (let i = 0; i < 3; i++) await act(async () => { button.click() })
+    expect(el.querySelector('[data-code="vdisplay-destroy-failed"]')?.textContent).toContain('销毁失败')
+    expect(el.textContent).toContain('已请求打开本地测试页')
+    for (const id of [8, 7]) {
+      displayId = id
+      await act(async () => { window.dispatchEvent(new Event('focus')) })
+      expect(el.querySelector('[role="status"]')?.textContent).toBe('已激活')
+    }
+    requested = false
+    await act(async () => { buttonByText(el, '打开测试页').click() })
+    expect(el.textContent).toContain('未能请求测试页')
+  })
+
   it.each(['real-only', 'all'] as const)('旧托管壳未声明双屏能力时，不在范围 %s 下暗示已可控制', async (scope) => {
     const setScreenScope = vi.fn()
     const status = () => JSON.stringify({ managed: true, enabled: true, connectorReady: false, accessibility: false, shell: true })
