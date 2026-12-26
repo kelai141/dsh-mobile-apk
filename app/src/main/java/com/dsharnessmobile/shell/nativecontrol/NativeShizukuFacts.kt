@@ -107,6 +107,10 @@ internal class NativeShizukuFacts(
   // Managed display 0 uses the same passive bit layout as a virtual display,
   // but has no virtual allocation or focused-editor/coordinate evidence.
   private var managedReal: Timed<Int>? = null
+  // A recovery belongs to exactly one negative observation, even when a newer
+  // heartbeat has the same millisecond timestamp.
+  internal class RealLoss(val link: LinkToken, val factEpoch: Long)
+  private var pendingRealLoss: RealLoss? = null
 
   /**
    * per-display 实测能力：displayId -> (alias, bits)。
@@ -260,10 +264,25 @@ internal class NativeShizukuFacts(
     featureBits = bits?.let { Timed(it, token.takenAtMs) }
   }
 
-  fun onCuaRealCapabilities(token: LinkToken, bits: Int) = synchronized(lock) {
-    if (!open(token) || !shellReady(clock()) || managedReal?.let { token.takenAtMs < it.atMs } == true) return
+  fun onCuaRealCapabilities(token: LinkToken, bits: Int, recovery: RealLoss? = null): RealLoss? = synchronized(lock) {
+    if (recovery != null && !canRecoverReal(recovery, token)) return null
+    val now = clock()
+    if (!open(token) || !shellReady(now) || managedReal?.let { token.takenAtMs < it.atMs } == true) return null
+    val readable = managedReal?.let { fresh(it.atMs, now) && it.value and 2 != 0 } == true
     val passive = cuaPassiveDisplayBits(bits)
-    managedReal = Timed(if (passive and 2 != 0) passive else 0, token.takenAtMs)
+    val next = if (passive and 2 != 0) passive else 0
+    managedReal = Timed(next, token.takenAtMs)
+    // Withdraw the lease immediately. A successful recheck between two status
+    // reads must never make references from the old window usable again.
+    pendingRealLoss = if (readable && next == 0) RealLoss(token, ++cuaFactEpoch) else null
+    pendingRealLoss
+  }
+
+  fun canRecoverReal(loss: RealLoss, token: LinkToken): Boolean = synchronized(lock) {
+    val now = clock()
+    pendingRealLoss === loss && loss.factEpoch == cuaFactEpoch && loss.link.sameConnectionAs(token) &&
+      token.generation == currentGeneration && token.epoch == epoch && token.takenAtMs > loss.link.takenAtMs &&
+      fresh(token.takenAtMs, now) && fresh(loss.link.takenAtMs, now) && shellReady(now)
   }
 
   /** A scope/master change invalidates both sets of observations while retaining
@@ -571,6 +590,7 @@ internal class NativeShizukuFacts(
 
   private fun clearConnection() {
     managedReal = null
+    pendingRealLoss = null
     bound = null
     functionalReady = null
     serverUid = null
@@ -583,6 +603,7 @@ internal class NativeShizukuFacts(
 
   private fun invalidate() {
     managedReal = null
+    pendingRealLoss = null
     epoch += 1
   }
 

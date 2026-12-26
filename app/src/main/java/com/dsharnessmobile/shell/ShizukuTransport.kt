@@ -1717,8 +1717,12 @@ object ShizukuTransport {
             val real = runCatching { remote.cuaRealCapabilities(deadline) }.getOrDefault(0)
             if (current()) {
               if (!cuaBindingAllowed(app, consent)) NativeShizukuFacts.shared.onGranted(ticket, null)
-              else NativeShizukuFacts.shared.onCuaRealCapabilities(ticket,
-                if (SystemClock.elapsedRealtime() < deadline) real else 0)
+              else {
+                val bits = if (SystemClock.elapsedRealtime() < deadline) real else 0
+                NativeShizukuFacts.shared.onCuaRealCapabilities(ticket, bits)?.let { loss ->
+                  scheduleCuaRealRecheck(app, consent, remote, loss)
+                }
+              }
             }
           }
           if (!scope.allows(ScreenTargets.VIRTUAL)) return@refreshBoundCua result
@@ -1751,6 +1755,27 @@ object ShizukuTransport {
         })
       return measured.takeIf { current() }
     } finally { cuaObservationLock.unlock() }
+  }
+
+  /** No bind, authorization prompt, actions or virtual-display table publication.
+   * Do not displace the separate bounded first-window worker. */
+  private fun scheduleCuaRealRecheck(app: Context, consent: Long, remote: ShizukuUserService,
+    loss: NativeShizukuFacts.RealLoss) {
+    com.dsharnessmobile.shell.nativecontrol.NativeControlRuntime.scheduleRealRecheck { deadline, running ->
+      if (!cuaObservationLock.tryLock()) return@scheduleRealRecheck
+      try {
+        val (bound, ticket) = nativeInputConnection() ?: return@scheduleRealRecheck
+        if (bound !== remote) return@scheduleRealRecheck
+        com.dsharnessmobile.shell.nativecontrol.recheckCuaReal(NativeShizukuFacts.shared, loss, ticket,
+          current = { cuaOwnerAcknowledged(remote, ticket) && ScreenScopePrefs.current(app).allows(ScreenTargets.REAL) &&
+            PhoneControlCua.observationEpoch(app) == consent && running() },
+          authorized = { cuaBindingAllowed(app, consent) && remote.asBinder().pingBinder() &&
+            remote.protocolVersion() >= ShizukuUserServiceBridge.PROTOCOL_VERSION && remote.uid() == 2000 },
+          probe = { remote.cuaRealCapabilities(deadline) })
+      } catch (_: Exception) {
+        // The zero result is already published. Leave the next attempt to the ordinary heartbeat.
+      } finally { cuaObservationLock.unlock() }
+    }
   }
 
   private class NativeInputObservation(val capabilities: Int, val token: LinkToken)

@@ -91,6 +91,44 @@ internal fun cuaPassiveDisplayBits(raw: Int): Int {
   return if (allowed and 2 == 0) allowed and 4.inv() else allowed
 }
 
+/** One metadata observation after losing an already verified real window. The
+ * delay and queue time share an absolute budget. No new thread or repeating job. */
+internal class CuaRealRecheck(
+  private val now: () -> Long,
+  private val defer: (Long, Runnable) -> Unit,
+) {
+  private val pending = java.util.concurrent.atomic.AtomicBoolean()
+
+  fun enqueue(running: () -> Boolean, task: (Long, () -> Boolean) -> Unit) {
+    if (!running() || !pending.compareAndSet(false, true)) return
+    val delay = 250L
+    val deadline = now() + delay + 2_250L
+    val current = { running() && now() < deadline }
+    try {
+      defer(delay, Runnable {
+        try {
+          if (current()) task(deadline, current)
+        } finally { pending.set(false) }
+      })
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+      pending.set(false)
+    }
+  }
+}
+
+/** Check the same owner and live grant around the one passive RPC. Recheck
+ * cheap local conditions after authorization, which can itself block on Binder. */
+internal fun recheckCuaReal(
+  facts: NativeShizukuFacts, loss: NativeShizukuFacts.RealLoss, ticket: LinkToken,
+  current: () -> Boolean, authorized: () -> Boolean, probe: () -> Int,
+) {
+  fun valid() = facts.canRecoverReal(loss, ticket) && current()
+  fun admitted() = valid() && authorized() && valid()
+  if (!admitted()) return
+  val bits = probe()
+  if (admitted()) facts.onCuaRealCapabilities(ticket, bits, loss)
+}
+
 /** Old v6 transactions may lack the newer handshake. Only a known unimplemented method
  * may fall back to its narrower window observation; other failures remain unavailable. */
 internal fun probeCuaPassiveCapabilities(

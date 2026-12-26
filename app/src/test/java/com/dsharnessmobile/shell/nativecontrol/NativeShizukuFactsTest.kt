@@ -405,6 +405,91 @@ class NativeShizukuFactsTest {
     assertFalse(facts.permitsFeature(next,32))
   }
 
+  @Test fun realWindowLossWithdrawsTheLeaseBeforeOnePassiveRecheckWithoutTouchingVirtual() {
+    val first = healthy()
+    val identity = facts.cuaShellIdentityForBinding(1, true, 7, 7)
+    facts.onDisplayCapabilities(first, mapOf(42 to DisplayCapabilities("virtual-1", 14, 7)))
+    assertNull(facts.onCuaRealCapabilities(first, 0)) // no prior window
+    assertNull(facts.onCuaRealCapabilities(first, 14))
+    assertEquals(identity, facts.cuaShellIdentity())
+    now++
+    val loss = requireNotNull(facts.onCuaRealCapabilities(facts.token(), 0))
+    val changed = facts.cuaShellIdentityForBinding(1, true, 7, 7)
+    assertTrue(changed != null && identity != changed)
+    assertFalse(facts.permitsDisplay(first, 0, "real", "snapshot"))
+    assertTrue(facts.permitsDisplay(first, 42, "virtual-1", "snapshot"))
+    assertFalse(facts.canRecoverReal(loss, loss.link))
+
+    val work = mutableListOf<Runnable>()
+    val recheck = CuaRealRecheck({ now }) { delay, job -> assertEquals(250L, delay); work.add(job) }
+    var reads = 0
+    var checks = 0
+    fun submit() = recheck.enqueue({ true }) { deadline, current ->
+      assertEquals(2_250L, deadline - now)
+      recheckCuaReal(facts, loss, facts.token(), current, { checks++; true }, { reads++; 14 })
+    }
+    submit()
+    submit()
+    assertEquals(0, reads)
+    now += 250
+    work.single().run()
+    assertEquals(1, reads)
+    assertEquals(2, checks)
+    assertTrue(facts.permitsDisplay(first, 0, "real", "snapshot"))
+    assertTrue(facts.permitsDisplay(first, 42, "virtual-1", "snapshot"))
+    assertEquals(changed, facts.cuaShellIdentity()) // never restore the old lease
+    assertFalse(facts.canRecoverReal(loss, facts.token()))
+    val second = requireNotNull(facts.onCuaRealCapabilities(facts.token(), 0))
+    val lostAgain = facts.cuaShellIdentity()
+    assertNull(facts.onCuaRealCapabilities(facts.token(), 0))
+    assertEquals(lostAgain, facts.cuaShellIdentity())
+    now += 250
+    assertFalse(facts.canRecoverReal(second, facts.token()))
+  }
+
+  @Test fun realRecheckStopsOnExpiryConnectionChangeRevocationOrSupersedingEvidence() {
+    for (failure in listOf("stopped", "queued-too-long", "owner", "uid", "rebound", "scope", "revoked",
+      "grant-after", "stop-during-probe", "deadline", "new-positive", "new-negative", "no-root")) {
+      val f = NativeShizukuFacts(clock = { now })
+      val first = f.tokenAt(1)
+      refreshBoundCua(f, first, { true }, { true }, { true }, { true }, { true }, { 2000 }, { emptyMap() })
+      f.onCuaRealCapabilities(first, 14)
+      val loss = requireNotNull(f.onCuaRealCapabilities(first, 0))
+      val jobs = mutableListOf<Runnable>()
+      val scheduler = CuaRealRecheck({ now }) { _, job -> jobs.add(job) }
+      var running = true
+      var reads = 0
+      scheduler.enqueue({ running }) { deadline, current ->
+        recheckCuaReal(f, loss, f.token(),
+          current = { current() && failure != "owner" },
+          authorized = { failure != "uid" && !(failure == "grant-after" && reads > 0) },
+          probe = {
+            reads++
+            when (failure) {
+              "revoked" -> f.onGranted(f.token(), false)
+              "scope" -> f.forgetCuaDisplays()
+              "stop-during-probe" -> running = false
+              "deadline" -> now = deadline
+              "new-positive" -> f.onCuaRealCapabilities(f.token(), 2)
+              "new-negative" -> assertNull(f.onCuaRealCapabilities(f.token(), 0))
+            }
+            if (failure == "no-root") 0 else 14
+          })
+      }
+      now += 250
+      when (failure) {
+        "stopped" -> running = false
+        "queued-too-long" -> now += 2_250
+        "rebound" -> f.onConnectionLost(2)
+      }
+      jobs.single().run()
+      assertEquals(failure, if (failure in listOf("stopped", "queued-too-long", "owner", "uid", "rebound")) 0 else 1, reads)
+      assertEquals(failure, failure == "new-positive", f.permitsDisplay(f.token(), 0, "real", "snapshot"))
+      assertFalse(failure, f.permitsDisplay(f.token(), 0, "real", "click"))
+      assertEquals(failure, 1, jobs.size)
+    }
+  }
+
   @Test fun passiveProbeNeverRunsWindowReadForRevokedOrWrongIdentity() {
     var reads = 0
     for ((grant,uid) in listOf(false to 2000,true to 0,true to null)) {

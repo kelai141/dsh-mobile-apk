@@ -49,7 +49,7 @@
 | **RepairPreflight.kt / RepairLoopGuard.kt** | 修复助手的离线预检与循环护栏（纯 JVM，不依赖 Node/WebView/快照） | `RepairPreflight.collectAndFormat` 只读汇总快照事务、运行树、引擎拒绝/退出码、模型来源与四类诊断日志的有界尾部（32 KiB、最多 200 行），按当前 boot 世代、`page-ready`、`deferred`、401、`didCrash=false` 等证据去噪，输出 `schema=1` 且整份不超过 4 KiB 的脱敏 JSON（`budgetTruncated` 如实标记）；同一逻辑是无参 `preflight` 工具。`RepairLoopGuard.LoopTracker` 提供 24 步/60 次/128 KiB 硬上限、单条 8 KiB 结构化裁剪、规范化 JSON 调用签名去重（写类一次、读类两次）与连续 3 个无进展/全稳定错误批次的熔断；预算只累计新追加结果。 |
 | **WatchdogV2.kt** | 引擎看门狗（v2） | 连续失败熔断；boot 恢复用户同意状态；**FX-212.3 标记消费面**：`.task-done.ndjson` 按字节偏移推进（`markerConsumeWindow` 纯函数 + 有界 CAP + 永不截断），偏移 `@Volatile markerOffset` 并落 prefs `notify.markerOffset` |
 | **ShizukuSupport.kt** | Shizuku 反射探活（历史：引导页状态行只读展示，不参与授权链） | — |
-| **nativecontrol/NativeShizukuFacts.kt** | 隔离原生控制宿主的 Shizuku 原始事实缓存 | `ShizukuTransport` 的事件和 RPC 发布观测；连接换代或撤权令旧票失效，过期降为 unknown。`NativePlatformFacts` 只读内存快照；已授权的 UID 2000 握手只发布真实屏点按，其他能力不从中推导。 |
+| **nativecontrol/NativeShizukuFacts.kt** | 原生控制宿主的 Shizuku 原始事实缓存 | `ShizukuTransport` 的事件和 RPC 发布观测，连接换代或撤权令旧票失效，过期降为 unknown。`NativePlatformFacts` 只读内存快照。托管 CUA 单独记录真实屏和已分配虚拟屏的树、节点、截图证据。 |
 | **nativecontrol/NativePlatformFacts.kt** | 原生能力快照：真实屏、壳侧持有的虚拟屏、范围、A11y 与 Shizuku | 采集虚拟屏几何时附带私有分配身份；Rust 决定公开代次，客户端不见该身份。 |
 | **NativeVirtualDisplayDeviceTest.kt** | 专用 MuMu 的虚拟屏分配回归 | 同一别名销毁重建后，旧代次通过私有 IPC 明确拒绝。 |
 | **nativecontrol/NativeShizukuExecution.kt** | 隔离宿主的 Shizuku 真实屏点按适配 | 只执行 Rust 已选的真实屏点按计划，独立有界 worker，无排队。Binder 发送前重新核验权限、远端身份和最终派发门。 |
@@ -398,6 +398,7 @@ shell-mutations.ts 通过变更目标的 [data-chat-flow] 祖先识别消息更�
 - API 30 以下的托管壳使用 `realAccessibilityOnly` 标明版本限制。`virtual-only` 不加载工具，`real-only` 与 `all` 都只允许用已连接的无障碍通道访问真实屏。不会自动修改偏好、申请权限或建屏。Shizuku 单独连接不能提供 CUA。此限制不改动独立诊断配置。
 - API 30 起，仅在 `virtual-only` 首次发现或显式选择获准的 `virtual-1` 时，私有宿主可以准备自有屏与本地测试窗口。无障碍可独立建屏。不会自动拉起第三方应用。窗口确认后在约 3.5 秒内分次测量同一分配的只读元数据，主开关、连接代次、范围或分配改变即停止。首次准备后插件最多等约 4 秒读取新能力，普通会话和已有空屏无需等待。准备回执不确定时禁止重放。
 - 按目标屏实测无障碍和已确认 owner 的 UID 2000 Shizuku 的可读树、节点和截图能力。每次请求绑定 reader、Android 生命周期、Rust revision、epoch 和目标屏 generation。拒绝、超时和未确认回执均不重放，不回落坐标或其他屏。会话遵循 RC2 实时权限档位，`workspace-write` 依原有 app 授权，`read-only` 的外部节点修改使用官方单次审批。切档撤销进行中的许可，无法回滚已执行动作。
+- 切换前台应用时，Shizuku 可能暂时看不到真实屏活动窗口。已验证可读的真实屏首次失去读树证据时，立即收回真实屏能力并更新托管 CUA 版本号。原生观察线程在 250 毫秒后仅补测一次 display 0 的窗口元数据，从排队起最多 2.5 秒。复测前后核对运行代次、连接与授权、范围、owner 和 UID 2000。已有更新的观测就丢弃迟到结果。补测不改变虚屏能力表，不重放动作。恢复后需重新选屏、读树，旧句柄与节点引用不会恢复。
 
 历史 code91 的实验开关是禁用的，与独立测试配置无关。独立 `virtual-rc2` 测试配置的装配入口是 `plugins/dsh-android-phone-control/cua-rc2/stage.mjs` 和同目录的 `index.mjs`。此候选只对已选且授权的虚屏按通道实测能力开放：无障碍可部分操作；无障碍明确离线且 Shizuku UID 2000 对该屏实测可读树时只读节点，不推断可点击、可输入或可截图。两者都不可用时握手拒绝，但尚不是卸载官方工具。原生策略 revision 在薄桥预检和壳侧已有 Rust 最终派发检查中比对，绑定请求不切换通道；策略变动或已观察到失联后须重新选屏，不重放。取消当次调用不当作断连。开放开关前须另验注册与热卸载、断连取消且不重放、虚拟屏隔离、双 ABI 干净构建、PNG 递交与预览、点击计时和真机操作。
 
