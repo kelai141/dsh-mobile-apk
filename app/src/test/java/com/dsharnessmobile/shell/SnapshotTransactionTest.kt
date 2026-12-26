@@ -2984,6 +2984,27 @@ class SnapshotTransactionTest {
   }
 
   @Test
+  fun factoryRollbackCannotLeaveTheNewFingerprintOnTheRestoredTree() {
+    for (alreadyRestored in listOf(false, true)) {
+      val files = tempDir()
+      try {
+        val usr = File(files, "usr")
+        val target = if (alreadyRestored) usr else File(SnapshotTransaction.previousRoot(files), "usr")
+        File(target, "bin/node").apply { parentFile.mkdirs(); writeText("original") }
+        val identity = File(files, ".snapshot-fingerprint").apply { writeText("new\n") }
+        val phase = if (alreadyRestored) SnapshotTransaction.Phase.SWAPPING else SnapshotTransaction.Phase.SWAPPED
+        SnapshotTransaction.writeMarker(files, SnapshotTransaction.Marker(phase, "new", 1L, listOf("usr"),
+          restored = if (alreadyRestored) setOf("usr") else emptySet(), rollbackComplete = alreadyRestored))
+        val result = SnapshotTransaction.recover(files, SnapshotTransaction.stageRoot(files), usr, File(files, "home")) { false }
+        assertEquals(SnapshotTransaction.Outcome.ROLLED_BACK, result.outcome)
+        assertEquals("original", File(usr, "bin/node").readText())
+        assertEquals("", identity.readText())
+        assertNull(SnapshotTransaction.readMarker(files))
+      } finally { SnapshotFs.deletePath(files) }
+    }
+  }
+
+  @Test
   fun onlyLegacyOnlineRollbackMayFinishAgainstTheVerifiedPriorIdentity() {
     for (legacy in listOf(false, true)) {
       val files = tempDir()

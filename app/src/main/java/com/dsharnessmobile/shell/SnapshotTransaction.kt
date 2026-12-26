@@ -2172,6 +2172,17 @@ internal object SnapshotTransaction {
       }
       writeMarker(filesDir, progress.copy(rollbackComplete = true))
     }
+    // SWAPPED can outlive publication of the new identity. A retry after
+    // rollbackComplete must also invalidate that identity before clearing the journal.
+    if (marker.purpose == Purpose.FACTORY && marker.fingerprint.isNotBlank()) {
+      val identity = File(filesDir, ".snapshot-fingerprint")
+      if (SnapshotFs.exists(identity)) {
+        if (!Files.isRegularFile(identity.toPath(), NOFOLLOW_LINKS) || identity.length() > 4096L) {
+          return failed("unsafe factory fingerprint; rollback journal retained")
+        }
+        if (identity.readText().trim() == marker.fingerprint) AtomicFileReplace.writeText(identity, "")
+      }
+    }
     SnapshotFs.deletePath(previous)
     SnapshotFs.deletePath(stagedRoot)
     return RollbackResult(true, emptyList(), notes.toList(), relinkShortfalls.toList())

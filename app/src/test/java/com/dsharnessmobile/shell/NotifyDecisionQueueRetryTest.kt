@@ -153,7 +153,7 @@ class NotifyDecisionQueueRetryTest {
       val other = item.copy(requestId = "second-" + dir.name, eventId = "second")
       val file = NotifyDecisionQueue.file(ctx)
       val prefix = NotifyDecisionQueue.serialize(item) + "\n"
-      for (broken in listOf(prefix + "{}", prefix + "{\n", "{\n" + prefix + "{", prefix + "{}junk")) {
+      for (broken in listOf(prefix + "{}", prefix + "{\"a\":]}", prefix + "{\n", "{\n" + prefix + "{", prefix + "{}junk")) {
         file.writeText(broken)
         assertEquals(NotifyDecisionQueue.Admission.UNAVAILABLE, NotifyDecisionQueue.admit(ctx, other))
         assertEquals(broken, file.readText())

@@ -321,7 +321,7 @@
     "K01 -> 引擎侧页面契约 | onConsoleMessage 消费 dsh-boot-ready 与 dsh-boot-stall 两个前缀，判据由页面侧 readyWatch 发布",
     "K01 -> 引擎进程与快照面 | EngineStartFlow 在工作线程调 refreshSnapshot/startEngine/engineProcessAlive，Activity 侧只传 Activity 与 pickToken",
     "K01 -> 引擎鉴权与探活 | 首屏 cookie 注入进程级 CookieManager，探活结果决定 showWeb/showGuide 分流",
-    "K01 -> 快照与更新面 | 启动流检查更新并处理刷新失败。快照中断交给 SnapshotTransaction 恢复，手动急救独立处理",
+    "K01 -> 快照与更新面 | 启动流刷新内嵌快照并处理失败。引导页按钮检查 APK 更新，快照中断交给 SnapshotTransaction 恢复",
     "K01 -> 快照事务（跨进程真源） | 0.14.8 P1：启动请求与安全模式重启都不得在刷新窗口内被静默丢弃。判据 = 事务 journal（`SnapshotTransaction.readMarker(filesDir)`，跨进程）而不是本 Activity 实例的内存态所有权；`start()`/`restart()` 的 destroyed 与 running 必须分开处置，安全模式重启在**停旧引擎之前**先判事务",
     "K01 -> 悬浮球服务 | onResume 挂 frameConsumer 并补启 OverlayService，跳转经 NEW_TASK 加 SINGLE_TOP 回本 Activity",
     "K01 -> 无障碍控制面 | webViewRef 进程级持有主 WebView，控制服务拿到 null 即回页面不在场",

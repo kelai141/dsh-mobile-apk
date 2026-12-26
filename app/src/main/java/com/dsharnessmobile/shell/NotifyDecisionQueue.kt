@@ -240,7 +240,7 @@ object NotifyDecisionQueue {
       val cut = bytes.lastIndexOf('\n'.code.toByte()) + 1
       if (cut == 0 || cut >= bytes.size) return null
       val last = String(bytes, cut, bytes.size - cut, Charsets.UTF_8).trim()
-      if (!last.startsWith("{") || runCatching { org.json.JSONTokener(last).nextValue() }.isSuccess) return null
+      if (!last.startsWith("{") || last.endsWith("}") || runCatching { org.json.JSONTokener(last).nextValue() }.isSuccess) return null
       var valid: Journal.Records? = null
       AtomicFileReplace.writeBytes(f, bytes.copyOf(cut)) { tmp, target ->
         val prefix = readJournal(tmp) as? Journal.Records ?: return@writeBytes false
