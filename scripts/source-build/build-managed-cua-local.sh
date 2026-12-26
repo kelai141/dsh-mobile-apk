@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux/WSL. Build only the committed shell HEAD in isolated, per-ABI trees.
+# Linux/WSL or the dedicated CUA94 dispatch. Build only committed shell HEAD.
 set -euo pipefail
 
 usage() {
@@ -46,16 +46,22 @@ for path in "$work" "$bases" "$assets" "$loaders"; do
   [[ "$path/" != "$root/"* ]] || die "input cache inside source checkout: $path"
   [[ "$path/" != "$upstream/"* ]] || die "write path inside read-only Harness checkout: $path"
 done
-for flag in GITHUB_ACTIONS DSH_RC2_PREVIEW_2 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93; do
+for flag in DSH_RC2_PREVIEW_2 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93; do
   [[ ${!flag:-} != true ]] || die "cannot mix local CUA with $flag"
 done
 
-export DSH_CANDIDATE_VERSION=0.3.0-rc.2 DSH_RC2_CUA_LOCAL=true
+cd "$root"
+source_sha=$(git rev-parse HEAD)
+if [[ ${GITHUB_ACTIONS:-} == true || ${DSH_RC2_CUA94:-} == true ]]; then
+  node scripts/source-build/check-cua94-dispatch.mjs "$abi" "$source_sha"
+  [[ -z "$map" && ! -e "$assets" && -d "$loaders" ]] || die 'expected fresh CUA94 inputs and pre-fetched loaders'
+else
+  export DSH_RC2_CUA_LOCAL=true
+fi
+export DSH_CANDIDATE_VERSION=0.3.0-rc.2
 export DSH_CUA_EXPECTED_SCREEN=virtual-1 DSH_CUA_EXPECTED_TIMINGS=false
 export ORG_GRADLE_PROJECT_phoneControlCua=true ORG_GRADLE_PROJECT_versionCode=94
 : "${ANDROID_HOME:?set ANDROID_HOME to the Linux Android SDK}"
-cd "$root"
-source_sha=$(git rev-parse HEAD)
 node scripts/require-lfs-materialized.mjs base/base-dsh.tar.xz
 mkdir -p "$work"
 run=$(mktemp -d "$work/managed-local94.XXXXXXXX")
@@ -115,6 +121,10 @@ const manifest = process.env.DSH_LINUX_PINNED_MANIFEST_DIR
 const read = name => readFileSync(join(dir, name))
 for (const [name, expected] of Object.entries(pin.sha256)) {
   assert.equal(createHash('sha256').update(read(name)).digest('hex'), expected, 'wrong Bionilux asset: ' + name)
+  if (name.endsWith('.so')) {
+    const rows = read('SHA256SUMS').toString().split(/\r?\n/).map(line => line.trim().split(/\s+/))
+    assert.deepEqual(rows.filter(row => row[1] === name), [[expected, name]], 'wrong Bionilux checksum: ' + name)
+  }
 }
 const info = JSON.parse(read('BUILD_INFO.json'))
 assert.deepEqual([info.tag, info.source_sha, info.mode], [pin.tag, pin.source, 'release'])
@@ -177,9 +187,16 @@ for target in "${targets[@]}"; do (
   mapfile -d '' apks < <(find out -type f -name '*.apk' -print0)
   [[ ${#apks[@]} == 1 ]] || die 'expected one APK per build tree'
   apk=${apks[0]}
+  if [[ ${DSH_RC2_CUA94:-} == true ]]; then
+    node scripts/check-apk-signatures.mjs --apk "$apk" --keystore keystore/debug.keystore \
+      --keystore-alias androiddebugkey --keystore-pass android
+  fi
   python3 scripts/source-build/android_node_candidate.py "$target" ".deploy-tmp/$base/node-candidate.json" --check-apk "$apk"
   node scripts/check-native-linux-loader.mjs --apk "$apk" --abi "$target" --require
   python3 scripts/source-build/verify-rc1-apk.py "$apk" "$target" "$source_sha" "$run/out/$target"
   (cd "$run/out/$target" && sha256sum --check --strict SHA256SUMS)
 ); done
+if [[ ${DSH_RC2_CUA94:-} == true ]]; then
+  printf 'directory=%s\n' "$run/out/$abi" >> "$GITHUB_OUTPUT"
+fi
 printf 'Verified local managed CUA APKs and proofs in %s/out\n' "$run"

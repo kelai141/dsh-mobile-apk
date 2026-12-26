@@ -567,3 +567,11 @@ bash scripts/source-build/build-managed-cua-local.sh --work-dir /tmp/dsh-cua --a
 - 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与 RC2 锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
 - 专用测试身份为 `0.15.0-preview-cua-local94`、versionCode 94、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 managed-rc2，快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
 - 产物位于本次 `managed-local94.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。
+
+## 手动生成双 ABI 原生 CUA 测试包
+
+在主仓 `kelai141/dsh-mobile-apk` 合入后，进入 Actions → 原生 CUA 双 ABI 测试包（Code94）→ Run workflow。选 `main`，将当前主干提交的完整 40 位小写 SHA 填入 `expected_sha`。如主干已更新，核对新提交后重新手动触发。
+
+- `.github/workflows/candidate-rc2-managed-cua94.yml` 仅接受主仓主干的手动请求。拉取 LFS 前核对检出版本、远端主干、工作流提交和输入 SHA。两个 ABI 并行复用上述脚本，使用专用 `DSH_RC2_CUA94` 开关。本地开关在 Actions 中仍被拒绝。Code91、92、93 的请求规则不变。
+- 每个任务核验两份 Node 基座、当前 ABI 的锁定 npm 包和 Bionilux 文件，沿用仓内测试证书、安装号 94 和 `-cua-local94` 后缀。工作流仅有仓库读取权限，不推送、不发布 Release。
+- 在成功运行的 Artifacts 中，普通 ARM64 手机下载 `dsh-mobile-apk-arm64-cua-v94`，x86_64 设备下载 `dsh-mobile-apk-x86_64-cua-v94`。压缩包保留 14 天。解压后用 `SHA256SUMS` 核对 APK，在 `rc1-proof.json` 检查 `source`、`abi` 和 `dispatch`。安装后在手机控制中选择屏幕范围和通道。产物校验不包含设备验收。

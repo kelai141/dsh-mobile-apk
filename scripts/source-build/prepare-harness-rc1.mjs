@@ -1,5 +1,5 @@
 // Local, input-only 0.3 rehearsal. No default workflow, release or signing path.
-import { candidateFramework, candidateLock, candidateRepo, localCuaIdentity, rc1, stageCandidatePeers } from './harness-candidate.mjs'
+import { candidateFramework, candidateLock, candidateRepo, code94Identity, rc1, stageCandidatePeers } from './harness-candidate.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -140,17 +140,17 @@ async function main() {
   const { values: opt } = parseArgs({ options: Object.fromEntries(
     ['out', 'upstream', 'assets', 'bases', 'abi', 'publication-map'].map(k => [k, { type: 'string' }])) })
   for (const k of ['out', 'upstream', 'assets', 'bases', 'abi']) assert(opt[k], 'missing --' + k)
-  const local = localCuaIdentity(opt.abi, version)
   const out = join(realpathSync(dirname(resolve(opt.out))), resolve(opt.out).split(sep).pop())
   assert(!existsSync(out) && !out.startsWith(root + sep), '--out must be a new directory outside the repository')
   const source = git(root, 'rev-parse', 'HEAD')
+  const local = code94Identity(opt.abi, version, source)
   const upstream = join(out, upstreamRepo)
   const scripts = join(out, 'scripts')
   const node = (...args) => run(out, process.execPath, ...args)
   run(root, 'git', 'clone', '--no-hardlinks', '--no-checkout', root, out)
   run(out, 'git', 'checkout', '--detach', source)
   run(out, 'git', 'remote', 'remove', 'origin')
-  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-rc4.json', 'harness-candidate.mjs']) {
+  for (const file of ['harness-rc1.json', 'harness-rc2.json', 'harness-rc4.json', 'harness-candidate.mjs', 'check-cua94-dispatch.mjs']) {
     assert.equal(digest(join(scripts, 'source-build', file)), digest(join(import.meta.dirname, file)))
   }
   assert.equal(digest(join(scripts, 'source-build/prepare-harness-rc1.mjs')), digest(import.meta.filename))

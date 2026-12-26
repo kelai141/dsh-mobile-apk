@@ -349,9 +349,16 @@ def main():
     if local_cua:
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         check_local_cua_source(abi, lock["version"], source, head, os.environ)
-    managed = cua92 or cua93 or local_cua
+    hosted_cua = os.environ.get("DSH_RC2_CUA94") == "true"
+    if hosted_cua:
+        require(lock["version"] == "0.3.0-rc.2" and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1"
+                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid CUA94 configuration")
+        subprocess.run(["node", "scripts/source-build/check-cua94-dispatch.mjs", abi, source], check=True)
+        proof["dispatch"] = {"expectedSha": os.environ["DSH_CUA94_EXPECTED_SHA"],
+                             "workflow": os.environ["GITHUB_WORKFLOW_REF"], "runId": os.environ["GITHUB_RUN_ID"]}
+    managed = cua92 or cua93 or local_cua or hosted_cua
     identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True),
-                              preview2, cua91, cua92, cua93, local_cua)
+                              preview2, cua91, cua92, cua93, local_cua or hosted_cua)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
     if managed:
         check_managed_manifest(subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True))

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { checkCua94Dispatch } from './check-cua94-dispatch.mjs'
 
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 export const rc1 = read(join(import.meta.dirname, 'harness-rc1.json'))
@@ -8,21 +9,29 @@ export const rc2 = read(join(import.meta.dirname, 'harness-rc2.json'))
 export const rc4 = read(join(import.meta.dirname, 'harness-rc4.json'))
 export const candidates = [rc1, rc2, rc4]
 
-// Local test builds have their own identity. Do not reuse a main-only request,
-// invent a GitHub source SHA, or enable the Android provider in normal builds.
+const code94 = { versionCode: 94, versionName: '0.15.0-preview-cua-local94' }
+
+// The local switch is never a GitHub Actions opt-in.
 export function localCuaIdentity(abi, version, env = process.env) {
   if (env.DSH_RC2_CUA_LOCAL !== 'true') return null
   assert(version === rc2.version && ['arm64', 'x86_64'].includes(abi)
-    && env.GITHUB_ACTIONS !== 'true'
+    && env.GITHUB_ACTIONS !== 'true' && env.DSH_RC2_CUA94 !== 'true'
     && !['DSH_RC2_PREVIEW_2', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93'].some(key => env[key] === 'true'),
     'invalid local managed CUA target')
-  return { versionCode: 94, versionName: '0.15.0-preview-cua-local94' }
+  return { ...code94 }
+}
+
+export function code94Identity(abi, version, source, env = process.env) {
+  if (env.DSH_RC2_CUA94 !== 'true') return localCuaIdentity(abi, version, env)
+  checkCua94Dispatch(abi, source, env)
+  assert.equal(version, rc2.version, 'CUA94 requires RC2')
+  return { ...code94 }
 }
 
 export function localCuaStage(root, abi, env = process.env) {
-  const local = localCuaIdentity(abi, env.DSH_CANDIDATE_VERSION, env)
-  if (!local) return false
+  if (env.DSH_RC2_CUA_LOCAL !== 'true' && env.DSH_RC2_CUA94 !== 'true') return false
   const proof = read(join(root, '.deploy-tmp/rc1-inputs.json'))
+  const local = code94Identity(abi, env.DSH_CANDIDATE_VERSION, proof.source, env)
   const plugin = read(join(root, 'plugins/dsh-android-phone-control/package.json'))
   assert(proof.stage === 'inputs-only' && proof.abi === abi && proof.version === rc2.version && proof.commit === rc2.commit
     && proof.versionCode === local.versionCode && proof.versionName === local.versionName

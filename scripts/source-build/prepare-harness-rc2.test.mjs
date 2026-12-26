@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { stage } from '../../plugins/dsh-android-phone-control/cua-rc2/stage.mjs'
-import { candidateLock, localCuaIdentity, localCuaStage, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
+import { candidateLock, code94Identity, localCuaIdentity, localCuaStage, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
 import { rc1RoutePolicy } from './rc1-route-policy.mjs'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
 
@@ -127,6 +127,55 @@ test('local managed CUA is opt-in and binds both ABIs to the isolated RC2 profil
       assert.throws(() => localCuaStage(dir, abi, env), /expected isolated/)
     }
   }
+})
+
+test('CUA94 dispatch pins the upstream workflow, checkout, input, engine, ABI and staged proof', t => {
+  const dir = temp(t)
+  const inputs = join(dir, '.deploy-tmp/rc1-inputs.json')
+  const manifest = join(dir, 'plugins/dsh-android-phone-control/package.json')
+  for (const file of [inputs, manifest]) mkdirSync(dirname(file), { recursive: true })
+  const main = 'lib/android-cua-production.mjs'
+  writeFileSync(manifest, JSON.stringify({ main, exports: { '.': './' + main } }))
+  const source = 'a'.repeat(40), other = 'b'.repeat(40)
+  for (const abi of ['arm64', 'x86_64']) {
+    const env = {
+      GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'kelai141/dsh-mobile-apk', GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_REF: 'refs/heads/main', GITHUB_SHA: source, GITHUB_WORKFLOW_SHA: source,
+      GITHUB_WORKFLOW_REF: 'kelai141/dsh-mobile-apk/.github/workflows/candidate-rc2-managed-cua94.yml@refs/heads/main',
+      DSH_RC2_CUA94: 'true', DSH_CUA94_ABI: abi, DSH_CUA94_EXPECTED_SHA: source, DSH_CANDIDATE_VERSION: rc2.version,
+    }
+    const identity = code94Identity(abi, rc2.version, source, env)
+    assert.deepEqual(identity, localCuaIdentity(abi, rc2.version, { DSH_RC2_CUA_LOCAL: 'true' }))
+    const proof = { ...identity, stage: 'inputs-only', source, abi, version: rc2.version, commit: rc2.commit }
+    writeFileSync(inputs, JSON.stringify(proof))
+    assert.equal(localCuaStage(dir, abi, env), true)
+    writeFileSync(inputs, JSON.stringify({ ...proof, source: other }))
+    assert.throws(() => localCuaStage(dir, abi, env), /expected_sha/)
+    assert.throws(() => code94Identity(abi, rc1.version, source, env), /requires RC2/)
+    assert.throws(() => code94Identity('both', rc2.version, source, { ...env, DSH_CUA94_ABI: 'both' }), /ABI/)
+    assert.throws(() => code94Identity(abi, rc2.version, 'a'.repeat(39), {
+      ...env, GITHUB_SHA: 'a'.repeat(39), GITHUB_WORKFLOW_SHA: 'a'.repeat(39), DSH_CUA94_EXPECTED_SHA: 'a'.repeat(39),
+    }), /expected_sha/)
+    for (const patch of [
+      { GITHUB_ACTIONS: '' }, { GITHUB_REPOSITORY: 'fork/dsh-mobile-apk' }, { GITHUB_EVENT_NAME: 'push' },
+      { GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_REF: 'refs/tags/main' }, { GITHUB_WORKFLOW_REF: 'other' },
+      { GITHUB_SHA: other }, { GITHUB_WORKFLOW_SHA: other }, { DSH_CUA94_EXPECTED_SHA: '' },
+      { DSH_CUA94_EXPECTED_SHA: other }, { DSH_CUA94_ABI: abi === 'arm64' ? 'x86_64' : 'arm64' },
+      { DSH_RC2_CUA_LOCAL: 'true' }, { DSH_RC2_PREVIEW_2: 'true' }, { DSH_RC2_CUA91: 'true' },
+      { DSH_RC2_CUA92: 'true' }, { DSH_RC2_CUA93: 'true' }, { DSH_CUA93_EXPECTED_SHA: source },
+    ]) assert.throws(() => code94Identity(abi, rc2.version, source, { ...env, ...patch }), /CUA94/)
+  }
+})
+
+test('CUA94 has only manual dual-ABI artifact delivery, with provenance checked before LFS', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/candidate-rc2-managed-cua94.yml'), 'utf8').replaceAll('\r\n', '\n')
+  assert.match(workflow, /\non:\n  workflow_dispatch:\n    inputs:\n      expected_sha:\n[^\n]+\n        type: string\n        required: true\n\npermissions:\n  contents: read\n\njobs:/)
+  assert.doesNotMatch(workflow, /: write|secrets\.|gh release (?:create|upload)|workflow_call|DSH_RC2_CUA_LOCAL/)
+  assert.match(workflow, /github\.repository == 'kelai141\/dsh-mobile-apk' && !github\.event\.repository\.fork && github\.ref == 'refs\/heads\/main'/)
+  assert.match(workflow, /abi: \[arm64, x86_64\]/)
+  assert.match(workflow, /DSH_CUA94_EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}/)
+  assert.match(workflow, /persist-credentials: false\s+lfs: false[^]*check-cua94-dispatch\.mjs[^]*refs\/remotes\/origin\/main[^]*git lfs pull/)
+  assert.match(workflow, /build-managed-cua-local\.sh[^]*--abi "\$DSH_CUA94_ABI"[^]*upload-artifact@v4[^]*\/\*\.apk[^]*\/SHA256SUMS[^]*\/rc1-proof\.json[^]*if-no-files-found: error/)
 })
 
 test('RC2 CUA gate builds the parent and primes the offline Rust fixture outside the staging tree', () => {
