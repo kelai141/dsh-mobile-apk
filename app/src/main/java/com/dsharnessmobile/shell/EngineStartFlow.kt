@@ -814,20 +814,37 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       }
       if (!ownership.optBoolean("ok")) LogCollector.log("dsh-root", "preboot ownership repair incomplete: " + ownership.optString("reason"))
       if (!isCurrentEngineFlow(generation)) return@Thread
+      val snapshotWait = StartupSnapshotWait(current = { isCurrentEngineFlow(generation) })
+      fun snapshotWaitExpired(): Nothing {
+        requireCurrentEngineFlow(generation)
+        LogCollector.writeBootFail(activity, "snapshot-admission-timeout", "等待启动或快照事务释放超时，本次未继续启动。")
+        activity.runOnUiThread {
+          if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+          activity.applyGuidePhase(GuidePhase.Error,
+            UiText.t(activity, "等待运行时操作超时", "Runtime operation timed out"),
+            UiText.t(activity, "其他启动或更新操作可能仍在进行，请稍后重试。", "Another launch or update may still be in progress. Retry later."))
+          activity.showGuide()
+        }
+        throw java.util.concurrent.CancellationException("snapshot admission timed out")
+      }
+      var observeExisting: Boolean
+      // Every retry re-enters recovery and ownership probing in this generation.
+      admission@ while (true) {
       // FX-210.1（源文档 §3.3 B1 顺序约束）：恢复入口是「服务路径与 Activity 路径」的
       // 共同前置——引擎已被前台服务拉起时重开 app 也要消费 .snapshot-transaction 判据，
       // 因此它必须排在「引擎已在跑」早退之前（顺序由 startupRecoverThenProbe 保证）。
       val engineAlreadyRunning = startupRecoverThenProbe(
         recover = {
           requireCurrentEngineFlow(generation)
-          activity.engineManager.recoverInterruptedRefresh()
+          val recovery = snapshotWait.recover { activity.engineManager.recoverInterruptedRefresh() }
           requireCurrentEngineFlow(generation)
+          if (recovery == StartupRecovery.BUSY) snapshotWaitExpired()
           // 恢复期拒绝必须同时留下诊断证据与用户提示：写结构化码、一次性标记和诊断包；
           // 本轮若仍未收敛，下面直接显示引导页 Error 并阻断探活/启动。恢复后进入引擎页时，
           // MainActivity 也可消费保留的标记，在 DOM 中交付后续提示。
           // 恢复失败时必须阻断探活与启动；事务现场未收敛前不能把当前 live 树当成健康运行时。
           reportRecoveryRejectionIfAny(activity, activity.engineManager.pendingRecoveryFailure) { isCurrentEngineFlow(generation) }
-          if (activity.engineManager.snapshotRecoveryBlocksRuntime()) {
+          if (recovery == StartupRecovery.BLOCKED) {
             activity.runOnUiThread {
               if (!isCurrentEngineFlow(generation)) return@runOnUiThread
           activity.applyGuidePhase(GuidePhase.Error, UiText.t(activity, "运行时恢复未完成", "Runtime recovery did not finish"), UiText.t(activity, "事务现场已保留；请打开控制台查看恢复失败原因。修复前不会探活或启动运行时。", "The transaction state is preserved. Open the console to see why recovery failed; nothing is probed or started until it is repaired."))
@@ -868,7 +885,7 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       //
       // 修法取向（issue 建议方案 A）：探活结果**不再是早退的充分条件**，只是「是否需要先停旧引擎」的
       // 一个输入。判据仍然是既有的 snapshotFresh()，不新造口径、不改它的语义。
-      var observeExisting = false
+      observeExisting = false
       if (engineAlreadyRunning) {
         when (alreadyRunningSnapshotDecision(activity.engineManager.snapshotFresh())) {
           // A live child is ownership, not HTTP readiness. Observe it in the same poll
@@ -889,6 +906,10 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             requireCurrentEngineFlow(generation)
             // 停干净是刷新的前置：失败时不进 refreshSnapshot（带活动引擎解压会破坏正在使用的 usr 树），
             // 而是如实停在可读错误页。文案说明**本次刷新未执行**与出口，不宣称已安排刷新。
+            if (!stopped && (EngineManager.STARTING.get() || EngineManager.snapshotRefreshing.get())) {
+              if (!snapshotWait.retry()) snapshotWaitExpired()
+              continue@admission
+            }
             if (!stopped) {
               LogCollector.writeBootFail(
                 activity, "snapshot-refresh-blocked-engine-running",
@@ -983,17 +1004,9 @@ internal class EngineStartFlow(private val activity: MainActivity) {
           )
           requireCurrentEngineFlow(generation)
           if (!ok && activity.engineManager.lastRefreshDeferred) {
-            // 0.14.9：另一条启动流正在刷新同一个快照——**让行不是失败**。
-            // 旧实现把 refreshSnapshot 的 false 一律当失败，第二个入口（新 Activity / 重开应用）
-            // 会写 boot-fail 并显示「运行时更新失败」，而刷新其实还在持有者线程里正常进行。
-            // 这里只留一行让行记录并退出本线程：刷新完成后由持有者拉起引擎；若持有者已随
-            // Activity 销毁，下一次入口的探活会接手。
-            LogCollector.writeBootFail(
-              activity, "snapshot-refresh-deferred",
-              "本次启动请求撞上正在进行的快照刷新，已让行（非失败）：未重复解压、未改动运行时；"
-                + "由持有刷新的启动流在完成后拉起引擎。",
-            )
-            return@Thread
+            // The owner may only be starting an old engine. Re-probe before deciding to stop it.
+            if (!snapshotWait.retry()) snapshotWaitExpired()
+            continue@admission
           }
           if (!ok) {
             // 任务 19：失败终态落盘（快照解压失败是「启动起不来」的已知成因之一）。
@@ -1050,12 +1063,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       // 「进程在预算内死亡」，两次重试后落持久修复门。
       val startOutcome = if (observeExisting) EngineStartOutcome.STARTED else activity.engineManager.startEngine()
       if (startOutcome == EngineStartOutcome.DEFERRED_REFRESHING) {
-        LogCollector.writeBootFail(
-          activity, "engine-start-deferred-refresh",
-          "本次启动请求撞上正在进行的快照刷新，已让行（非失败）：未 spawn、未置 STARTING、未计重试预算；"
-            + "由持有刷新的启动流在完成后拉起引擎。",
-        )
-        return@Thread
+        if (!snapshotWait.retry()) snapshotWaitExpired()
+        continue@admission
       }
       if (startOutcome == EngineStartOutcome.REFUSED) {
         requireCurrentEngineFlow(generation)
@@ -1124,6 +1133,8 @@ internal class EngineStartFlow(private val activity: MainActivity) {
         // #118 建议7：失败不清零计数时自动重试（Error 页不再需要手动点重试）。
         scheduleEngineRetry(generation)
         return@Thread
+      }
+      break@admission
       }
       // Poll for the web service with process-alive semantics (0.13.0 D1): cold boot takes
       // 20-45s (EngineManager START_COOLDOWN_MS comment); the old hard 30s budget fired
@@ -2720,6 +2731,36 @@ internal fun awaitSnapshotTransactionSettled(
     val remaining = deadline - now()
     if (remaining <= 0L) return false
     sleep(minOf(pollStepMs, remaining))
+  }
+}
+
+/** One monotonic deadline per startup, shared by recovery, refresh and launch contention.
+ * Both callers are interruptible workers. Never wait while holding transactionStateLock. */
+internal class StartupSnapshotWait(
+  private val current: () -> Boolean,
+  private val budgetMs: Long = SNAPSHOT_TRANSACTION_WAIT_BUDGET_MS,
+  private val stepMs: Long = SNAPSHOT_TRANSACTION_WAIT_POLL_STEP_MS,
+  private val now: () -> Long = SystemClock::elapsedRealtime,
+  private val sleep: (Long) -> Unit = Thread::sleep,
+) {
+  private val deadline = now() + budgetMs
+
+  fun retry(): Boolean {
+    if (!current()) return false
+    val remaining = deadline - now()
+    if (remaining <= 0L) return false
+    sleep(minOf(stepMs, remaining))
+    return current() && now() < deadline
+  }
+
+  fun recover(attempt: () -> StartupRecovery): StartupRecovery {
+    while (current()) {
+      val result = attempt()
+      if (!current()) break
+      if (result != StartupRecovery.BUSY) return result
+      if (!retry()) break
+    }
+    return StartupRecovery.BUSY
   }
 }
 

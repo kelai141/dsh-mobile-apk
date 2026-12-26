@@ -13,6 +13,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EngineLoginFlightTest {
+  @Test fun supersededWriterCannotRestoreRejectedPreferencesAfterAForcedRefresh() {
+    val writes = EngineCookieWrites()
+    val saved = mutableListOf<String>()
+    val old = writes.begin()
+    writes.invalidate { saved.add("clear") }
+    writes.publish(old) { saved.add("rejected") }
+    val newer = writes.begin()
+    writes.publish(newer) { saved.add("fresh") }
+    writes.publish(old) { saved.add("stale") }
+    assertEquals(listOf("clear", "fresh"), saved)
+  }
+
   @Test fun sharedExchangeHasIndependentWaitsAndSurvivesAnInterruptedFollower() {
     val flight = EngineLoginFlight(now = { System.nanoTime() / 1_000_000 })
     val calls = AtomicInteger()

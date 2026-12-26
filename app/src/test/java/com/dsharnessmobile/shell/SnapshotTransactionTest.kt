@@ -14,6 +14,36 @@ class SnapshotTransactionTest {
 
   private val preserved = setOf("sessions", "settings.yaml", ".credentials.yaml")
 
+  @Test fun serviceRecoversBetweenUsrRenamesBeforeTestingNodeReadiness() {
+    val files = tempDir()
+    try {
+      val stage = SnapshotTransaction.stageRoot(files)
+      val previous = SnapshotTransaction.previousRoot(files)
+      writeRuntime(stage, "new-node", "new-profile")
+      val node = File(files, "usr/bin/node")
+      File(previous, "usr/bin").mkdirs()
+      File(previous, "usr/bin/node").writeText("old-node")
+      SnapshotTransaction.writeMarker(files,
+        SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING, "fp1", 1L, listOf("usr")))
+      assertFalse(node.exists())
+      val result = SnapshotTransaction.recover(files, stage, File(files, "usr"), File(files, "home"))
+      assertEquals(SnapshotTransaction.Outcome.ROLLED_BACK, result.outcome)
+      assertEquals("old-node", node.readText())
+      assertNull(SnapshotTransaction.readMarker(files))
+
+      val path = "src/main/java/com/dsharnessmobile/shell/EngineService.kt"
+      val startup = listOf(File(path), File("app", path)).first { it.isFile }.readText()
+        .substringAfter("private fun ensureEngine(epoch:").substringBefore("private fun watchdogTick(")
+      val recovery = startup.indexOf("engineManager.recoverInterruptedRefresh()")
+      val ready = startup.indexOf("engineManager.engineReady")
+      assertTrue(recovery in 0 until ready)
+      assertTrue(startup.substring(recovery, ready).contains("if (!isEpochCurrent(epoch)) return"))
+      assertTrue(ready < startup.indexOf("WatchdogV2.acquireWakeLock"))
+    } finally {
+      SnapshotFs.deletePath(files)
+    }
+  }
+
   @Test
   fun failedAtomicTextPublicationKeepsOldBytes() {
     val dir = tempDir()
@@ -908,7 +938,10 @@ class SnapshotTransactionTest {
     assertTrue(repair.indexOf("if (!stopped)") in 1 until repair.indexOf("forceRebuild = true"))
     val refresh = source("EngineManager").substringAfter("private fun refreshSnapshotInternal(")
       .substringBefore("private fun liveRuntimeEvidence(")
-    assertTrue(refresh.contains("if (forceRebuild && engineProcessAlive())"))
+    val guard = refresh.indexOf("snapshotReplacementDecision(forceRebuild, trackedChildAlive())")
+    assertTrue(guard in 0 until refresh.indexOf("SnapshotTransaction.recover("))
+    assertTrue(refresh.substring(guard, refresh.indexOf("SnapshotTransaction.recover("))
+      .contains("if (replacement != StartupRecovery.READY)"))
     assertTrue(refresh.contains("if (!forceRebuild && snapshotFresh() && liveRuntimeComplete())"))
     assertTrue(refresh.indexOf("SnapshotTransaction.Outcome.ROLLBACK_FAILED") in 1 until refresh.indexOf("snapshotFresh()"))
     val afterSwap = refresh.substringAfter("val swapNotes = SnapshotTransaction.swap(")

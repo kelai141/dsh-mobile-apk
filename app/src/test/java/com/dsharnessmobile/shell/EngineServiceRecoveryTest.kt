@@ -119,11 +119,60 @@ class EngineServiceRecoveryTest {
       })
       assertTrue(entered.await(5, TimeUnit.SECONDS))
       repeat(100) { assertFalse(queue.submit(WatchdogJob.NOTIFY) { error("duplicate") }) }
-      assertTrue(queue.submit(WatchdogJob.MARKERS) { other.countDown() })
+      assertTrue(queue.submit(WatchdogJob.LINUX) { other.countDown() })
       assertTrue(other.await(5, TimeUnit.SECONDS))
     } finally { queue.close() }
     assertTrue(cancelled.await(5, TimeUnit.SECONDS))
     assertFalse(queue.submit(WatchdogJob.LINUX) { error("retired epoch") })
+  }
+
+  @Test fun notificationTickSerializesBothReadersAndCoalescesOverlappingTicks() {
+    val queue = WatchdogWorkQueue()
+    val started = CountDownLatch(1)
+    val resume = CountDownLatch(1)
+    val finished = CountDownLatch(1)
+    val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    val caller = Thread.currentThread()
+    fun tick() = queue.submit(WatchdogJob.NOTIFY) {
+      drainWatchdogNotifications(
+        drain = {
+          events.add(if (Thread.currentThread() === caller) "caller" else "draining")
+          started.countDown()
+          if (resume.await(5, TimeUnit.SECONDS)) events.add("new-channel-active")
+        },
+        allowMarkers = { true },
+        consumeMarkers = {
+          events.add("markers")
+          if ("new-channel-active" !in events) events.add("duplicate-fallback")
+          finished.countDown()
+        },
+      )
+    }
+    try {
+      assertTrue(tick())
+      assertTrue(started.await(5, TimeUnit.SECONDS))
+      repeat(100) { assertFalse(tick()) }
+      assertEquals(listOf("draining"), events.toList())
+      resume.countDown()
+      assertTrue(finished.await(5, TimeUnit.SECONDS))
+      assertEquals(listOf("draining", "new-channel-active", "markers"), events.toList())
+    } finally {
+      resume.countDown()
+      queue.close()
+    }
+  }
+
+  @Test fun retiringDuringDrainSkipsMarkersButAnOldEngineStillGetsFallback() {
+    for (retire in listOf(true, false)) {
+      var current = true
+      var markers = 0
+      drainWatchdogNotifications(
+        drain = { current = !retire },
+        allowMarkers = { current },
+        consumeMarkers = { markers++ },
+      )
+      assertEquals(if (retire) 0 else 1, markers)
+    }
   }
 
   @Test fun serviceOnlyStartupBindsAuthBeforeAnyWorkerAndForegroundCanRearmIt() {

@@ -207,7 +207,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
 
   /** 页面就绪时把排队中的回执送出去（MainActivity.onPageFinished 调用；不依赖页面先发起任何动作）。 */
   internal fun flushDeferredReceipt() {
-    deferredReceipts.flush(activity.webViewReady, ::pushToPage)
+    deferredReceipts.flush(activity.photoReceiptReady, ::pushToPage)
   }
 
   /** 相机返回。非 RESULT_OK 或没有产物 = 用户取消（CODE_CANCELLED）。 */

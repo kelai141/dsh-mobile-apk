@@ -304,20 +304,24 @@ class EngineService : Service() {
     }
     if (!ownership.optBoolean("ok")) LogCollector.log("dsh-root", "service preboot ownership repair incomplete: " + ownership.optString("reason"))
     if (!isEpochCurrent(epoch)) return
-    val ready = engineManager.engineReady
+    // SWAPPING can leave usr/bin/node absent between the two renames. Recover first.
+    val recovery = StartupSnapshotWait(current = { isEpochCurrent(epoch) }).recover {
+      engineManager.recoverInterruptedRefresh()
+    }
     if (!isEpochCurrent(epoch)) return
-    if (!ready) { startupUnavailable(epoch); return }
-    // FX-210.1：恢复入口是「服务路径与 Activity 路径」的共同前置——引擎已被前台服务拉起
-    // 时重开 app 也要消费 .snapshot-transaction 判据（此前只在 Activity 启动流内、且在
-    // 「引擎已在跑」早退之后）。幂等：无事务时只是一次 stat。
-    engineManager.recoverInterruptedRefresh()
-    // Recovery can wait in root/Binder/disk; never install after that wait without a new epoch check.
-    if (!isEpochCurrent(epoch)) return
-    if (engineManager.snapshotRecoveryBlocksRuntime()) {
+    if (recovery == StartupRecovery.BUSY) {
+      Log.w("dsh-engine", "service startup timed out waiting for snapshot admission")
+      startupUnavailable(epoch)
+      return
+    }
+    if (recovery == StartupRecovery.BLOCKED) {
       Log.e("dsh-engine", "startup held: snapshot recovery journal remains unresolved")
       startupUnavailable(epoch)
       return
     }
+    val ready = engineManager.engineReady
+    if (!isEpochCurrent(epoch)) return
+    if (!ready) { startupUnavailable(epoch); return }
     // §6.2：启动窗口本身算活动（口径三类之一）——先记租约再取锁，否则租约空时取到的锁
     // 下一拍就会被放掉，等于没取。
     noteWakeActivity()
@@ -367,11 +371,20 @@ class EngineService : Service() {
       if (accounting.gap) LogCollector.log("dsh-watchdog", accounting.log)
       // 本拍探活状态（用于定下一拍节奏；异常拍保持非健康节奏）。
       var tickState: WatchdogV2.ProbeState? = null
-      // Submit a single drain before probing. Slow storage never delays the health check.
-      enqueueWork(epoch, WatchdogJob.NOTIFY) { NotifyStore.drainTick(this) }
+      // NT-09：同一个异步槽先消费新信道，再读旧标记。慢盘跨拍时两者一起合并。
+      fun enqueueNotifications(withMarkers: Boolean) {
+        enqueueWork(epoch, WatchdogJob.NOTIFY) {
+          drainWatchdogNotifications(
+            drain = { NotifyStore.drainTick(this) },
+            allowMarkers = { withMarkers && isEpochCurrent(epoch) },
+            consumeMarkers = { WatchdogV2.consumeTaskDoneMarkers(this) },
+          )
+        }
+      }
       // 启动流正在排队重试或修复助手持有闸门时，后台不得同时重启、回撤或改写
       // 正在被修复的运行时。保留通知消费与唤醒锁续期：它们不解耦地改写运行时状态。
       if (RepairState.required(this) || RepairState.active || RepairState.retryPending) {
+        enqueueNotifications(withMarkers = false)
         updateSlowAlert(epoch, null)
         if (!isEpochCurrent(epoch)) return
         noteWakeActivityForTick(epoch)
@@ -385,6 +398,7 @@ class EngineService : Service() {
         return
       }
       if (!isEpochCurrent(epoch)) return
+      enqueueNotifications(withMarkers = true)
       // §6.2：本拍开始前先刷新活动信号（turn 在跑 / 启动或重启窗口）。它必须在
       // planTick 之前——refreshWake 是 planTick 的前置副作用，读到的是本拍的租约状态。
       noteWakeActivityForTick(epoch)
@@ -432,7 +446,7 @@ class EngineService : Service() {
         // #1576：必须用「托管子进程是否活着」，不能用 engineProcessAlive()（它在无句柄时退回端口可达性，恒真）。
         portOwnedByApp = engineManager.trackedChildAlive(),
         feedProbe = { healthy -> if (isEpochCurrent(epoch)) engineManager.onEngineProbe(healthy) },
-        consumeMarkers = { enqueueWork(epoch, WatchdogJob.MARKERS) { WatchdogV2.consumeTaskDoneMarkers(this) } },
+        consumeMarkers = {}, // 已与本拍的 drainTick 一起提交，不能再独立调度。
         refreshWake = { if (isEpochCurrent(epoch)) WatchdogV2.refreshWakeLock(this, epoch.wakeOwner) },
         // 自动 undo 主代理已断开运行调用（0.14.8）：看门狗只做探活与受控重启。
         // UndoGate 类保留为历史实现，手动急救入口不受影响。
@@ -683,7 +697,17 @@ internal class SlowEngineAlert {
   }
 }
 
-internal enum class WatchdogJob { NOTIFY, LINUX, MARKERS, DIAGNOSTICS }
+internal enum class WatchdogJob { NOTIFY, LINUX, DIAGNOSTICS }
+
+/** 新信道在 dispatch 时才置位。慢消费返回后须重新检查服务是否仍持有这一拍。 */
+internal fun drainWatchdogNotifications(
+  drain: () -> Unit,
+  allowMarkers: () -> Boolean,
+  consumeMarkers: () -> Unit,
+) {
+  drain()
+  if (allowMarkers()) consumeMarkers()
+}
 
 /** One pending or running item per kind. No work ever runs on the submitting watchdog thread. */
 internal class WatchdogWorkQueue {

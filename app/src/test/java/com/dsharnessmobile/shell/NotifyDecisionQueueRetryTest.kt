@@ -194,6 +194,61 @@ class NotifyDecisionQueueRetryTest {
     }
   }
 
+  @Test fun successfulPostRetriesOnlyTheReceiptBeforeRecoveryOrAnotherFlush() {
+    for (recoveryFirst in listOf(false, true)) {
+      val dir = tempDir()
+      val ctx = filesContext(dir)
+      val item = NotifyDecisionQueue.Decision("ack-" + dir.name, "approved", "approval", "{}", 1L,
+        attempts = 2, waitAttempts = 3)
+      val journal = NotifyDecisionQueue.file(ctx)
+      val parked = File(dir, "parked")
+      var posts = 0
+      var settlements = 0
+      var retries = 0
+      fun flush() = NotifyDecisionQueue.flush(
+        ctx,
+        ready = { true },
+        post = { decision ->
+          assertEquals(item, decision)
+          assertEquals(1, ++posts)
+          // POSTING 已经同步到磁盘，只让成功回执的追加失败。
+          assertEquals("posting", NotifyDecisionQueue.load(ctx).single().state)
+          assertTrue(journal.renameTo(parked))
+          assertTrue(journal.mkdir())
+          NotifyBridge.PostStatus.OK
+        },
+        settle = { settlements++ },
+        retrySubmitted = { retries++ },
+      )
+      try {
+        assertTrue(NotifyDecisionQueue.enqueue(ctx, item))
+        assertEquals(NotifyDecisionQueue.Flush.DELIVERED, flush())
+        assertEquals(1, settlements)
+        assertEquals(1, retries)
+        assertFalse(NotifyDecisionQueue.retrySubmittedWrites(ctx))
+        assertTrue(NotifyDecisionQueue.recoverInterrupted(ctx).isEmpty())
+        assertTrue(journal.delete())
+        assertTrue(parked.renameTo(journal))
+        if (recoveryFirst) assertTrue(NotifyDecisionQueue.recoverInterrupted(ctx).isEmpty())
+        assertTrue(NotifyDecisionQueue.retrySubmittedWrites(ctx))
+        assertTrue(NotifyDecisionQueue.retrySubmittedWrites(ctx))
+        assertEquals(listOf("pending", "posting", "submitted"),
+          journal.readLines().map { NotifyDecisionQueue.parse(it)!!.state })
+        assertEquals(item.copy(state = "submitted"), NotifyDecisionQueue.load(ctx).single())
+        assertTrue(NotifyDecisionQueue.recoverInterrupted(ctx).isEmpty())
+        assertFalse(NotifyDecisionQueue.retryFailed(ctx, item.eventId))
+        assertFalse(NotifyDecisionQueue.claim(ctx, item))
+        assertEquals(NotifyDecisionQueue.Flush.EMPTY, flush())
+        assertEquals(1, posts)
+        assertEquals(1, settlements)
+        assertEquals(1, retries)
+      } finally {
+        NotifyDecisionQueue.releaseClaim(item.requestId)
+        dir.deleteRecursively()
+      }
+    }
+  }
+
   @Test fun concurrentBroadcastReadyAndTimerMustShareOneDurableClaim() {
     val dir = tempDir()
     val workers = java.util.concurrent.Executors.newFixedThreadPool(3)

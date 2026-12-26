@@ -338,7 +338,7 @@
     "K02 -> UndoGate | 生产服务关闭自动 Undo。慢响应只提示用户，手动急救仍可用",
     "K02 -> UpdateManager | .update-pending/.update-pending-at 与 usr-old 的生产者",
     "K02 -> 原生控制宿主 NativeControlRuntime | 随前台引擎服务起停，a11y 关着也能承载浏览器与虚拟屏计划；宿主独立于 Node 生命周期",
-    "K02 -> 通知链 NotifyStore/NotifyCenter | 探活前异步请求消费通知文件，单独的执行队列合并重复请求",
+    "K02 -> 通知链 NotifyStore/NotifyCenter | 同一异步任务先消费通知文件，再按条件检查旧标记，重复请求合并",
     "K02 -> 门禁 check-boot-budget | files/boot-segments.log 是该门禁的唯一产物",
     "K03 -> EngineAuth | DownloadSaver 下载引擎同源 URL 时附加鉴权并做一次 401 自愈重试",
     "K03 -> 交互面 MainActivity | DownloadSaver 由 WebView 下载/外链回调拉起，回执经 window.__dshExportResult 回灌页面",

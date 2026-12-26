@@ -255,8 +255,8 @@ object NotifyDecisionQueue {
     } catch (_: Exception) { null }
   }
 
-  // A confirmed connection failure is retryable even if storage failed immediately
-  // afterwards. A new process that sees only POSTING must still treat it as ambiguous.
+  // 已知未发送或已收到成功回执时，先补写确切结果，再允许恢复逻辑解释 POSTING。
+  // 只有进程中断、确实只剩 POSTING 时才无法推断网关结果。
   private val unsaved = mutableMapOf<String, Decision>()
 
   @Synchronized
@@ -338,12 +338,15 @@ object NotifyDecisionQueue {
     }
   }
 
-  @Synchronized
   internal fun markUnsent(context: Context, d: Decision, state: State, attempts: Int, waits: Int): Boolean {
     require(state == State.PENDING || state == State.FAILED)
-    val next = d.copy(state = state.wire, attempts = attempts, waitAttempts = waits)
-    if (mark(context, next, state)) return true
-    unsaved[d.requestId] = next
+    return persistPostResult(context, d.copy(state = state.wire, attempts = attempts, waitAttempts = waits))
+  }
+
+  @Synchronized
+  private fun persistPostResult(context: Context, next: Decision): Boolean {
+    if (mark(context, next, State.of(next.state))) return true
+    unsaved[next.requestId] = next
     return false
   }
 
@@ -479,7 +482,25 @@ object NotifyDecisionQueue {
    * - 引擎/应答流未就绪 -> 独立退避等待，**超墙钟预算才** FAILED（引擎冷启动可 >60s）；
    * - 回执不明或业务拒绝 -> 提示用户核对，不重发；发送前连接失败 -> 既有 MAX_ATTEMPTS 退避，耗尽 -> FAILED（通知改「提交失败，点击重试」）。
    */
-  fun flush(context: Context): Flush {
+  fun flush(context: Context): Flush = flush(
+    context,
+    ready = NotifyBridge::isReady,
+    post = { d -> NotifyBridge.postResult(d.eventId, JSONObject(d.outcomeJson)) },
+    settle = { d ->
+      NotifyBridge.markSubmitted(d.eventId)
+      // DEF-NOTIFY-03：网关只给其它持有者发 cancel，成功后必须立即本地结算。
+      NotifyBridge.markSettled(context, d.eventId, d.kind)
+    },
+    retrySubmitted = { scheduleSubmittedRetry(context.applicationContext, 0) },
+  )
+
+  internal fun flush(
+    context: Context,
+    ready: () -> Boolean,
+    post: (Decision) -> NotifyBridge.PostStatus,
+    settle: (Decision) -> Unit,
+    retrySubmitted: () -> Unit,
+  ): Flush {
     val snapshot = records(context, repair = true) ?: run {
       scheduleRetry(context, MAX_ATTEMPTS)
       return Flush.WAITING
@@ -487,7 +508,7 @@ object NotifyDecisionQueue {
     val pending = snapshot.filter { it.state == State.PENDING.wire || it.state == State.FAILED.wire }
     if (pending.isEmpty()) return Flush.EMPTY
     val now = System.currentTimeMillis()
-    if (!NotifyBridge.isReady()) {
+    if (!ready()) {
       var failed = false
       for (d in pending) if (handleNotReady(context, d, now)) failed = true
       LogCollector.log(TAG, "decision flush waiting (bridge not ready): " + pending.size + " pending")
@@ -503,17 +524,14 @@ object NotifyDecisionQueue {
       }
       try {
         val status = try {
-          NotifyBridge.postResult(d.eventId, JSONObject(d.outcomeJson))
+          post(d)
         } catch (_: Exception) {
           NotifyBridge.PostStatus.UNCONFIRMED
         }
         when (status) {
           NotifyBridge.PostStatus.OK -> {
-            mark(context, d, State.SUBMITTED, d.attempts)
-            NotifyBridge.markSubmitted(d.eventId)
-            // DEF-NOTIFY-03（设备实测）：提交成功必须**立即本地结算**——网关只给其它持有者发 cancel，
-            // 提交者不会收到；不结算则通知停在「正在发送」（NT-16 判据）。
-            NotifyBridge.markSettled(context, d.eventId, d.kind)
+            if (!persistPostResult(context, d.copy(state = State.SUBMITTED.wire))) retrySubmitted()
+            settle(d)
             LogCollector.log(TAG, "decision delivered: " + d.requestId)
           }
           NotifyBridge.PostStatus.NOT_READY -> {
@@ -644,6 +662,33 @@ object NotifyDecisionQueue {
     else -> o.optString("type")
   }
 
+  private var submittedRetryScheduled = false
+
+  /** 只补写本地回执，不触发 flush，也不重新结算或投递队列中的其它请求。 */
+  @Synchronized
+  internal fun retrySubmittedWrites(context: Context): Boolean {
+    if (unsaved.values.none { it.state == State.SUBMITTED.wire }) return true
+    return records(context, repair = true) != null
+  }
+
+  @Synchronized
+  private fun scheduleSubmittedRetry(app: Context, attempt: Int) {
+    if (submittedRetryScheduled) return
+    submittedRetryScheduled = try {
+      handler.postDelayed({
+        Thread {
+          synchronized(this) {
+            submittedRetryScheduled = false
+            if (!retrySubmittedWrites(app)) scheduleSubmittedRetry(app, attempt + 1)
+          }
+        }.apply { name = "notify-receipt"; isDaemon = true }.start()
+      }, retryDelayMs(attempt))
+    } catch (t: Throwable) {
+      LogCollector.log(TAG, "receipt retry scheduling failed: " + t.javaClass.simpleName)
+      false
+    }
+  }
+
   /** 指数退避重试（<=60s）；同一时刻只排一个。 */
   @Synchronized
   fun scheduleRetry(context: Context, attempt: Int) {
@@ -736,6 +781,7 @@ object NotifyDecisionQueue {
     lru.clear()
     posting.clear()
     unsaved.clear()
+    submittedRetryScheduled = false
     scheduled = false
   }
 }

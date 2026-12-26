@@ -128,6 +128,9 @@ class MainActivity : ComponentActivity() {
   internal val pageUiActive: Boolean get() = pageRecovery.foreground && !pageRecovery.rendererGone && !isFinishing && !isDestroyed
   // Overlay RPC is allowed while backgrounded, never before readiness or after renderer/activity teardown.
   private var overlayDocumentReady = false
+  private var photoDocumentFinished = false
+  internal val photoReceiptReady: Boolean get() = webViewReady && pageUiActive && photoDocumentFinished &&
+    !enginePageFailed && !userClosedEngine && isEngineSource(trustedTopFrameUrl)
   private val overlayPageReady: Boolean get() = webViewReady && overlayDocumentReady && !pageRecovery.rendererGone && !isFinishing && !isDestroyed
   internal val webViewReady: Boolean get() = ::webView.isInitialized && !pageRecovery.rendererGone
   internal val guideViewReady: Boolean get() = ::guideView.isInitialized
@@ -1047,6 +1050,7 @@ class MainActivity : ComponentActivity() {
       return // A dead renderer is never reused, even by a liveness callback.
     }
     if (pendingWebPresentation) showWeb()
+    photoCaptureController.flushDeferredReceipt()
     // CONTRACT §4：非前台挂起的插件装配失败呈现，回前台时消费一次（与上一条同款）。
     // latch 仍为真才呈现——若期间用户已显式重试/进了安全模式（latch 已清），这里就不该再
     // 把人按回错误页；那时后续的启动路径会给出新的相位。
@@ -1709,6 +1713,7 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        if (view === webView) photoDocumentFinished = false
         dirPickerController.onDocumentChanged()
         attachmentDownloads?.reset()
         clearWebViewHint()
@@ -1746,7 +1751,10 @@ class MainActivity : ComponentActivity() {
       override fun onPageFinished(view: WebView, url: String) {
         super.onPageFinished(view, url)
         // #686：主线程镜像顶层帧 URL（与 onPageStarted 同写者，保证门禁看到的是当前文档）。
-        if (view === webView) trustedTopFrameUrl = url
+        if (view === webView) {
+          trustedTopFrameUrl = url
+          photoDocumentFinished = isEngineSource(url) && !enginePageFailed
+        }
         if (!pageUiActive || view !== webView) return // Resume replays theme/insets/routes; do not restart background page probes.
         // 层栈缓存拉平（插件可能晚于首帧挂载，初始上行信号会漏）。
         if (isEngineSource(url)) pullBackGateState(view)

@@ -161,7 +161,7 @@ object EngineAuth {
     return logBelongsToCurrentGeneration(createdMs, generationStartMs)
   }
 
-  @Volatile private var cached: String? = null
+  private val cookieWrites = EngineCookieWrites()
 
   /**
    * 本代引擎 spawn 起点（epoch ms）；0 = 未知，token 提取必须 fail closed。
@@ -217,17 +217,11 @@ object EngineAuth {
   /** 观测到的引擎 cookie 时窗（毫秒）；null = 尚未观测到。 */
   @Volatile private var observedMaxAgeMs: Long? = null
 
-  /** Current cookie (memory cache first), or null when none is stored. */
+  /** SharedPreferences already caches values in memory. A second cache can race a 401. */
   fun cookie(context: Context): String? {
     if (!EngineEndpoint.confirmed) return null
-    cached?.let { if (stillValid(it)) return it }
-    val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val stored = prefs.getString(KEY_COOKIE, null)
-    if (stored != null && stillValid(stored)) {
-      cached = stored
-      return stored
-    }
-    return null
+    return context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getString(KEY_COOKIE, null)?.takeIf(::stillValid)
   }
 
   /**
@@ -278,8 +272,7 @@ object EngineAuth {
   fun handleUnauthorizedBound(): String? = ctx()?.let { refresh(it, force = true) }
 
   /** Drop the stored cookie (key rotation / data clear / 401). */
-  fun invalidate(context: Context) {
-    cached = null
+  fun invalidate(context: Context) = cookieWrites.invalidate {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().remove(KEY_COOKIE).apply()
   }
@@ -312,10 +305,12 @@ object EngineAuth {
     val app = context.applicationContext
     val cachedCookie = if (force) null else cookie(app)
     if (mayReuseCachedCookie(force, cachedCookie) && current()) return cachedCookie
+    var ticket = 0L
     return login.await(
       generation, authority, current = ::current,
       acquire = {
         if (force) invalidate(app)
+        ticket = cookieWrites.begin()
         val exchanged = exchangeFromLogToken(app, generation, authority)
         if (exchanged != null) {
           Log.i(TAG, "cookie acquired via token exchange")
@@ -334,7 +329,7 @@ object EngineAuth {
           minted
         }
       },
-      publish = { store(app, it) },
+      publish = { value -> cookieWrites.publish(ticket) { if (current()) store(app, value) } },
       force = force,
     )
   }
@@ -508,7 +503,6 @@ object EngineAuth {
   }
 
   private fun store(context: Context, cookie: String) {
-    cached = cookie
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().putString(KEY_COOKIE, cookie).apply()
   }
@@ -522,6 +516,19 @@ object EngineAuth {
       attempted = true
       return refresh() != null
     }
+  }
+}
+
+/** Only the preference edit is serialized. Network exchanges and timed waits stay outside. */
+internal class EngineCookieWrites {
+  private var epoch = 0L
+  @Synchronized fun begin(): Long = ++epoch
+  @Synchronized fun invalidate(clear: () -> Unit) {
+    epoch++
+    clear()
+  }
+  @Synchronized fun publish(ticket: Long, save: () -> Unit) {
+    if (epoch == ticket) save()
   }
 }
 

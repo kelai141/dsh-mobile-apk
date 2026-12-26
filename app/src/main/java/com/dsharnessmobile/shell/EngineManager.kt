@@ -37,6 +37,16 @@ enum class EngineStartOutcome {
   REFUSED,
 }
 
+internal enum class StartupRecovery { READY, BUSY, BLOCKED }
+
+/** Called under snapshot admission. Only the normal startup flow can re-probe and stop a replacement. */
+internal fun snapshotReplacementDecision(forceRebuild: Boolean, owned: Boolean, listening: () -> Boolean): StartupRecovery =
+  when {
+    owned && !forceRebuild -> StartupRecovery.BUSY
+    owned || listening() -> StartupRecovery.BLOCKED
+    else -> StartupRecovery.READY
+  }
+
 /** Snapshot admission uses the same lock. Never hold it during I/O or process shutdown. */
 internal fun runSingleEngineLaunch(
   transactionLock: Any,
@@ -230,6 +240,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     onStage: (String) -> Unit = {},
     forceRebuild: Boolean = false,
   ): Boolean {
+    lastRefreshDeferred = false
     snapshotFingerprintProblem()?.let { problem ->
       lastRefreshFailureCode = problem.failureCode
       lastRefreshFailure = IllegalStateException(problem.detail)
@@ -238,7 +249,6 @@ class EngineManager(private val context: Context, private val pickToken: String?
     }
     lastRefreshFailure = null
     lastRefreshFailureCode = null
-    lastRefreshDeferred = false
     val fingerprint = bundledFingerprint()
     val ok = refreshSnapshotInternal(onProgress, onStage, forceRebuild)
     // 0.14.1 D2（issue #240 建议 2）：把成败**跨进程**记账。失败账本按 fingerprint 计键，
@@ -251,7 +261,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         // P1（定位报告 §2.5）：**「别人正在做」不是「我失败了」**。被让行（另一条事务在飞）不写失败
         // 账本——否则纯粹的并发争用会把「同一份快照连续失败达阈」喂出来，让降级闸门
         // （shouldDegradeRefresh）此后永久跳过刷新。账本语义是「这份快照自己起不来」。
-        Log.i(TAG, "snapshot refresh deferred: another transaction is in flight (failure ledger untouched)")
+        Log.i(TAG, "snapshot refresh deferred: $lastRefreshFailureCode (failure ledger untouched)")
       } else {
         val failure = lastRefreshFailure
         SnapshotRefreshPolicy.failureEntry(readRefreshLedger(), fingerprint, failure, hasNoSpaceErrno(failure))?.let {
@@ -295,10 +305,16 @@ class EngineManager(private val context: Context, private val pickToken: String?
     var recoveryComplete = false
     var committed = false
     try {
-      // 停机与准入之间若另一次启动已抢先完成，拒绝在运行中的引擎下方换树。
-      if (forceRebuild && engineProcessAlive()) {
+      // Stop and admission are separate. A watchdog launch can finish in between.
+      // Retry from ownership/freshness checks; never swap under a replacement child.
+      val replacement = snapshotReplacementDecision(forceRebuild, trackedChildAlive()) { EngineProbe.portReachable() }
+      if (replacement != StartupRecovery.READY) {
         lastRefreshFailureCode = "snapshot-engine-still-running"
-        lastRefreshFailure = IllegalStateException("引擎尚未确认停止，已拒绝重建运行时。")
+        if (replacement == StartupRecovery.BUSY) {
+          lastRefreshDeferred = true
+        } else {
+          lastRefreshFailure = IllegalStateException("引擎尚未确认停止，已拒绝重建运行时。")
+        }
         return false
       }
       onStage(UiText.t(context, "正在检查上次更新…", "Checking the last update…"))
@@ -716,10 +732,22 @@ class EngineManager(private val context: Context, private val pickToken: String?
    * review C13：整个函数体由 CAS 保护（旧实现 check-then-set 可被并发重入——两个线程同时
    * 读到 null marker 后各自 delete stage，或与 refresh 交错时同时操作 stage/previous）。
    */
-  fun recoverInterruptedRefresh() {
-    // Another refresh/recovery owns the stage/previous trees right now: never race it.
-    if (!beginSnapshotTransaction()) return
-    // 提到 try 之外：catch 里要用它做「marker 是否真的还在」的对账（0.14.1 块K ②）。
+  internal fun recoverInterruptedRefresh(): StartupRecovery {
+    if (!beginSnapshotTransaction()) {
+      // Only the online owner's already-swapped trial may run with a journal.
+      return if (onlineUpdateActive.get() && !snapshotRecoveryBlocksRuntime()) StartupRecovery.READY
+      else StartupRecovery.BUSY
+    }
+    try {
+      recoverSnapshotUnderGuard()
+      // Classify our own journal before releasing admission to the next transaction.
+      return if (snapshotRecoveryBlocksRuntime()) StartupRecovery.BLOCKED else StartupRecovery.READY
+    } finally {
+      endSnapshotTransaction()
+    }
+  }
+
+  private fun recoverSnapshotUnderGuard() {
     val filesDir = context.filesDir
     try {
       val marker = SnapshotTransaction.readMarker(filesDir)
@@ -745,6 +773,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
         }
         return
       }
+      // A rollback can replace the live tree too. Never infer stop authority from a port.
+      if (trackedChildAlive() || EngineProbe.portReachable()) return
       applyRecovery(
         SnapshotTransaction.recover(filesDir, SnapshotTransaction.stageRoot(filesDir), usrDir, homeDir, ::liveRuntimeComplete),
       )
@@ -767,8 +797,6 @@ class EngineManager(private val context: Context, private val pickToken: String?
           LogCollector.log(TAG, "snapshot residue reclaimed after recovery failure: " + reclaimed.joinToString(", "))
         }
       }
-    } finally {
-      endSnapshotTransaction()
     }
   }
 
