@@ -1019,10 +1019,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
     val legacyFloor = exact ?: if (compressed > 0L) maxOf(compressed * 5L, 256L * 1024L * 1024L) else 0L
     val allocated = try {
       val block = android.os.StatFs(stage.absolutePath).blockSizeLong
-      val manifest = context.assets.open(PluginMounts.HARD_ASSET).bufferedReader().use {
-        org.json.JSONObject(it.readText())
+      val inventory = context.assets.open(PluginMounts.HARD_ASSET).use { asset ->
+        SnapshotTransaction.readAllocationManifest(asset)
       }
-      SnapshotTransaction.bundledAllocationBytes(manifest, bundledFingerprint(), block) {
+      SnapshotTransaction.bundledAllocationBytes(inventory, bundledFingerprint(), block) {
         measureSnapshotFileOverhead(stage, block)
       }
     } catch (e: Exception) {

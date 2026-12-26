@@ -2334,4 +2334,18 @@ internal object SnapshotTransaction {
     if (marker.baseFingerprint.isNotEmpty()) append("baseFingerprint=").append(marker.baseFingerprint).append('\n')
     for (entry in marker.moved) append("moved=").append(entry).append('\n')
   }
+
+  /** The optional preflight must not allocate an arbitrary asset on small heaps. */
+  internal fun readAllocationManifest(asset: java.io.InputStream): org.json.JSONObject {
+    val maxBytes = 512 * 1024
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+      val n = asset.read(buffer, 0, minOf(buffer.size, maxBytes - output.size() + 1))
+      if (n < 0) break
+      if (n == 0 || n > maxBytes - output.size()) throw IOException("invalid snapshot allocation manifest size")
+      output.write(buffer, 0, n)
+    }
+    return org.json.JSONObject(output.toString("UTF-8"))
+  }
 }

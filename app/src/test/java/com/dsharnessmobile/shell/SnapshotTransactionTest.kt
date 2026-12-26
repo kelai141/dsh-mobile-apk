@@ -3172,4 +3172,15 @@ class SnapshotTransactionTest {
     reject(raw, 0)
     reject(raw, 8192)
   }
+
+  @Test
+  fun allocationPreflightRejectsOversizedMetadataWithoutAcceptingATruncatedPrefix() {
+    val limit = 512 * 1024
+    val json = """{"schema":2}""".padEnd(limit).toByteArray()
+    assertEquals(2, SnapshotTransaction.readAllocationManifest(json.inputStream()).getInt("schema"))
+    val tooLong = (json + ByteArray(10)).inputStream()
+    val failure = runCatching { SnapshotTransaction.readAllocationManifest(tooLong) }.exceptionOrNull()
+    assertTrue(failure is IOException)
+    assertEquals(9, tooLong.available())
+  }
 }
