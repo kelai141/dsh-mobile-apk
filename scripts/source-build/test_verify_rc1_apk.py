@@ -8,6 +8,7 @@ import posixpath
 import tarfile
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 import warnings
@@ -26,6 +27,32 @@ def apk(entries):
 
 
 class CandidateIdentityTest(unittest.TestCase):
+    def test_cli_rechecks_each_input_digest_before_reading_the_apk(self):
+        script = Path(__file__).resolve().with_name("verify-rc1-apk.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".deploy-tmp").mkdir()
+            (root / "scripts/snapshot-config").mkdir(parents=True)
+            files = {"overlay": root / "scripts/snapshot-config/engine-overlay.json",
+                     "contract": root / "scripts/contract.json"}
+            for key, path in files.items():
+                path.write_bytes(json.dumps({key: True}).encode())
+            for release in ("rc2", "rc5"):
+                pin = json.loads(script.with_name(f"harness-{release}.json").read_text(encoding="utf-8"))
+                proof = dict(source="a" * 40, abi="arm64", version=pin["version"], commit=pin["commit"])
+                proof.update({k: sha256(p.read_bytes()).hexdigest() for k, p in files.items()})
+                for changed in files:
+                    with self.subTest(release=release, changed=changed):
+                        (root / ".deploy-tmp/rc1-inputs.json").write_text(
+                            json.dumps({**proof, changed: "0" * 64}), encoding="utf-8")
+                        result = subprocess.run(
+                            [sys.executable, "-B", str(script), "unused.apk", "arm64", proof["source"], "out"],
+                            cwd=root, env={**os.environ, "DSH_CANDIDATE_VERSION": pin["version"]},
+                            capture_output=True, text=True, timeout=15)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("ValueError: inputs changed after verification", result.stderr)
+                        self.assertFalse((root / "out").exists())
+
     def test_local_dual_abi_cache_adds_only_the_missing_package_and_rechecks_existing_bytes(self):
         assets = runpy.run_path(str(Path(__file__).with_name("check-rc1-assets.py")))
         expected = {"common.tgz": ("common", "1.0"), "arm64.tgz": ("koffi-arm64", "3.2.1")}

@@ -378,8 +378,8 @@ def main():
     if "chatPatchSha256" in lock:
         require(assets["assets"].get("presets/chat.patch.yml") == lock["chatPatchSha256"], "unreviewed chat preset")
         require(assets["assets"].get("tool-bash/lib/index.js") == lock["bashToolSha256"], "unreviewed Bash tool")
-    for key, digest in lock.get("terminalAssets", {}).items():
-        require(assets["assets"].get(key) == digest, "unreviewed terminal asset: " + key)
+    for key, expected_digest in lock.get("terminalAssets", {}).items():
+        require(assets["assets"].get(key) == expected_digest, "unreviewed terminal asset: " + key)
     with zipfile.ZipFile(apk) as archive:
         native = check_native(archive, abi, lock["bionilux"])
         licenses = check_licenses(archive, Path.cwd())
