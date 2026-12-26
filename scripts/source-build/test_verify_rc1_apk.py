@@ -26,6 +26,36 @@ def apk(entries):
 
 
 class CandidateIdentityTest(unittest.TestCase):
+    def test_local_dual_abi_cache_adds_only_the_missing_package_and_rechecks_existing_bytes(self):
+        assets = runpy.run_path(str(Path(__file__).with_name("check-rc1-assets.py")))
+        expected = {"common.tgz": ("common", "1.0"), "arm64.tgz": ("koffi-arm64", "3.2.1")}
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "npm"
+            cache.mkdir()
+            (cache / "common.tgz").write_bytes(b"common")
+            (cache / "x64.tgz").write_bytes(b"other ABI")
+            calls = []
+
+            def download(job):
+                target, spec = job
+                calls.append(spec)
+                target.write_bytes(b"arm64")
+
+            assets["populate_assets"](cache, expected, download=download)
+            self.assertEqual(calls, [])
+            assets["populate_assets"](cache, expected, fill_missing=True, download=download)
+            self.assertEqual(calls, [expected["arm64.tgz"]])
+            self.assertEqual((cache / "x64.tgz").read_bytes(), b"other ABI")
+            approved = sha256("".join(f"{name} {sha256((cache / name).read_bytes()).hexdigest()}\n"
+                                      for name in sorted(expected)).encode()).hexdigest()
+            hashes = assets["stage"](cache, expected, approved, Path(tmp) / "first")
+            self.assertEqual(set(hashes), set(expected))
+            (cache / "common.tgz").write_bytes(b"stale")
+            assets["populate_assets"](cache, expected, fill_missing=True, download=download)
+            self.assertEqual(len(calls), 1)
+            with self.assertRaisesRegex(ValueError, "asset set changed"):
+                assets["stage"](cache, expected, approved, Path(tmp) / "second")
+
     def test_local_managed_cua_is_dual_abi_and_distinct_from_ci(self):
         source = "a" * 40
         env = dict(DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")

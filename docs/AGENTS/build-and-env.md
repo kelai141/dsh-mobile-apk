@@ -563,7 +563,7 @@ Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/act
 bash scripts/source-build/build-managed-cua-local.sh --work-dir /tmp/dsh-cua --abi both
 ```
 
-- `--abi` 也接受 `x86_64`、`arm64`。脚本从当前 HEAD 创建独立的 Linux 浅检出，每个 ABI 单独构建。工作目录放在仓外，WSL 推荐使用 ext4。快照阶段在各自检出的 `.deploy-tmp/snapshot-013/<abi>/stage` 中执行，避免与同机其他构建共用解压目录。
+- `--abi` 也接受 `x86_64`、`arm64`。脚本从当前 HEAD 创建独立的 Linux 浅检出，每个 ABI 单独构建。工作目录放在仓外，路径避免空格与 shell 特殊字符，WSL 推荐使用 ext4。快照阶段在各自检出的 `.deploy-tmp/snapshot-013/<abi>/stage` 中执行，避免与同机其他构建共用解压目录。
 - 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与 RC2 锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
 - 专用测试身份为 `0.15.0-preview-cua-local94`、versionCode 94、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 managed-rc2，快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
 - 产物位于本次 `managed-local94.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。

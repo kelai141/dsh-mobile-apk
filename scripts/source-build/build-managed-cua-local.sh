@@ -19,10 +19,10 @@ while (($#)); do
     --help|-h) usage; exit 0 ;;
     --abi) abi=${2:?missing ABI} ;;
     --work-dir) work=$(realpath -m -- "${2:?missing work directory}") ;;
-    --upstream) upstream=$(realpath -m -- "${2:?missing upstream}") ;;
-    --bases) bases=$(realpath -m -- "${2:?missing bases}") ;;
-    --assets) assets=$(realpath -m -- "${2:?missing assets}") ;;
-    --loaders) loaders=$(realpath -m -- "${2:?missing loader directory}") ;;
+    --upstream) upstream=${2:?missing upstream} ;;
+    --bases) bases=${2:?missing bases} ;;
+    --assets) assets=${2:?missing assets} ;;
+    --loaders) loaders=${2:?missing loader directory} ;;
     --publication-map) map=$(realpath -e -- "${2:?missing publication map}") ;;
     *) die "unknown option $1" ;;
   esac
@@ -35,12 +35,16 @@ case "$abi" in
 esac
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 [[ -n "$work" && "$work" != / && "$work/" != "$root/"* ]] || die "select an external --work-dir"
-upstream=${upstream:-"$work/upstream"}
-bases=${bases:-"$work/inputs"}
-assets=${assets:-"$work/npm"}
-loaders=${loaders:-"$work/loaders"}
-for path in "$upstream" "$bases" "$assets" "$loaders"; do
+# The snapshot builder interpolates its own working paths in shell pipelines.
+[[ "$work" =~ ^[-[:alnum:]_./]+$ ]] || die 'use a work directory without spaces or shell metacharacters'
+upstream=$(realpath -m -- "${upstream:-$work/upstream}")
+bases=$(realpath -m -- "${bases:-$work/inputs}")
+assets=$(realpath -m -- "${assets:-$work/npm}")
+loaders=$(realpath -m -- "${loaders:-$work/loaders}")
+[[ -e "$upstream" || "$upstream/" != "$root/"* ]] || die 'cannot clone the upstream inside the source checkout'
+for path in "$work" "$bases" "$assets" "$loaders"; do
   [[ "$path/" != "$root/"* ]] || die "input cache inside source checkout: $path"
+  [[ "$path/" != "$upstream/"* ]] || die "write path inside read-only Harness checkout: $path"
 done
 for flag in GITHUB_ACTIONS DSH_RC2_PREVIEW_2 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93; do
   [[ ${!flag:-} != true ]] || die "cannot mix local CUA with $flag"
@@ -73,7 +77,7 @@ ndk=$(node -p 'require("./native/phone-control-core/build-config.json").ndk.vers
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
 [[ -s "$ANDROID_NDK_HOME/source.properties" ]] || die "missing Android NDK $ndk"
 rustc -V
-node --test scripts/source-build/prepare-harness-rc2.test.mjs
+env -u DSH_CANDIDATE_VERSION node --test scripts/source-build/prepare-harness-rc{1,2,4}.test.mjs
 python3 -B scripts/source-build/test_verify_rc1_apk.py
 if [[ ! -e "$upstream" ]]; then
   git clone --single-branch --depth=1 --branch "dsh-v$DSH_CANDIDATE_VERSION" \
@@ -154,8 +158,9 @@ for target in "${targets[@]}"; do (
   node "$run/source/$plugin/cua-rc2/stage.mjs" --out "$PWD" --screen virtual-1 --managed
   chmod +x gradlew
   ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
-  mapfile -t dirs < <(node -e 'for (const dir of require("./scripts/plugin-dirs.json").dirs) if (require("./" + dir + "/package.json").scripts?.build) console.log(dir)')
-  ((${#dirs[@]})) || die 'no plugin build list'
+  build_dirs=$(node -e 'for (const dir of require("./scripts/plugin-dirs.json").dirs) if (require("./" + dir + "/package.json").scripts?.build) console.log(dir)')
+  [[ -n "$build_dirs" ]] || die 'no plugin build list'
+  mapfile -t dirs <<< "$build_dirs"
   for dir in "${dirs[@]}"; do
     node scripts/source-build/install-project-dependencies.mjs "$dir" .deploy-tmp/source-build/plugin-lock-resolution-build.json
     npm --prefix "$dir" run build
