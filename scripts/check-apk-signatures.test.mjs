@@ -118,7 +118,12 @@ test('Gradle debug and release variants explicitly use the all-schemes signing c
   const gradle = readFileSync(gradlePath, 'utf8')
   const signing = /create\("repoDebug"\)\s*\{([\s\S]*?)\n\s*\}/.exec(gradle)?.[1] ?? ''
   for (const scheme of ['V1', 'V2', 'V3']) assert.match(signing, new RegExp(`enable${scheme}Signing\\s*=\\s*true`))
-  assert.match(gradle, /release\s*\{\s*isMinifyEnabled\s*=\s*false\s*signingConfig\s*=\s*signingConfigs\.getByName\("repoDebug"\)/)
+  const release = /^\s*release\s*\{([\s\S]*?)^\s*\}/m.exec(gradle)?.[1] ?? ''
+  assert.deepEqual(release.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('//')), [
+    'isMinifyEnabled = true',
+    'proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")',
+    'signingConfig = signingConfigs.getByName("repoDebug")',
+  ])
   assert.match(gradle, /debug\s*\{\s*signingConfig\s*=\s*signingConfigs\.getByName\("repoDebug"\)/)
 })
 // ─── 期望证书的独立锚（issue #1031 的另一半）────────────────────────────────

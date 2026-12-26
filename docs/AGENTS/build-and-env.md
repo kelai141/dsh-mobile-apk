@@ -555,6 +555,10 @@ Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/act
 
 仅在最终 main 首次单独新增 `ci/candidates/rc2-arm64-cua-v93.request`（固定一行 `rc2-arm64-managed-code93`）时触发。前置检查必须在 LFS 之前确认实际 checkout SHA、main 推送、前一提交为第一父提交、无历史请求、无其他文件改动，且仅 Actions 第一次运行（拒绝 rerun）；拒绝其他安装号/后缀/ABI/引擎或混用 code91/92 参数，也不开放手动重放。本次使用 `0.15.0-preview-cua-test93` / code93 / ARM64、RC2 managed 入口及历史 v1/v2/v3 签名；最终 APK 验证真实 Manifest typed bool、两个打包 profile、实际包入口与官方依赖。仅上传 APK、证明、SHA256SUMS；不发 Release。包内证明不等价于 ARM64 真机验收。 若首次工作流在上传前失败或被取消，原请求仍被消耗；不得 rerun、删后重加或挪用 code92 的恢复入口。如确需出包，另经审批新增绑定修复后精确主干的独立一次性恢复请求。
 
+### APK 依赖裁剪
+
+Gradle 的 release 构建通过 R8 移除不可达的依赖代码。使用 `proguard-android.txt` 并关闭混淆，`app/proguard-rules.pro` 保留整个壳包、Shizuku API 和 Binder 接口，避免 WebView 回调、反射、JNI 及独立进程入口被重命名或移除。新增通过字符串查找的库入口时要补齐保留规则，并在非 debuggable APK 上验证。debug 构建不裁剪。两种构建继续使用原有签名配置，最终按每个 APK 核验签名和真实证书。
+
 ### 快照裁剪边界
 
 归档前只在构建暂存区操作。`scripts/snapshot-config/slim.json` 的 `treeDelete` 包括 CMake 4.4 离线帮助和两套 Termux 已安装的自测程序。保留 CMake 模块和模板，删完夹具再刷新 `usr/.dsh-shebang-scripts.txt`。
