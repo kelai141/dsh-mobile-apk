@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.archivers.tar.TarConstants
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.tukaani.xz.BasicArrayCache
 import org.tukaani.xz.ResettableArrayCache
@@ -459,7 +460,16 @@ object SnapshotExtractor {
     limits: Limits,
     verifyEnd: Boolean = false,
   ): Long {
-    val tar = TarArchiveInputStream(stream)
+    // Commons Compress normally skips to a 10 KiB boundary after the two
+    // end records and tolerates a missing second record. Neither is safe for
+    // verifying the APK writer's zero padding on a non-seekable decoder.
+    val tar = if (verifyEnd) object : TarArchiveInputStream(stream, TarConstants.DEFAULT_RCDSIZE) {
+      override fun readRecord(): ByteArray {
+        val record = super.readRecord() ?: throw java.io.EOFException("missing snapshot tar end record")
+        if (isAtEOF && !isEOFRecord(record)) throw IOException("unexpected data after snapshot tar")
+        return record
+      }
+    } else TarArchiveInputStream(stream)
     var primary: Throwable? = null
     try {
       val bytes = extractEntries(tar, dest, totalBytes, onProgress, runtimeRoot, limits)

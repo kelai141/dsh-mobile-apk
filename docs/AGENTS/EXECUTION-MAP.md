@@ -2708,7 +2708,9 @@ During a C rootfs candidate handoff, the Linux host adapter hashes the retained 
 
 For file-backed Linux assets, LinuxAssetExtractor opens LinuxXzInputStream before applying the existing tar entry checks. The reader duplicates the verified archive descriptor and decodes through the packaged dsh_linux_xz library. When a block requires more native memory than allowed, the Java decoder resumes at the same decoded offset. Invalid archive bytes propagate to the existing installation failure path.
 
-内嵌快照经摘要、空间和事务预检后，`EngineManager.extractSnapshotTo` 将 APK 内的 STORED 条目交给 `SnapshotExtractor.extractBundled`。单流单块优先从该条目的偏移和长度直接解码，`LinuxXzInputStream.openSnapshot` 和 `native/linux-asset-codec` 将读取限制在条目范围内。快照的原生与 Java 解码器都按每个解码器 72 MiB 限制字典和解码状态，独立 Linux 归档的原生上限仍为 64 MiB。库不可用或首块原生字典超限时在写入前改用 Java，Java 仍超限则拒绝。多块按真实块数、核心和可用堆限制线程。所有路径都经过同一套 tar 边界检查，APK 解码读完末尾填充。启用开发日志后可在 `boot-phase-trace.log` 的 `snapshotExtract` 行核对实际解码模式、线程数和耗时。
+内嵌快照经摘要、空间和事务预检后，`EngineManager.extractSnapshotTo` 将 APK 内的 STORED 条目交给 `SnapshotExtractor.extractBundled`。单流单块优先从该条目的偏移和长度直接解码，`LinuxXzInputStream.openSnapshot` 和 `native/linux-asset-codec` 将读取限制在条目范围内。快照的原生与 Java 解码器都按每个解码器 72 MiB 限制字典和解码状态，独立 Linux 归档的原生上限仍为 64 MiB。库不可用或首块原生字典超限时在写入前改用 Java，Java 仍超限则拒绝。多块按真实块数、核心和可用堆限制线程。启用开发日志后可在 `boot-phase-trace.log` 的 `snapshotExtract` 行核对实际解码模式、线程数和耗时。
+
+设备和 `scripts/check-snapshot-decode.mjs` 都按 512 字节读取 tar 记录，要求两条完整的全零结束记录，随后只允许最多 1 MiB 零填充，并读到 XZ 校验尾部。不得让归档库按默认的 10 KiB 块跳过未经检查的填充。普通构建和源码工作流补齐 pnpm 后的归档均使用 `--sort=name` 固定目录项顺序。
 
 For CRC64 streams whose first block declares both sizes, liblzma uses up to four decoder threads with a 48 MiB threading budget and a 64 MiB hard limit. Other XZ layouts retain the single-threaded decoder.
 

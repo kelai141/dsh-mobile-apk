@@ -136,6 +136,9 @@ test('builder archives tar and xz as two stages that each report their own exit 
   // 正向：两段都在，且各自取退出码、非 0 必须中止
   assert.match(code, /tar\s+-c[^\n]*>\s*"\$\{wslPath\(archiveTar\)\}"/, 'tar 段必须落中间件并以自己的退出码为准')
   assert.match(code, /tar\s+-c[^\n]*--sort=name usr home\/\.dsh home\/\.gitconfig/, '归档目录顺序必须固定')
+  const sourceBuild = readFileSync(join(ROOT, '.github', 'workflows', 'build-apk-source.yml'), 'utf8')
+  assert.match(sourceBuild, /^\s*tar\s+-c[^\n]*--sort=name usr home\/\.dsh home\/\.gitconfig/m,
+    '源码构建补齐 pnpm 后重新打包时也必须固定目录顺序')
   assert.match(code, /shStatus\(`[^`]*archiveTar/, 'tar 段必须经 shStatus 取状态（sh() 只看抛不抛异常）')
   assert.match(code, /xz\s+-T\$\{XZ_THREADS\}[^\n]*-c[^\n]*archiveTar/, 'xz 段必须单读中间件再压')
   assert.match(code, /tarRun\.status\s*!==\s*0/, 'tar 非 0 必须显式中止')

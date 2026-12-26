@@ -314,6 +314,41 @@ class SnapshotExtractorTest {
   }
 
   @Test
+  fun tarEndRecordsAndAdjacentPaddingAreNotSilentlySkipped() {
+    val root = Files.createTempDirectory("snapshot-tar-end").toFile()
+    try {
+      fun checkTail(tail: ByteArray, accepted: Boolean) {
+        val apk = File(root, "fixture.apk")
+        org.apache.commons.compress.compressors.xz.XZCompressorOutputStream(apk.outputStream()).use {
+          it.write(tail)
+        }
+        val source = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+        val bundled = runCatching {
+          SnapshotExtractor.extractBundled(source, apk.length(), File(root, "stage"), { _, _ -> }, root)
+        }
+        val sequential = runCatching {
+          apk.inputStream().use { SnapshotExtractor.extract(it, apk.length(), root, { _, _ -> }) }
+        }
+        for (result in listOf(bundled, sequential)) {
+          if (accepted) result.getOrThrow()
+          else assertTrue("invalid tar trailer accepted: ${tail.size}", result.exceptionOrNull() is java.io.IOException)
+        }
+      }
+      // Two empty 512-byte records terminate an empty archive. The reader must
+      // not skip the following bytes up to Commons Compress's 10 KiB boundary.
+      checkTail(ByteArray(1024), true)
+      checkTail(ByteArray(10240), true)
+      checkTail(ByteArray(1025).apply { this[1024] = 42 }, false)
+      checkTail(ByteArray(10240).apply { this[1024] = 42 }, false)
+      checkTail(ByteArray(1024).apply { this[512] = 42 }, false)
+      checkTail(ByteArray(1023), false)
+      checkTail(ByteArray(512), false)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
   fun bundledIndexReadCanRecoverOnceBeforeWriting() {
     val root = Files.createTempDirectory("snapshot-xz-index").toFile()
     try {
