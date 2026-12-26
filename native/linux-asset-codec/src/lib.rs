@@ -6,6 +6,9 @@ use std::io::{self, BufRead};
 
 const DECODER_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
 const THREADING_MEMORY_LIMIT: u64 = 48 * 1024 * 1024;
+// The APK writer uses a 64 MiB dictionary. Decoder state is additional to that
+// dictionary. Do not raise the memory cap for downloaded Linux assets.
+const SNAPSHOT_MEMORY_LIMIT: u64 = 72 * 1024 * 1024;
 
 fn sized_crc64_blocks(header: &[u8]) -> bool {
     // An XZ block can be decoded in parallel only if its header advertises both sizes.
@@ -17,8 +20,12 @@ fn sized_crc64_blocks(header: &[u8]) -> bool {
         && Check::Crc64.is_supported()
 }
 
-fn decoder<R: BufRead>(mut reader: R) -> io::Result<XzDecoder<R>> {
-    let stream = if sized_crc64_blocks(reader.fill_buf()?) {
+fn decoder<R: BufRead>(mut reader: R, snapshot: bool) -> io::Result<XzDecoder<R>> {
+    let stream = if snapshot {
+        // Only the verified, single-block APK asset takes this path. There is
+        // no second block to decode in parallel.
+        Stream::new_stream_decoder(SNAPSHOT_MEMORY_LIMIT, TELL_UNSUPPORTED_CHECK)?
+    } else if sized_crc64_blocks(reader.fill_buf()?) {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u32);
         MtStreamBuilder::new()
             .threads(threads)
@@ -55,12 +62,35 @@ mod tests {
             let bytes = out.finish().unwrap();
             assert_eq!(sized_crc64_blocks(&bytes), i == 1);
             let mut decoded = Vec::new();
-            decoder(bytes.as_slice())
+            decoder(bytes.as_slice(), false)
                 .unwrap()
                 .read_to_end(&mut decoded)
                 .unwrap();
             assert_eq!(decoded, source);
         }
+    }
+
+    #[test]
+    fn snapshot_reader_is_bounded_to_the_zip_entry() {
+        let body = b"snapshot\0".repeat(4096);
+        let mut enc = XzEncoder::new(Vec::new(), 1);
+        enc.write_all(&body).unwrap();
+        let mut apk = enc.finish().unwrap();
+        let size = apk.len() as u64;
+        apk.extend_from_slice(b"unrelated APK entry");
+        let mut input = apk.as_slice();
+        let mut output = Vec::new();
+        decoder(io::BufReader::new(input.by_ref().take(size)), true)
+            .unwrap()
+            .read_to_end(&mut output)
+            .unwrap();
+        assert_eq!(body, output);
+        assert_eq!(input, b"unrelated APK entry");
+        let truncated = io::BufReader::new(apk.as_slice().take(size - 1));
+        assert!(decoder(truncated, true)
+            .unwrap()
+            .read_to_end(&mut Vec::new())
+            .is_err());
     }
 
     #[test]
@@ -82,20 +112,21 @@ mod tests {
 mod android {
     use super::decoder;
     use jni::objects::{JByteBuffer, JObject};
-    use jni::sys::jint;
+    use jni::sys::{jint, jlong};
     use jni::JNIEnv;
     use liblzma::bufread::XzDecoder;
     use std::fs::File;
     use std::io::{self, BufReader, Read};
     use std::os::fd::FromRawFd;
 
-    type Reader = XzDecoder<BufReader<File>>;
+    type Reader = XzDecoder<BufReader<io::Take<File>>>;
 
     #[no_mangle]
     pub extern "system" fn Java_com_dsharnessmobile_shell_LinuxXzInputStream_openNative(
         mut env: JNIEnv,
         owner: JObject,
         fd: jint,
+        snapshot_length: jlong,
     ) {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             // The caller keeps its descriptor open until this independent ownership is established.
@@ -104,7 +135,14 @@ mod android {
                 return Err(io::Error::last_os_error().into());
             }
             let file = unsafe { File::from_raw_fd(copy) };
-            let reader = decoder(BufReader::with_capacity(64 * 1024, file))?;
+            let length = match snapshot_length {
+                0 => u64::MAX, // A standalone Linux archive owns the entire file.
+                n => u64::try_from(n)?,
+            };
+            let reader = decoder(
+                BufReader::with_capacity(64 * 1024, file.take(length)),
+                snapshot_length != 0,
+            )?;
             // The private long field belongs to this object and is accessed only by synchronized methods.
             unsafe {
                 env.set_rust_field(&owner, "nativeState", reader)?;

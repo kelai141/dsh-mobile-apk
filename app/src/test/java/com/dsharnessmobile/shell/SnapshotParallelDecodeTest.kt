@@ -34,7 +34,7 @@ import org.tukaani.xz.XZInputStream
  *  3. **单线程路径逐字节不变**：`extract` 走的是改造前的代码，既有行为必须原样。
  *
  * ── 夹具为什么是「多个 xz stream」而不是「一个 stream 多个 block」──
- * 生产快照是 **1 stream / 34 blocks**（构建链用 `xz -T` 压出多块流）。但
+ * 多块快照可由构建链的 `xz -T` 产生，最终注入后的单块归档另测。但
  * `XZCompressorOutputStream`（JVM 侧压缩器）只能产出**单块流**，无法在测试里构造多块。
  * 好在 `SeekableXZInputStream` 的 `getBlockCount()` 对**多 stream** 同样逐流计数
  * （每个 stream 一个 block），而 `seekToBlock(i)` 的语义完全相同——本测试实测：
@@ -126,6 +126,32 @@ class SnapshotParallelDecodeTest {
   }
 
   // ── 1. 字节等价（本改动的核心判据）──────────────────────────────────────────
+
+  @Test
+  fun bundledMultiStreamRespectsItsBlockCountAndReadsPastTheFirstStream() {
+    val tar = tarBytes()
+    val compressed = multiStreamXz(tar, pieces = 2)
+    val root = Files.createTempDirectory("bundled-xz-streams").toFile()
+    try {
+      val apk = File(root, "test.apk").apply { writeBytes(ByteArray(57) + compressed + ByteArray(83)) }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 57L, compressed.size.toLong())
+      val result = SnapshotExtractor.extractBundled(
+        source, compressed.size.toLong(), File(root, "stage"), { _, _ -> }, root,
+        plan = SnapshotExtractor.ParallelPlan(4),
+      )
+      assertEquals(SnapshotExtractor.ExtractResult.MODE_PARALLEL, result.mode)
+      assertEquals(2, result.threads)
+      assertTrue(result.bytes > 0L)
+      val sequential = SnapshotExtractor.extractBundled(
+        source, compressed.size.toLong(), File(root, "second"), { _, _ -> }, root,
+        plan = SnapshotExtractor.ParallelPlan.SINGLE,
+      )
+      assertEquals(SnapshotExtractor.ExtractResult.MODE_SEQUENTIAL, sequential.mode)
+      assertEquals(result.bytes, sequential.bytes)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
 
   @Test
   fun parallelDecodeProducesByteIdenticalOutputToSequentialDecode() {
@@ -587,13 +613,37 @@ class SnapshotParallelDecodeTest {
   }
 
   @Test
+  fun bundledIndexCancellationAndCorruptionDoNotReopenTheAsset() {
+    val root = Files.createTempDirectory("bundled-xz-no-retry").toFile()
+    try {
+      for (failure in listOf(
+        java.io.InterruptedIOException("cancel"),
+        java.nio.channels.ClosedByInterruptException(),
+        java.io.EOFException("truncated"),
+        org.tukaani.xz.CorruptedInputException("corrupt"),
+      )) {
+        var opens = 0
+        val source = SnapshotSeekableSource { opens++; throw failure }
+        val result = runCatching {
+          SnapshotExtractor.extractBundled(source, 1L, root, { _, _ -> }, root)
+        }
+        assertTrue(result.exceptionOrNull() === failure)
+        assertEquals(1, opens)
+      }
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
   fun cancellationFatalWorkerFailureAndArchiveLimitsNeverBecomeASequentialRetry() {
     val multi = multiStreamXz(tarBytes(), pieces = 3)
     val file = writeTemp(multi)
     val dest = Files.createTempDirectory("xz-no-retry").toFile()
     try {
       for (failure in listOf(java.util.concurrent.CancellationException("cancel"),
-        java.io.InterruptedIOException("cancel"), OutOfMemoryError("injected"))) {
+        java.io.InterruptedIOException("cancel"), java.io.EOFException("truncated"),
+        org.tukaani.xz.CorruptedInputException("corrupt"), OutOfMemoryError("injected"))) {
         var callerOpens = 0
         val source = SnapshotSeekableSource {
           if (Thread.currentThread().name == WORKER_THREAD_NAME) throw failure

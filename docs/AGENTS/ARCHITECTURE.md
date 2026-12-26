@@ -80,7 +80,7 @@
 | EngineAuth.kt / EngineEndpoint.kt | 仅对已确认的本地端点交换登录状态。同代同端口共享在途结果，最长等待 8.5 秒，调用者中断不会取消其他等待者 | EngineService、EngineProbe、MainActivity、MuxClient |
 | OwnedEngineStop.kt | 停机前记录客体进程身份，按真实经过时间等待退出。中断时保留句柄和未结账本，只有主进程与子代均确认清理后才允许更换端口启动 | EngineManager |
 | UndoGate.kt | 保留配置恢复判据与历史快照。生产看门狗与启动重试均不触发自动回滚，手动重启在确认旧进程已停止后重置重试记录 | EngineStartFlow |
-| SnapshotExtractor.kt | xz tar 流式解压（commons-compress）+ security.android.exec xattr 补章 + zip-slip 防护 | EngineManager、UpdateManager |
+| SnapshotExtractor.kt | 内嵌 XZ 单块用受限的 liblzma 流，多块按堆余量并行解码。共用 tar 落盘、路径边界检查和仅限属主的执行位判定 | EngineManager、UpdateManager |
 | SnapshotTransaction.kt | 工厂刷新与在线更新共用事务 journal/stage/previous；在线事务仅换 usr、冷启动回滚未健康提交，工厂事务保持原契约 | EngineManager、UpdateManager |
 | SnapshotFs.kt / SnapshotFileMode.kt / SnapshotUserData.kt / SnapshotFingerprintPolicy.kt / ProfilePackageManifest.kt | NOFOLLOW文件原语、权限；迁移marker与活动profile配置保留/传输/旧blank seed隔离；未知 `.dsh` 冲突项默认保留；严格内嵌SHA与durable fingerprint准入；profile manifest merge 与快照刷新共用 | SnapshotTransaction、EngineManager |
 | FactoryProfilePatch.kt | 0.14（#214）：profile `cordis.patch.yml` 工厂语义定点纠正（按 id 以工厂为准，退役 disabled 残行清理，用户独有条目不动） | EngineManager、SnapshotTransaction |
@@ -191,7 +191,7 @@ runtime 激活还有一层**工具面**判据：Linux runtime 发布 linux_bash 
 
 | 资产 | 作用 | 消费方 |
 |---|---|---|
-| snapshot.tar.xz | 内嵌 Termux 运行时快照（usr/ + home/；引擎版本以构建输入为准） | SnapshotExtractor（首启解压到 filesDir） |
+| snapshot.tar.xz | 内嵌 Termux 运行时快照（usr/ + home/，引擎版本以构建输入为准） | SnapshotExtractor 首启解压到 `files/.snapshot-stage`，由 SnapshotTransaction 验证后切换 |
 | snapshot.sha256 | 快照指纹（随 ABI/批次变化，现数用 `check-snapshot-fingerprint` 对账） | EngineManager 读取；与 filesDir/.snapshot-fingerprint 比对——指纹翻转触发事务化全量重解压，`snapshotRefreshing` 闸门在刷新期禁止拉引擎 |
 | plugin-hard-manifest.json | 最终注入 snapshot 的精确 Hard `{id,name}` 清单，schema 2 含 profile 来源子集与 `factoryBundles: [{name,version,patchSha256}]` 并绑定归档 SHA-256；字段缺席表示旧资产无法证明 bundle ownership，`[]` 表示可信空选择 | `build-hard-manifest.mjs` 从 final tar 的 web profile bundle 顺序及 app-boot install-first/profile-second 解析位置生成；patch SHA-256 使用 `DSHBNDL1` + 按声明顺序的 UTF-8 路径/长度帧/实际 bytes。online sidecar 仅由 verified stage 与当前 APK可信选择名重算身份，不继承 live HOME/旧 sidecar；marker/.online-snapshot 双 fingerprint 选中；SWAPPING 或缺失/错版时归属动作不执行 |
 | patched/ | 运行时补丁（文件清单与大小见 RUNTIME-PATCHES.md） | EngineManager.applyRuntimePatches()（内容指纹判定，目标包缺席跳过） |

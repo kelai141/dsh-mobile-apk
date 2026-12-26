@@ -123,7 +123,25 @@ internal object SnapshotTransaction {
    * 「请清理空间后重试」这类可直接照做的文案，而不是与归档损坏/ENOSPC 混在同一句
    * 「运行时更新失败」里（§7.2 的 F-7 就是这种「同一句报错多种真因」的形态）。
    */
-  class InsufficientSpaceException(val requiredBytes: Long, message: String) : IOException(message)
+  class InsufficientSpaceException(
+    val requiredBytes: Long, message: String, budget: ExtractionBudget? = null,
+  ) : IOException(message) {
+    private fun mib(bytes: Long) = 1L + (bytes.coerceAtLeast(1L) - 1L) / (1024L * 1024L)
+    val requiredMiB = mib(requiredBytes)
+    val retryMiB = if (budget == null) requiredMiB else budget.retryBytes(requiredBytes)?.let(::mib)
+  }
+
+  /** Rollback releases the stage. Retrying needs both it and the swap reserve again. */
+  class ExtractionBudget(val stageBytes: Long, val preflightBytes: Long) {
+    fun retryBytes(swapBytes: Long): Long? {
+      if (stageBytes <= 0L || preflightBytes <= 0L || swapBytes <= 0L) return null
+      return maxOf(preflightBytes, stageBytes + minOf(swapBytes, Long.MAX_VALUE - stageBytes))
+    }
+  }
+
+  /** Both the preflight and the pre-swap guard can report a temporary space shortage. */
+  fun spaceRefusal(error: Throwable?): InsufficientSpaceException? =
+    generateSequence(error) { it.cause }.take(16).filterIsInstance<InsufficientSpaceException>().firstOrNull()
 
   /**
    * 回滚收尾期「按 staged 重建符号链接」的结果（issue #273 ①）。
@@ -424,6 +442,37 @@ internal object SnapshotTransaction {
   }
 
   /**
+   * Only a complete manifest for these exact APK bytes can contribute a block
+   * estimate. Older builds and unsupported filesystems keep the XZ-based floor.
+   * Counts include implicit directories, so TAR header compression cannot lower
+   * the space reserved for small files.
+   */
+  internal fun bundledAllocationBytes(
+    manifest: org.json.JSONObject,
+    fingerprint: String,
+    blockSize: Long,
+    measureOverhead: () -> Long,
+  ): Long? {
+    if (blockSize !in 1024L..65536L || (blockSize and (blockSize - 1)) != 0L) return null
+    if (!fingerprint.matches(Regex("[a-f0-9]{64}")) || manifest.opt("fingerprint") != fingerprint ||
+      manifest.opt("schema") != 2 || manifest.opt("complete") != true) return null
+    val stats = manifest.optJSONObject("snapshotStorage") ?: return null
+    fun number(raw: Any?): Long? = when (raw) {
+      is Long -> raw
+      is Int -> raw.toLong()
+      else -> null
+    }
+    val entries = number(stats.opt("entries")) ?: return null
+    val data = number(stats.opt("dataBytes")) ?: return null
+    val bytes = number(stats.optJSONObject("allocatedBytes")?.opt(blockSize.toString())) ?: return null
+    val limits = SnapshotExtractor.Limits.DEFAULT
+    if (entries !in 1L..limits.maxEntries.toLong() || data !in 1L..limits.maxTotalBytes ||
+      bytes !in data..(data + entries * blockSize) || bytes % blockSize != 0L) return null
+    val overhead = measureOverhead().takeIf { it == blockSize } ?: 0L
+    return bytes + entries * overhead
+  }
+
+  /**
    * Pre-extraction space budget combining staged extraction output, narrowed profiles backup,
    * and metadata slack so ENOSPC aborts before writing any stage files.
    */
@@ -652,6 +701,8 @@ internal object SnapshotTransaction {
     purpose: Purpose = Purpose.FACTORY,
     priorFingerprint: String = "",
     baseFingerprint: String = "",
+    /** Affects only the retry hint. The live space check still excludes the allocated stage. */
+    extractionBudget: ExtractionBudget? = null,
     /** Fault-injection seam for preservation; appended to keep existing positional arguments stable. */
     preserveCopy: (File, File) -> Unit = { from, to -> Files.copy(from.toPath(), to.toPath(), REPLACE_EXISTING) },
   ): List<String> {
@@ -693,7 +744,7 @@ internal object SnapshotTransaction {
       val preserved = preservedBytes(stagedProfiles, liveProfiles, userFacingFiles)
       val required = backupBytes + preserved + backupBytes / 4 + 64L * 1024L * 1024L
       val refusal = spaceCheck(required)
-      if (refusal != null) throw InsufficientSpaceException(required, refusal)
+      if (refusal != null) throw InsufficientSpaceException(required, refusal, extractionBudget)
     }
     val previous = previousRoot(filesDir)
     // 预检必须在**动第一棵树之前**：这里失败 = 本次刷新干净失败（live 未动、可重试），
@@ -2414,5 +2465,19 @@ internal object SnapshotTransaction {
     marker.restoring?.let { append("restoring=").append(it).append('\n') }
     for (entry in marker.restored) append("restored=").append(entry).append('\n')
     if (marker.rollbackComplete) append("rollbackComplete=true\n")
+  }
+
+  /** The optional preflight must not allocate an arbitrary asset on small heaps. */
+  internal fun readAllocationManifest(asset: java.io.InputStream): org.json.JSONObject {
+    val maxBytes = 512 * 1024
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+      val n = asset.read(buffer, 0, minOf(buffer.size, maxBytes - output.size() + 1))
+      if (n < 0) break
+      if (n == 0 || n > maxBytes - output.size()) throw IOException("invalid snapshot allocation manifest size")
+      output.write(buffer, 0, n)
+    }
+    return org.json.JSONObject(output.toString("UTF-8"))
   }
 }

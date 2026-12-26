@@ -1005,20 +1005,36 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             // 有了码，boot-fail.log 的一行就说清「是哪一类失败」，不必翻栈。
             val refreshCause = activity.engineManager.lastRefreshFailure
             // issue #921：真因码与「未归类」必须渲染成不同字符串（不再共用一个兜底值）。
-        val refreshCode = EngineManager.refreshFailureLabel(
-            activity.engineManager.lastRefreshFailureCode,
-            activity.engineManager.lastRefreshFailureUnclassified,
-        )
-            activity.engineManager.lastStartRefusalCode = refreshCause?.let {
+            val refreshCode = EngineManager.refreshFailureLabel(
+              activity.engineManager.lastRefreshFailureCode,
+              activity.engineManager.lastRefreshFailureUnclassified,
+            )
+            val refusalCode = refreshCause?.let {
               activity.engineManager.startupExceptionCode(it)
             } ?: EngineManager.REFUSAL_RUNTIME_UNAVAILABLE
+            activity.engineManager.lastStartRefusalCode = refusalCode
             LogCollector.writeBootFail(
               activity, refreshCode,
               "内嵌运行时快照解压/写入失败（refreshSnapshot 返回 false，code=" + refreshCode + "）"
                 + (refreshCause?.let { " cause=" + it.javaClass.name + ": " + (it.message ?: "无消息") } ?: ""),
               refreshCause,
             )
-            reportSnapshotRefreshFailure(generation)
+            if (refusalCode == EngineManager.REFUSAL_STORAGE_FULL) {
+              // Only the local boot record is safe when the volume is full.
+              val retryMiB = SnapshotTransaction.spaceRefusal(refreshCause)?.retryMiB
+              activity.runOnUiThread {
+                if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+                activity.applyGuidePhase(
+                  GuidePhase.Error,
+                  UiText.t(activity, "存储空间不足", "Low storage"),
+                  if (retryMiB != null) activity.getString(R.string.ds_start_snapshot_space, retryMiB)
+                  else activity.getString(R.string.ds_start_storage_full),
+                )
+                activity.showGuide()
+              }
+            } else {
+              reportSnapshotRefreshFailure(generation)
+            }
             return@Thread
           }
           activity.clearEngineWebViewCache("snapshot-refreshed")
