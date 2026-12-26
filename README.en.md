@@ -42,7 +42,7 @@ Screenshots come from real task runs.
 
 | Item | Requirement |
 |---|---|
-| OS | Android 8.0 and above |
+| OS | RC2 builds on this branch require Android 9 (API 28) or later. For existing releases, see their release notes. |
 | Download size | about 150-160 MB, Wi-Fi recommended |
 | Root | not required (optional Shizuku unlocks advanced device control) |
 

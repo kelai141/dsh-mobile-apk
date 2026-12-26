@@ -95,9 +95,8 @@ android {
     applicationId = "com.dsharnessmobile.shell"
     // Koffi 3.2.1 requires getentropy@LIBC_P on both supported ABIs.
     minSdk = 28
-    // targetSdk 34: Android 15+ forbids exec of app-data ELF for targetSdk 35+
-    // (the embedded engine, bash, and every child command would need linker64
-    // wrappers); 34 keeps native exec working on Android 15/16 devices.
+    // Android 15+ blocks app-data ELF execution for targetSdk 35+. Keep 34 so
+    // the engine, bash and child commands can run without linker64 wrappers.
     targetSdk = 34
     // 公开预览版使用 85，以同一签名覆盖此前的测试包（最高已知为 84）。
     // 本地测试可通过 -PversionCode=<n> 覆盖，发布使用默认值。

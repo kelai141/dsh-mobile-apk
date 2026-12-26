@@ -86,7 +86,7 @@
 
 ## 手机会话面板（按上游组件探测）
 
-快照仍使用 DSH 0.2.2-rc.3。没有官方会话按钮时，`dsh-client-ui-responsive/src/client/mobile/top-bar-fold.ts` 继续执行原折叠和返回路径。不要仅按包版本移除“更多选项”。
+默认快照采用 DSH 0.3.0-rc.2。没有官方会话按钮时，`dsh-client-ui-responsive/src/client/mobile/top-bar-fold.ts` 继续执行原折叠和返回路径。不要仅按包版本移除“更多选项”。
 
 0.3.0-rc.1 的 `@deepseek-ai/dsh-client-ui-session-panel` 通过 `apply` 在 `conversation.session.header.utilities` 和 `conversation.chat.aside` 注册按钮、卡片；未提供单独的组件导出，`sessionPanelActivities` 对插件仅开放来源注册。手机侧 `session-panel.ts`、`session-panel.css.ts` 只改这两个既有节点的布局，按按钮的 `aria-controls` 找本会话卡片，不搬动 React 节点。沿用官方活动图标槽位及数值（rc.1 的 `--digits`），不从含历史项的分组标题推算。升级时复查该标记及原生计数语义。
 
