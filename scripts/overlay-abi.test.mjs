@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { overlayForAbi } from './lib/overlay-abi.mjs'
@@ -6,6 +7,15 @@ import { candidateLock, rc2 } from './source-build/harness-candidate.mjs'
 
 const read = file => JSON.parse(readFileSync(new URL('./' + file, import.meta.url), 'utf8'))
 const overlay = read('snapshot-config/engine-overlay.json')
+
+test('production fixtures identify the complete default overlay before ABI selection', () => {
+  const manifest = read('patches/tests/fixtures/manifest.json')
+  const input = manifest.capture.sourceManifestSha256
+    ? '../.deploy-tmp/source-build/engine-overlay.original.json'
+    : './snapshot-config/engine-overlay.json'
+  const bytes = readFileSync(new URL(input, import.meta.url))
+  assert.equal(manifest.capture.overlaySha256, createHash('sha256').update(bytes).digest('hex'))
+})
 
 test('both production ABIs select only their own binary, without mutating the default', () => {
   const contract = read('contract.json')
