@@ -41,6 +41,14 @@ test('multiline selection and clipped visual viewport use the actual visible edg
   assert.equal(place(patched,{line:rect(115,20),selection:rect(115,130),viewport}).top,'83px')
   assert.equal(place(patched,{line:rect(600,20),viewport}).visibility,'hidden')
 })
+test('clipping the chat by a pixel does not flip the native toolbar side',()=>{
+  const viewport = {offsetLeft:0,width:400,offsetTop:0,height:800}
+  for (const bottom of [699,700,701]) {
+    const opts = {line:rect(40,20),selection:rect(40,660),bottom,viewport}
+    assert.equal(place(patched,opts).top,'38px')
+    assert.equal(place(patched,{...opts,selection:rect(40,740)}).top,(bottom-44)+'px')
+  }
+})
 test('original ownership/rect anchor and idempotence; upstream drift fails loudly',()=>{
   assert.ok(patch.check(patched))
   assert.equal(patch.apply(patched),patched)
