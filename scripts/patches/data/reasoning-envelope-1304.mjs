@@ -364,7 +364,7 @@ export function patchReasoningResponses(source) {
 export function patchReasoningAnthropic(source) {
   let out = readClaudeSeal.toString() + '\n' + source
   out = replace(out, 'thinkingSignature: event.content_block.signature ?? "",',
-    'thinkingSignature: event.content_block.signature ?? "",\n                            dshSealed: JSON.stringify(event.content_block),')
+    'thinkingSignature: event.content_block.signature ?? "",\n                            dshSealed: JSON.stringify({ ...event.content_block, thinking: event.content_block.thinking ?? "", signature: event.content_block.signature ?? "" }),')
   out = replace(out, 'thinking: "[Reasoning redacted]",', 'thinking: "",')
   out = replace(out, 'thinkingSignature: event.content_block.data,',
     'thinkingSignature: event.content_block.data,\n                            dshSealed: JSON.stringify(event.content_block),')
@@ -378,8 +378,11 @@ export function patchReasoningAnthropic(source) {
   out = replace(out, '// Redacted thinking: pass the opaque payload back as redacted_thinking',
     `if (block.dshSealed !== undefined) {
                         const sealed = readClaudeSeal(block.dshSealed);
-                        blocks.push(sealed);
-                        continue;
+                        if (sealed.type === "redacted_thinking" || sealed.signature.trim().length > 0
+                            || (allowEmptySignature && sealed.thinking.trim().length > 0)) {
+                            blocks.push(sealed);
+                            continue;
+                        }
                     }
                     // Redacted thinking: pass the opaque payload back as redacted_thinking`)
   return out
