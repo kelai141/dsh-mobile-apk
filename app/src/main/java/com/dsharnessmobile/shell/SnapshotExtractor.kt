@@ -140,6 +140,9 @@ fun interface SnapshotSeekableSource {
 object SnapshotExtractor {
 
   private const val TAG = "dsh-snap"
+  // XZ for Java accepts KiB. Allow preset 9's 64 MiB dictionary plus decoder
+  // state, including when the native decoder cannot handle the first block.
+  private const val XZ_MEMORY_KIB = 72 * 1024
 
   /** 并行解码的块内分片大小（有界队列的单元）。 */
   private const val CHUNK_BYTES = 512 * 1024
@@ -294,21 +297,9 @@ object SnapshotExtractor {
     // 启动失败时走的那条（真机 logcat 实证：XZCompressorInputStream.read 抛 CorruptedInputException）。
     // 不关流的后果不是「泄漏一点点」：xz 解码器持有 native 级缓冲，且调用方在刷新事务里会立刻重试，
     // 每次启动都叠一次。
-    val xz = XZCompressorInputStream(input)
-    val tar = TarArchiveInputStream(xz)
-    var primary: Throwable? = null
-    try {
-      return extractEntries(tar, dest, totalBytes, onProgress, runtimeRoot, limits)
-    } catch (t: Throwable) {
-      primary = t
-      throw t
-    } finally {
-      // 关闭顺序与打开顺序相反（tar 先关：它可能从 xz 读尾部）。**任一 close 抛异常都不得掩盖
-      // 正在传播的真因**——与 kotlin use{} 的语义对齐（close 异常进 addSuppressed）：
-      // 真机现场的真因是 CorruptedInputException，若被一个 close 异常顶掉，本次修复就白做了。
-      closeKeepingPrimary(tar, primary)
-      closeKeepingPrimary(xz, primary)
-    }
+    val xz = XZCompressorInputStream.builder().setInputStream(input)
+      .setDecompressConcatenated(false).setMemoryLimitKiB(XZ_MEMORY_KIB).get()
+    return extractEntriesFrom(xz, dest, totalBytes, onProgress, runtimeRoot, limits, verifyEnd = true)
   }
 
   /**
@@ -317,7 +308,7 @@ object SnapshotExtractor {
    * Inspect the seekable index before allocating workers or writing any stage files.
    */
   internal fun extractBundled(
-    source: ApkAssetSource,
+    source: SnapshotSeekableSource,
     totalBytes: Long,
     dest: File,
     onProgress: (Long, Long) -> Unit,
@@ -325,10 +316,25 @@ object SnapshotExtractor {
     plan: ParallelPlan = ParallelPlan.production(),
     limits: Limits = Limits.DEFAULT,
   ): ExtractResult {
-    val index = source.open().use { input ->
-      SeekableXZInputStream(input).use { it.streamCount to it.blockCount }
+    val index = try {
+      source.open().use { input ->
+        SeekableXZInputStream(input, XZ_MEMORY_KIB).use { it.streamCount to it.blockCount }
+      }
+    } catch (e: org.tukaani.xz.XZIOException) {
+      // Never reinterpret a corrupt/unsupported index or a memory limit as an I/O retry.
+      throw e
+    } catch (e: IOException) {
+      // No tar data has been written. An intermittent random read failure can
+      // still be recovered by reopening the asset for one sequential pass.
+      val bytes = try {
+        extractSequentialFromSource(source, totalBytes, dest, onProgress, runtimeRoot, limits)
+      } catch (failure: Throwable) {
+        if (failure !== e) failure.addSuppressed(e)
+        throw failure
+      }
+      return ExtractResult(bytes, ExtractResult.MODE_FALLBACK, 1)
     }
-    if (index.first == 1 && index.second == 1) {
+    if (index.first == 1 && index.second == 1 && source is ApkAssetSource) {
       val native = source.openNativeOrNull()
       if (native != null) {
         // No retry on a corrupt stream, file error or failed policy check.
@@ -363,7 +369,9 @@ object SnapshotExtractor {
     val startedMs = android.os.SystemClock.elapsedRealtime()
     try {
       val parallelStream = ParallelXzInputStream(source, plan.threads)
-      val bytes = extractEntriesFrom(parallelStream, dest, totalBytes, onProgress, runtimeRoot, limits)
+      val bytes = extractEntriesFrom(
+        parallelStream, dest, totalBytes, onProgress, runtimeRoot, limits, verifyEnd = source is ApkAssetSource,
+      )
       Log.i(
         TAG,
         "snapshot extract used parallel xz decode threads=" + plan.threads
@@ -389,12 +397,12 @@ object SnapshotExtractor {
    *
    * 为什么不用 [extract]：后者建的是 commons-compress 的 XZCompressorInputStream，
    * 而它**只解第一个 xz stream**（实测：多 stream 输入上读出的字节远少于原始 tar，
-   * 且不报错——静默截断）。生产的 bundled 快照是 1 stream / 34 blocks，两者等价；
+   * 且不报错——静默截断）。单 stream 快照上两者等价；
    * 但并行路径按块解的是**全部块**（跨 stream 也是块），若回退用只解首 stream 的解码器，
    * 就会出现「并行对、回退错」的不一致。故回退与单线程计划一律走
    * org.tukaani.xz.XZInputStream（多 stream 依次解），保证**同一份输入两条路径字节相同**。
    *
-   * [extract] 保持逐行不变：它服务的仍是 bundled 资产那条单 stream 路径。
+   * [extract] 仅适用于约定为单 stream 的输入。APK 还需读完最后的校验与尾部。
    */
   private fun extractSequentialFromSource(
     source: SnapshotSeekableSource,
@@ -406,12 +414,14 @@ object SnapshotExtractor {
   ): Long {
     val seekable = source.open()
     val stream: InputStream = try {
-      org.tukaani.xz.XZInputStream(seekable)
+      org.tukaani.xz.XZInputStream(seekable, XZ_MEMORY_KIB)
     } catch (t: Throwable) {
       try { seekable.close() } catch (_: Throwable) { }
       throw t
     }
-    return extractEntriesFrom(stream, dest, totalBytes, onProgress, runtimeRoot, limits)
+    return extractEntriesFrom(
+      stream, dest, totalBytes, onProgress, runtimeRoot, limits, verifyEnd = source is ApkAssetSource,
+    )
   }
 
   /**
@@ -512,7 +522,7 @@ object SnapshotExtractor {
     val cache = ResettableArrayCache(BasicArrayCache.getDefaultCache())
     return try {
       source.open().use { probe ->
-        SeekableXZInputStream(probe, cache).use { stream -> stream.length().takeIf { it >= 0L } }
+        SeekableXZInputStream(probe, XZ_MEMORY_KIB, cache).use { stream -> stream.length().takeIf { it >= 0L } }
       }
     } catch (_: Throwable) {
       null
@@ -620,7 +630,7 @@ object SnapshotExtractor {
       }
     }
 
-    fun copy(tar: TarArchiveInputStream, target: File) {
+    fun copy(tar: TarArchiveInputStream, target: File, size: Long) {
       prepareParent(target)
       // A read may stop inside the signature, e.g. at a decoder block boundary.
       // Never consult bytes left in the shared array by a previous file.
@@ -631,13 +641,18 @@ object SnapshotExtractor {
         initial += n
       }
       val exec = SnapshotFileMode.isDirectlyExecutable(buffer, initial)
+      var remaining = size - initial
+      if (remaining < 0) throw IOException("snapshot entry exceeds declared size")
       open(target, exec).use { out ->
         if (initial > 0) out.write(buffer, 0, initial)
         while (true) {
           val n = tar.read(buffer)
           if (n < 0) break
+          remaining -= n
+          if (remaining < 0) throw IOException("snapshot entry exceeds declared size")
           out.write(buffer, 0, n)
         }
+        if (remaining != 0L) throw IOException("incomplete snapshot entry")
       }
       if (!posix) {
         target.setReadable(false, false)
@@ -681,13 +696,16 @@ object SnapshotExtractor {
       if (entries > limits.maxEntries) {
         throw IOException("快照归档条目数超限（>" + limits.maxEntries + "），已中止解压")
       }
-      done += entry.size.coerceAtLeast(0)
-      if (done > limits.maxTotalBytes) {
+      // Sparse tar members can expand beyond their stored size; our snapshot
+      // producer never emits them. Account before writing and before adding.
+      if (entry.isSparse || entry.size < 0) throw IOException("unsupported snapshot entry size or sparse file")
+      if (entry.size > limits.maxTotalBytes - done) {
         throw IOException("快照归档解压体量超限（>" + limits.maxTotalBytes + " 字节），已中止解压")
       }
       if (entry.size > limits.maxSingleFileBytes) {
         throw IOException("快照归档单文件超限（" + entry.name + " > " + limits.maxSingleFileBytes + " 字节），已中止解压")
       }
+      done += entry.size
       // 路径穿越防护（2026-08-23 安全审计 CRITICAL 修复）：拒绝绝对路径/../ 越界 /
       // 符号链接逃逸——在线更新快照由明文 HTTP（可篡改）路径提供，此层是沙盒边界。
       val target = resolveEntry(dest, destCanon, entry)
@@ -718,7 +736,7 @@ object SnapshotExtractor {
           java.nio.file.Files.deleteIfExists(target.toPath())
           java.nio.file.Files.createSymbolicLink(target.toPath(), linkPath)
         }
-        else -> writer.copy(tar, target)
+        else -> writer.copy(tar, target, entry.size)
       }
       // done 已在循环头部（上限检查处）累加过 entry.size——这里不再重复累加（#680）：
       // 双倍计数让 8 GiB 总量上限在 4 GiB 就触发，正常快照被误判成解压炸弹。
@@ -739,7 +757,7 @@ object SnapshotExtractor {
    *  - 单块排队上界 = [QUEUE_CHUNKS] × [CHUNK_BYTES] = 2 MiB（worker 阻塞在 put 上背压）；
    *  - 但队列是**每块一份**：块数 × 2 MiB 才是排队总量。原注释只写了 threads × 2 MiB，
    *    漏算了块数，因此并不是「与快照总大小无关」——设备实测正是这样 OOM 的（#1714）；
-   *  - 真正的上界由 [LOOKAHEAD_BLOCKS] 限流给出：threads × 2 MiB；
+   *  - 实际队列上界由 [LOOKAHEAD_BLOCKS] 限流给出，另计工作线程与消费者正在处理的分片。
    *  - 每 worker 另持 xz 字典（preset 6 = 8 MiB），4 线程合计 32 MiB。
    *
    * 正确性：块内 CRC64 由 xz 库自校验；块序由消费者强制，字节流与单线程解码**逐字节相同**
@@ -818,7 +836,7 @@ object SnapshotExtractor {
       val probeCache = limitedCache()
       try {
         source.open().use { probe ->
-          val stream = SeekableXZInputStream(probe, probeCache)
+          val stream = SeekableXZInputStream(probe, XZ_MEMORY_KIB, probeCache)
           val count = stream.blockCount
           for (i in 0 until count) sizes += stream.getBlockSize(i)
         }
@@ -879,7 +897,7 @@ object SnapshotExtractor {
         val cache = limitedCache()
         try {
           source.open().use { seekable ->
-            val stream = SeekableXZInputStream(seekable, cache)
+            val stream = SeekableXZInputStream(seekable, XZ_MEMORY_KIB, cache)
             stream.seekToBlock(index)
             var remaining = blockSizes[index]
             val buffer = ByteArray(CHUNK_BYTES)

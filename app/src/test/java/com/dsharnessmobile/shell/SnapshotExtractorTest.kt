@@ -261,4 +261,109 @@ class SnapshotExtractorTest {
     )
   }
 
+  @Test
+  fun oversizedDictionaryDoesNotBypassMemoryLimitOnJavaFallback() {
+    val root = Files.createTempDirectory("snapshot-xz-memory").toFile()
+    try {
+      val bytes = archive { writeEntry(it, "usr/marker", byteArrayOf(1)) }.readBytes()
+      // The fixture has one LZMA2 filter and no declared block sizes. Declare
+      // a 96 MiB dictionary without needing a large encoder in this test.
+      val block = 12
+      val crcOffset = block + (bytes[block].toInt() and 0xff) * 4
+      assertEquals(0, bytes[block + 1].toInt())
+      assertEquals(0x21, bytes[block + 2].toInt())
+      assertEquals(1, bytes[block + 3].toInt())
+      bytes[block + 4] = 29
+      val crc = java.util.zip.CRC32().apply { update(bytes, block, crcOffset - block) }.value
+      for (i in 0 until 4) bytes[crcOffset + i] = (crc ushr (8 * i)).toByte()
+      val apk = File(root, "fixture.apk").apply { writeBytes(bytes) }
+      val dest = File(root, "stage").apply { mkdir() }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+      val error = runCatching {
+        SnapshotExtractor.extractBundled(source, apk.length(), dest, { _, _ -> }, root)
+      }.exceptionOrNull()
+      assertTrue("expected XZ memory limit, got $error", error is org.tukaani.xz.MemoryLimitException)
+      assertTrue(dest.listFiles()!!.isEmpty())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun bundledJavaDecoderDrainsTheStreamAndRejectsNonzeroTrailingData() {
+    val root = Files.createTempDirectory("snapshot-xz-trailing").toFile()
+    try {
+      val apk = File(root, "fixture.apk")
+      org.apache.commons.compress.compressors.xz.XZCompressorOutputStream(apk.outputStream()).use {
+        it.write(ByteArray(32 * 1024)) // Empty tar plus more than one full padding record.
+        it.write(1)
+      }
+      val source = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+      val error = runCatching {
+        SnapshotExtractor.extractBundled(source, apk.length(), File(root, "stage"), { _, _ -> }, root)
+      }.exceptionOrNull()
+      assertTrue("expected a trailing data error, got $error", error is java.io.IOException)
+      assertEquals("unexpected data after snapshot tar", error?.message)
+      val fallback = runCatching {
+        apk.inputStream().use { SnapshotExtractor.extract(it, apk.length(), root, { _, _ -> }) }
+      }.exceptionOrNull()
+      assertEquals("unexpected data after snapshot tar", fallback?.message)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun bundledIndexReadCanRecoverOnceBeforeWriting() {
+    val root = Files.createTempDirectory("snapshot-xz-index").toFile()
+    try {
+      val apk = File(root, "fixture.apk")
+      apk.writeBytes(archive { writeEntry(it, "usr/marker", byteArrayOf(7)) }.readBytes())
+      val input = SnapshotExtractor.ApkAssetSource(apk.path, 0L, apk.length())
+      var opens = 0
+      val source = SnapshotSeekableSource {
+        if (++opens == 1) throw java.io.IOException("transient index read")
+        input.open()
+      }
+      val dest = File(root, "stage")
+      val result = SnapshotExtractor.extractBundled(source, apk.length(), dest, { _, _ -> }, root)
+      assertEquals(SnapshotExtractor.ExtractResult.MODE_FALLBACK, result.mode)
+      assertEquals(2, opens)
+      assertArrayEquals(byteArrayOf(7), File(dest, "usr/marker").readBytes())
+      opens = 0
+      val corrupt = SnapshotSeekableSource {
+        opens++
+        throw org.tukaani.xz.CorruptedInputException("invalid index")
+      }
+      val error = runCatching {
+        SnapshotExtractor.extractBundled(corrupt, apk.length(), dest, { _, _ -> }, root)
+      }.exceptionOrNull()
+      assertTrue(error is org.tukaani.xz.CorruptedInputException)
+      assertEquals(1, opens)
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun rejectsSparseTarBeforeOpeningItsTarget() {
+    val root = Files.createTempDirectory("snapshot-sparse").toFile()
+    try {
+      val input = archive { tar ->
+        val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(
+          "usr/sparse", org.apache.commons.compress.archivers.tar.TarConstants.LF_GNUTYPE_SPARSE,
+        )
+        tar.putArchiveEntry(entry)
+        tar.closeArchiveEntry()
+      }
+      val error = runCatching {
+        SnapshotExtractor.extract(input, input.available().toLong(), root, { _, _ -> })
+      }.exceptionOrNull()
+      assertTrue("expected sparse entry rejection, got $error", error?.message?.contains("sparse file") == true)
+      assertFalse(File(root, "usr/sparse").exists())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
 }
