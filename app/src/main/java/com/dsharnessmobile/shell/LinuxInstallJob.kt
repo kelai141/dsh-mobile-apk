@@ -43,7 +43,7 @@ internal object LinuxInstallJob {
   fun enqueue(context: Context, raw: String): String = synchronized(lock) {
     val path = path(context)
     val old = read(path)
-    if (running || old?.optString("state") in listOf("queued", "paused", "installing")) {
+    if (running || LinuxAssetPrepare.stopping() || old?.optString("state") in listOf("queued", "paused", "installing")) {
       return@synchronized JSONObject().put("ok", false).put("code", "linux-install-busy").toString()
     }
     val job = runCatching { parse(raw) }.getOrElse {
@@ -148,7 +148,7 @@ internal object LinuxInstallJob {
   fun retry(context: Context): Boolean = synchronized(lock) {
     val path = path(context)
     val job = read(path) ?: return@synchronized false
-    if (job.optString("state") !in listOf("paused", "failed")) return@synchronized false
+    if (LinuxAssetPrepare.stopping() || job.optString("state") !in listOf("paused", "failed")) return@synchronized false
     save(path, job, "queued")
     if (running) {
       // The worker waits for the current transfer to acknowledge the pause.
@@ -236,7 +236,7 @@ internal object LinuxInstallJob {
           check(result.getLong("attempt") == owner) { "Linux transfer changed" }
           if (result.optString("phase") != "running") break
           if (progress.expired(SystemClock.elapsedRealtime(), result.optString("stage"), result.optLong("bytes"))) {
-            LinuxAssetPrepare.pause(owner)
+            if (!LinuxAssetPrepare.cancelTimedOut(owner)) continue
             synchronized(lock) {
               if (read(path)?.optString("state") != "paused") {
                 save(path, job, "failed", "Linux asset preparation timed out. Retry to resume.")

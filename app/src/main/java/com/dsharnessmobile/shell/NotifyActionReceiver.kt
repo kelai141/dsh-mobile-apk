@@ -115,8 +115,8 @@ class NotifyActionReceiver(private val worker: Executor = actionWorker) : Broadc
           val accepted = if (decision != null) {
             when (NotifyDecisionQueue.admit(app, decision)) {
               NotifyDecisionQueue.Admission.UNAVAILABLE -> false
-              NotifyDecisionQueue.Admission.DUPLICATE -> return@execute
-              NotifyDecisionQueue.Admission.QUEUED -> true
+              // A previous broadcast can die after journaling, before waking the bridge.
+              NotifyDecisionQueue.Admission.DUPLICATE, NotifyDecisionQueue.Admission.QUEUED -> true
             }
           } else NotifyDecisionQueue.retryFailed(app, eventId)
 

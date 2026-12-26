@@ -231,9 +231,52 @@ object NotifyDecisionQueue {
     return Journal.Records(entries.values.toList())
   }
 
-  private fun records(context: Context): List<Decision>? {
-    val journal = readJournal(file(context))
-    if (journal is Journal.Records) return journal.items
+  // Only repair an incomplete final object after a fully validated, non-empty prefix.
+  // Keep the exact bytes in private storage. Complete malformed rows stay blocked.
+  private fun recoverTornTail(f: File): Journal.Records? {
+    if (!f.isFile || f.length() !in 2L..(COMPACT_BYTES * 16L)) return null
+    return try {
+      val bytes = f.readBytes()
+      val cut = bytes.lastIndexOf('\n'.code.toByte()) + 1
+      if (cut == 0 || cut >= bytes.size) return null
+      val last = String(bytes, cut, bytes.size - cut, Charsets.UTF_8).trim()
+      if (!last.startsWith("{") || runCatching { org.json.JSONTokener(last).nextValue() }.isSuccess) return null
+      var valid: Journal.Records? = null
+      AtomicFileReplace.writeBytes(f, bytes.copyOf(cut)) { tmp, target ->
+        val prefix = readJournal(tmp) as? Journal.Records ?: return@writeBytes false
+        if (prefix.items.isEmpty() || !bytes.contentEquals(target.readBytes())) return@writeBytes false
+        val backup = File(target.parentFile, target.name + ".torn-" + java.util.UUID.randomUUID())
+        AtomicFileReplace.writeBytes(backup, bytes)
+        valid = prefix
+        AtomicFileReplace.publish(tmp, target)
+      }
+      LogCollector.log(TAG, "decision journal recovered with torn tail archived")
+      valid
+    } catch (_: Exception) { null }
+  }
+
+  // A confirmed connection failure is retryable even if storage failed immediately
+  // afterwards. A new process that sees only POSTING must still treat it as ambiguous.
+  private val unsaved = mutableMapOf<String, Decision>()
+
+  @Synchronized
+  private fun records(context: Context, repair: Boolean = false): List<Decision>? {
+    val f = file(context)
+    val journal = readJournal(f)
+    val rows = (journal as? Journal.Records) ?: if (repair) recoverTornTail(f) else null
+    if (rows != null) {
+      if (unsaved.isEmpty()) return rows.items
+      val items = rows.items.toMutableList()
+      for ((key, next) in unsaved.toMap()) {
+        val index = items.indexOfFirst { it.requestId == key }
+        if (index >= 0 && items[index].state == State.POSTING.wire) {
+          if (!mark(context, next, State.of(next.state))) return null
+          items[index] = next
+        }
+        unsaved.remove(key)
+      }
+      return items
+    }
     LogCollector.log(TAG, "decision journal unavailable: " + journal.javaClass.simpleName)
     return null
   }
@@ -262,7 +305,7 @@ object NotifyDecisionQueue {
   @Synchronized
   internal fun admit(context: Context, decision: Decision): Admission {
     if (lru.contains(decision.requestId)) return Admission.DUPLICATE
-    val current = records(context) ?: return Admission.UNAVAILABLE
+    val current = records(context, repair = true) ?: return Admission.UNAVAILABLE
     if (current.any { it.requestId == decision.requestId }) return Admission.DUPLICATE
     val f = file(context)
     try {
@@ -295,6 +338,23 @@ object NotifyDecisionQueue {
     }
   }
 
+  @Synchronized
+  internal fun markUnsent(context: Context, d: Decision, state: State, attempts: Int, waits: Int): Boolean {
+    require(state == State.PENDING || state == State.FAILED)
+    val next = d.copy(state = state.wire, attempts = attempts, waitAttempts = waits)
+    if (mark(context, next, state)) return true
+    unsaved[d.requestId] = next
+    return false
+  }
+
+  private fun reportUnsent(context: Context, d: Decision) {
+    scheduleRetry(context, 1)
+    NotifyCenter.postDeliveryFailure(context, d.kind, d.eventId,
+      UiText.t(context, "应答未送达", "Reply not delivered"),
+      UiText.t(context, "无法保存重试进度，请检查可用空间后重试。", "Could not save retry progress. Check storage and retry."),
+      retryable = true, detail = answerSummary(d))
+  }
+
   private val posting = mutableSetOf<String>()
 
   /** Refuse stale snapshots. HTTP runs only after releasing the journal monitor. */
@@ -318,7 +378,7 @@ object NotifyDecisionQueue {
   /** 进程中断后无法推断网关是否已经受理。保留原答复，只向用户提示核对。 */
   @Synchronized
   internal fun recoverInterrupted(context: Context): List<Decision> {
-    val abandoned = records(context)?.filter {
+    val abandoned = records(context, repair = true)?.filter {
       it.state == State.POSTING.wire && it.requestId !in posting
     }.orEmpty()
     for (item in abandoned) mark(context, item, State.UNCONFIRMED)
@@ -382,11 +442,13 @@ object NotifyDecisionQueue {
     val recorded = synchronized(this) {
       // A later ready callback may already have claimed or submitted this exact record.
       if (!claimed && records(context)?.contains(d) != true) return false
-      mark(context, d, if (expired) State.FAILED else State.PENDING, d.attempts,
-        if (expired) d.waitAttempts else d.waitAttempts + 1)
+      val state = if (expired) State.FAILED else State.PENDING
+      val waits = if (expired) d.waitAttempts else d.waitAttempts + 1
+      if (claimed) markUnsent(context, d, state, d.attempts, waits)
+      else mark(context, d, state, d.attempts, waits)
     }
     if (!recorded) {
-      if (claimed) reportUnconfirmed(context, d) else scheduleRetry(context, 1)
+      if (claimed) reportUnsent(context, d) else scheduleRetry(context, 1)
       return true
     }
     return when (notReadyAction(d.ts, now)) {
@@ -418,7 +480,7 @@ object NotifyDecisionQueue {
    * - 回执不明或业务拒绝 -> 提示用户核对，不重发；发送前连接失败 -> 既有 MAX_ATTEMPTS 退避，耗尽 -> FAILED（通知改「提交失败，点击重试」）。
    */
   fun flush(context: Context): Flush {
-    val snapshot = records(context) ?: run {
+    val snapshot = records(context, repair = true) ?: run {
       scheduleRetry(context, MAX_ATTEMPTS)
       return Flush.WAITING
     }
@@ -472,8 +534,8 @@ object NotifyDecisionQueue {
           NotifyBridge.PostStatus.FAILED -> {
             val attempts = d.attempts + 1
             val exhausted = attempts >= MAX_ATTEMPTS
-            if (!mark(context, d, if (exhausted) State.FAILED else State.PENDING, attempts)) {
-              reportUnconfirmed(context, d)
+            if (!markUnsent(context, d, if (exhausted) State.FAILED else State.PENDING, attempts, d.waitAttempts)) {
+              reportUnsent(context, d)
               anyFailed = true
             } else if (exhausted) {
               NotifyCenter.postDeliveryFailure(
@@ -673,6 +735,7 @@ object NotifyDecisionQueue {
   fun reset() {
     lru.clear()
     posting.clear()
+    unsaved.clear()
     scheduled = false
   }
 }

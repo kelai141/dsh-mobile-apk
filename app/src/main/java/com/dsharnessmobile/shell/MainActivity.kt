@@ -884,7 +884,9 @@ class MainActivity : ComponentActivity() {
       // 「拷完 POST 早于引擎 listen」的竞态窗口（投递另有待发清单 + 引擎就绪钩子兜底）。
       // 「打开应用后自动启动」关闭时停在启动页；手动点「启动引擎」仍会拉起引擎。
       if (!userClosedEngine) {
-        if (SplashStore.autoStart(this)) {
+        if (guideRenderer.resumeSafeModePreparation()) {
+          // The recreated guide owns the pending explicit Safe Mode action.
+        } else if (SplashStore.autoStart(this)) {
           maybePlaySplash(force = false)
           startEngineFlow(entry = StartEntryPoint.ON_CREATE)
         } else {
@@ -1135,7 +1137,7 @@ class MainActivity : ComponentActivity() {
     provisionPublicRepoAndRefreshChip(PublicRepoProvision.TRIGGER_ON_RESUME)
     // FX-210.5：探活不得在主线程（onResume 每次回前台都跑；cookie 取不到 + 3080 半死时
     // 单次同步 HTTP 为秒级）。后台探活 + 主线程分流，失败原因结构化落盘。
-    if (!userClosedEngine && autoStart && webView.visibility != View.VISIBLE) {
+    if (!userClosedEngine && autoStart && !guideRenderer.preparingSafeMode && webView.visibility != View.VISIBLE) {
       probeEngineOffMainThread { running ->
         if (!running && !userClosedEngine && SplashStore.autoStart(this) && webView.visibility != View.VISIBLE) startEngineFlow(entry = StartEntryPoint.ON_RESUME)
       }

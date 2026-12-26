@@ -2923,6 +2923,62 @@ class SnapshotTransactionTest {
   }
 
   @Test
+  fun factorySwapRechecksLiveBeforeColdRecoveryEvenIfRollbackCouldNotStart() {
+    val files = tempDir()
+    try {
+      val previous = SnapshotTransaction.previousRoot(files).apply { mkdirs() }
+      val stage = SnapshotTransaction.stageRoot(files)
+      val usr = File(files, "usr")
+      val home = File(files, "home")
+      val fingerprint = File(files, ".snapshot-fingerprint").apply { writeText("old") }
+      File(usr, "partial").apply { parentFile.mkdirs(); writeText("not bootable") }
+      SnapshotTransaction.writeMarker(files,
+        SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPED, "new", 1L, listOf("usr")))
+      fun restart() = SnapshotTransaction.recover(files, stage, usr, home) { File(usr, "bin/node").isFile }
+      repeat(2) {
+        assertEquals(SnapshotTransaction.Outcome.ROLLBACK_FAILED, restart().outcome)
+        assertEquals(SnapshotTransaction.Phase.SWAPPED, SnapshotTransaction.readMarker(files)?.phase)
+        assertTrue(previous.isDirectory)
+        assertEquals("old", fingerprint.readText())
+      }
+      File(previous, "usr/bin/node").apply { parentFile.mkdirs(); writeText("original") }
+      assertEquals(SnapshotTransaction.Outcome.ROLLED_BACK, restart().outcome)
+      assertEquals("original", File(usr, "bin/node").readText())
+      assertNull(SnapshotTransaction.readMarker(files))
+    } finally {
+      SnapshotFs.deletePath(files)
+    }
+  }
+
+  @Test
+  fun onlyLegacyOnlineRollbackMayFinishAgainstTheVerifiedPriorIdentity() {
+    for (legacy in listOf(false, true)) {
+      val files = tempDir()
+      try {
+        val stage = SnapshotTransaction.stageRoot(files)
+        val usr = File(files, "usr")
+        val home = File(files, "home")
+        File(usr, "bin/node").apply { parentFile.mkdirs(); writeText("old-runtime") }
+        val fingerprint = File(files, ".snapshot-fingerprint").apply { writeText("different") }
+        val journal = SnapshotTransaction.markerFile(files)
+        journal.writeText("phase=SWAPPING\nfingerprint=next\nstarted=1\npurpose=ONLINE_UPDATE\n" +
+          "priorFingerprint=old\nmoved=usr\n" + if (legacy) "" else "restoreJournal=1\n")
+        fun restart() = SnapshotTransaction.recover(files, stage, usr, home)
+        assertEquals(SnapshotTransaction.Outcome.ROLLBACK_FAILED, restart().outcome)
+        fingerprint.writeText("old")
+        val recovered = restart()
+        assertEquals(if (legacy) SnapshotTransaction.Outcome.ROLLED_BACK
+          else SnapshotTransaction.Outcome.ROLLBACK_FAILED, recovered.outcome)
+        assertEquals(!legacy, journal.exists())
+        assertEquals("old-runtime", File(usr, "bin/node").readText())
+        assertEquals("old", fingerprint.readText())
+      } finally {
+        SnapshotFs.deletePath(files)
+      }
+    }
+  }
+
+  @Test
   fun onlineRollbackRefusesWhenItsOnlyPriorRuntimeIsMissing() {
     val filesDir = tempDir()
     try {

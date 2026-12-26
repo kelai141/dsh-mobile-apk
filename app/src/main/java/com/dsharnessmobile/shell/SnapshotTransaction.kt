@@ -114,6 +114,7 @@ internal object SnapshotTransaction {
     val restoring: String? = null,
     val restored: Set<String> = emptySet(),
     val rollbackComplete: Boolean = false,
+    val legacyJournal: Boolean = false,
   )
 
   enum class Outcome { NONE, DISCARDED_STAGE, ROLLED_BACK, ROLLED_FORWARD, ROLLBACK_FAILED }
@@ -280,6 +281,7 @@ internal object SnapshotTransaction {
     var restoring: String? = null
     val restored = mutableSetOf<String>()
     var rollbackComplete = false
+    var legacyJournal = true
     text.lineSequence().forEach { line ->
       val separator = line.indexOf('=')
       if (separator <= 0) return@forEach
@@ -295,6 +297,7 @@ internal object SnapshotTransaction {
         "priorFingerprint" -> priorFingerprint = line.substring(separator + 1)
         "baseFingerprint" -> baseFingerprint = line.substring(separator + 1)
         "moved" -> moved += line.substring(separator + 1)
+        "restoreJournal" -> legacyJournal = false
         "created" -> created += line.substring(separator + 1)
         "restoring" -> restoring = line.substring(separator + 1)
         "restored" -> restored += line.substring(separator + 1)
@@ -310,7 +313,7 @@ internal object SnapshotTransaction {
       return Marker(Phase.UNKNOWN, "", 0L, purpose = Purpose.UNKNOWN)
     }
     return Marker(parsedPhase, fingerprint, startedAt, moved, purpose, priorFingerprint, baseFingerprint,
-      created, restoring, restored, rollbackComplete)
+      created, restoring, restored, rollbackComplete, legacyJournal)
   }
 
   fun clearMarker(filesDir: File) {
@@ -2046,6 +2049,7 @@ internal object SnapshotTransaction {
     stagedRoot: File,
     usrDir: File,
     homeDir: File,
+    factoryRuntimeComplete: () -> Boolean = { true },
   ): Recovery {
     val marker = readMarker(filesDir) ?: return Recovery(Outcome.NONE)
     if (marker.phase == Phase.UNKNOWN || marker.purpose == Purpose.UNKNOWN ||
@@ -2062,13 +2066,9 @@ internal object SnapshotTransaction {
     if (marker.phase == Phase.ONLINE_COMMITTED && marker.purpose == Purpose.ONLINE_UPDATE) {
       return Recovery(Outcome.ROLLED_FORWARD, marker.fingerprint.ifEmpty { null }, onlineUpdateCommit = true)
     }
-    if (marker.phase == Phase.SWAPPED) {
-      if (marker.purpose == Purpose.ONLINE_UPDATE) {
-        val result = rollbackOnlineUpdate(filesDir, stagedRoot, usrDir, homeDir, marker)
-        if (!result.ok) return Recovery(Outcome.ROLLBACK_FAILED, failures = result.failures)
-        finishRollback(filesDir, marker)
-        return Recovery(Outcome.ROLLED_BACK, fingerprintToRestore = marker.priorFingerprint)
-      }
+    // A failed rollback can leave SWAPPED on disk if its first progress write failed.
+    // Recheck the installed tree before publishing the fingerprint or releasing previous.
+    if (marker.phase == Phase.SWAPPED && marker.purpose == Purpose.FACTORY && factoryRuntimeComplete()) {
       return Recovery(Outcome.ROLLED_FORWARD, marker.fingerprint.ifEmpty { null })
     }
     val result = if (marker.purpose == Purpose.ONLINE_UPDATE) {
@@ -2187,6 +2187,19 @@ internal object SnapshotTransaction {
   ): RollbackResult {
     if (marker.purpose != Purpose.ONLINE_UPDATE) return RollbackResult(false, listOf("marker purpose mismatch"))
     val previousUsr = File(previousRoot(filesDir), "usr")
+    // Older online journals could be interrupted after moving usr back but before
+    // clearing the marker. Only finish that no-op with the prior identity still live.
+    if (marker.legacyJournal && marker.phase == Phase.SWAPPING && marker.moved == listOf("usr") &&
+      marker.created.isEmpty() && marker.restoring == null && marker.restored.isEmpty() &&
+      !marker.rollbackComplete && marker.priorFingerprint.isNotBlank() &&
+      Files.notExists(previousUsr.toPath(), NOFOLLOW_LINKS) &&
+      Files.notExists(File(stagedRoot, "usr").toPath(), NOFOLLOW_LINKS) &&
+      File(usrDir, "bin/node").isFile && File(filesDir, ".snapshot-fingerprint").let {
+        it.isFile && it.length() <= 4096 && it.readText().trim() == marker.priorFingerprint
+      }) {
+      return rollback(filesDir, stagedRoot, usrDir, homeDir,
+        marker.copy(legacyJournal = false, restored = setOf("usr")))
+    }
     val oldLive = marker.phase == Phase.SWAPPING && !SnapshotFs.exists(previousUsr) &&
       File(usrDir, "bin/node").isFile && (marker.rollbackComplete || "usr" in marker.restored ||
         marker.restoring == "usr" || File(stagedRoot, "usr/bin/node").isFile)
@@ -2461,6 +2474,7 @@ internal object SnapshotTransaction {
     if (marker.priorFingerprint.isNotEmpty()) append("priorFingerprint=").append(marker.priorFingerprint).append('\n')
     if (marker.baseFingerprint.isNotEmpty()) append("baseFingerprint=").append(marker.baseFingerprint).append('\n')
     for (entry in marker.moved) append("moved=").append(entry).append('\n')
+    if (!marker.legacyJournal) append("restoreJournal=1\n")
     for (entry in marker.created) append("created=").append(entry).append('\n')
     marker.restoring?.let { append("restoring=").append(it).append('\n') }
     for (entry in marker.restored) append("restored=").append(entry).append('\n')

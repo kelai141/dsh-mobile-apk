@@ -55,6 +55,8 @@ internal object LinuxAssetPrepare {
   private var snapshot = Snapshot()
   private var attempt = 0L
   private var pauseRequested = false
+  private var cancelling = false
+  private var worker: Thread? = null
   private var activeSpec: LinuxAssetIO.Spec? = null
   private var activeCache: File? = null
   private var activeFiles: File? = null
@@ -75,6 +77,8 @@ internal object LinuxAssetPrepare {
   fun reset() = synchronized(lock) {
     snapshot = Snapshot()
     pauseRequested = false
+    cancelling = false
+    worker = null
     activeSpec = null
     activeCache = null
     activeFiles = null
@@ -131,6 +135,8 @@ internal object LinuxAssetPrepare {
           .put("detail", "已有一次准备在进行中").toString()
       }
       pauseRequested = false
+      cancelling = false
+      worker = null
       activeFiles = filesDir
       activeSpec = spec
       activeCache = cacheDir
@@ -152,14 +158,17 @@ internal object LinuxAssetPrepare {
       return JSONObject().put("ok", true).put("phase", PHASE_RUNNING).put("attempt", owner).toString()
     }
     val work = work@{
-      if (synchronized(lock) { activeSpec !== spec || snapshot.phase != PHASE_RUNNING }) return@work
+      synchronized(lock) {
+        if (activeSpec !== spec || snapshot.phase != PHASE_RUNNING) return@work
+        worker = Thread.currentThread()
+      }
       var lastUpdate = 0L
       var lastBytes = 0L
       val failure = try {
         val progress: (String, Long) -> Unit = { stage, bytes ->
           val now = System.nanoTime()
           val notify = synchronized(lock) {
-            if (activeSpec !== spec || snapshot.phase != PHASE_RUNNING) throw InterruptedException()
+            if (activeSpec !== spec || snapshot.phase != PHASE_RUNNING || cancelling) throw InterruptedException()
             if (snapshot.stage != stage || now - lastUpdate >= 500_000_000L) {
               val speed = if (snapshot.stage == stage && stage == "downloading") {
                 ((bytes - lastBytes).coerceAtLeast(0L) * 1_000_000_000L) / (now - lastUpdate)
@@ -184,7 +193,11 @@ internal object LinuxAssetPrepare {
       }
       synchronized(lock) {
         if (activeSpec !== spec || snapshot.phase != PHASE_RUNNING) return@work
-        if (failure == null) {
+        worker = null
+        if (cancelling) {
+          cancelling = false
+          snapshot = timedOut()
+        } else if (failure == null) {
           snapshot = snapshot.copy(
             phase = PHASE_OK,
             code = null,
@@ -233,6 +246,31 @@ internal object LinuxAssetPrepare {
       .put("code", snapshot.code ?: JSONObject.NULL)
       .put("detail", snapshot.detail ?: JSONObject.NULL)
       .toString()
+  }
+
+  private fun timedOut() = snapshot.copy(phase = PHASE_FAILED, code = "linux-asset-timeout",
+    detail = "Linux asset preparation timed out", speed = 0L)
+
+  /** User pause is download-only. A job timeout also stops verification and unpacking. */
+  internal fun cancelTimedOut(owner: Long): Boolean = synchronized(lock) {
+    if (owner != attempt || snapshot.phase != PHASE_RUNNING) return@synchronized false
+    val thread = worker
+    if (thread == null) {
+      // A queued worker must fail its ownership check when eventually dispatched.
+      snapshot = timedOut()
+    } else {
+      cancelling = true
+      pauseRequested = true
+      thread.interrupt()
+    }
+    true
+  }
+
+  internal fun stopping(): Boolean = synchronized(lock) { cancelling }
+
+  private fun publish(spec: LinuxAssetIO.Spec, source: File, destination: File) = synchronized(lock) {
+    if (activeSpec !== spec || cancelling || snapshot.phase != PHASE_RUNNING) throw InterruptedException()
+    Files.move(source.toPath(), destination.toPath(), ATOMIC_MOVE)
   }
 
   fun pause(owner: Long? = null): Boolean = synchronized(lock) {
@@ -333,7 +371,7 @@ internal object LinuxAssetPrepare {
         .put("size", spec.size).put("kind", spec.kind.wire).put("createdAt", now)
       val receiptPart = File(candidate, "receipt.part")
       receiptPart.writeText(receipt.toString())
-      Files.move(receiptPart.toPath(), File(candidate, "receipt.json").toPath(), ATOMIC_MOVE)
+      publish(spec, receiptPart, File(candidate, "receipt.json"))
       prepared = true
       return null
     } finally {
@@ -380,7 +418,7 @@ internal object LinuxAssetPrepare {
       val stagedUnpacked = File(staged, "unpacked")
       SnapshotFs.deletePath(stagedUnpacked)
       try {
-        Files.move(tempUnpacked.toPath(), stagedUnpacked.toPath(), ATOMIC_MOVE)
+        publish(spec, tempUnpacked, stagedUnpacked)
       } catch (failure: IOException) {
         SnapshotFs.deletePath(staging)
         return LinuxAssetIO.Failure(
@@ -420,7 +458,7 @@ internal object LinuxAssetPrepare {
     staged.parentFile?.mkdirs()
     try {
       if (staged.exists()) throw IOException("The staging destination already exists")
-      Files.move(staging.toPath(), staged.toPath(), ATOMIC_MOVE)
+      publish(spec, staging, staged)
     } catch (failure: IOException) {
       SnapshotFs.deletePath(staging)
       return LinuxAssetIO.Failure(

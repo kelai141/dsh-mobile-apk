@@ -460,8 +460,8 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     }
     val longEdge = try {
       val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      android.graphics.BitmapFactory.decodeFile(job.target.absolutePath, opts)
-      maxOf(opts.outWidth, opts.outHeight)
+      android.graphics.BitmapFactory.decodeFile(copied.absolutePath, opts)
+      maxOf(0, opts.outWidth, opts.outHeight)
     } catch (_: Throwable) {
       0
     }

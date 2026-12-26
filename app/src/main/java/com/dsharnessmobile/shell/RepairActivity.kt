@@ -1243,17 +1243,18 @@ class RepairActivity : Activity() {
           // 于是多出一张正文只有 null 的「思考」卡并被 recordEvent 写进会话事件（重开会话仍在）。
           val reasoning = RepairToolCallParser.reasoningText(answer)
           val text = RepairToolCallParser.displayableText(answer.optString("content", ""))
-          uiSync {
-            streamUi.finishOnMain(reasoning, text)
-            if (activeStreamUi === streamUi) activeStreamUi = null
-          }
           if (reasoning.isNotBlank()) {
             recordEvent(JSONObject().put("type", "reasoning").put("text", reasoning), save = false)
           }
           if (text.isNotBlank()) {
             recordEvent(JSONObject().put("type", "assistant").put("text", text), save = false)
           }
+          // Persist a completed answer before a cancellable wait on the UI.
           saveCurrentSession()
+          uiSync {
+            streamUi.finishOnMain(reasoning, text)
+            if (activeStreamUi === streamUi) activeStreamUi = null
+          }
 
           val calls = answer.optJSONArray("tool_calls")
           if (calls == null || calls.length() == 0) {

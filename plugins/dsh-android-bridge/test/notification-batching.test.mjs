@@ -90,3 +90,42 @@ test('an append callback cannot recursively flush the active records', () => {
   f.tick()
   assert.deepEqual(calls, ['one\n', 'two\n'])
 })
+
+test('a short write inside a UTF-8 code point retries only the unpublished suffix', () => {
+  const pieces = []
+  let calls = 0
+  const f = fixture({
+    append: undefined,
+    write(_, bytes, continuing) {
+      calls++
+      assert.equal(continuing, calls === 2 || calls === 3)
+      if (calls === 2) throw Error('disk full')
+      const count = calls === 1 ? 4 : bytes.length
+      pieces.push(Buffer.from(bytes.subarray(0, count)))
+      return count
+    },
+  })
+  f.batch.push('ok')
+  f.batch.push('汉文')
+  f.tick()
+  f.batch.push('end', true)
+  f.tick()
+  assert.equal(f.batch.pending(), false)
+  assert.equal(Buffer.concat(pieces).toString(), 'ok\n汉文\nend\n')
+})
+
+test('backlog eviction cannot remove a partially written final line or spin on zero bytes', () => {
+  let calls = 0
+  const pieces = []
+  const f = fixture({ maxBytes: 4, maxPendingBytes: 5, append: undefined, write(_, data) {
+    const n = [2, 0][calls++] ?? data.length
+    pieces.push(data.subarray(0, n))
+    return n
+  } })
+  f.batch.push('done', true)
+  f.batch.push('next', true)
+  assert.equal(calls, 2)
+  f.tick()
+  assert.equal(Buffer.concat(pieces).toString(), 'done\n')
+  assert.equal(f.batch.pending(), false)
+})

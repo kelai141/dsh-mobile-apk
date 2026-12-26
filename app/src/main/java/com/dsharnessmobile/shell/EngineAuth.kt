@@ -335,6 +335,7 @@ object EngineAuth {
         }
       },
       publish = { store(app, it) },
+      force = force,
     )
   }
 
@@ -534,6 +535,7 @@ internal class EngineLoginFlight(
 ) {
   private class Exchange(val generation: Long, val authority: String, val deadline: Long) {
     lateinit var job: FutureTask<String?>
+    @Volatile var publishing = false
   }
   @Volatile private var active: Exchange? = null
 
@@ -544,6 +546,7 @@ internal class EngineLoginFlight(
     waitMs: Long = MAX_AGE_MS,
     acquire: () -> String?,
     publish: (String) -> Unit,
+    force: Boolean = false,
   ): String? {
     if (Thread.currentThread().isInterrupted || waitMs <= 0L) return null
     val start = now()
@@ -552,7 +555,7 @@ internal class EngineLoginFlight(
       if (!current()) return null
       val previous = active
       if (previous != null && previous.generation == generation && previous.authority == authority &&
-        !previous.job.isDone && start < previous.deadline) {
+        !previous.job.isDone && !(force && previous.publishing) && start < previous.deadline) {
         previous
       } else {
         previous?.job?.cancel(false)
@@ -561,6 +564,9 @@ internal class EngineLoginFlight(
           try {
             val value = if (valid()) acquire() else null
             if (value != null && valid()) {
+              // The cache may already be visible to a request that receives a rejection.
+              candidate.publishing = true
+              if (!valid()) return@FutureTask null
               publish(value)
               value
             } else null

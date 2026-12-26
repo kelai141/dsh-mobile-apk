@@ -60,6 +60,30 @@ class EngineLoginFlightTest {
     assertEquals(1, writes.get())
   }
 
+  @Test fun forcedRefreshDoesNotJoinTheResultAlreadyVisibleToARejectedRequest() {
+    val flight = EngineLoginFlight(now = { 0L })
+    val visible = CountDownLatch(1)
+    val finish = CountDownLatch(1)
+    val cache = AtomicReference<String?>()
+    val first = Thread {
+      flight.await(1, "local", { true }, acquire = { "first" }, publish = {
+        cache.set(it)
+        visible.countDown()
+        finish.await(5, TimeUnit.SECONDS)
+      })
+    }
+    try {
+      first.start()
+      assertTrue(visible.await(5, TimeUnit.SECONDS))
+      assertEquals("first", cache.get())
+      assertEquals("next", flight.await(1, "local", { true }, 1_000, { "next" }, cache::set, force = true))
+    } finally {
+      finish.countDown()
+      first.join(5_000)
+    }
+    assertEquals("next", cache.get())
+  }
+
   @Test fun changingGenerationDoesNotWaitForOrPublishTheOldResult() {
     val finished = CountDownLatch(2)
     val flight = EngineLoginFlight(now = { 0L }, executor = { task ->

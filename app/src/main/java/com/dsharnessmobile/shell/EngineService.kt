@@ -32,7 +32,7 @@ class EngineService : Service() {
     val ownershipRetry = StartupOwnershipRetryBudget()
     val work = WatchdogWorkQueue()
     val slowAlert = SlowEngineAlert()
-    var shownAlertId: String? = null
+    @Volatile var shownAlertId: String? = null
     var restarts = 0
     var nextTickAt = 0L
     var nextRestartAllowedAt = 0L
@@ -469,7 +469,7 @@ class EngineService : Service() {
           if (!mayRestart()) return
           if (plan.force || epoch.lastDeathMirrorAt < 0L || now - epoch.lastDeathMirrorAt >= DEATH_MIRROR_INTERVAL_MS) {
             enqueueWork(epoch, WatchdogJob.DIAGNOSTICS) {
-              if (!mayRestart()) return@enqueueWork
+              // enqueueWork checks service ownership. A successful restart may already have changed the child.
               val dir = engineManager.mirrorDiagnosticsToShared(if (plan.force) "engine-boot-hung" else "engine-died")
               if (dir != null && !plan.force) epoch.lastDeathMirrorAt = now
               LogCollector.log("dsh-watchdog", "recovery diagnostics: " + (dir?.absolutePath ?: "unavailable"))
@@ -535,12 +535,12 @@ class EngineService : Service() {
   private fun updateSlowAlert(epoch: ServiceEpoch, child: String?) {
     val id = epoch.slowAlert.update(child)
     if (id == epoch.shownAlertId) return
-    epoch.shownAlertId = id
     android.os.Handler(mainLooper).post {
-      if (!isEpochCurrent(epoch) || epoch.slowAlert.id() != id) return@post
+      if (!isEpochCurrent(epoch) || epoch.slowAlert.id() != id || epoch.shownAlertId == id) return@post
       if (child != null && EngineManager.liveOwnedBootToken() != child) return@post
       runCatching {
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, buildNotification(id))
+        epoch.shownAlertId = id
       }.onFailure { Log.w("dsh-watchdog", "could not update the foreground notification", it) }
     }
   }

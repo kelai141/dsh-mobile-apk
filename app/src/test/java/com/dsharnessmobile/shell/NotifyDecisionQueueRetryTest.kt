@@ -145,6 +145,55 @@ class NotifyDecisionQueueRetryTest {
     } finally { dir.deleteRecursively() }
   }
 
+  @Test fun nextAdmissionArchivesOnlyAnUnterminatedBrokenTailAndPreservesTheExactPrefix() {
+    val dir = tempDir()
+    try {
+      val ctx = filesContext(dir)
+      val item = NotifyDecisionQueue.Decision("torn-" + dir.name, "first", "approval", "{}", 1L)
+      val other = item.copy(requestId = "second-" + dir.name, eventId = "second")
+      val file = NotifyDecisionQueue.file(ctx)
+      val prefix = NotifyDecisionQueue.serialize(item) + "\n"
+      for (broken in listOf(prefix + "{}", prefix + "{\n", "{\n" + prefix + "{", prefix + "{}junk")) {
+        file.writeText(broken)
+        assertEquals(NotifyDecisionQueue.Admission.UNAVAILABLE, NotifyDecisionQueue.admit(ctx, other))
+        assertEquals(broken, file.readText())
+      }
+      val bytes = (prefix + "{").toByteArray()
+      file.writeBytes(bytes)
+      assertEquals(NotifyDecisionQueue.Admission.QUEUED, NotifyDecisionQueue.admit(ctx, other))
+      assertEquals(listOf(item, other), NotifyDecisionQueue.load(ctx))
+      val archive = dir.listFiles()!!.single { it.name.startsWith(file.name + ".torn-") }
+      assertTrue(archive.readBytes().contentEquals(bytes))
+      assertEquals(NotifyDecisionQueue.Admission.DUPLICATE, NotifyDecisionQueue.admit(ctx, other))
+    } finally { dir.deleteRecursively() }
+  }
+
+  @Test fun aKnownUnsentReplyRecoversTheRetryCounterAfterStorageBecomesWritable() {
+    val dir = tempDir()
+    val ctx = filesContext(dir)
+    val item = NotifyDecisionQueue.Decision("unsent-" + dir.name, "pending", "approval", "{}", 1L)
+    try {
+      assertTrue(NotifyDecisionQueue.enqueue(ctx, item))
+      assertTrue(NotifyDecisionQueue.claim(ctx, item))
+      val file = NotifyDecisionQueue.file(ctx)
+      val parked = File(dir, "parked")
+      assertTrue(file.renameTo(parked))
+      assertTrue(file.mkdir())
+      assertFalse(NotifyDecisionQueue.markUnsent(ctx, item, NotifyDecisionQueue.State.PENDING, 1, 2))
+      NotifyDecisionQueue.releaseClaim(item.requestId)
+      assertTrue(file.delete())
+      assertTrue(parked.renameTo(file))
+      assertTrue(NotifyDecisionQueue.recoverInterrupted(ctx).isEmpty())
+      val retry = item.copy(attempts = 1, waitAttempts = 2)
+      assertEquals(listOf(retry), NotifyDecisionQueue.load(ctx))
+      assertTrue(NotifyDecisionQueue.claim(ctx, retry))
+      assertFalse(NotifyDecisionQueue.claim(ctx, retry))
+    } finally {
+      NotifyDecisionQueue.releaseClaim(item.requestId)
+      dir.deleteRecursively()
+    }
+  }
+
   @Test fun concurrentBroadcastReadyAndTimerMustShareOneDurableClaim() {
     val dir = tempDir()
     val workers = java.util.concurrent.Executors.newFixedThreadPool(3)

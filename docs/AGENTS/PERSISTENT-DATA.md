@@ -64,8 +64,8 @@ This is a snapshot transaction, not a separate preference reset or post-start YA
 | `STAGED` | Delete the staged tree and previous tree, then clear the journal. | The swap had not started; the live runtime and HOME remain in place. A later start can retry refresh. |
 | `SWAPPING` | Read the rollback progress before moving anything. A still-staged runtime and an untouched live tree permit retiring preparation before the first rename. | Only a `created` entry may be removed without an original. A missing or ambiguous backup blocks another swap, fingerprint publication and runtime startup. |
 | `SWAPPING` with `restoring`, `restored` or `rollbackComplete` | Record intent before restoring a displaced entry and record completion afterwards. Persist the terminal state before deleting stage/previous. | Restart skips restored entries. A terminal journal only needs cleanup. Narrowed profile restoration retains originals until rollback is complete and removes only exact `added=` or `pre=` paths recorded in `.profiles-narrowed`. |
-| Factory `SWAPPED` | Commit the journal fingerprint and retire obsolete online identity before cleanup. | A forced runtime repair requires a confirmed stop, bypasses freshness and verifies the activated tree before it reports success. |
-| Online `SWAPPED` | On cold start restore the previous runtime and fingerprint. | Only the owner of a pending live health check can start the new runtime during probation. |
+| Factory `SWAPPED` | Recheck the live runtime before committing the fingerprint and removing the previous tree. Retry rollback if verification fails. | A forced runtime repair requires a confirmed stop, bypasses freshness and verifies the activated tree before it reports success. |
+| Online `SWAPPED` | On cold start restore the previous runtime and fingerprint. A legacy online `SWAPPING` record with only `usr` moved can finish after the old runtime has returned if the prior fingerprint still matches and neither the staged nor the previous `usr` remains. New records carry `restoreJournal=1` and require progress evidence. | Only the owner of a pending live health check can start the new runtime during probation. |
 | Online `ONLINE_COMMITTED` | Finish publishing the fingerprint and online identity before cleanup. | A restart completes the confirmed update. |
 | No journal | If the snapshot is fresh, reclaim transaction residue; otherwise remove only the stage tree. | A markerless previous tree may still be the only rollback source for an incomplete swap, so it is reclaimed only after freshness proves the live snapshot is activated. |
 
@@ -73,7 +73,7 @@ Before a journal is written, extraction happens in `.snapshot-stage` and does no
 
 Parallel XZ decoding falls back to a single pass for recoverable decoder I/O failures. Interruption, cancellation, memory exhaustion, archive limits and destination errors stop extraction. The no-progress budget is two minutes while the consumer waits for the next decoded chunk.
 
-The reverse migration from legacy public storage transfers only known settings and the web/headless Cordis YAML files. Other files and custom profiles remain in the public tree. Configuration imports read at most 8 MiB into a private temporary file and publish those same validated bytes after saving the previous configuration.
+Reverse migration from public storage moves the sessions, storages and attachments directories. For configuration files it transfers only known settings and web/headless Cordis YAML. Other configuration files and custom profiles remain in the public tree. Configuration imports read at most 8 MiB into a private temporary file and publish those same validated bytes after saving the previous configuration.
 
 Automatic `UndoGate` restores only an explicit shell-recorded `known-good` ID for the current fingerprint. The emergency CLI's `restore-last-good` remains a separate manual command; the plugin Undo UI uses its API and explicit snapshot ID. Keep these separate from automatic rollback: `restore-last-good` is unsafe as an automatic fallback because plugin boot-state can advance without the whole engine becoming healthy.
 
@@ -145,6 +145,14 @@ The disposable Android cache file `cache/linux-rootfs-last.tar.xz` retains at mo
 
 ### 相机投递归属
 
+相机确认成功后，原始路由先移交至应用私有目录下的 `.photo-captured-v2-*.json`。清理过期文件时同时保护这些记录指向的工作区副本。
+
 普通相机的原始会话和 requestId 在拉起相机前固定。新版使用独立的 Activity 在途状态、壳待发清单及临时工作区下的 `.camera-v2/`，旧 APK 不会把新格式重写为 external。无原会话时只建独立草稿，不采用之后恰好显示的会话。损坏路由不降级；原图仍存在时保留供人工处理。
 
 引擎在 `.sessions/` 以专用后缀记录所有权：`.camera-pending-v2` 是尚未认领的可交付照片（重启和十分钟旧清扫不撤销）；认领前原子转为 `.camera-held-v2`；仅实际收到草稿成功确认再转 `.camera-done-v2`。相同请求重投复用同一条记录，路径或原会话不同则拒绝。中途重启或票据过期无法判断旧页面是否收到了附件时，不重放、不自动发送；回到可见页面会提示先检查原会话，然后按需手动从临时工作区添加。完成回执保留至超过保留期且源文件已不存在后才可回收。授权手动清理、操作系统清除缓存不属于掉电持久性保证。
+
+### 通知答复和实时事件
+
+应用私有目录下的 `notify-decisions.ndjson` 记录答复的投递状态。只有投递前连接失败或未就绪才恢复为可重试。若写回重试状态时存储不可用，当前进程保留结论。进程退出后若只剩 `posting`，回到会话核对，避免同意操作被自动重复。遇到可识别的残缺尾行，只有完整前缀通过校验且原始字节已另存为 `notify-decisions.ndjson.torn-<UUID>` 才会替换文件。完整坏记录、前缀不可信、无有效行或文件超过 4 MiB 时原样保留并阻止写入。
+
+引擎批量追加遇到短写时保留本批次已追加的字节位置，继续写完剩余 UTF-8 字节。悬浮窗按文件身份从 `.live.ndjson.1` 读取尚未消费的尾部，再读新文件。只保留一代轮转，长时间离线仍可能错过进度。

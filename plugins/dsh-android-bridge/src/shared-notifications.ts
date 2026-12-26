@@ -5,7 +5,7 @@
  * Writes stay batched at a 100 ms window with a synchronous flush path so a
  * reader that needs an immediate tail can call `flushPendingAppends()`.
  */
-import { appendFileSync, readFileSync, renameSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   SessionNotifyState,
@@ -34,19 +34,30 @@ export const NOTIFY_MAX = 512 * 1024
 /** Rotation ceiling for `.live.ndjson`. */
 export const LIVE_MAX = 512 * 1024
 
+// One system write reports exactly how many bytes reached the file. A close
+// error after that point must not cause the same bytes to be appended again.
+function appendBytes(file: string, data: Buffer, warn?: (message: string) => void): number {
+  const fd = openSync(file, 'a')
+  try { return writeSync(fd, data) } finally {
+    try { closeSync(fd) } catch { try { warn?.('Notification file close failed') } catch { /* already written */ } }
+  }
+}
+
 export function createAppendBatcher(file: string, options: {
   windowMs?: number
   maxBytes?: number
   maxPendingBytes?: number
   warn?: (message: string) => void
   append?: (file: string, text: string) => void
+  write?: (file: string, remaining: Buffer, continuing: boolean) => number
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
 } = {}): AppendBatcher {
   const windowMs = options.windowMs ?? APPEND_BATCH_WINDOW_MS
   const maxBytes = Math.max(1, options.maxBytes ?? APPEND_BATCH_MAX_BYTES)
   const maxPending = Math.max(1, options.maxPendingBytes ?? NOTIFY_MAX)
-  const append = options.append ?? ((target: string, text: string) => { appendFileSync(target, text) })
+  const write = options.write ?? ((target: string, data: Buffer) => appendBytes(target, data, options.warn))
+  let partial: { data: Buffer, count: number, offset: number } | undefined
   const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => {
     const timer = setTimeout(fn, ms)
     // Exit hooks perform one final flush. A failing disk must not keep an otherwise idle engine alive.
@@ -90,7 +101,20 @@ export function createAppendBatcher(file: string, options: {
         let size = queue[0].size
         while (count < left && size + queue[count].size <= maxBytes) size += queue[count++].size
         try {
-          append(file, queue.slice(0, count).map(row => row.text).join(''))
+          if (options.append) {
+            options.append(file, queue.slice(0, count).map(row => row.text).join(''))
+          } else {
+            const batch = partial ?? { data: Buffer.from(queue.slice(0, count).map(row => row.text).join('')), count, offset: 0 }
+            count = batch.count
+            size = batch.data.length
+            while (batch.offset < size) {
+              const n = write(file, batch.data.subarray(batch.offset), batch.offset > 0)
+              if (!Number.isInteger(n) || n <= 0 || n > size - batch.offset) throw Error('Invalid notification write count')
+              batch.offset += n
+              if (batch.offset < size) partial = batch
+            }
+            partial = undefined
+          }
         } catch {
           failures = Math.min(7, failures + 1)
           if (failures === 1) warn('Notification write failed, retry scheduled. Pending bytes=' + bytes)
@@ -114,9 +138,10 @@ export function createAppendBatcher(file: string, options: {
       if (size > maxPending) { noteDrop(); return }
       while (queue.length >= 2048 || bytes + size > maxPending) {
         // Keep final reports ahead of progress. A reentrant writer must never evict its active batch.
-        const progress = queue.findIndex(row => !row.final)
-        if (writing || (progress === -1 && !final)) { noteDrop(); return }
-        bytes -= queue.splice(Math.max(0, progress), 1)[0].size
+        const protectedRows = partial?.count ?? 0
+        const progress = queue.findIndex((row, i) => i >= protectedRows && !row.final)
+        if (writing || protectedRows === queue.length || (progress === -1 && !final)) { noteDrop(); return }
+        bytes -= queue.splice(progress === -1 ? protectedRows : progress, 1)[0].size
         noteDrop()
       }
       queue.push({ text, size, final })
@@ -126,7 +151,7 @@ export function createAppendBatcher(file: string, options: {
     },
     flush,
     pending: () => queue.length !== 0 && !disposed,
-    dispose() { disposed = true; stopTimer(); if (!writing) { queue.length = 0; bytes = 0 } },
+    dispose() { disposed = true; stopTimer(); if (!writing) { queue.length = 0; bytes = 0; partial = undefined } },
   }
 }
 
@@ -249,17 +274,18 @@ export function installSharedNotifications(
     try { bytes = statSync(file).size } catch { /* first write */ }
     return createFileAppendix(file, {
       warn,
-      append(target, text) {
-        const incoming = Buffer.byteLength(text)
+      write(target, data, continuing) {
+        const incoming = data.length
         // Size checks belong to the batch that actually publishes. Failed rotation must keep the old file.
-        if (bytes && bytes + incoming > limit) {
+        if (!continuing && bytes && bytes + incoming > limit) {
           try { renameSync(target, target + '.1') } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
           }
           bytes = 0
         }
-        appendFileSync(target, text)
-        bytes += incoming
+        const n = appendBytes(target, data, warn)
+        bytes += n
+        return n
       },
     })
   }

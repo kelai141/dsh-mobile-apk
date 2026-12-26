@@ -107,7 +107,16 @@ class OverlayLiveFeed(private val svc: OverlayService) {
     return RandomAccessFile(f, "r").use { raf ->
       val len = raf.length()
       val source = NotifyStore.fileIdentity(raf)
-      if (NotifyStore.sourceChanged(cursor.offset, len, cursor.source, source)) cursor.offset = 0L
+      if (NotifyStore.sourceChanged(cursor.offset, len, cursor.source, source)) {
+        // UI frame slicing can outlive a file rotation. Finish the previous source first.
+        val old = readRotatedLive(File(f.parentFile, f.name + ".1"), cursor.offset, cursor.source)
+        if (old.consumed > 0L) {
+          cursor.offset += old.consumed
+          cursor.changed = true
+          return parseLiveEvents(old.lines)
+        }
+        cursor.offset = 0L
+      }
       cursor.source = source
       val batch = NotifyStore.readFrames(raf, cursor.offset, len, decode = { buf, _ ->
         val lastNewline = buf.lastIndexOf('\n'.code.toByte())
@@ -218,6 +227,27 @@ class OverlayLiveFeed(private val svc: OverlayService) {
 }
 
 internal data class ParsedLiveEvent(val event: LiveEvent, val completion: String)
+
+/** Never apply an old byte offset to an unrelated generation after multiple rotations. */
+internal fun readRotatedLive(
+  file: File,
+  offset: Long,
+  previousSource: String?,
+  identity: (RandomAccessFile) -> String? = NotifyStore::fileIdentity,
+): NotifyStore.DrainResult {
+  val empty = NotifyStore.DrainResult(emptyList(), 0L)
+  if (previousSource == null || !file.isFile) return empty
+  return try {
+    RandomAccessFile(file, "r").use { input ->
+      if (identity(input) != previousSource) return empty
+      NotifyStore.readFrames(input, offset, input.length(), atEof = true, oversized = { count ->
+        LogCollector.log("OverlayLiveFeed", "oversize rotated live event ignored: bytes=" + count)
+      })
+    }
+  } catch (_: java.io.FileNotFoundException) {
+    empty // rotated again between the existence check and open
+  }
+}
 
 /** 后台把原行和工具参数各解一次。只把两个 UI 都需要的值带到主线程，顺序与源文件一致。 */
 internal fun parseLiveEvents(lines: List<String>): List<ParsedLiveEvent> = lines.mapNotNull { line ->

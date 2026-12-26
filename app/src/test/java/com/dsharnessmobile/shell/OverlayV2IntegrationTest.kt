@@ -6,6 +6,21 @@ import org.junit.Test
 
 /** 编排接线反证：并非Android运行验收，JVM只验证生产连接不再断路。 */
 class OverlayV2IntegrationTest {
+  @Test fun liveRotationDrainsOnlyTheUnconsumedTailOfThePreviousFile() {
+    val file = File.createTempFile("live-rotation", ".ndjson")
+    try {
+      val seen = "{\"kind\":\"tool_call\"}\n"
+      val finished = "{\"kind\":\"turn_end\"}"
+      file.writeText(seen + finished + "\n")
+      val offset = seen.toByteArray().size.toLong()
+      assertTrue(readRotatedLive(file, offset, "first") { "third" }.lines.isEmpty())
+      val batch = readRotatedLive(file, offset, "first") { "first" }
+      assertEquals(listOf(finished), batch.lines)
+      assertEquals(file.length(), offset + batch.consumed)
+      assertTrue(readRotatedLive(file, offset + batch.consumed, "first") { "first" }.lines.isEmpty())
+    } finally { file.delete() }
+  }
+
   private fun source(name: String): String = listOf(
     File("src/main/java/com/dsharnessmobile/shell", name),
     File("app/src/main/java/com/dsharnessmobile/shell", name),

@@ -47,6 +47,7 @@ internal object LinuxAssetExtractor {
       var done = 0L
       var entry: TarArchiveEntry? = tar.nextEntry
       while (entry != null) {
+        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("asset extraction cancelled")
         entries += 1
         if (entries > limits.maxEntries) throw IOException("资产归档条目数超限（>${limits.maxEntries}）")
         val declared = entry.size.coerceAtLeast(0L)
@@ -225,6 +226,7 @@ internal object LinuxAssetExtractor {
     var prefixLength = 0
     var count = tar.read(buf)
     while (count >= 0) {
+      if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("asset extraction cancelled")
       if (prefixLength < prefix.size) {
         val copied = minOf(prefix.size - prefixLength, count)
         System.arraycopy(buf, 0, prefix, prefixLength, copied)

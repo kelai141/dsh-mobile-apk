@@ -328,6 +328,29 @@ class FileIncomingCleanupTest {
     override fun getApplicationContext(): android.content.Context = this
   }
 
+  @Test fun earlierLedgerCanBeRefilledDuringDeliveryOfALaterLedger() {
+    val dir = Files.createTempDirectory("incoming-refill").toFile()
+    try {
+      val ctx = contextFor(dir)
+      val workspace = FileIncoming.tmpWorkspace(ctx)
+      val first = File(workspace, ".pending-notify.ndjson")
+      val second = File(workspace, "second.ndjson")
+      val file = File(workspace, "file").apply { writeText("file") }
+      assertTrue(FileIncoming.enqueuePending(ctx, file.absolutePath, FileIncoming.ORIGIN_EXTERNAL))
+      first.copyTo(second)
+      var sends = 0
+      assertFalse(FileIncoming.flushLedgers(listOf(first to false, second to false)) { _, _, _ ->
+        if (++sends == 2) {
+          assertTrue(FileIncoming.enqueuePending(ctx, file.absolutePath, FileIncoming.ORIGIN_EXTERNAL))
+        }
+        true
+      })
+      assertEquals(2, sends)
+      assertEquals(1, FileIncoming.readPending(first)!!.size)
+      assertTrue(FileIncoming.readPending(second)!!.isEmpty())
+    } finally { dir.deleteRecursively() }
+  }
+
   @Test fun slowTransportDoesNotHoldAdmissionOrCleanupLockAndCommitsOnlyItsOwnSnapshot() {
     val dir = Files.createTempDirectory("incoming-slow-send").toFile()
     val pool = java.util.concurrent.Executors.newFixedThreadPool(2)

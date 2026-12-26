@@ -302,7 +302,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         return false
       }
       onStage(UiText.t(context, "正在检查上次更新…", "Checking the last update…"))
-      val recovery = SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir)
+      val recovery = SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir, ::liveRuntimeComplete)
       applyRecovery(recovery)
       if (recovery.outcome == SnapshotTransaction.Outcome.ROLLBACK_FAILED ||
         SnapshotTransaction.readMarker(filesDir) != null) {
@@ -493,7 +493,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
           }
           marker == null -> SnapshotFs.deletePath(stage)
           marker.phase == SnapshotTransaction.Phase.STAGED -> {
-            applyRecovery(SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir))
+            applyRecovery(SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir, ::liveRuntimeComplete))
           }
           marker.purpose == SnapshotTransaction.Purpose.FACTORY -> {
             val result = SnapshotTransaction.rollback(filesDir, stage, usrDir, homeDir, marker)
@@ -746,7 +746,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         return
       }
       applyRecovery(
-        SnapshotTransaction.recover(filesDir, SnapshotTransaction.stageRoot(filesDir), usrDir, homeDir),
+        SnapshotTransaction.recover(filesDir, SnapshotTransaction.stageRoot(filesDir), usrDir, homeDir, ::liveRuntimeComplete),
       )
     } catch (t: Throwable) {
       // 文案必须与事实一致（0.14.1 块K ②）：finish() 现在用 try/finally 保证 marker 先被清，
@@ -900,7 +900,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     val marker = SnapshotTransaction.readMarker(context.filesDir) ?: return false
     if (marker.purpose != SnapshotTransaction.Purpose.ONLINE_UPDATE || marker.phase != SnapshotTransaction.Phase.SWAPPED) return false
     SnapshotTransaction.writeMarker(context.filesDir, marker.copy(phase = SnapshotTransaction.Phase.ONLINE_COMMITTED))
-    applyRecovery(SnapshotTransaction.recover(context.filesDir, SnapshotTransaction.stageRoot(context.filesDir), usrDir, homeDir))
+    applyRecovery(SnapshotTransaction.recover(context.filesDir, SnapshotTransaction.stageRoot(context.filesDir), usrDir, homeDir, ::liveRuntimeComplete))
     return !SnapshotFs.exists(markerFile)
   }
 
@@ -2979,7 +2979,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     }
     if (marker?.purpose == SnapshotTransaction.Purpose.ONLINE_UPDATE &&
       marker.phase == SnapshotTransaction.Phase.ONLINE_COMMITTED) {
-      applyRecovery(SnapshotTransaction.recover(context.filesDir, SnapshotTransaction.stageRoot(context.filesDir), usrDir, homeDir))
+      applyRecovery(SnapshotTransaction.recover(context.filesDir, SnapshotTransaction.stageRoot(context.filesDir), usrDir, homeDir, ::liveRuntimeComplete))
       return
     }
     val acceptedHealth = if (healthy && marker?.purpose == SnapshotTransaction.Purpose.ONLINE_UPDATE) {
@@ -3086,7 +3086,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
   internal fun abortOnlineUpdate(): Boolean {
     val marker = SnapshotTransaction.readMarker(context.filesDir)
       ?.takeIf { it.purpose == SnapshotTransaction.Purpose.ONLINE_UPDATE } ?: return true
-    val recovery = SnapshotTransaction.recover(context.filesDir, SnapshotTransaction.stageRoot(context.filesDir), usrDir, homeDir)
+    val recovery = SnapshotTransaction.recover(context.filesDir, SnapshotTransaction.stageRoot(context.filesDir), usrDir, homeDir, ::liveRuntimeComplete)
     applyRecovery(recovery)
     return SnapshotTransaction.readMarker(context.filesDir) == null
   }

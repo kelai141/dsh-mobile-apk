@@ -574,6 +574,26 @@ class LinuxAssetPrepareTest {
   }
 
   @Test
+  fun timeoutBeforeDispatchRevokesOnlyTheOwnedAttempt() {
+    val queued = mutableListOf<() -> Unit>()
+    LinuxAssetPrepare.runner = { queued.add(it) }
+    val bytes = goodArchive()
+    LinuxAssetPrepare.opener = installOpener(bytes)
+    val spec = specJson(bytes)
+    val first = JSONObject(LinuxAssetPrepare.start(root, spec)).getLong("attempt")
+    assertFalse(LinuxAssetPrepare.pause(first))
+    assertTrue(LinuxAssetPrepare.cancelTimedOut(first))
+    assertEquals("linux-asset-timeout", status().getString("code"))
+    val second = JSONObject(LinuxAssetPrepare.start(root, spec)).getLong("attempt")
+    assertFalse(LinuxAssetPrepare.cancelTimedOut(first))
+    queued.first().invoke()
+    assertEquals(second, status().getLong("attempt"))
+    assertEquals(LinuxAssetPrepare.PHASE_RUNNING, status().getString("phase"))
+    queued.last().invoke()
+    assertEquals(LinuxAssetPrepare.PHASE_OK, status().getString("phase"))
+  }
+
+  @Test
   fun staleQueuedWorkAndRejectedExecutorCannotTakeOverTheNextTransfer() {
     val bytes = goodArchive()
     val spec = specJson(bytes)

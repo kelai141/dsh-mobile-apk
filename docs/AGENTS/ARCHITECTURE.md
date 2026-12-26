@@ -15,7 +15,7 @@
 | 文件 | 职责一句话 | 被引用 |
 |---|---|---|
 | MainActivity.kt | 主 WebView 宿主/生命周期/桥接线/insets（手机/宽屏动态top单层消费）/BrowserHost 与 VdisplayHost 生命周期编排 | 几乎所有协作类（构造注入） |
-| GuidePageRenderer.kt | 引导页纯代码 UI 渲染 + GuidePhase 状态机 + 结构化启动诊断/端口重试与SafeMode分流 + WebUI/引导页切换 + APK 自更新交互 | MainActivity |
+| GuidePageRenderer.kt | 引导页纯代码 UI 渲染 + GuidePhase 状态机 + 结构化启动诊断/端口重试与SafeMode分流 + WebUI/引导页切换 + APK 自更新交互。页面重建用 ViewModel 接收准备结果，避免重复修改配置 | MainActivity |
 | GuideChrome.kt | 引导页控件句柄束（GuideChrome/GuideCallbacks 数据类，DsUi 消费方） | GuidePageRenderer、MainActivity、WatchdogV2、EngineService |
 | EngineStartFlow.kt / ForegroundPageRecoveryPolicy.kt | CAS generation/token启动所有权；前台页面generation与一次安静恢复，后台不运行freeze监控；销毁取消caller不取消共享root worker。0.14.8 P1：拿不到所有权时按 destroyed（不启动）/ running（boot-fail 留痕 + 有界等待后续跑）分开处置，不再静默丢弃 | MainActivity、GuidePageRenderer |
 | ConfigTransfer.kt | legacy 配置导入导出未挂载；同文件 DirectoryPickerController 的 SAF 注册仍在用；活动配置读写归 EngineManager→SnapshotUserData | MainActivity（仅选择器） |
@@ -118,7 +118,7 @@
 | NotifyCenter.kt | 引擎事件→系统通知：五类渠道、六类 kind 分流、弹窗/静默形态、自检面 | MainActivity、WatchdogV2、NotifyStore |
 | NotifyStore.kt | `.notify.ndjson` 偏移消费（FileObserver + 字节偏移持久化 + 双读不双发） | NotifyCenter |
 | NotifyBridge.kt | 专用 `$events` 应答流（waterfall 投放 / cancel 撤通知 / $events/result 投递） | NotifyCenter、NotifyDecisionQueue |
-| NotifyDecisionQueue.kt | 决策耐久队列（先落盘再投递、指数退避 ≤60s、失败态可见、NOT_READY 墙钟预算） | NotifyActionReceiver |
+| NotifyDecisionQueue.kt | 决策耐久队列。投递前记录 posting。已确认未发送的结果写盘失败时在本进程暂存重试进度，重启后仅剩 posting 时只提示核对。新入队或恢复时，完整前缀后的残缺末行先随原文备存再修复，完整坏行仍阻止改写 | NotifyActionReceiver |
 | NotifyActionReceiver.kt | 通知动作接收器（回复/选项/批准/拒绝/重试）：outcome 构造 + 入队 + 快速投递，不 startActivity | manifest 注册 |
 | NotifyProbe.kt | 通知面耐久探针（`files/notify-responder.log` 追加 + 轮转） | NotifyBridge |
 | LogCollector.kt | 开发者日志收集（logcat+engine.log + 启动分段插桩；进程级单例） | 全壳日志面 |
@@ -161,6 +161,7 @@ LinuxEnvironmentSection / transport.ts        （ui-responsive，settings.sectio
   ├─ POST /api/android/linux-environment/check|install|reinstall|uninstall|auto-update-on|off
   └─ window.androidBridge.linuxAssetPrepare / linuxAssetPrepareStatus
         └─ LinuxAssetPrepare → LinuxAssetIO.download/debugMappedUrl → LinuxAssetExtractor.extract
+           超时按尝试编号取消。停止期间拒绝新的提交和重试，解压和发布前检查取消状态。
               └─ <DSH_FILES_DIR>/linux-environment/staging/<sha256>/{asset.tar.xz,unpacked/}
 
 dsh-android-linux-env.apply(ctx)              （宿主 Cordis 插件，随 profile 装配）

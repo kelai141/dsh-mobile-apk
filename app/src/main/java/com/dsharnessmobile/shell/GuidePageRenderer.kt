@@ -236,6 +236,32 @@ internal fun undoUnavailableHint(summary: String): String = when {
 internal class GuidePageRenderer(private val activity: MainActivity) {
 
   internal val management by lazy { GuideManagementController(activity, this) }
+  private val preparation by lazy { androidx.lifecycle.ViewModelProvider(activity)[SafeModePreparation::class.java] }
+  internal val preparingSafeMode get() = preparation.pending != null
+
+  /** Join a user-initiated prepare that outlived the old guide, without running the patch twice. */
+  internal fun resumeSafeModePreparation(): Boolean {
+    val state = preparation
+    val request = state.pending ?: return false
+    activity.showGuide()
+    applyGuidePhase(GuidePhase.Recovering, UiText.t(activity, "正在准备安全模式", "Preparing Safe Mode"))
+    request.thenAccept { ready ->
+      activity.runOnUiThread {
+        if (activity.isFinishing || activity.isDestroyed || activity.isChangingConfigurations ||
+          state.pending !== request) return@runOnUiThread
+        state.pending = null
+        if (lastGuidePhase != GuidePhase.Recovering || activity.userClosedEngine || EngineService.userShutdown) return@runOnUiThread
+        if (ready && !RepairState.required(activity)) {
+          activity.clearEngineWebViewCache("safe-mode-enter")
+          applyGuidePhase(GuidePhase.Error, UiText.t(activity, "安全模式已就绪，正在重启", "Safe Mode ready. Restarting."))
+          activity.engineFlow.restartOwnedEngineForSafeMode()
+        } else {
+          applyGuidePhase(GuidePhase.Error, UiText.t(activity, "安全模式准备中断，请重试。", "Safe Mode preparation interrupted. Please retry."))
+        }
+      }
+    }
+    return true
+  }
 
   lateinit var chrome: GuideChrome
   private lateinit var engineStatus: TextView
@@ -547,15 +573,19 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
    * 就该真的发起一次启动尝试，而不是被上一次失败的降级闸门挡住。
    */
   private fun enterSafeMode() {
-    if (lastGuidePhase != GuidePhase.Error) return
+    if (lastGuidePhase != GuidePhase.Error || preparingSafeMode) return
     val flow = activity.engineFlow
     val token = flow.beginSafeModeWork()
     if (token == null) {
       applyGuideHint(UiText.t(activity, "请先完成当前启动或修复，再尝试安全模式。", "Finish the current startup or repair before trying safe mode."))
       return
     }
+    val state = preparation
+    val request = java.util.concurrent.CompletableFuture<Boolean>()
+    state.pending = request
     fun current() = flow.safeModeCurrent(token) && lastGuidePhase == GuidePhase.Error
     fun failed(detail: String) = activity.runOnUiThread {
+      if (state.pending === request && !activity.isChangingConfigurations && !activity.isDestroyed) state.pending = null
       if (current()) applyGuideHint(activity.getString(R.string.ds_safe_failed, detail))
     }
     try {
@@ -584,6 +614,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
             failed(result.message)
             return@Thread
           }
+          request.complete(true)
           val prompt = buildSafeModePrompt(stage = stage, detail = result.message, logTail = logTail, safeModeActive = true)
           // Only the explicit request after an incomplete live runtime may spend this repair attempt.
           // Complete it before the restart reads the fingerprint.
@@ -595,7 +626,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
             ) { current() }
           }
           activity.runOnUiThread {
-            if (!current()) return@runOnUiThread
+            if (!current() || state.pending !== request) return@runOnUiThread
             activity.clearEngineWebViewCache("safe-mode-enter")
             val copied = SafeMode.copyToClipboard(activity, prompt)
             applyGuideHint(
@@ -603,6 +634,8 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
               else activity.getString(R.string.ds_safe_prompt_copy_failed),
             )
             chrome.root.postDelayed({
+              if (state.pending !== request || activity.isDestroyed || activity.isChangingConfigurations) return@postDelayed
+              state.pending = null
               if (current()) activity.engineFlow.restartOwnedEngineForSafeMode()
             }, SAFE_RESTART_DELAY_MS)
           }
@@ -611,12 +644,17 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
         } finally {
           token.detach(Thread.currentThread())
           flow.finishSafeModeWork(token)
+          request.complete(false)
+          activity.runOnUiThread {
+            if (!current() && state.pending === request && !activity.isChangingConfigurations && !activity.isDestroyed) state.pending = null
+          }
         }
       }.apply { isDaemon = true; name = "dsh-safe-mode-prepare" }
       token.attach(worker)
       worker.start()
     } catch (t: Throwable) {
       flow.finishSafeModeWork(token)
+      request.complete(false)
       failed(t.javaClass.simpleName)
     }
   }
@@ -1214,4 +1252,9 @@ internal fun startupPluginFailure(logTail: String): Boolean = logTail.lineSequen
   it.contains("required plugins did not activate", ignoreCase = true) ||
     (it.contains("disabling profile plugin", ignoreCase = true) &&
       it.contains("incompatible with dsh", ignoreCase = true))
+}
+
+/** Survives Activity recreation only. No Activity, clipboard text or log content is retained. */
+internal class SafeModePreparation : androidx.lifecycle.ViewModel() {
+  var pending: java.util.concurrent.CompletableFuture<Boolean>? = null
 }

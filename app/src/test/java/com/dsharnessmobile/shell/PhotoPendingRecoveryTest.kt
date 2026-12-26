@@ -248,12 +248,18 @@ class PhotoPendingRecoveryTest {
       assertEquals("converted", target.readText())
       assertEquals(expected, PhotoCapture.readCaptured(marker, files, cache))
 
-      val ctx = object : android.content.ContextWrapper(null) { override fun getFilesDir() = files }
+      val ctx = object : android.content.ContextWrapper(null) {
+        override fun getFilesDir() = files
+        override fun getCacheDir() = cache
+      }
       val workspace = FileIncoming.tmpWorkspace(ctx)
       val dir = FileIncoming.cameraFilesDir(workspace)!!
       val name = "photo-" + route.requestId + ".jpg"
       val staged = target.inputStream().use { FileIncoming.stageIncoming(dir, name, it, reuse = true) }
       assertEquals(staged, FileIncoming.stagedCameraFile(workspace, route))
+      assertTrue(staged.setLastModified(1_000_000L))
+      FileIncoming.sweepExpired(ctx)
+      assertEquals("converted", staged.readText())
       assertEquals(staged, target.inputStream().use { FileIncoming.stageIncoming(dir, name, it, reuse = true) })
       assertTrue(runCatching {
         FileIncoming.stageIncoming(dir, name, "different".byteInputStream(), reuse = true)

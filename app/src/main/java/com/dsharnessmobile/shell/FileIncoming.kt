@@ -497,7 +497,13 @@ object FileIncoming {
     val legacy = readPending(pendingFile(context)) ?: return null
     val routed = readPending(cameraPendingFile(context.filesDir), routesOnly = true) ?: return null
     retainedInPlace.removeAll { java.nio.file.Files.notExists(File(it).toPath()) }
-    return (legacy + routed).map { it.second } + retainedInPlace
+    // Confirmed photos can already have a published workspace copy but no queue entry yet.
+    val confirmed = PhotoCapture.capturedFiles(context.filesDir) ?: return null
+    val copies = confirmed.mapNotNull { marker ->
+      val record = PhotoCapture.readCaptured(marker, context.filesDir, context.cacheDir) ?: return null
+      stagedCameraFile(tmpWorkspacePath(context), record.route ?: return null)?.absolutePath
+    }
+    return (legacy + routed).map { it.second } + retainedInPlace + copies
   }
 
   /** Engine queue records whose source file must survive task removal until the browser claims it. */
@@ -850,7 +856,10 @@ object FileIncoming {
           allFlushed = false
         }
       }
-      return allFlushed
+      // An enqueue can refill an earlier ledger while a later one is in flight.
+      return allFlushed && synchronized(pendingLock) {
+        ledgers.all { (file, routed) -> readPending(file, routesOnly = routed)?.isEmpty() == true }
+      }
     } finally {
       activeDeliveries.decrementAndGet()
       flushing.set(false)
