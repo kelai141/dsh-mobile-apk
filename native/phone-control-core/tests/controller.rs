@@ -221,6 +221,45 @@ fn explicit_native_diagnostics_are_bounded_and_do_not_retain_payloads() {
 }
 
 #[test]
+fn jni_nonblocking_allows_diagnostics_and_rejects_blocking_kinds() {
+    let _guard = init_lock().lock().unwrap();
+    dsh_phone_control_core::jni_api::reset_for_test();
+    let root = std::env::temp_dir().join(format!(
+        "dsh-policy-nonblocking-diag-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let initialized: Value = serde_json::from_str(
+        &dsh_phone_control_core::jni_api::initialize_core(&root.to_string_lossy(), 2000),
+    )
+    .unwrap();
+    assert_eq!(initialized["ok"], true, "{initialized}");
+
+    let diagnostics: Value = serde_json::from_str(
+        &dsh_phone_control_core::jni_api::exchange_nonblocking_core(
+            "{\"protocolVersion\":1,\"kind\":\"diagnostics\"}",
+        ),
+    )
+    .unwrap();
+    assert_eq!(diagnostics["ok"], true, "{diagnostics}");
+    assert_eq!(diagnostics["code"], "native-diagnostics", "{diagnostics}");
+
+    let rejected: Value = serde_json::from_str(
+        &dsh_phone_control_core::jni_api::exchange_nonblocking_core(
+            "{\"protocolVersion\":1,\"kind\":\"commit\",\"callId\":\"missing\"}",
+        ),
+    )
+    .unwrap();
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "blocking-operation-rejected", "{rejected}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn swipe_endpoints_are_points_and_keys_cannot_expand_to_shell_commands() {
     let mut core = controller();
     let mut input = facts("virtual-only", 0, "yes");

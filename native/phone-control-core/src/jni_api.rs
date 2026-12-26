@@ -291,7 +291,10 @@ fn exchange_nonblocking_inner(payload: &str) -> String {
         Some(kind) => kind,
         None => return failure("invalid-request", "payload must be a JSON object with a kind"),
     };
-    if !matches!(kind.as_str(), "publishFacts" | "capabilities" | "validateDispatch" | "verifyNode") {
+    if !matches!(
+        kind.as_str(),
+        "publishFacts" | "capabilities" | "diagnostics" | "validateDispatch" | "verifyNode"
+    ) {
         return failure(
             "blocking-operation-rejected",
             "exchangeNonblocking only accepts facts and dispatch verification",
