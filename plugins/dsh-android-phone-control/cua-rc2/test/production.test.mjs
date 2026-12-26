@@ -8,15 +8,31 @@ import { createCuaApi } from '@deepseek-ai/dsh-cua/api'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
-import { build } from './stage-fixture.mjs'
+import { build, temporary } from './stage-fixture.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { patchManagedAgentLoop, patchManagedAgentLoopSource } from '../stage.mjs'
 import { parse } from 'yaml'
 import { createPhoneControlBridge } from '../../lib/native-bridge.js'
+
+test('managed capture patch refuses a linked entry outside the staging root on POSIX and Windows', t => {
+  const dir = temporary(t, import.meta.dirname)
+  const root = join(dir, 'snapshot')
+  const target = join(root, 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-loop')
+  const external = join(dir, 'snapshot-neighbor')
+  mkdirSync(target, {recursive:true})
+  mkdirSync(external)
+  writeFileSync(join(target,'package.json'), JSON.stringify({name:'@deepseek-ai/dsh-agent-loop',version:'0.3.0-rc.2'}))
+  const entry = join(external, 'index.js')
+  const original = readFileSync(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-agent-loop')), 'utf8')
+  writeFileSync(entry, original)
+  symlinkSync(external, join(target,'lib'), process.platform === 'win32' ? 'junction' : 'dir')
+  assert.throws(() => patchManagedAgentLoop(root), /loop escaped snapshot tree/)
+  assert.equal(readFileSync(entry, 'utf8'), original)
+})
 
 // Import the actual, locked RC2 loop class; only expose its otherwise private
 // prototype in a disposable test module, never alter the installed dependency.
@@ -101,7 +117,12 @@ test('standard RC2 model request declares one official CUA after enable, none af
           assert.equal(state.virtual,true,'resume never allocates')
           if (state.starterUnknown) body={...base,ok:false,code:'cua-starter-unknown',executed:'unknown'}
           else if (state.starterRefuse) {
-            body={...base,ok:false,code:typeof state.starterRefuse==='string'?state.starterRefuse:'cua-starter-not-pending',executed:'no',screenId:null}
+            body={...base,ok:false,code:typeof state.starterRefuse==='string'?state.starterRefuse:'cua-connector-unavailable',executed:'no',screenId:null}
+            if(state.starterRefuse==='cua-starter-not-pending') {
+              state.starterPending=null
+              state.noTree=false
+              state.delayedTreeSamples=1
+            }
             if(state.starterRefuse==='cua-starter-invalid-display') state.starterPending=null
           }
           else {
@@ -206,7 +227,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.ok(state.reads>=beforeColdReads+16,'missing allocation, fourteen delayed-window reads, then verified tree')
   assert.equal(state.delayedTreeSamples,0)
   assert.equal(shellCaps.permissions.accessibility,false)
-  assert.deepEqual(shellCaps.android,{screenId:'virtual-1',reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
+  assert.deepEqual(shellCaps.android,{screenId:'virtual-1',scope:'virtual-only',screens:['virtual-1'],reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
   assert.equal(state.prepareCalls,1,'lazy preparation occurs once after explicit Android scope/master')
   // The actual NativeToolRegistry execution pipeline includes the official
   // pre-execute/guard and application-scoped tool. The direct helper calls
@@ -342,6 +363,9 @@ test('standard RC2 model request declares one official CUA after enable, none af
   await assert.rejects(call('getCapabilities'),/ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE/)
   assert.equal((await call('getCapabilities')).android.treeRead,false)
   assert.equal(state.prepareCalls,beforePrepare+7,'native presentation refusal is not permission to retry')
+  state.starterPending='8:75';state.noTree=true;state.starterRefuse='cua-starter-not-pending'
+  assert.equal((await call('getCapabilities')).android.treeRead,true)
+  assert.equal(state.prepareCalls,beforePrepare+8,'lost starter race only rereads facts')
   state.noTree=false;state.starterRefuse=false
 
   // A stalled metadata read near the end of first-window convergence must

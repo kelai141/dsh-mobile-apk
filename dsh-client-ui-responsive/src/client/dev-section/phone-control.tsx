@@ -511,7 +511,20 @@ const SCOPE_UNREADABLE: ScreenScope = 'virtual-only'
 const SCALE_UNREADABLE = 0.75
 const FLOAT_UNREADABLE = true
 
-interface CuaSettings { enabled: boolean; connectorReady: boolean; accessibility: boolean; shell: boolean }
+interface CuaSettings {
+  enabled: boolean
+  connectorReady: boolean
+  accessibility: boolean
+  shell: boolean
+  // Older managed shells only admitted virtual-only. Never infer wider
+  // availability just because the legacy scope picker knows other choices.
+  scoped?: ScreenScope
+  realAccessibilityOnly?: boolean
+}
+function canPrepareVirtual(state: CuaSettings | null, scope: ShellRead<ScreenScope>): boolean {
+  return !!state?.enabled && !state.realAccessibilityOnly && state.connectorReady && scope.readable &&
+    (state.scoped === undefined ? scope.value === 'virtual-only' : scope.value === state.scoped && scope.value !== 'real-only')
+}
 function readCuaSettings(): CuaSettings | null {
   try {
     const bridge = window.androidBridge
@@ -519,7 +532,10 @@ function readCuaSettings(): CuaSettings | null {
     const state = JSON.parse(bridge.getPhoneControlStatus())
     if (state?.managed !== true || ['enabled', 'connectorReady', 'accessibility', 'shell']
       .some(key => typeof state[key] !== 'boolean')) return null
-    return { enabled: state.enabled, connectorReady: state.connectorReady, accessibility: state.accessibility, shell: state.shell }
+    if (state.supportsReal === true && !SCOPES.includes(state.scope)) return null
+    if (state.realAccessibilityOnly !== undefined && typeof state.realAccessibilityOnly !== 'boolean') return null
+    return { enabled: state.enabled, connectorReady: state.connectorReady, accessibility: state.accessibility, shell: state.shell,
+      ...(state.supportsReal === true ? { scoped: state.scope, realAccessibilityOnly: state.realAccessibilityOnly } : {}) }
   } catch { return null }
 }
 
@@ -871,6 +887,10 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   const [createMessage, setCreateMessage] = useState<string | null>(null)
   const [scopeRead, refreshScope] = useShellState(readScope, phoneStateOptions)
   const [vdisplay, refreshVdisplay] = useShellState(readVdisplay, phoneStateOptions)
+  const virtualActive = vdisplay.state === 'active'
+  // A test-page receipt belongs to one display. Keep creation failures across
+  // ordinary refreshes while no display exists, including ready → blocked.
+  useEffect(() => { setCreateMessage(null) }, [virtualActive, vdisplay.displayId])
   const [shizuku, refreshShizuku] = useShellState(readShizuku, phoneStateOptions)
   const [scaleRead, refreshScale] = useShellState(readScale, phoneStateOptions)
   const [floatRead, refreshFloat] = useShellState(readFloat, phoneStateOptions)
@@ -928,7 +948,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   }, [refreshCua])
   const createVirtual = useCallback(() => {
     const current = readCuaSettings(), scope = readScope()
-    if (!current?.enabled || !current.connectorReady || !scope.readable || scope.value !== 'virtual-only') {
+    if (!canPrepareVirtual(current, scope)) {
       refreshCua(); refreshScope(); return
     }
     let message: string | null = null
@@ -949,7 +969,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   }, [refreshCua, refreshScope, refreshVdisplay])
   const openReviewPage = () => {
     const status = readCuaSettings(), scope = readScope()
-    if (!status?.enabled || !status.connectorReady || !scope.readable || scope.value !== 'virtual-only') return
+    if (!canPrepareVirtual(status, scope)) { refreshCua(); refreshScope(); return }
     let requested = false
     try { requested = JSON.parse(window.androidBridge?.vdisplayReviewPage?.() ?? '{}').requested === true } catch { /* fail closed */ }
     setCreateMessage(requested ? tr('已请求打开本地测试页，请在虚拟屏内确认；不会打开真实屏。', 'Test page requested. Check the virtual screen; the real screen is never used.')
@@ -1292,6 +1312,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       const raw = window.androidBridge?.forceDestroyVdisplay?.()
       const parsed = raw ? JSON.parse(raw) as { ok?: boolean; code?: string } : undefined
       const ok = parsed?.ok === true
+      if (ok) setCreateMessage(null)
       setForceMsg(ok
         ? { ok: true, text: tr('已强制销毁全部虚拟屏。', 'All virtual screens were destroyed.') }
         : { ok: false, text: tr('销毁失败：', 'Destroy failed: ') + describeCallReason(parsed?.code), code: String(parsed?.code ?? 'unknown') })
@@ -1438,12 +1459,32 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
         : view === 'advanced' ? tr('高级设置与诊断', 'Advanced and diagnostics')
           : tr('Root 权限', 'Root access')
 
+  const realAccessibilityHint = tr(
+    'Android 10 及以下仅支持通过无障碍访问真实屏幕。虚拟屏和截图需要 Android 11 或更高版本。',
+    'On Android 10 or earlier, CUA can access only the real screen through Accessibility. Virtual screens and screenshots require Android 11 or later.',
+  ) + (!scopeRead.readable ? '' : scopeRead.value === 'virtual-only'
+    ? tr('请选择「仅真实屏幕」并开启无障碍。', ' Select Real only and enable Accessibility.')
+    : !cua?.accessibility ? tr('请开启无障碍。', ' Enable Accessibility.') : '')
+  const realAccessibilityScope = scopeRead.value === 'virtual-only'
+    ? tr('当前范围不允许访问真实屏幕，CUA 不会加载。', 'This scope excludes the real screen, so CUA stays unavailable.')
+    : tr('此版本的 CUA 只能申请访问真实屏幕，授权覆盖该屏所有可见应用。', 'On this Android version, CUA can request only the real screen. Consent covers all visible apps on it.')
   const cuaDescription = !cua
     ? tr('暂不能启用 CUA，不影响现有工具和授权。', 'CUA cannot be enabled here yet. Existing tools and permissions are unchanged.')
-    : !cua.enabled ? tr('开启后，会话通过 CUA 使用已授权的通道。', 'Turn on to let sessions use authorized channels through CUA.')
-    : !scopeRead.readable || scopeRead.value !== 'virtual-only'
+    : !cua.enabled ? (cua.realAccessibilityOnly ? realAccessibilityHint :
+      tr('开启后，会话通过 CUA 使用已授权的通道。', 'Turn on to let sessions use authorized channels through CUA.'))
+    : !scopeRead.readable || (cua.scoped && cua.scoped !== scopeRead.value)
+      ? tr('正在核对屏幕访问范围，请稍后再试。', 'Checking screen access. Try again in a moment.')
+    : !cua.scoped && scopeRead.value !== 'virtual-only'
       ? tr('当前范围不加载 CUA。要使用手机控制，请选择「仅虚拟屏幕」。', 'CUA is not loaded for this scope. Select Virtual only to use phone control.')
+    : cua.realAccessibilityOnly
+      ? scopeRead.value !== 'virtual-only' && cua.accessibility && cua.connectorReady
+        ? tr('无障碍已连接。Android 10 及以下仅支持真实屏幕，不支持 CUA 截图。', 'Accessibility connected. On Android 10 or earlier, CUA supports only the real screen and cannot take screenshots.')
+        : realAccessibilityHint
     : !cua.connectorReady ? tr('当前不加载 CUA。已授权的 Shizuku 会自动连接；也可开启无障碍。', 'CUA is not loaded yet. Authorized Shizuku connects automatically; you can also enable Accessibility.')
+    : cua.scoped === 'real-only'
+      ? tr('通道已连接。会话需获准访问真实屏幕，才能读取或操作该屏。', 'Channel connected. The session must have consent to read or control the real screen.')
+    : cua.scoped === 'all'
+      ? tr('通道已连接。会话需分别选择并获准访问真实屏幕和虚拟屏幕。', 'Channel connected. The session must select and obtain consent for each screen separately.')
     : vdisplay.state !== 'active' && cua.accessibility && !cua.shell && vdisplay.state !== 'ready'
       ? tr('仅无障碍已连接；可由应用尝试创建虚拟屏，实际能力取决于系统。未自动申请权限。', 'Accessibility is connected. The app may create a virtual screen if Android allows it. No permissions were requested.')
     : vdisplay.state !== 'active' ? (vdisplay.state === 'ready'
@@ -1563,7 +1604,8 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       ) : null}
       {view === 'vdisplay' ? (
         <>
-          {cua?.enabled && cua.connectorReady && scopeRead.readable && scopeRead.value === 'virtual-only' ? (
+          {cua?.realAccessibilityOnly ? <p className="dsh-dev-hint">{realAccessibilityHint}</p> : null}
+          {canPrepareVirtual(cua, scopeRead) ? (
             <div className="dsh-gs-row">
               <div className="dsh-gs-text">
                 <div className="dsh-gs-title">{tr('CUA 虚拟屏', 'CUA virtual screen')}</div>
@@ -1653,7 +1695,10 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               <strong>{tr('开放屏幕范围', 'Screen access')}</strong>
               <span>{scopeLabel(scopeRead.value)}</span>
             </div>
-            <p className="dsh-dev-hint">{cua ? tr(
+            <p className="dsh-dev-hint">{cua?.realAccessibilityOnly ? realAccessibilityHint : cua?.scoped ? tr(
+              'CUA 按屏幕分别请求会话授权，范围包括该屏所有可见应用。切换范围会使原有操作目标失效。关闭手机控制会保留范围和系统授权。',
+              'CUA requests session consent separately for each screen, including all visible apps on that screen. Changing scope invalidates existing targets. Turning off phone control preserves your scope and system grants.',
+            ) : cua ? tr(
               'CUA 仅支持「仅虚拟屏幕」。选择其他范围会停止 CUA，不会开放真实屏幕。关闭手机控制不会更改范围或系统授权。',
               'CUA requires Virtual only. Other scopes stop CUA and never expose the real screen. Switching phone control off preserves your scope and grants.',
             ) : tr(
@@ -1672,7 +1717,9 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               <strong>{tr('虚拟屏状态', 'Virtual screen status')}</strong>
               <span data-code={vdisplay.code}>{vdisplayStateLabel(vdisplay.state)}</span>
             </div>
-            <p className="dsh-dev-hint">{vdisplay.guidance}</p>
+            <p className="dsh-dev-hint">{cua?.realAccessibilityOnly
+              ? tr('CUA 虚拟屏需要 Android 11 或更高版本。', 'CUA virtual screens require Android 11 or later.')
+              : vdisplay.guidance}</p>
             <div className="dsh-screen-control-detail">
               <strong>{tr('Shizuku 特权通道', 'Shizuku privileged channel')}</strong>
               <span>{shizukuStateLabel(shizuku)}</span>
@@ -1913,7 +1960,13 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
         </div>
         <p className="dsh-pc-scope-line" data-code={scopeRead.readable ? undefined : 'screen-scope-unreadable'}>
           {scopeRead.readable
-            ? (cua && scopeRead.value !== 'virtual-only'
+            ? (cua?.realAccessibilityOnly ? realAccessibilityScope : cua?.scoped
+              ? (scopeRead.value === 'virtual-only'
+                ? tr('会话只能申请访问虚拟屏幕，无法读取或操作真实屏幕。', 'Sessions can request access only to virtual screens. The real screen is unavailable.')
+                : scopeRead.value === 'real-only'
+                  ? tr('会话只能申请访问真实屏幕，授权覆盖该屏所有可见应用。', 'Sessions can request access only to the real screen. Consent covers all visible apps on it.')
+                  : tr('会话可分别申请访问两种屏幕。每次授权覆盖所选屏幕的所有可见应用。', 'Sessions can request each screen separately. Consent covers all visible apps on the selected screen.'))
+              : cua && scopeRead.value !== 'virtual-only'
               ? tr('保留你的屏幕范围；此范围下 CUA 不会读取或控制任何屏幕。', 'Your scope is preserved. CUA cannot read or control any screen in this scope.')
               : scopeSentence(scopeRead.value))
             : tr('屏幕范围不可读：当前选中项不是事实，也不能在这里改动。', 'Screen access is unreadable: the selection is not a fact and cannot be changed here.')}

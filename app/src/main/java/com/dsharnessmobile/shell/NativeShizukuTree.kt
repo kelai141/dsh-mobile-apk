@@ -22,7 +22,7 @@ internal object NativeShizukuTree {
   private val busy = AtomicBoolean(false)
   // Access only inside ShellUiAutomation's lock. No per-heartbeat cache reset.
   private var lastManagedUi = java.lang.ref.WeakReference<UiAutomation>(null)
-  private var lastManagedDisplayId = -1
+  private val managedDisplays = mutableSetOf<Int>()
 
   /** Window metadata only. Never borrow another display's in-flight read as positive evidence. */
   fun virtualWindowPresent(displayId: Int, deadline: Long): Boolean {
@@ -34,13 +34,25 @@ internal object NativeShizukuTree {
 
   /** Exact-window tree/node metadata, no text or screenshots. Same root anchors the two bits. */
   fun virtualWindowCapabilities(displayId: Int, deadline: Long): Int {
-    if (displayId <= 0 || !ShellUiAutomation.supported() || SystemClock.elapsedRealtime() >= deadline) return 0
+    if (displayId <= 0) return 0
+    return managedWindowCapabilities(displayId, deadline)
+  }
+  fun realWindowCapabilities(deadline: Long) = managedWindowCapabilities(0, deadline)
+
+  private fun managedWindowCapabilities(displayId: Int, deadline: Long): Int {
+    if (!ShellUiAutomation.supported() || SystemClock.elapsedRealtime() >= deadline) return 0
     return ShellUiAutomation.withConnection(deadline) { ui ->
       // The shared connection may have cached the window list before the owned display existed.
       // Public API34 clears only its accessibility cache once per new actual target/connection.
-      if (Build.VERSION.SDK_INT >= 34 && (lastManagedUi.get() !== ui || lastManagedDisplayId != displayId)) {
+      if (lastManagedUi.get() !== ui) {
         lastManagedUi = java.lang.ref.WeakReference(ui)
-        lastManagedDisplayId = displayId
+        managedDisplays.clear()
+      }
+      // Alternating real + virtual probes must not flush the cache twice
+      // every heartbeat. Only one virtual allocation is supported at a time.
+      if (Build.VERSION.SDK_INT >= 34 && displayId !in managedDisplays) {
+        if (displayId > 0) managedDisplays.removeAll { it > 0 }
+        managedDisplays.add(displayId)
         runCatching { ui.clearCache() }
       }
       val selected = selectWindow(ui, displayId) ?: return@withConnection 0
@@ -177,7 +189,7 @@ internal object NativeShizukuTree {
 
   /** 只在该 displayId 的窗口里选：active 优先，其次 focused。 */
   private fun selectWindow(ui: UiAutomation, displayId: Int): AccessibilityWindowInfo? = try {
-    ui.windowsOnAllDisplays[displayId]?.let { windows ->
+    ui.windowsOnAllDisplays[displayId]?.filter { it.displayId == displayId }?.let { windows ->
       if (displayId == 0) windows.firstOrNull { it.isActive } ?: windows.firstOrNull { it.isFocused }
       else windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.let { apps ->
         apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: apps.singleOrNull()

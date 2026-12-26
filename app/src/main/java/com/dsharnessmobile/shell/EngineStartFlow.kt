@@ -179,21 +179,21 @@ internal class EngineStartFlow(private val activity: MainActivity) {
       } else if (action == FreezeRecoveryGate.Action.PING) {
         // 心跳只发一次：在飞标记由状态机记（pingOutstanding），回执回来前不重发。
         //
-        // issue #1744：这条心跳**顺带就是渲染真值探针**。旧实现 evaluateJavascript("1") 只回答
-        // 「JS 活着吗」，拿不到「页面画出来了吗」——而白屏恰恰是「活着的页面什么都没画」。
-        // 把返回值换成 {root,text,err,bundle} 后，同一次往返同时喂两条判据：
-        //   - 应答到达 = 页面真活（freezeGate.onAck，原有语义不变）；
-        //   - 读数里的 root/text = 渲染真值（blankGate，新增判据）。
-        // 不额外增加 binder/主线程往返，拍长也不变。
+        // #1744: share one heartbeat for the freeze and blank-screen checks.
+        // A syntax failure belongs to one navigation, even when a reload keeps the same URL.
+        val entry = activity.webViewEntryFailure
+        // The normal page never pays for the compatibility selector or an extra IPC call.
+        val script = if (entry == null) BlankScreenGate.PROBE_SCRIPT else BlankScreenGate.ENTRY_PROBE_SCRIPT
         val generation = monitorGeneration
         try {
-          activity.webView.evaluateJavascript(BlankScreenGate.PROBE_SCRIPT) { value ->
+          activity.webView.evaluateJavascript(script) { value ->
             if (generation != monitorGeneration || !activity.pageUiActive) return@evaluateJavascript
-            // #1355：应答=页面真活，重开冻结自愈预算（不能放 onPageFinished，会成 reload 循环）。
-            // #1577（已合入 main）用单调时钟；#1744 的探针读数在同一次回调里喂白屏判据。
-            // 两者都必须保留：时钟来源与前一条判据无关，探针读数与时钟来源也无关。
+            // #1355, #1577: only a real JS reply resets the monotonic freeze budget.
             freezeGate.onAck(bootStallNow())
-            onRenderProbe(RenderProbe.parse(value))
+            val probe = RenderProbe.parse(value)
+            // A script-only body can cause a spurious ready report. Keep normal recovery independent.
+            if (entry != null) activity.updateWebViewHint(entry, probe)
+            onRenderProbe(probe)
           }
         } catch (_: Exception) {
           freezeGate.onPingFailed()

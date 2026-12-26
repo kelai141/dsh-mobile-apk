@@ -1,5 +1,6 @@
 package com.dsharnessmobile.shell.nativecontrol
 
+import com.dsharnessmobile.shell.ScreenScope
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -8,6 +9,8 @@ import java.util.concurrent.CompletableFuture
 class NativeControlDispatcherTest {
   private fun json(text: String) = JSONObject(text)
   private fun request() = json("""{"protocolVersion":1,"method":"execute","callId":"click-1","epoch":"18446744073709551615","operation":"click","screenId":"real","generation":"7","args":{"x":20,"y":30}}""")
+  private fun managedClick(screen: String) = request().put("screenId",screen).put("expectedRevision","8")
+    .put("args",JSONObject().put("ref","e18446744073709551615:g7:s1:n1"))
 
   private inner class Fixture {
     val calls = mutableListOf<String>()
@@ -18,6 +21,8 @@ class NativeControlDispatcherTest {
     var denySettlement = false
     var dispatchRevision: String? = null
     var dispatchBackend: String? = null
+    var committedDisplay: Int? = null
+    var finalDisplay: Int? = null
     var duringValidation: () -> Unit = {}
     var valid = true
     var supported = true
@@ -29,6 +34,11 @@ class NativeControlDispatcherTest {
     var fallbackAvailable = false
     var secondGate: Boolean? = null
     val plan = JSONObject("""{"backend":"a11y","operation":"click","screenId":"real","displayId":0,"width":720,"height":1600,"epoch":"18446744073709551615","generation":"7"}""")
+    fun managed(screen: String, displayId: Int, reader: String = "a11y") {
+      plan.put("revision","8").put("screenId",screen).put("displayId",displayId).put("backend",reader)
+        .put("nodeTarget",json("""{"windowId":2,"path":[1]}"""))
+      dispatchRevision = "8"
+    }
     private fun withArgs(value: JSONObject) = JSONObject(value.toString()).put("args", JSONObject().put("x", 20).put("y", 30))
     val core = NativeControlDispatcher.Core { req ->
       val kind = req.getString("kind")
@@ -39,15 +49,17 @@ class NativeControlDispatcherTest {
           .also { if (browserBody != null) it.put("code", bodyCode) }
           else JSONObject().put("ok", true).put("code", "prepared").put("plan", plan)
         "commit" -> JSONObject().put("callId", req.getString("callId")).put("dispatch", "permitted")
-          .put("plan", withArgs(plan))
+          .put("plan", withArgs(plan).also { if (committedDisplay != null) it.put("displayId",committedDisplay) })
         "fallbackUnavailableA11y" -> if (fallbackAvailable) JSONObject().put("ok", true)
           .put("callId", req.getString("callId")).put("dispatch", "permitted")
           .put("plan", withArgs(plan).put("backend", "shizuku")) else JSONObject().put("ok", false)
         // ok=false is intentional: only valid+dispatch carry execution authority.
         "validateDispatch" -> JSONObject().also { duringValidation() }.put("ok", false).put("valid", valid)
           .put("dispatch", if (valid) "permitted" else "forbidden")
-          .put("plan", JSONObject().also {
-            if (dispatchRevision != null) it.put("revision", dispatchRevision)
+          .put("plan", JSONObject(plan.toString()).also {
+            it.remove("nodeTarget")
+            if (finalDisplay != null) it.put("displayId",finalDisplay)
+            if (dispatchRevision != null) it.put("revision", dispatchRevision) else it.remove("revision")
             it.put("backend", dispatchBackend ?: plan.optString("backend"))
           })
           .also { if (!valid) it.put("settleHint", JSONObject("""{"ok":false,"code":"scope-generation-mismatch","executed":"no","screenId":"real"}""")) }
@@ -99,9 +111,9 @@ class NativeControlDispatcherTest {
   }
 
   @Test fun managedBoundCallRequiresBothTokensAndDoesNotLeakOrReplayAfterRevocation() {
-    val r = request().put("expectedRevision", "8").put("screenId", "virtual-1")
+    val r = managedClick("virtual-1")
     for (scenario in listOf("missing", "off", "no-channel", "old", "gate", "after", "ok")) {
-      val f = Fixture().apply { plan.put("revision", "8").put("screenId", "virtual-1").put("displayId", 9); dispatchRevision = "8" }
+      val f = Fixture().apply { managed("virtual-1",9) }
       val d = NativeControlDispatcher(f.core, { JSONObject() }, f.platform) {
         val stale = scenario == "old" || scenario == "gate" && "validateDispatch" in f.calls ||
           scenario == "after" && f.sdkCalls > 0
@@ -118,6 +130,103 @@ class NativeControlDispatcherTest {
         assertFalse(result.has("data")); assertFalse(result.has("receipt"))
       }
       assertFalse("fallbackUnavailableA11y" in f.calls)
+    }
+  }
+
+  @Test fun managedScopeRequiresTheExactScreenAndLiveReaderAtEveryGate() {
+    for (scope in ScreenScope.entries) for (screen in listOf("real","virtual-1","virtual-2")) {
+      val supported = scope.allows(screen) && screen != "virtual-2"
+      val display = if (screen == "real") 0 else 9
+      for (reader in listOf("a11y","shizuku")) {
+        for (phase in listOf("ok","swapped","alias","commit","final","scope","generation","node","coordinates")) {
+          val f = Fixture().apply {
+            managed(screen,display,reader)
+            when (phase) {
+              "swapped" -> plan.put("displayId",if (display == 0) 9 else 0)
+              "alias" -> plan.put("screenId",if (display == 0) "virtual-1" else "real")
+              "commit" -> committedDisplay = display + 1
+              "final" -> finalDisplay = display + 1
+              "generation" -> plan.put("generation","99")
+              "node" -> plan.remove("nodeTarget")
+            }
+          }
+          val other = if (screen == "real") ScreenScope.VIRTUAL_ONLY else ScreenScope.REAL_ONLY
+          val d = NativeControlDispatcher(f.core,{JSONObject()},f.platform){
+            CuaRuntimeStatus(true,true,"11",if (phase == "scope" && "validateDispatch" in f.calls) other else scope)
+          }
+          val request = managedClick(screen).put("cuaRevision","11").put("cuaReader",reader)
+          if (phase == "coordinates") request.put("args",json("""{"x":20,"y":30}"""))
+          val actual = d.handle(request,NativeControlSocketServer.Cancellation())
+          val expected = supported && phase == "ok"
+          val label = "$scope/$screen/$reader/$phase"
+          assertEquals(label,expected,actual.optBoolean("ok"))
+          assertEquals(label,if (expected) 1 else 0,f.sdkCalls)
+          if (!supported || phase == "coordinates") assertTrue(label,f.calls.isEmpty())
+          assertFalse(label,"fallbackUnavailableA11y" in f.calls)
+        }
+      }
+    }
+  }
+
+  @Test fun managedApiScopeAndConnectorMatrixPublishesOnlyUsableTargetsAndGatesCreation() {
+    for (api in listOf(28, 29, 30)) for (scope in ScreenScope.entries)
+      for (a11y in listOf(false, true)) for (shell in listOf(false, true)) {
+        val label = "api=$api scope=$scope accessibility=$a11y shell=$shell"
+        val platform = CuaPlatform(api)
+        val status = platform.status(true, "7", scope, a11y, shell)
+        val real = scope != ScreenScope.VIRTUAL_ONLY && (a11y || api >= 30 && shell)
+        val virtual = scope != ScreenScope.REAL_ONLY && api >= 30 && (a11y || shell)
+        assertEquals(label, real || virtual, status.response().getBoolean("connectorReady"))
+        assertEquals(label, real, status.allows("real"))
+        assertEquals(label, virtual, status.allows("virtual-1"))
+        assertEquals(label, if (api < 30 && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope, status.scope)
+        assertFalse(label, status.allows("virtual-2"))
+        val f = Fixture()
+        var created = false
+        val dispatcher = NativeControlDispatcher(f.core, { error("no legacy display path") }, f.platform,
+          cuaPrepareVirtual = { _, _, _ ->
+            created = true
+            json("""{"ok":true,"code":"cua-virtual-created","screenId":"virtual-1","executed":"yes"}""")
+          }) { status }
+        val req = json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}""")
+        val reply = dispatcher.handle(req, NativeControlSocketServer.Cancellation())
+        assertEquals(label, virtual, reply.optBoolean("ok"))
+        assertEquals(label, virtual, created)
+        if (!virtual) assertEquals(label, "no", reply.getString("executed"))
+        val off = platform.status(false, "8", scope, a11y, shell)
+        assertFalse(label, off.allows("real") || off.allows("virtual-1"))
+      }
+  }
+
+  @Test fun oldAndroidRealOnlyRejectsShellAndVirtualEvenWithBothConnectors() {
+    for (api in listOf(28, 29)) for (screen in listOf("real", "virtual-1"))
+      for (reader in listOf("a11y", "shizuku")) {
+        val f = Fixture().apply { managed(screen, if (screen == "real") 0 else 42, reader) }
+        val platform = CuaPlatform(api)
+        val d = NativeControlDispatcher(f.core, { JSONObject() }, f.platform) {
+          platform.status(true, "7", ScreenScope.ALL, accessibility = true, shell = true)
+        }
+        val req = managedClick(screen).put("cuaRevision", "7").put("cuaReader", reader)
+        val result = d.handle(req, NativeControlSocketServer.Cancellation())
+        val expected = reader == "a11y" && screen == "real"
+        assertEquals("$api/$screen/$reader", expected, result.optBoolean("ok"))
+        assertEquals(if (expected) 1 else 0, f.sdkCalls)
+        if (!expected) assertTrue(f.calls.isEmpty())
+      }
+  }
+
+  @Test fun managedPreparationNeverCreatesOnRealOnlyEvenWithAnAuthorizedConnector() {
+    for (scope in ScreenScope.entries) {
+      val f = Fixture()
+      var prepares = 0
+      val d = NativeControlDispatcher(f.core,{JSONObject()},f.platform,
+        cuaPrepareVirtual = { _, _, _ ->
+          prepares++
+          json("""{"ok":true,"code":"cua-virtual-created","screenId":"virtual-1","executed":"yes"}""")
+        }) { CuaRuntimeStatus(true,true,"7",scope) }
+      val req = json("""{"protocolVersion":1,"method":"cuaPrepareVirtual","cuaRevision":"7"}""")
+      assertEquals(scope != ScreenScope.REAL_ONLY,d.handle(req,NativeControlSocketServer.Cancellation()).optBoolean("ok"))
+      assertEquals(if (scope == ScreenScope.REAL_ONLY) 0 else 1,prepares)
     }
   }
 
@@ -179,22 +288,38 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun managedReadsAndNodeLookupUseTheSameDisplayScopedWindowListOnAllAndroidVersions() {
+    val relative = "main/java/com/dsharnessmobile/shell/nativecontrol/NativeAccessibilityPlatform.kt"
+    val source = listOf(java.io.File("src/$relative"), java.io.File("app/src/$relative"))
+      .first { it.isFile }.readText()
+    val probe = source.substringAfter("fun windowContentSupported(").substringBefore("fun globalActionsSupported(")
+    assertTrue(probe.contains("selectDisplayRoot(displayId,null)"))
+    assertFalse(probe.contains("rootInActiveWindow"))
+    val read = source.substringAfter("private fun selectRoot(").substringBefore("private fun selectDisplayRoot(")
+    assertTrue(read.contains("if (!BuildConfig.PHONE_CONTROL_CUA && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)"))
+    assertTrue(read.contains("selectDisplayRoot(target.displayId,expectedWindowId)"))
+    val windows = source.substringAfter("private fun selectDisplayRoot(").substringBefore("private fun resolveNode(")
+    assertTrue(windows.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> service.windowsOnAllDisplays.get(displayId)"))
+    assertTrue(windows.contains("displayId == ScreenTargets.REAL_DISPLAY_ID -> service.windows"))
+    assertFalse(windows.contains("rootInActiveWindow"))
+    assertTrue(windows.contains("window.id == expectedWindowId"))
+  }
+
   @Test fun managedMixedReaderDoesNotAdvertiseA11yCaptureWithoutItsOwnTree() {
     assertEquals(emptyList<String>(), a11yOperations(true,true,true,false,false))
     assertEquals(listOf("screenshot","readRegion","snapshot","click","longClick","scroll","setText","nodeText"),
       a11yOperations(true,true,true,false,true))
-    // Real screens and legacy adapters retain standalone screenshot support.
+    // Legacy adapters retain standalone screenshot support.
     assertTrue("screenshot" in a11yOperations(false,false,true,false,false))
     assertFalse("snapshot" in a11yOperations(false,false,true,false,false))
   }
 
   @Test fun managedReaderCannotBeSilentlySwitchedAfterPinning() {
-    val req = request().put("screenId","virtual-1").put("expectedRevision","8")
+    val req = managedClick("virtual-1")
       .put("cuaRevision","11").put("cuaReader","shizuku")
     for (phase in listOf("prepare", "final", "ok")) {
       val f = Fixture().apply {
-        plan.put("revision","8").put("screenId","virtual-1").put("displayId",9)
-          .put("backend", if (phase == "prepare") "a11y" else "shizuku")
+        managed("virtual-1",9, if (phase == "prepare") "a11y" else "shizuku")
         dispatchRevision = "8"
         if (phase == "final") dispatchBackend = "a11y"
       }

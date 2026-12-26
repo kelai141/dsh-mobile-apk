@@ -77,6 +77,37 @@ internal object WebViewShim {
     }
   }
 
+  /** One local entry parse failure. The historical 94 diagnostic is unrelated to the chrome83 build target. */
+  internal class EntrySyntaxFailure private constructor(private val generation: Long) {
+    enum class Hint { WAIT, SHOW, CLEAR }
+    private var empty = false
+
+    fun observe(top: String, probe: RenderProbe): Hint {
+      if (generation != EngineEndpoint.confirmedGeneration || !entryPage(top)) return Hint.CLEAR
+      if (probe.failed) {
+        empty = false
+        return Hint.WAIT
+      }
+      // Empty wrappers in #root are not a rendered workbench.
+      if (!probe.emptyEntry || probe.text != 0 || probe.root < -1) return Hint.CLEAR
+      if (empty) return Hint.SHOW
+      empty = true
+      return Hint.WAIT
+    }
+
+    companion object {
+      private fun entryPage(url: String) = EngineProbe.isEngineOrigin(url) && java.net.URI(url).rawPath in listOf("", "/")
+
+      fun detect(major: Int, top: String, source: String, error: String): EntrySyntaxFailure? {
+        if (major !in 1..82 || !entryPage(top) || !EngineProbe.isEngineOrigin(source)) return null
+        val path = java.net.URI(source).rawPath
+        if (path != "/" && path != "" && !Regex("""/assets/index-[a-zA-Z0-9_-]+\.js""").matches(path)) return null
+        if (!Regex("""Uncaught SyntaxError: Unexpected token (?:[?.]|'[?.]')""").matches(error.trim())) return null
+        return EntrySyntaxFailure(EngineEndpoint.confirmedGeneration)
+      }
+    }
+  }
+
   // ── androidx.webkit 能力门 ──────────────────────────────────────────
 
   /**

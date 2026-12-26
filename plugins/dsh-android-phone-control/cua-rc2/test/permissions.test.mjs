@@ -61,6 +61,7 @@ test('pinned RC2 live session permission presets, one-shot official approval and
   assert.equal(read.permit('click'),false)
   assert.equal(await read.authorize('click',signal),true)
   assert.equal(read.permit('click'),true)
+  assert.equal(await read.authorize('click',signal,'real'),false)
   assert.equal(read.permit('setText'),false)
   assert.equal(await read.authorize('setText',signal),false)
   assert.equal(requests,1)

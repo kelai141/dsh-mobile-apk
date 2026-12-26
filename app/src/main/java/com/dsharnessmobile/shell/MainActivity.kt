@@ -1689,6 +1689,7 @@ class MainActivity : ComponentActivity() {
         if (webViewRef === view) webViewRef = null
         themeRetryRunnable?.let { view.removeCallbacks(it) }
         resetBackDocument()
+        clearWebViewHint()
         webFrameCommitted = false
         webRevealPending = false
         (view.parent as? ViewGroup)?.removeView(view)
@@ -1710,10 +1711,10 @@ class MainActivity : ComponentActivity() {
         super.onPageStarted(view, url, favicon)
         dirPickerController.onDocumentChanged()
         attachmentDownloads?.reset()
+        clearWebViewHint()
         // #686：主线程镜像顶层帧 URL（桥面门禁在 JavaBridge 线程只读这个字段）。
         trustedTopFrameUrl = url
         if (isEngineSource(url)) enginePageFailed = false
-        // 新文档：上一文档的层栈信号作废（页面插件在新文档里重新推）。
         resetBackDocument()
         // 新文档＝还没有任何像素：露出请求若已发生，回到「透明等首帧」状态（#242）。
         overlayDocumentReady = false
@@ -1820,16 +1821,15 @@ class MainActivity : ComponentActivity() {
               engineFlow.onClientPluginTreeFailed(text)
               true
             }
-            // §2.3（0.14.1 块C）：既有两个自有前缀之外，**补收页面 JS 错误**。老设备白屏的
-            // 产物级真因是解析期 SyntaxError——它只出现在控制台，此前全壳不收，用户拿不到。
-            // 与自有前缀**并集**（不改动上面两条既有分支），只落诊断，不改变第三方页面行为。
             isRenderErrorMessage(message) -> {
               LogCollector.writeBootDiag(
                 this@MainActivity,
                 "console-error",
                 "level=${message.messageLevel()} url=${message.sourceId()}:${message.lineNumber()} text=${text.take(400)}"
               )
-              // 返回 false：仍是「未消费」，交回默认 console 行为（不吞页面报错）。
+              if (webViewEntryFailure == null && webViewReady && text.startsWith("Uncaught SyntaxError:")) {
+                webViewEntryFailure = WebViewShim.EntrySyntaxFailure.detect(currentWebViewMajor(), trustedTopFrameUrl, message.sourceId().orEmpty(), text)
+              }
               false
             }
             else -> false
@@ -2001,7 +2001,7 @@ class MainActivity : ComponentActivity() {
         onBrowserHostIdentity = { payload -> browserHost.identity(payload) },
         onVdisplayStatus = { VdisplayController.status(this).toString() },
         onVdisplayReviewPage = {
-          val accepted = PhoneControlCua.status(this).let { it.enabled && it.connectorReady } &&
+          val accepted = PhoneControlCua.status(this).allows(ScreenTargets.VIRTUAL) &&
             VdisplayController.nativeDisplayAllocations().any { it.alias == "virtual-1" && it.display.displayId > 0 }
           if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
           org.json.JSONObject().put("requested", accepted).toString()
@@ -2660,6 +2660,44 @@ class MainActivity : ComponentActivity() {
       LogCollector.isClientPluginTreeFailureMessage(text)
     ) return false
     return message.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+  }
+
+  internal var webViewEntryFailure: WebViewShim.EntrySyntaxFailure? = null
+    private set
+  private var webViewUpdateHint: android.widget.TextView? = null
+
+  private fun clearWebViewHint() {
+    webViewEntryFailure = null
+    webViewUpdateHint?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    webViewUpdateHint = null
+  }
+
+  /** A native, non-interactive label leaves the DOM, renderer and retry budgets untouched. */
+  internal fun updateWebViewHint(entry: WebViewShim.EntrySyntaxFailure, probe: RenderProbe) {
+    if (entry !== webViewEntryFailure || !pageUiActive || !webViewReady) return
+    if (enginePageFailed || userClosedEngine || webView.visibility != View.VISIBLE) return clearWebViewHint()
+    when (entry.observe(trustedTopFrameUrl, probe)) {
+      WebViewShim.EntrySyntaxFailure.Hint.WAIT -> return
+      WebViewShim.EntrySyntaxFailure.Hint.CLEAR -> return clearWebViewHint()
+      WebViewShim.EntrySyntaxFailure.Hint.SHOW -> if (webViewUpdateHint != null) return
+    }
+    val root = webView.parent as? FrameLayout ?: return
+    val pad = (20 * resources.displayMetrics.density).toInt()
+    val label = android.widget.TextView(this).apply {
+      text = UiText.t(this@MainActivity,
+        "当前 WebView 版本过旧，无法显示界面。请更新 Android System WebView 或提供 WebView 的浏览器，然后重新打开应用。",
+        "This WebView is too old to display the app. Update Android System WebView or the browser that provides it, then reopen the app.")
+      textSize = 16f
+      setTextColor(android.graphics.Color.WHITE)
+      background = DsUi.roundRect(MAIN_WEBVIEW_BACKGROUND, pad * 0.7f)
+      setPadding(pad, pad, pad, pad)
+      accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    // Keep the native guide and other shell surfaces above the label.
+    root.addView(label, root.indexOfChild(webView) + 1, FrameLayout.LayoutParams(
+      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER
+    ).apply { setMargins(pad, pad, pad, pad) })
+    webViewUpdateHint = label
   }
 
   /** 进程级崩溃标记：记录未捕获异常摘要，交回默认 handler（不吞异常）。 */

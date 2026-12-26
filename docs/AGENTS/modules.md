@@ -49,7 +49,7 @@
 | **RepairPreflight.kt / RepairLoopGuard.kt** | 修复助手的离线预检与循环护栏（纯 JVM，不依赖 Node/WebView/快照） | `RepairPreflight.collectAndFormat` 只读汇总快照事务、运行树、引擎拒绝/退出码、模型来源与四类诊断日志的有界尾部（32 KiB、最多 200 行），按当前 boot 世代、`page-ready`、`deferred`、401、`didCrash=false` 等证据去噪，输出 `schema=1` 且整份不超过 4 KiB 的脱敏 JSON（`budgetTruncated` 如实标记）；同一逻辑是无参 `preflight` 工具。`RepairLoopGuard.LoopTracker` 提供 24 步/60 次/128 KiB 硬上限、单条 8 KiB 结构化裁剪、规范化 JSON 调用签名去重（写类一次、读类两次）与连续 3 个无进展/全稳定错误批次的熔断；预算只累计新追加结果。 |
 | **WatchdogV2.kt** | 引擎看门狗（v2） | 连续失败熔断；boot 恢复用户同意状态；**FX-212.3 标记消费面**：`.task-done.ndjson` 按字节偏移推进（`markerConsumeWindow` 纯函数 + 有界 CAP + 永不截断），偏移 `@Volatile markerOffset` 并落 prefs `notify.markerOffset` |
 | **ShizukuSupport.kt** | Shizuku 反射探活（历史：引导页状态行只读展示，不参与授权链） | — |
-| **nativecontrol/NativeShizukuFacts.kt** | 隔离原生控制宿主的 Shizuku 原始事实缓存 | `ShizukuTransport` 的事件和 RPC 发布观测；连接换代或撤权令旧票失效，过期降为 unknown。`NativePlatformFacts` 只读内存快照；已授权的 UID 2000 握手只发布真实屏点按，其他能力不从中推导。 |
+| **nativecontrol/NativeShizukuFacts.kt** | 原生控制宿主的 Shizuku 原始事实缓存 | `ShizukuTransport` 的事件和 RPC 发布观测，连接换代或撤权令旧票失效，过期降为 unknown。`NativePlatformFacts` 只读内存快照。托管 CUA 单独记录真实屏和已分配虚拟屏的树、节点、截图证据。 |
 | **nativecontrol/NativePlatformFacts.kt** | 原生能力快照：真实屏、壳侧持有的虚拟屏、范围、A11y 与 Shizuku | 采集虚拟屏几何时附带私有分配身份；Rust 决定公开代次，客户端不见该身份。 |
 | **NativeVirtualDisplayDeviceTest.kt** | 专用 MuMu 的虚拟屏分配回归 | 同一别名销毁重建后，旧代次通过私有 IPC 明确拒绝。 |
 | **nativecontrol/NativeShizukuExecution.kt** | 隔离宿主的 Shizuku 真实屏点按适配 | 只执行 Rust 已选的真实屏点按计划，独立有界 worker，无排队。Binder 发送前重新核验权限、远端身份和最终派发门。 |
@@ -182,7 +182,7 @@
 | 页面 → 壳 | `window.dshBackBridge`（BackGateBridge） | 注入层回传「页内层栈是否可用」（setAvailable）+ 只读回读（getBackAvailable） |
 | 壳 → 引擎 | HTTP 127.0.0.1:3080 | 文件来件 POST；pick 端点；共享文件路由鉴权；通知事件流 |
 | 引擎 → 插件 | cordis 服务面 | 共享浏览器 `controlExec`（仅 browser op）；手机工具经 phone-control 的私有 socket；dsh-shell-termux 执行器 |
-| 插件 → 页面 | dsh.client 模块 + slots | ui-responsive（移动形态、DevSection/屏幕与 Shizuku 控制、F5 消费端轮询）；bridge client（授权 UI）；undo/marketplace 注册 |
+| 插件 → 页面 | dsh.client 模块 + slots | ui-responsive（移动形态、开发者选项 DevSection、手机控制 PhoneControlSection、F5 消费端轮询）；bridge client（授权 UI）；undo/marketplace 注册 |
 
 **授权模型（定稿）**：引擎级 = 门1 All Files Access（**live prefs 键 `fullAccess`，壳 syncFullAccess 写入；env DSH_ADB_FULLACCESS 仅兜底**——0.13.0 Q8 不再重启生效）+ 门2 允许开关（live prefs）+ 门3 真实配对（adb pair 握手）；会话级 = `gateFor(exec.agent.session)` 实时 resolve，**ADB 能力（含观察类）仅 danger-full-access**，自动审批不参与；写面唯一在壳侧原生 AdbState（桥/引擎只读 live `dsh-adb.xml`）。0.13.8 #172：部署默认写面档位（tier）**只是视图字段，不参与任何能力门**——ADB 能力门 = 引擎级三道门 + 会话档位实时 resolve（出厂 workspace-write 默认不再钉死 ADB 通道，坑 29 定例）。**0.14.0（U-4 方向）**：正式特权 transport 转 Shizuku，ADB 三道人门保留为迁移/诊断面。
 
@@ -308,7 +308,7 @@
 
 手机控制 WebUI 的状态来自原生桥。面板可见时以单一定时器交错安排 2 秒和 3 秒刷新，离开面板或退到后台时取消定时器。重新可见立即回读，操作完成后定向回读对应状态。
 
-已知缺口：Root UID 0 与 privileged shell 的完整迁移尚未完成。`ShellOps`、`RootGrant`/`RootAccess`、`RootExecutionFence`/`RootMaintenanceLease` 与 Shizuku 低层执行仍在，但手机工具面（`plugins/dsh-android-phone-control`）当前不注册 `shExec/shPull/shPush/shRemove`。`virtual-only` 下仅靠 Shizuku 完成真实屏文本输入的执行与回读也仍缺设备证据。
+已知缺口：Root UID 0 与 privileged shell 的完整迁移尚未完成。`ShellOps`、`RootGrant`/`RootAccess`、`RootExecutionFence`/`RootMaintenanceLease` 与 Shizuku 低层执行仍在，但手机工具面（`plugins/dsh-android-phone-control`）当前不注册 `shExec/shPull/shPush/shRemove`。`virtual-only` 禁止读写真实屏。仅用 Shizuku 的虚拟屏输入和回读仍需设备验收。
 
 ## 0.14.0-preview 新增模块（通知分级与通知内应答，计划 §6）
 
@@ -392,7 +392,15 @@ shell-mutations.ts 跳过输入区内纯文本变更，通过变更目标的 [da
 
 账号与余额、模型、Agent 预设、通用宿主和官方远程连接归上游。插件订阅、市场与外部插槽由各插件维护。Android 系统授权页由系统维护。以上来源均不添加本表的样式标记。
 
-手机控制沿用原桥读取无障碍绑定、系统允许状态及 Shizuku 授权、绑定和功能探测。功能探测失败或未完成时优先显示探测结果，旧壳无探测字段时保留原绑定口径。页面恢复只刷新状态，不代用户授权。code92 的 managed-rc2 安装包由 Android 自有「手机控制」主开关驱动 production.mjs；仅开关开启且有合格通道才向标准会话装入官方 CUA（关闭或失联则卸载），不加载旧工具。状态信号不授予读取屏幕或执行动作的权限。托管配置仅在模型首次请求 getCapabilities/getApp、尚无 virtual-1 且主开关与 virtual-only 授权仍有效时，由私有宿主准备自有虚拟屏，未确认的准备不重放；不自动启动第三方应用、不扩大授权，仍不支持真实屏。真实 A11y 或已确认 owner 的 UID 2000 Shizuku 按该屏实测树、节点能力、捕获能力决定 reader；首次确认自有窗口显示后对同一 allocation 有界异步刷新只读元数据，主开关、连接代次、授权、allocation 不匹配即停止，不读取正文或图像、不续租、不重新创建窗口；RC2 仅首次成功准备时最多约 4 秒主动读取已发布能力，普通对话、已存在空屏和其它调用不等待。每个请求同时绑定 reader、Android 生命周期与 Rust revision。会话以 RC2 官方实时权限档位为准：workspace-write 依原有 app 授权，read-only 的外部节点修改使用官方单次审批，切档撤销进行中的许可，不能回滚已执行动作。历史 code91 的实验开关是禁用的，与独立测试配置无关。独立 `virtual-rc2` 测试配置的装配入口是 `plugins/dsh-android-phone-control/cua-rc2/stage.mjs` 和同目录的 `index.mjs`。此候选只对已选且授权的虚屏按通道实测能力开放：无障碍可部分操作；无障碍明确离线且 Shizuku UID 2000 对该屏实测可读树时只读节点，不推断可点击、可输入或可截图。两者都不可用时握手拒绝，但尚不是卸载官方工具。原生策略 revision 在薄桥预检和壳侧已有 Rust 最终派发检查中比对，绑定请求不切换通道；策略变动或已观察到失联后须重新选屏，不重放。取消当次调用不当作断连。开放开关前须另验注册与热卸载、断连取消且不重放、虚拟屏隔离、双 ABI 干净构建、PNG 递交与预览、点击计时和真机操作。
+手机控制沿用原桥读取无障碍绑定、系统允许状态及 Shizuku 授权、绑定和功能探测。页面恢复只刷新状态。托管 `managed-rc2` 由 Android 自有「手机控制」开关驱动 `production.mjs`。开关开启且有合格通道时向标准会话装入一个官方 CUA，关闭或失联即卸载。托管构建不播种旧版预设。工具注册、选屏授权和动作审批分别生效。
+
+- `virtual-only` 仅允许 `virtual-1`，`real-only` 仅允许 `real`（display 0）。API 30 起，`all` 允许分别选择与授权。切换屏幕后旧句柄和节点引用失效。设置页使用 `supportsReal` 识别新壳，旧壳按原虚拟屏限制显示。
+- API 30 以下的托管壳使用 `realAccessibilityOnly` 标明版本限制。`virtual-only` 不加载工具，`real-only` 与 `all` 都只允许用已连接的无障碍通道访问真实屏。不会自动修改偏好、申请权限或建屏。Shizuku 单独连接不能提供 CUA。此限制不改动独立诊断配置。
+- API 30 起，仅在 `virtual-only` 首次发现或显式选择获准的 `virtual-1` 时，私有宿主可以准备自有屏与本地测试窗口。无障碍可独立建屏。不会自动拉起第三方应用。窗口确认后在约 3.5 秒内分次测量同一分配的只读元数据，主开关、连接代次、范围或分配改变即停止。首次准备后插件最多等约 4 秒读取新能力，普通会话和已有空屏无需等待。准备回执不确定时禁止重放。
+- 按目标屏实测无障碍和已确认 owner 的 UID 2000 Shizuku 的可读树、节点和截图能力。每次请求绑定 reader、Android 生命周期、Rust revision、epoch 和目标屏 generation。拒绝、超时和未确认回执均不重放，不回落坐标或其他屏。会话遵循 RC2 实时权限档位，`workspace-write` 依原有 app 授权，`read-only` 的外部节点修改使用官方单次审批。切档撤销进行中的许可，无法回滚已执行动作。
+- 切换前台应用时，Shizuku 可能暂时看不到真实屏活动窗口。已验证可读的真实屏首次失去读树证据时，立即收回真实屏能力并更新托管 CUA 版本号。原生观察线程在 250 毫秒后仅补测一次 display 0 的窗口元数据，从排队起最多 2.5 秒。复测前后核对运行代次、连接与授权、范围、owner 和 UID 2000。已有更新的观测就丢弃迟到结果。补测不改变虚屏能力表，不重放动作。恢复后需重新选屏、读树，旧句柄与节点引用不会恢复。
+
+历史 code91 的实验开关是禁用的，与独立测试配置无关。独立 `virtual-rc2` 测试配置的装配入口是 `plugins/dsh-android-phone-control/cua-rc2/stage.mjs` 和同目录的 `index.mjs`。此候选只对已选且授权的虚屏按通道实测能力开放：无障碍可部分操作；无障碍明确离线且 Shizuku UID 2000 对该屏实测可读树时只读节点，不推断可点击、可输入或可截图。两者都不可用时握手拒绝，但尚不是卸载官方工具。原生策略 revision 在薄桥预检和壳侧已有 Rust 最终派发检查中比对，绑定请求不切换通道；策略变动或已观察到失联后须重新选屏，不重放。取消当次调用不当作断连。开放开关前须另验注册与热卸载、断连取消且不重放、虚拟屏隔离、双 ABI 干净构建、PNG 递交与预览、点击计时和真机操作。
 
 
 侧栏拖动期间 sidebar-drag-preview.ts 复用滑动节点和右栏宽度，右栏局部观察器在 dock 重挂载时补写当前位移。sidebar-gestures.ts 只在变更回调登记子树根，按约 4 ms 的预算分批检测横向滚动，手势期间暂停。消息图片加载优先复查所属消息行。

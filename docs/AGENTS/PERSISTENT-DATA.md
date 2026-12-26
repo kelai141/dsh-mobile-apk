@@ -33,6 +33,10 @@ The shell starts `dsh web`; the relevant installed file is `home/.dsh/profiles/w
 
 This is a snapshot transaction, not a separate preference reset or post-start YAML rewrite. No master switch or connector permission is inferred from a mounted plugin. The user's HOME-level patch is still a later layer. Neither it, credentials, sessions nor the screen-access setting is edited by this migration. Headless is not another Android UI: it only receives the migration if its own staged profile actually implements the managed contract.
 
+Managed builds never seed legacy tools. Some old builds wrote only `.agent-presets/phone-control/skills/phone-control/SKILL.md` when the standard composition was missing, which left a broken entry in the preset picker. With the stock managed mount active in the installed web profile, `ManagedCuaPresetMigration` moves this tree to `home/.dsh/.phone-control-preset-code93-backup`, outside the picker. The sole file must match all 641 bytes of the old factory skill. Links, extra entries, edited bytes, disabled or custom mounts and existing backup paths prevent the move. To recover the tree on a legacy build, move the backup back to `home/.dsh/.agent-presets/phone-control` only if that path is absent.
+
+Legacy builds require an existing composition or a shipped standard composition before writing any files in the preset directory. Recreating a missing `preset.yml` preserves the existing composition.
+
 ## Durable recovery records and authorities
 
 | Record | Physical location | Writer → consumer | Meaning |

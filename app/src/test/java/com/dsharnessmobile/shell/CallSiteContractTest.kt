@@ -898,6 +898,18 @@ class BootDiagnosticsContractTest {
   }
 
   @Test
+  fun managedCuaDoesNotSeedOrRewriteLegacyPhoneProfiles() {
+    val body = memberBody(codeOnly(source("EngineManager.kt")), "private fun seedPhoneControlPreset(")
+    val gate = body.indexOf("if (BuildConfig.PHONE_CONTROL_CUA) return ManagedCuaPresetMigration.archiveIfStock(privateDsh)")
+    assertEquals(1, body.split("ManagedCuaPresetMigration.archiveIfStock(").size - 1)
+    val sourceCheck = body.indexOf("if (!composition.isFile && !shipped.isFile) return")
+    assertTrue(gate >= 0 && gate < body.indexOf("val dir = File("))
+    assertTrue(sourceCheck > gate && sourceCheck < body.indexOf("mkdirs()"))
+    assertTrue(body.contains("if (!composition.exists()) AtomicFileReplace.writeText(composition, shipped.readText())"))
+    assertFalse(body.contains(".delete"))
+  }
+
+  @Test
   fun phoneControlSeedingToleratesAnAbsentSkillFile() {
     val body = memberBody(
       codeOnly(source("EngineManager.kt")),

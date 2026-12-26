@@ -33,7 +33,7 @@ internal object NativeShizukuNode {
       val windows = try { ui.windowsOnAllDisplays[displayId]?.toList().orEmpty() }
       catch (_: Throwable) { emptyList() }
       windows.any { window ->
-        if (window.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION)
+        if (window.displayId != displayId || window.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION)
           return@any false
         val root = try { window.root } catch (_: Throwable) { null } ?: return@any false
         try {
@@ -70,7 +70,7 @@ internal object NativeShizukuNode {
         val windows = try { ui.windowsOnAllDisplays[displayId]?.toList().orEmpty() }
         catch (_: Throwable) { emptyList() }
         if (windows.isEmpty()) return@withConnection result("node-display-unavailable", "no")
-        val window = windows.firstOrNull { it.id == windowId }
+        val window = windows.firstOrNull { it.displayId == displayId && it.id == windowId }
           ?: return@withConnection result("node-window-missing", "no")
         var node = window.root ?: return@withConnection result("node-missing", "no")
         try {
