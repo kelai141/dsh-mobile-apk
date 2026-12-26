@@ -374,6 +374,34 @@ internal class RepairModelClient(
       pendingResults = null
     }
 
+    fun appendUserText(text: String) {
+      val results = pendingResults
+      if (results != null) {
+        if (text.isNotEmpty()) {
+          results.put(JSONObject().put("type", "text").put("text", text))
+        }
+        flushToolResults()
+        return
+      }
+      val previous = if (converted.length() > 0) converted.optJSONObject(converted.length() - 1) else null
+      if (previous != null && previous.optString("role") == "user") {
+        val existing = previous.opt("content")
+        val blocks = when (existing) {
+          is JSONArray -> existing
+          is String -> JSONArray().apply {
+            if (existing.isNotEmpty()) put(JSONObject().put("type", "text").put("text", existing))
+          }
+          else -> JSONArray()
+        }
+        if (text.isNotEmpty()) {
+          blocks.put(JSONObject().put("type", "text").put("text", text))
+        }
+        previous.put("content", blocks)
+        return
+      }
+      converted.put(JSONObject().put("role", "user").put("content", text))
+    }
+
     for (i in 0 until messages.length()) {
       val m = messages.getJSONObject(i)
       when (m.optString("role")) {
@@ -391,10 +419,7 @@ internal class RepairModelClient(
           flushToolResults()
           converted.put(JSONObject().put("role", "assistant").put("content", anthropicAssistantBlocks(m)))
         }
-        else -> {
-          flushToolResults()
-          converted.put(JSONObject().put("role", "user").put("content", contentText(m)))
-        }
+        else -> appendUserText(contentText(m))
       }
     }
     flushToolResults()
