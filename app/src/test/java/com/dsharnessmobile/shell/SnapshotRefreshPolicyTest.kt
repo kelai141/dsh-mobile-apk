@@ -33,6 +33,12 @@ class SnapshotRefreshPolicyTest {
       ledger = next ?: ledger
     }
     assertFalse(SnapshotRefreshPolicy.shouldDegrade(ledger, fp, liveComplete = true))
+    val messageOnly = java.io.IOException("ENOSPC: no space left on device")
+    assertFalse(EngineManager.hasNoSpaceErrno(messageOnly))
+    assertNull(SnapshotRefreshPolicy.failureEntry(ledger, fp, java.io.IOException("write"), noSpaceErrno = true))
+    assertTrue(SnapshotRefreshPolicy.shouldDegrade(
+      SnapshotRefreshPolicy.failureEntry(ledger, fp, messageOnly), fp, liveComplete = true,
+    ))
     val broken = SnapshotRefreshPolicy.failureEntry(ledger, fp, java.io.IOException("damaged archive"))
     assertTrue(SnapshotRefreshPolicy.shouldDegrade(broken, fp, liveComplete = true))
     assertFalse(SnapshotRefreshPolicy.shouldDegrade(broken, fp, liveComplete = false))

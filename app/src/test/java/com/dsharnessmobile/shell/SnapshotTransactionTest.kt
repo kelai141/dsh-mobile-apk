@@ -2222,7 +2222,9 @@ class SnapshotTransactionTest {
           preservedNames = preserved,
           fingerprint = "fp-space",
           startedAt = 1L,
+          extractionBudget = SnapshotTransaction.ExtractionBudget(1000L shl 20, 1064L shl 20),
           spaceCheck = { required ->
+            assertTrue("交换检查不应再计已分配的 stage", required in (64L shl 20)..(65L shl 20))
             "存储空间不足：运行时更新需要约 " + (required / (1024 * 1024)) + " MB，当前仅 3 MB。"
           },
         )
@@ -2231,6 +2233,8 @@ class SnapshotTransactionTest {
       }
       assertTrue("空间不足必须抛 InsufficientSpaceException（不是泛化的刷新失败）", threw != null)
       assertTrue("异常必须携带 requiredBytes（供用户面显示）", (threw?.requiredBytes ?: 0L) > 0L)
+      val refusal = requireNotNull(threw)
+      assertEquals(1000L + refusal.requiredMiB, requireNotNull(refusal.retryMiB))
       assertTrue("文案必须含 MB 数字: " + threw?.message, (threw?.message ?: "").contains("MB"))
       assertEquals(
         "预检必须在动树之前：live 未被改动",

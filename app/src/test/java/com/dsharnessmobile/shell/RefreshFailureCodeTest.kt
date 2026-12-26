@@ -27,9 +27,23 @@ class RefreshFailureCodeTest {
     assertEquals(EngineManager.REFUSAL_STORAGE_FULL to false, EngineManager.refreshFailureState(wrapped))
     assertSame(space, SnapshotTransaction.spaceRefusal(wrapped))
     assertEquals(2L, space.requiredMiB)
+    assertEquals(2L, requireNotNull(space.retryMiB))
     assertEquals(1L, SnapshotTransaction.InsufficientSpaceException(1024L * 1024L, "").requiredMiB)
     assertEquals(1L shl 43, SnapshotTransaction.InsufficientSpaceException(Long.MAX_VALUE, "").requiredMiB)
     assertNull(SnapshotTransaction.spaceRefusal(IOException("low storage")))
+  }
+
+  @Test fun retryBudgetIncludesTheDiscardedStageAndCannotWrapOrShrinkThePreflight() {
+    val mib = 1024L * 1024L
+    fun retry(stage: Long, preflight: Long, swap: Long) =
+      SnapshotTransaction.InsufficientSpaceException(
+        swap, "swap", SnapshotTransaction.ExtractionBudget(stage, preflight),
+      ).retryMiB
+    assertEquals(1064L, requireNotNull(retry(1000 * mib, 1064 * mib, 64 * mib)))
+    assertEquals(1081L, requireNotNull(retry(1000 * mib, 1064 * mib, 80 * mib + 1)))
+    assertEquals(1200L, requireNotNull(retry(1000 * mib, 1200 * mib, 64 * mib)))
+    assertEquals(1L shl 43, requireNotNull(retry(Long.MAX_VALUE - 1, 1L, 64 * mib)))
+    assertNull(retry(0L, 64 * mib, 64 * mib))
   }
 
   @Test

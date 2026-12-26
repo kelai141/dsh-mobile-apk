@@ -112,9 +112,20 @@ internal object SnapshotTransaction {
    * 「请清理空间后重试」这类可直接照做的文案，而不是与归档损坏/ENOSPC 混在同一句
    * 「运行时更新失败」里（§7.2 的 F-7 就是这种「同一句报错多种真因」的形态）。
    */
-  class InsufficientSpaceException(val requiredBytes: Long, message: String) : IOException(message) {
-    // Round up without overflowing for a saturated storage budget.
-    val requiredMiB: Long get() = 1L + (requiredBytes.coerceAtLeast(1L) - 1L) / (1024L * 1024L)
+  class InsufficientSpaceException(
+    val requiredBytes: Long, message: String, budget: ExtractionBudget? = null,
+  ) : IOException(message) {
+    private fun mib(bytes: Long) = 1L + (bytes.coerceAtLeast(1L) - 1L) / (1024L * 1024L)
+    val requiredMiB = mib(requiredBytes)
+    val retryMiB = if (budget == null) requiredMiB else budget.retryBytes(requiredBytes)?.let(::mib)
+  }
+
+  /** Rollback releases the stage. Retrying needs both it and the swap reserve again. */
+  class ExtractionBudget(val stageBytes: Long, val preflightBytes: Long) {
+    fun retryBytes(swapBytes: Long): Long? {
+      if (stageBytes <= 0L || preflightBytes <= 0L || swapBytes <= 0L) return null
+      return maxOf(preflightBytes, stageBytes + minOf(swapBytes, Long.MAX_VALUE - stageBytes))
+    }
   }
 
   /** Both the preflight and the pre-swap guard can report a temporary space shortage. */
@@ -655,6 +666,8 @@ internal object SnapshotTransaction {
     purpose: Purpose = Purpose.FACTORY,
     priorFingerprint: String = "",
     baseFingerprint: String = "",
+    /** Affects only the retry hint. The live space check still excludes the allocated stage. */
+    extractionBudget: ExtractionBudget? = null,
     /** Fault-injection seam for preservation; appended to keep existing positional arguments stable. */
     preserveCopy: (File, File) -> Unit = { from, to -> Files.copy(from.toPath(), to.toPath(), REPLACE_EXISTING) },
   ): List<String> {
@@ -691,7 +704,7 @@ internal object SnapshotTransaction {
       val preserved = preservedBytes(stagedProfiles, liveProfiles, userFacingFiles)
       val required = backupBytes + preserved + backupBytes / 4 + 64L * 1024L * 1024L
       val refusal = spaceCheck(required)
-      if (refusal != null) throw InsufficientSpaceException(required, refusal)
+      if (refusal != null) throw InsufficientSpaceException(required, refusal, extractionBudget)
     }
     val previous = previousRoot(filesDir)
     // 预检必须在**动第一棵树之前**：这里失败 = 本次刷新干净失败（live 未动、可重试），

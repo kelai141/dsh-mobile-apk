@@ -977,9 +977,10 @@ internal class EngineStartFlow(private val activity: MainActivity) {
               activity.engineManager.lastRefreshFailureCode,
               activity.engineManager.lastRefreshFailureUnclassified,
             )
-            activity.engineManager.lastStartRefusalCode = refreshCause?.let {
+            val refusalCode = refreshCause?.let {
               activity.engineManager.startupExceptionCode(it)
             } ?: EngineManager.REFUSAL_RUNTIME_UNAVAILABLE
+            activity.engineManager.lastStartRefusalCode = refusalCode
             LogCollector.writeBootFail(
               activity, refreshCode,
               "内嵌运行时快照解压/写入失败（refreshSnapshot 返回 false，code=" + refreshCode + "）"
@@ -990,11 +991,13 @@ internal class EngineStartFlow(private val activity: MainActivity) {
               if (!isCurrentEngineFlow(generation)) return@runOnUiThread
               // The local boot-failure record above is sufficient here. Avoid copying
               // more diagnostics to a full volume or recommending plugin removal.
-              SnapshotTransaction.spaceRefusal(refreshCause)?.let { space ->
+              if (refusalCode == EngineManager.REFUSAL_STORAGE_FULL) {
+                val retryMiB = SnapshotTransaction.spaceRefusal(refreshCause)?.retryMiB
                 activity.applyGuidePhase(
                   GuidePhase.Error,
                   UiText.t(activity, "存储空间不足", "Low storage"),
-                  activity.getString(R.string.ds_start_snapshot_space, space.requiredMiB),
+                  if (retryMiB != null) activity.getString(R.string.ds_start_snapshot_space, retryMiB)
+                  else activity.getString(R.string.ds_start_storage_full),
                 )
                 activity.showGuide()
                 return@runOnUiThread

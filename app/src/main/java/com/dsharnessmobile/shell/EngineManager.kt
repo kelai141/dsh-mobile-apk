@@ -226,7 +226,8 @@ class EngineManager(private val context: Context, private val pickToken: String?
         // （shouldDegradeRefresh）此后永久跳过刷新。账本语义是「这份快照自己起不来」。
         Log.i(TAG, "snapshot refresh deferred: another transaction is in flight (failure ledger untouched)")
       } else {
-        SnapshotRefreshPolicy.failureEntry(readRefreshLedger(), fingerprint, lastRefreshFailure)?.let {
+        val failure = lastRefreshFailure
+        SnapshotRefreshPolicy.failureEntry(readRefreshLedger(), fingerprint, failure, hasNoSpaceErrno(failure))?.let {
           refreshLedgerFile().writeText(it)
         }
       }
@@ -400,6 +401,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         onEntry = { onStage(UiText.t(context, "正在更新 ", "Updating ") + it) },
         english = UiText.isEnglish(context),
         spaceCheck = { required -> insufficientSpaceReason(filesDir, required) },
+        extractionBudget = SnapshotTransaction.ExtractionBudget(preflightStageBytes, preflightRequired),
       )
       // issue #963 第 3 步：**救援通道**。swap 之后旧 usr 在 .snapshot-previous/usr 里，
       // 但下面这轮 refresh 的 finish() 会把它删掉（且有寿命：下一次 swap 的 deletePathStrict
@@ -1129,9 +1131,9 @@ class EngineManager(private val context: Context, private val pickToken: String?
       // D-1 的落点：异常 + 归类码。`extract` 抛出的若是解码器异常，类名与栈原样保留在 cause 链上。
       lastRefreshFailure = t
       // issue #921：同 :393 的口径 —— 真因码保留，无码则 null + 未归类标记。
-      val rootCause2 = findSnapshotFsException(t)
-      lastRefreshFailureCode = rootCause2?.code ?: CODE_EXTRACT_FAILED
-      lastRefreshFailureUnclassified = rootCause2 == null
+      val (code, unclassified) = refreshFailureState(t)
+      lastRefreshFailureCode = code ?: CODE_EXTRACT_FAILED
+      lastRefreshFailureUnclassified = unclassified
       false
     }
   }
@@ -1938,12 +1940,11 @@ class EngineManager(private val context: Context, private val pickToken: String?
     }
   }
 
-  /** Only syscall evidence classifies storage failures; arbitrary exception prose stays unknown. */
+  /** Only typed space refusals and syscall evidence count. Ignore exception text. */
   internal fun startupExceptionCode(error: Throwable): String? {
-    if (SnapshotTransaction.spaceRefusal(error) != null) return REFUSAL_STORAGE_FULL
+    if (SnapshotTransaction.spaceRefusal(error) != null || hasNoSpaceErrno(error)) return REFUSAL_STORAGE_FULL
     val causes = generateSequence(error) { it.cause }.take(16).toList()
     val errno = causes.filterIsInstance<android.system.ErrnoException>().firstOrNull()?.errno
-    if (errno == android.system.OsConstants.ENOSPC) return REFUSAL_STORAGE_FULL
     if (errno == android.system.OsConstants.EACCES || errno == android.system.OsConstants.EPERM) {
       // Exec policy denial and public storage denial are NOT evidence that app-private data is unwritable.
       val privateWriteDenied = listOf(context.filesDir, homeDir).any { dir ->
@@ -3369,9 +3370,16 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
    */
   internal fun refreshFailureState(t: Throwable?): Pair<String?, Boolean> {
     val root = findSnapshotFsException(t)
-    if (root == null && SnapshotTransaction.spaceRefusal(t) != null) return REFUSAL_STORAGE_FULL to false
+    if (root == null && (SnapshotTransaction.spaceRefusal(t) != null || hasNoSpaceErrno(t))) {
+      return REFUSAL_STORAGE_FULL to false
+    }
     return (root?.code) to (root == null)
   }
+  internal fun hasNoSpaceErrno(t: Throwable?): Boolean =
+    generateSequence(t) { it.cause }.take(16).any {
+      it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC
+    }
+
   internal fun findSnapshotFsException(t: Throwable?): SnapshotFsException? {
     var cur = t
     var guard = 0

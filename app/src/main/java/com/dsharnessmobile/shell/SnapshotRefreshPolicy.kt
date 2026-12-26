@@ -51,8 +51,8 @@ internal object SnapshotRefreshPolicy {
   }
 
   /** A space precondition may change without an APK update. Null leaves the prior ledger untouched. */
-  fun failureEntry(raw: String?, fingerprint: String, failure: Throwable?): String? =
-    if (SnapshotTransaction.spaceRefusal(failure) == null) afterFailure(raw, fingerprint) else null
+  fun failureEntry(raw: String?, fingerprint: String, failure: Throwable?, noSpaceErrno: Boolean = false): String? =
+    if (noSpaceErrno || SnapshotTransaction.spaceRefusal(failure) != null) null else afterFailure(raw, fingerprint)
 
   /**
    * 是否应当**降级**：跳过本次自动刷新、以现有运行时启动。
