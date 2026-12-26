@@ -1513,9 +1513,16 @@ internal class RepairModelClient(
    */
   private class DsmlStreamFilter {
     private val pending = StringBuilder()
+    private var invokeDepth = 0
+    private var parameterDepth = 0
+
+    private val suppressed: Boolean
+      get() = invokeDepth > 0 || parameterDepth > 0
 
     fun reset() {
       pending.setLength(0)
+      invokeDepth = 0
+      parameterDepth = 0
     }
 
     fun feed(delta: String): String {
@@ -1528,6 +1535,7 @@ internal class RepairModelClient(
       if (pending.isEmpty()) return out
       val rest = pending.toString()
       pending.setLength(0)
+      if (suppressed) return out
       return if (looksLikeDsmlPrefix(rest)) out else out + rest
     }
 
@@ -1537,11 +1545,11 @@ internal class RepairModelClient(
       while (consumed < pending.length) {
         val lt = pending.indexOf("<", consumed)
         if (lt < 0) {
-          out.append(pending, consumed, pending.length)
+          if (!suppressed) out.append(pending, consumed, pending.length)
           consumed = pending.length
           break
         }
-        if (lt > consumed) out.append(pending, consumed, lt)
+        if (lt > consumed && !suppressed) out.append(pending, consumed, lt)
         val rest = pending.substring(lt)
         val gt = rest.indexOf('>')
         if (gt < 0) {
@@ -1549,15 +1557,16 @@ internal class RepairModelClient(
             consumed = lt
             break
           }
-          out.append('<')
+          if (!suppressed) out.append('<')
           consumed = lt + 1
           continue
         }
         val tag = rest.substring(0, gt + 1)
         if (isDsmlTag(tag)) {
+          updateDepth(tag)
           consumed = lt + gt + 1
         } else {
-          out.append('<')
+          if (!suppressed) out.append('<')
           consumed = lt + 1
         }
       }
@@ -1565,16 +1574,43 @@ internal class RepairModelClient(
       return out.toString()
     }
 
+    private fun updateDepth(tag: String) {
+      val match = DSML_TAG_REGEX.matchEntire(tag) ?: return
+      val closing = match.groupValues[1].isNotEmpty()
+      val name = match.groupValues[2].lowercase()
+      val selfClosing = match.groupValues[4].isNotEmpty()
+      if (selfClosing && !closing) return
+      when (name) {
+        "invoke" -> if (closing) {
+          if (invokeDepth > 0) invokeDepth--
+        } else {
+          invokeDepth++
+        }
+        "parameter" -> if (closing) {
+          if (parameterDepth > 0) parameterDepth--
+        } else {
+          parameterDepth++
+        }
+      }
+    }
+
     private fun looksLikeDsmlPrefix(text: String): Boolean {
       if (!text.startsWith("<")) return false
-      val after = text.substring(1).filterNot { it == ' ' || it == '\t' }.lowercase()
+      val after = text.substring(1).filterNot { it.isWhitespace() }.lowercase()
       return "|dsml|".startsWith(after) || after.startsWith("|dsml|") ||
         "/|dsml|".startsWith(after) || after.startsWith("/|dsml|")
     }
 
     private fun isDsmlTag(tag: String): Boolean {
-      val normalized = tag.filterNot { it == ' ' || it == '\t' }.lowercase()
+      val normalized = tag.filterNot { it.isWhitespace() }.lowercase()
       return normalized.startsWith("<|dsml|") || normalized.startsWith("</|dsml|")
+    }
+
+    private companion object {
+      val DSML_TAG_REGEX = Regex(
+        """^<\s*(/?)\s*\|\s*DSML\s*\|\s*([a-zA-Z_][a-zA-Z0-9_]*)([\s\S]*?)(/?)\s*>$""",
+        RegexOption.IGNORE_CASE,
+      )
     }
   }
 
