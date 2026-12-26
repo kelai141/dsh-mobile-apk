@@ -8,6 +8,14 @@
   ],
   "states": [
     {
+      "id": "bundled-snapshot-storage",
+      "holder": "APK 内 plugin-hard-manifest.json 的 snapshotStorage，只读构建产物",
+      "writePath": "scripts/build-hard-manifest.mjs:snapshotStorage 按注入后的快照成员统计净字节、块占用和目录项",
+      "sourceOfTruth": "最终归档的 SHA-256、各成员的大小、设备数据分区块长和文件额外占用",
+      "syncPath": "EngineManager 在解压前核对完整清单与 APK 快照指纹，SnapshotTransaction.bundledAllocationBytes 仅采用匹配块长的有效数据，保留 XZ 预算下限",
+      "evidence": { "kind": "grep", "file": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/EngineManager.kt", "pattern": "SnapshotTransaction.bundledAllocationBytes" }
+    },
+    {
       "id": "engine-webview-document-generation",
       "holder": "每个 MainActivity 的 EngineDocumentGeneration，仅主线程、非持久化",
       "writePath": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/MainActivity.kt:loadConfirmedEnginePage / showWeb / shouldOverrideUrlLoading，在已确认的整页导航下发后记账；同文档跳转不记账",

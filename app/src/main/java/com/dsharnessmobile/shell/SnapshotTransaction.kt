@@ -389,6 +389,37 @@ internal object SnapshotTransaction {
   }
 
   /**
+   * Only a complete manifest for these exact APK bytes can contribute a block
+   * estimate. Older builds and unsupported filesystems keep the XZ-based floor.
+   * Counts include implicit directories, so TAR header compression cannot lower
+   * the space reserved for small files.
+   */
+  internal fun bundledAllocationBytes(
+    manifest: org.json.JSONObject,
+    fingerprint: String,
+    blockSize: Long,
+    measureOverhead: () -> Long,
+  ): Long? {
+    if (blockSize !in 1024L..65536L || (blockSize and (blockSize - 1)) != 0L) return null
+    if (!fingerprint.matches(Regex("[a-f0-9]{64}")) || manifest.opt("fingerprint") != fingerprint ||
+      manifest.opt("schema") != 2 || manifest.opt("complete") != true) return null
+    val stats = manifest.optJSONObject("snapshotStorage") ?: return null
+    fun number(raw: Any?): Long? = when (raw) {
+      is Long -> raw
+      is Int -> raw.toLong()
+      else -> null
+    }
+    val entries = number(stats.opt("entries")) ?: return null
+    val data = number(stats.opt("dataBytes")) ?: return null
+    val bytes = number(stats.optJSONObject("allocatedBytes")?.opt(blockSize.toString())) ?: return null
+    val limits = SnapshotExtractor.Limits.DEFAULT
+    if (entries !in 1L..limits.maxEntries.toLong() || data !in 1L..limits.maxTotalBytes ||
+      bytes !in data..(data + entries * blockSize) || bytes % blockSize != 0L) return null
+    val overhead = measureOverhead().takeIf { it == blockSize } ?: 0L
+    return bytes + entries * overhead
+  }
+
+  /**
    * Pre-extraction space budget combining staged extraction output, narrowed profiles backup,
    * and metadata slack so ENOSPC aborts before writing any stage files.
    */

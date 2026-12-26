@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
@@ -315,7 +317,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         return false
       }
       SnapshotTransaction.pruneOrphanUpdateArchives(filesDir)
-      val preflightStageBytes = estimateBundledSnapshotExtractedBytes()
+      val preflightStageBytes = estimateBundledSnapshotExtractedBytes(stage)
       val preflightRequired = SnapshotTransaction.preExtractionRequiredBytes(preflightStageBytes, homeDir)
       insufficientSpaceReason(filesDir, preflightRequired)?.let { reason ->
         Log.e(TAG, "snapshot refresh refused before extracting: " + reason)
@@ -1001,7 +1003,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
    * @param onProgress bytesDone, bytesTotal.
    * @returns true on success.
    */
-  private fun estimateBundledSnapshotExtractedBytes(): Long {
+  private fun estimateBundledSnapshotExtractedBytes(stage: File): Long {
     val assetFd = try {
       context.assets.openFd(BUNDLED_SNAPSHOT_ASSET).use { fd -> fd.startOffset to fd.length }
     } catch (_: Throwable) {
@@ -1014,7 +1016,43 @@ class EngineManager(private val context: Context, private val pickToken: String?
         SnapshotExtractor.ApkAssetSource(context.packageCodePath, offset, compressed),
       )
     } else null
-    return exact ?: if (compressed > 0L) maxOf(compressed * 5L, 256L * 1024L * 1024L) else 0L
+    val legacyFloor = exact ?: if (compressed > 0L) maxOf(compressed * 5L, 256L * 1024L * 1024L) else 0L
+    val allocated = try {
+      val block = android.os.StatFs(stage.absolutePath).blockSizeLong
+      val manifest = context.assets.open(PluginMounts.HARD_ASSET).bufferedReader().use {
+        org.json.JSONObject(it.readText())
+      }
+      SnapshotTransaction.bundledAllocationBytes(manifest, bundledFingerprint(), block) {
+        measureSnapshotFileOverhead(stage, block)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "snapshot allocation inventory unavailable", e)
+      null
+    }
+    return maxOf(legacyFloor, allocated ?: 0L)
+  }
+
+  // Some /data filesystems charge one extra block to nearly every app-owned
+  // file. Use one private block on the staging filesystem, unlink it before
+  // writing, and retain the inventory estimate if the probe is unavailable.
+  private fun measureSnapshotFileOverhead(stage: File, block: Long): Long {
+    return try {
+      val probe = File(stage, ".allocation-probe")
+      val flags = OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_CLOEXEC
+      val fd = Os.open(probe.absolutePath, flags, OsConstants.S_IRUSR or OsConstants.S_IWUSR)
+      try {
+        Files.delete(probe.toPath())
+        val bytes = ByteArray(block.toInt())
+        if (Os.write(fd, bytes, 0, bytes.size) != bytes.size) return 0L
+        Os.fsync(fd)
+        Os.fstat(fd).st_blocks * 512L - block
+      } finally {
+        Os.close(fd)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "snapshot block overhead unavailable", e)
+      0L
+    }
   }
 
   private fun extractSnapshotTo(stage: File, onProgress: (Long, Long) -> Unit): Boolean {

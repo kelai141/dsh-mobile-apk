@@ -3124,4 +3124,52 @@ class SnapshotTransactionTest {
       SnapshotFs.deletePath(filesDir)
     }
   }
+
+  @Test
+  fun smallFilePreflightUsesAllocatedBlocksAndKeepsSwapReserve() {
+    val sha = "a".repeat(64)
+    val manifest = org.json.JSONObject("""
+      {"schema":2,"complete":true,"fingerprint":"$sha","snapshotStorage":{
+       "entries":27001,"dataBytes":216000,"allocatedBytes":{"4096":110596096,"16384":442384384}}}
+    """)
+    fun allocation(block: Long, extra: Long) =
+      SnapshotTransaction.bundledAllocationBytes(manifest, sha, block) { extra }
+    assertEquals(27001L * 4096, allocation(4096, 0))
+    assertEquals(27001L * 8192, allocation(4096, 4096))
+    assertEquals(27001L * 16384, allocation(16384, -1))
+    assertEquals(27001L * 4096, allocation(4096, Long.MAX_VALUE))
+    val home = tempDir()
+    try {
+      val need = SnapshotTransaction.preExtractionRequiredBytes(requireNotNull(allocation(4096, 0)), home)
+      assertEquals(27001L * 4096 + 64L * 1024 * 1024, need)
+      assertTrue(need > 100L * 1024 * 1024)
+    } finally {
+      SnapshotFs.deletePath(home)
+    }
+  }
+
+  @Test
+  fun invalidOrStaleStorageInventoryCannotDrivePreflightOrProbe() {
+    val sha = "b".repeat(64)
+    val raw = """{"schema":2,"complete":true,"fingerprint":"$sha","snapshotStorage":{
+      "entries":4,"dataBytes":5000,"allocatedBytes":{"4096":12288}}}"""
+    fun reject(text: String, block: Long = 4096) {
+      assertNull(SnapshotTransaction.bundledAllocationBytes(org.json.JSONObject(text), sha, block) {
+        error("invalid inventory reached the allocation probe")
+      })
+    }
+    reject("{}")
+    reject(raw.replace(sha, "a".repeat(64)))
+    reject(raw.replace("true", "false"))
+    reject(raw.replace("snapshotStorage", "old"))
+    reject(raw.replace("12288", "-1"))
+    reject(raw.replace("12288", "12345"))
+    reject(raw.replace("12288", "4096"))
+    reject(raw.replace("12288", "65536"))
+    reject(raw.replace("5000", Long.MAX_VALUE.toString()))
+    reject(raw.replace(":4,", ":240001,"))
+    reject(raw.replace("12288", "\"12288\""))
+    reject(raw, 0)
+    reject(raw, 8192)
+  }
 }
