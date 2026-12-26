@@ -161,6 +161,10 @@
 
 S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectInstallationScopePackages` 与 `dependencyClosure` 各自创建上下文，并把同一对象传给本次扫描的 `realModuleDirectory` / `packageDirFromAnchor` 调用。源码中不保留模块级缓存，因此下一轮扫描和并发扫描都不继承旧结果；非扫描路径仍直接 realpath，符号链接仍走完整 realpath。回归断言同时检查无模块级变量、两个入口各有局部上下文，以及两处调用各出现两次。[生命周期说明与实现](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L21-L24>)、[入口上下文](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L90-L116>)、[回归](<scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs#L65-L79>)。
 
+### Android 引用浮条的快照校验
+
+`android-quote-placement` 的 `requiredMarkers` 核对完整的 `nativeFlippedBelow` 条件。补丁写入时沿用 Chrome 83 语法降级后的空格格式，使原始文件和降级后的 `dsh-client-ui-chat/lib/client.js` 都能逐字核验。改动此条件时同时检查降级后的真实产物，并验证只按聊天区剩余空间判断的旧实现仍会被拒绝。
+
 ### RC2 长会话的计算与交付边界
 
 | 位置 | 可省略的工作 | 一致性条件 |

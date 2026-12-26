@@ -726,7 +726,7 @@
       "provenance": "#2145 在安卓选择会话文本时系统工具栏遮挡官方引用按钮",
       "marker": "dsh-mobile Android quote placement",
       "requiredMarkers": [
-        "const nativeFlippedBelow=nativeAbove<clearance&&viewportBottom-selection.bottom>nativeAbove;"
+        "const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;"
       ],
       "test": "scripts/patches/tests/android-quote-placement.test.mjs"
     },
