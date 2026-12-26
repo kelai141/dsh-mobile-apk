@@ -213,7 +213,11 @@ Gradle packages the Linux rootfs verifier under the Android native library direc
 
 ### 3.2 新环境起步流程（克隆 → 首包 → 装机验证）
 
-The snapshot builder checks both cached and downloaded Termux packages against the size and SHA-256 in the current package index. It replaces stale files only after verification. A failed download, digest mismatch or extraction error stops the build before the installed package list is written. Run `node --test scripts/termux-packages.test.mjs` for the cache checks.
+The snapshot builder resolves the Termux dependency closure in breadth-first order. If the same package appears in several index stanzas, the last one wins, matching the signed repository preparation step. Up to four downloads run at once, starting with the mirror that supplied the index. The source build uses only its configured local repository of preverified packages.
+
+Both cached and downloaded packages must match the index size and SHA-256. If every configured mirror fails to supply a package and at least one returns HTTP 404 or 410, the builder drains all active downloads and requests a fresh index once, preferring another configured mirror. It recomputes the entire closure and verifies the cache again. A concurrent integrity or other substantive failure prevents this refresh. A malformed index, missing required package or invalid response body stops the build.
+
+Extraction starts only after the full set verifies, in the original breadth-first order. After successful extraction, `dpkg/status`, `status-old` and `available` describe only that final set. Run `node --test scripts/termux-packages.test.mjs` to check the cache, mirror selection, refresh and error paths.
 
 1. **取代码**：检出 `kelai141/dsh-mobile-apk`，准备 Git LFS 基座与只读上游，按 `scripts/contract.json` 固定版本与提交。
 2. **构建快照**（仅 Windows 需 WSL）：`node scripts\build-snapshot-013.mjs <arm64|x86_64>`——Termux 源装配 + TARGETS 预装 + pnpm + 权威 cordis patch 覆盖 + 瘦身 + 归档（产物 snapshot.tar.xz + snapshot.sha256）。

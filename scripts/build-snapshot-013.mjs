@@ -1,8 +1,8 @@
 // build-snapshot-013.mjs — 0.13.0 运行时快照构建器（主机侧，双 ABI；PRD F1.1/M3.1）
 //
 // 输入：base-usr-<abi>.tar.xz（设备基座：0.12.5-fx-1 完整运行时 = 引擎 0.1.1-rc.2 + 原生模块 + 既有工具）
-// 流程：① 基座解压（WSL，保 symlink）② 预装工具集（Termux 源 binary-<abi>，镜像回退链：清华 Tuna → 官方）
-//        依赖闭包 BFS，.deb 下载 + SHA256 校验 + 提取 ③ dpkg 数据库初始化（status=安装清单）
+// 流程：① 基座解压（WSL，保 symlink）② 预装工具集（Termux 源 binary-<abi>，优先使用索引来源）
+//        限并发下载，按本轮索引核验全部 .deb 后依 BFS 顺序提取 ③ dpkg 数据库初始化（status=安装清单）
 //        ④ shebang/RUNPATH 重写（com.termux → com.dsharnessmobile.shell，termux-elf-cleaner）
 //        ⑤ 三缺陷固化：tar 包装（调用侧剔除遗留变量）/git safe.directory+模板目录/rg 平台包补齐
 //        ⑥ 归档 snapshot-<abi>.tar.xz（usr + home/.dsh + home/.gitconfig）
@@ -19,7 +19,7 @@ import { wslPath, sh as wsl, shStatus, XZ_THREADS, wslNodeCommand } from './lib/
 import { sanitizeSymlinks } from './lib/symlink-sanitize.mjs'
 import { assertOverlayDigest } from './lib/overlay-integrity.mjs'
 import { overlayCacheHit, overlayCacheStore } from './lib/overlay-cache.mjs'
-import { prepareTermuxPackages } from './lib/termux-packages.mjs'
+import { prepareTermuxRepository } from './lib/termux-packages.mjs'
 import { relocateGitShellPath } from './lib/git-shell-path.mjs'
 import { stageOverrideError, stageRemovalCommand } from './lib/snapshot-stage.mjs'
 import { installAndroidSessionFlock } from './source-build/install-android-session-flock.mjs'
@@ -464,72 +464,13 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
 }
 
 
-// ── 1. Termux 索引（镜像回退链 + 404/超时快速失败）──
-async function fetchMirror(path, timeoutMs = 20000) {
-  let lastErr
-  for (const m of MIRRORS) {
-    try {
-      const r = await fetch(m + path, { signal: AbortSignal.timeout(timeoutMs) })
-      if (!r.ok) throw new Error('HTTP ' + r.status)
-      return { mirror: m, buf: Buffer.from(await r.arrayBuffer()) }
-    } catch (e) {
-      lastErr = `${m}: ${e.name === 'AbortError' ? 'timeout' : e.message}`
-      console.warn(`  降级: ${lastErr}`)
-    }
-  }
-  throw new Error('全部镜像失败: ' + lastErr)
-}
-
-log('解析 Termux 索引（binary-' + TERMUX_PKG + '）…')
-// OUT_DIR 下面几个写点（Packages / .debs / snapshot.tar.xz）都假定它已存在。
-// 全新 checkout 里 .deploy-tmp 是空的（gitignore），不建目录就会在第一条 writeFileSync
-// 上抛 ENOENT，表现为「解析 Termux 索引」这一步失败——而这跟索引本身毫无关系。
+// ── 1–3. 单轮索引、BFS 依赖闭包、校验缓存与下载。整套通过后才提取。──
 mkdirSync(OUT_DIR, { recursive: true })
-const gz = await fetchMirror(`/dists/stable/main/binary-${TERMUX_PKG}/Packages.gz`)
-const { gunzipSync } = await import('node:zlib') // 动态加载避免顶层依赖
-writeFileSync(INDEX_BODY, gunzipSync(gz.buf))
-const indexText = readFileSync(INDEX_BODY, 'utf8')
-
-const pkgs = new Map()
-// 包名 → 索引里的**原始块**（逐字保留，供 dpkg/available 使用）
-const rawBlocks = new Map()
-for (const block of indexText.split('\n\n')) {
-  const name = block.match(/^Package: (.+)$/m)?.[1]
-  if (!name) continue
-  rawBlocks.set(name, block)
-  const get = (k) => block.match(new RegExp(`^${k}: (.+)$`, 'm'))?.[1]?.trim() ?? ''
-  pkgs.set(name, {
-    version: get('Version'),
-    depends: get('Depends').split(',').map((s) => s.trim().split(' ')[0]).filter((s) => s && !s.includes('|') ? s : '').filter(Boolean),
-    filename: get('Filename'),
-    sha256: get('SHA256').toLowerCase(),
-    size: Number(get('Size') || 0),
-    arch: get('Architecture'),
-    maintainer: get('Maintainer'),
-    description: get('Description'),
-  })
-}
-log('索引包数: ' + pkgs.size)
-
-// ── 2. 依赖闭包（预装清单 → BFS）──
-const needed = new Set()
-const queue = [...TARGETS]
-while (queue.length) {
-  const n = queue.shift()
-  if (needed.has(n)) continue
-  const p = pkgs.get(n)
-  if (!p) { console.warn(`  (索引缺失: ${n})`); continue }
-  needed.add(n)
-  for (const d of p.depends) if (!needed.has(d) && pkgs.has(d)) queue.push(d)
-}
-log(`依赖闭包: ${needed.size} 包（${[...needed].filter((n) => TARGETS.includes(n)).sort().join(' ')}）`)
-
-// ── 3. 下载 .deb + SHA256 校验（幂等缓存）──
-const verifiedDebs = await prepareTermuxPackages(DEBPOOL, needed, pkgs, async (filename) => {
-  const { buf } = await fetchMirror('/' + filename, 60000)
-  return buf
+const { indexText, verifiedDebs, status: dpkgStatus, available: dpkgAvailable } = await prepareTermuxRepository({
+  directory: DEBPOOL, arch: TERMUX_PKG, mirrors: MIRRORS, targets: TARGETS, log,
 })
-log(`下载就绪: ${verifiedDebs.size}/${needed.size}`)
+writeFileSync(INDEX_BODY, indexText)
+log('下载就绪: ' + verifiedDebs.size + ' 包')
 
 // ── 4. 提取 .deb → usr（.deb 为 ar 归档：WSL dpkg-deb --fsys-tarfile 输出 data.tar 流，
 //     直接 --strip-components=6（Termux deb 内部 data/data/com.termux/files/usr/…）──
@@ -598,26 +539,14 @@ try {
 
 // ── 5. dpkg 数据库初始化（PRD F1.1：包清单非空、pkg/apt/dpkg 可用）──
 log('初始化 dpkg 数据库…')
-const dpkgStatus = []
-const installedNames = [...verifiedDebs.keys()].sort()
-for (const n of installedNames) {
-  const p = pkgs.get(n)
-  dpkgStatus.push(`Package: ${n}\nVersion: ${p.version}\nArchitecture: ${p.arch || TERMUX_PKG}\nMaintainer: ${p.maintainer || 'Termux'}\nDescription: ${p.description || ''}\nStatus: install ok installed\n`)
-}
 const dpkgDir = join(U, 'var/lib/dpkg')
 mkdirSync(join(dpkgDir, 'info'), { recursive: true })
 mkdirSync(join(dpkgDir, 'parts'), { recursive: true })
-writeFileSync(join(dpkgDir, 'status'), dpkgStatus.join('\n'))
-writeFileSync(join(dpkgDir, 'status-old'), dpkgStatus.join('\n'))
-// dpkg/available：由**整份活上游索引**改为「本链实际安装的那些包」（坑 210）。
-// 旧实现把 3000+ 条全倒进去，于是上游动一个与本链毫无关系的包（实测相隔 90 分钟两次构建，
-// 上游掉了 codon / ecl 两个包）快照哈希就变一次——而产物**不是逐字节可复现**这件事，
-// 会让「重跑比哈希」这个最廉价的完整性判据永远失效：恒亮的警报灯等于没有警报灯。
-// Include only the packages extracted from the verified set.
-// Use the same order as status and preserve the original index blocks.
-const availableBlocks = installedNames.map((n) => rawBlocks.get(n))
-writeFileSync(join(dpkgDir, 'available'), availableBlocks.join('\n\n') + '\n')
-log('dpkg status: ' + dpkgStatus.length + ' 包，available: ' + availableBlocks.length + ' 包')
+// 坑 210：只写最终验证并成功提取的包，available 沿用同一索引的原始块。
+writeFileSync(join(dpkgDir, 'status'), dpkgStatus)
+writeFileSync(join(dpkgDir, 'status-old'), dpkgStatus)
+writeFileSync(join(dpkgDir, 'available'), dpkgAvailable)
+log('dpkg status/available: ' + verifiedDebs.size + ' 包')
 
 // ── 6. shebang 与 ELF RUNPATH 重写（com.termux → com.dsharnessmobile.shell）──
 log('重写 shebang/RUNPATH…')
