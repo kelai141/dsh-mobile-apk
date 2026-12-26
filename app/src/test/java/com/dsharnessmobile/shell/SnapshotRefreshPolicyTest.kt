@@ -23,6 +23,22 @@ class SnapshotRefreshPolicyTest {
 
   private val fp = "snap-abc123"
 
+  @Test fun lowSpaceNeverPinsTheOldRuntimeOrErasesARealFailure() {
+    val low = SnapshotTransaction.InsufficientSpaceException(128, "storage")
+    assertNull(SnapshotRefreshPolicy.failureEntry(null, fp, low))
+    var ledger = SnapshotRefreshPolicy.encode(fp, SnapshotRefreshPolicy.FAILURE_THRESHOLD - 1)
+    repeat(5) {
+      val next = SnapshotRefreshPolicy.failureEntry(ledger, fp, IllegalStateException(low))
+      assertNull(next)
+      ledger = next ?: ledger
+    }
+    assertFalse(SnapshotRefreshPolicy.shouldDegrade(ledger, fp, liveComplete = true))
+    val broken = SnapshotRefreshPolicy.failureEntry(ledger, fp, java.io.IOException("damaged archive"))
+    assertTrue(SnapshotRefreshPolicy.shouldDegrade(broken, fp, liveComplete = true))
+    assertFalse(SnapshotRefreshPolicy.shouldDegrade(broken, fp, liveComplete = false))
+    assertEquals(SnapshotRefreshPolicy.encode(fp, 1), SnapshotRefreshPolicy.failureEntry(null, fp, null))
+  }
+
   // ── 账本编解码 ────────────────────────────────────────────────
 
   @Test

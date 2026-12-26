@@ -112,7 +112,14 @@ internal object SnapshotTransaction {
    * 「请清理空间后重试」这类可直接照做的文案，而不是与归档损坏/ENOSPC 混在同一句
    * 「运行时更新失败」里（§7.2 的 F-7 就是这种「同一句报错多种真因」的形态）。
    */
-  class InsufficientSpaceException(val requiredBytes: Long, message: String) : IOException(message)
+  class InsufficientSpaceException(val requiredBytes: Long, message: String) : IOException(message) {
+    // Round up without overflowing for a saturated storage budget.
+    val requiredMiB: Long get() = 1L + (requiredBytes.coerceAtLeast(1L) - 1L) / (1024L * 1024L)
+  }
+
+  /** Both the preflight and the pre-swap guard can report a temporary space shortage. */
+  fun spaceRefusal(error: Throwable?): InsufficientSpaceException? =
+    generateSequence(error) { it.cause }.take(16).filterIsInstance<InsufficientSpaceException>().firstOrNull()
 
   /**
    * 回滚收尾期「按 staged 重建符号链接」的结果（issue #273 ①）。

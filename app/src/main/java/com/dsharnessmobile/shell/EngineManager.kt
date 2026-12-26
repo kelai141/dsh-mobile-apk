@@ -226,7 +226,9 @@ class EngineManager(private val context: Context, private val pickToken: String?
         // （shouldDegradeRefresh）此后永久跳过刷新。账本语义是「这份快照自己起不来」。
         Log.i(TAG, "snapshot refresh deferred: another transaction is in flight (failure ledger untouched)")
       } else {
-        refreshLedgerFile().writeText(SnapshotRefreshPolicy.afterFailure(readRefreshLedger(), fingerprint))
+        SnapshotRefreshPolicy.failureEntry(readRefreshLedger(), fingerprint, lastRefreshFailure)?.let {
+          refreshLedgerFile().writeText(it)
+        }
       }
     } catch (t: Throwable) {
       // 记账失败不得影响刷新结果本身（它是判据的输入，不是判据）。
@@ -323,7 +325,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         Log.e(TAG, "snapshot refresh refused before extracting: " + reason)
         onStage(reason)
         lastRefreshFailure = SnapshotTransaction.InsufficientSpaceException(preflightRequired, reason)
-        lastRefreshFailureCode = null
+        lastRefreshFailureCode = REFUSAL_STORAGE_FULL
         SnapshotFs.deletePath(stage)
         return false
       }
@@ -799,10 +801,12 @@ class EngineManager(private val context: Context, private val pickToken: String?
       val stat = android.os.StatFs(filesDir.absolutePath)
       val free = stat.availableBytes
       if (free >= requiredBytes) return null
-      val needMb = requiredBytes / (1024 * 1024)
+      val needMb = 1L + (requiredBytes - 1L) / (1024L * 1024L)
       val freeMb = free / (1024 * 1024)
-      "存储空间不足：运行时更新需要约 " + needMb + " MB 可用空间，当前仅 " + freeMb + " MB。" +
-        "请清理存储（开发者选项 → 清除运行时缓存，或删除不需要的文件）后重试；本次更新未改动现有运行时。"
+      UiText.t(context,
+        "存储空间不足。运行时更新需要 ${needMb} MiB 可用空间，当前只有 ${freeMb} MiB。请释放空间后重试，保留本应用的数据。",
+        "Low storage. The runtime update needs ${needMb} MiB free and ${freeMb} MiB is available. Free up space and retry. Keep this app’s data.",
+      )
     } catch (t: Throwable) {
       // 拿不到 StatFs 事实（异常挂载等）：不因测量失败而阻断更新，但留日志以便事后归因。
       Log.w(TAG, "snapshot space precheck unavailable", t)
@@ -1936,6 +1940,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
 
   /** Only syscall evidence classifies storage failures; arbitrary exception prose stays unknown. */
   internal fun startupExceptionCode(error: Throwable): String? {
+    if (SnapshotTransaction.spaceRefusal(error) != null) return REFUSAL_STORAGE_FULL
     val causes = generateSequence(error) { it.cause }.take(16).toList()
     val errno = causes.filterIsInstance<android.system.ErrnoException>().firstOrNull()?.errno
     if (errno == android.system.OsConstants.ENOSPC) return REFUSAL_STORAGE_FULL
@@ -3364,6 +3369,7 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
    */
   internal fun refreshFailureState(t: Throwable?): Pair<String?, Boolean> {
     val root = findSnapshotFsException(t)
+    if (root == null && SnapshotTransaction.spaceRefusal(t) != null) return REFUSAL_STORAGE_FULL to false
     return (root?.code) to (root == null)
   }
   internal fun findSnapshotFsException(t: Throwable?): SnapshotFsException? {

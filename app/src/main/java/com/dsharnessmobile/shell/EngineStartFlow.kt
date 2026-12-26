@@ -973,10 +973,10 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             // 有了码，boot-fail.log 的一行就说清「是哪一类失败」，不必翻栈。
             val refreshCause = activity.engineManager.lastRefreshFailure
             // issue #921：真因码与「未归类」必须渲染成不同字符串（不再共用一个兜底值）。
-        val refreshCode = EngineManager.refreshFailureLabel(
-            activity.engineManager.lastRefreshFailureCode,
-            activity.engineManager.lastRefreshFailureUnclassified,
-        )
+            val refreshCode = EngineManager.refreshFailureLabel(
+              activity.engineManager.lastRefreshFailureCode,
+              activity.engineManager.lastRefreshFailureUnclassified,
+            )
             activity.engineManager.lastStartRefusalCode = refreshCause?.let {
               activity.engineManager.startupExceptionCode(it)
             } ?: EngineManager.REFUSAL_RUNTIME_UNAVAILABLE
@@ -988,6 +988,17 @@ internal class EngineStartFlow(private val activity: MainActivity) {
             )
             activity.runOnUiThread {
               if (!isCurrentEngineFlow(generation)) return@runOnUiThread
+              // The local boot-failure record above is sufficient here. Avoid copying
+              // more diagnostics to a full volume or recommending plugin removal.
+              SnapshotTransaction.spaceRefusal(refreshCause)?.let { space ->
+                activity.applyGuidePhase(
+                  GuidePhase.Error,
+                  UiText.t(activity, "存储空间不足", "Low storage"),
+                  activity.getString(R.string.ds_start_snapshot_space, space.requiredMiB),
+                )
+                activity.showGuide()
+                return@runOnUiThread
+              }
               // 0.13.1 W3：解压失败此前零落盘（engine.log 尚不存在、仅 logcat），镜像现场到共享目录。
               // review C5：文案按**实际落点**回填（共享不可写时回落私有目录，不再写死 Documents 路径）。
               val dir = activity.engineManager.mirrorDiagnosticsToShared("snapshot-refresh-failed")

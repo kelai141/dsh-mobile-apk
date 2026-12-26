@@ -21,6 +21,17 @@ import org.junit.Test
 class RefreshFailureCodeTest {
   private fun snap(code: String, msg: String = "x") = SnapshotFsException(code = code, message = msg)
 
+  @Test fun spacePreconditionHasAnActionableCodeAndRoundsUpWithoutOverflow() {
+    val space = SnapshotTransaction.InsufficientSpaceException(1024L * 1024L + 1L, "fixture")
+    val wrapped = IOException("swap", space)
+    assertEquals(EngineManager.REFUSAL_STORAGE_FULL to false, EngineManager.refreshFailureState(wrapped))
+    assertSame(space, SnapshotTransaction.spaceRefusal(wrapped))
+    assertEquals(2L, space.requiredMiB)
+    assertEquals(1L, SnapshotTransaction.InsufficientSpaceException(1024L * 1024L, "").requiredMiB)
+    assertEquals(1L shl 43, SnapshotTransaction.InsufficientSpaceException(Long.MAX_VALUE, "").requiredMiB)
+    assertNull(SnapshotTransaction.spaceRefusal(IOException("low storage")))
+  }
+
   @Test
   fun wrappedTrueCauseCodeIsUnwrappedAndKept() {
     val inner = snap("disk-full")
