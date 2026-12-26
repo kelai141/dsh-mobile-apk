@@ -1639,7 +1639,7 @@ object ShizukuTransport {
       if (!exact() || !cuaPrepared.begin(target)) return
       val finish = SystemClock.elapsedRealtime() + com.dsharnessmobile.shell.nativecontrol.CUA_FIRST_WINDOW_BUDGET_MS
       cuaPreparedWorker.execute {
-        runCatching {
+        try {
           val current = { cuaPrepared.current(target) && exact() && cuaBindingAllowed(app, consent) }
           val ready = com.dsharnessmobile.shell.nativecontrol.refreshPreparedCuaReadiness(
             now = { SystemClock.elapsedRealtime() }, current = current, pause = { Thread.sleep(it) },
@@ -1647,6 +1647,12 @@ object ShizukuTransport {
             finish = finish,
           )
           if (current()) Log.i("dsh-cua-shell", "first-window ready=$ready")
+        } catch (_: InterruptedException) {
+          Thread.currentThread().interrupt()
+        } catch (failure: Exception) {
+          Log.w("dsh-cua-shell", "first-window failed ${failure.javaClass.simpleName}")
+        } finally {
+          cuaPrepared.finish(target)
         }
       }
     }

@@ -81,18 +81,25 @@ internal data class PreparedCuaTarget(
 
 /** Deduplicate concurrent initial readiness requests. A late old target cannot replace a new allocation. */
 internal class PreparedCuaObservation {
-  private val latest = java.util.concurrent.atomic.AtomicReference<PreparedCuaTarget?>()
-  fun begin(target: PreparedCuaTarget): Boolean {
+  private var latest: PreparedCuaTarget? = null
+  private var running = false
+  @Synchronized fun begin(target: PreparedCuaTarget): Boolean {
     if (target.displayId <= 0 || target.allocationId <= 0) return false
-    while (true) {
-      val previous = latest.get()
-      if (previous == target || previous != null && (target.allocationId < previous.allocationId ||
-          target.consent < previous.consent || target.generation < previous.generation || target.epoch < previous.epoch ||
-          target.readinessEpoch < previous.readinessEpoch)) return false
-      if (latest.compareAndSet(previous, target)) return true
-    }
+    val previous = latest
+    if (previous != null && ((previous == target && running) ||
+        target.allocationId < previous.allocationId || target.consent < previous.consent ||
+        target.generation < previous.generation || target.epoch < previous.epoch ||
+        target.readinessEpoch < previous.readinessEpoch)) return false
+    latest = target
+    running = true
+    return true
   }
-  fun current(target: PreparedCuaTarget) = latest.get() == target
+  @Synchronized fun current(target: PreparedCuaTarget) = running && latest == target
+  @Synchronized fun finish(target: PreparedCuaTarget) {
+    // Keep the high-water mark. Only the completed attempt may release its own
+    // slot, so stale workers cannot cancel a newer allocation's observation.
+    if (latest === target) running = false
+  }
 }
 
 /** Do not wait for the 10s steady heartbeat after showing a new window. This loop is
@@ -103,7 +110,9 @@ internal fun refreshPreparedCuaReadiness(
   now: () -> Long, current: () -> Boolean, pause: (Long) -> Unit, probe: (Long) -> Boolean,
   finish: Long = now() + CUA_FIRST_WINDOW_BUDGET_MS,
 ): Boolean {
-  for (delay in listOf(0L, 150L, 400L, 800L)) {
+  // Fast negative probes must still cover a window first exposed after 2–3s.
+  // Keep the same absolute budget for slow Binder calls and queued work.
+  for (delay in longArrayOf(0L, 150L, 400L, 800L, 800L, 800L, 400L)) {
     if (!current() || finish - now() <= delay) return false
     if (delay > 0) pause(delay)
     if (!current() || now() >= finish) return false

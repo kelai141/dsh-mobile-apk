@@ -134,6 +134,9 @@ async function prepareOnce(bridge, session, signal, permit, starter) {
   const result = await pending.request
   if (result.executed === 'unknown') throw new Refusal('ANDROID_VIRTUAL_PREPARATION_UNKNOWN')
   if (result.ok !== true) {
+    // Another request may have claimed this exact starter since discovery.
+    // Reread metadata only. Never submit the claim again or assume it succeeded.
+    if (starter && result.executed === 'no' && result.code === 'cua-starter-not-pending') return
     if (['cua-starter-presentation-flag-missing','cua-starter-invalid-display'].includes(result.code))
       throw new Refusal('ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE')
     if (result.code === 'cua-starter-not-shown') throw new Refusal('ANDROID_VIRTUAL_STARTER_NOT_SHOWN')

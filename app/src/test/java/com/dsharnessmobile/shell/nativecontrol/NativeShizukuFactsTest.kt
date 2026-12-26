@@ -242,11 +242,12 @@ class NativeShizukuFactsTest {
     assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{
       attempts++; false
     }))
-    assertEquals(4,attempts)
+    assertEquals(7,attempts)
     assertTrue(now - start < CUA_FIRST_WINDOW_BUDGET_MS)
+    assertTrue(now - start >= 3_000L)
     // A queued request that starts after its original deadline performs no work.
     assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{attempts++; true},finish=now))
-    assertEquals(4,attempts)
+    assertEquals(7,attempts)
     // A positive probe arriving at its deadline cannot become a positive readiness assertion.
     val lateAt = now
     assertFalse(refreshPreparedCuaReadiness({now},{true},{now += it},{deadline ->
@@ -286,6 +287,26 @@ class NativeShizukuFactsTest {
     assertFalse(state.begin(changedMaster.copy(allocationId=0)))
   }
 
+  @Test fun lateWindowAndFreshSameAllocationRequestDoNotWaitForTheHeartbeat() {
+    val state = PreparedCuaObservation()
+    val first = PreparedCuaTarget(42,7,1,1,1)
+    assertTrue(state.begin(first))
+    assertFalse(state.begin(first.copy()))
+    assertFalse(refreshPreparedCuaReadiness({now},{state.current(first)},{now += it},{false}))
+    state.finish(first)
+    val renewed = first.copy()
+    assertTrue(state.begin(renewed))
+    state.finish(first)
+    val started = now
+    assertTrue(refreshPreparedCuaReadiness({now},{state.current(renewed)},{now += it},{now - started >= 3_000L}))
+    val next = first.copy(displayId=43,allocationId=8)
+    assertTrue(state.begin(next))
+    state.finish(renewed)
+    assertTrue(state.current(next))
+    state.finish(next)
+    assertFalse(state.begin(first))
+  }
+
   @Test fun firstWindowProductionUsesOneExactMetadataProducerAndNoSeedReplay() {
     val root = "app/src/main/java/com/dsharnessmobile/shell/"
     val shell = repoFile(root+"ShizukuTransport.kt").readText()
@@ -293,6 +314,7 @@ class NativeShizukuFactsTest {
       .substringBefore("internal fun observeBoundCua(")
     assertTrue(initial.contains("synchronized(cuaPrepared)"))
     assertTrue(initial.contains("cuaPrepared.begin(target)"))
+    assertTrue(initial.contains("cuaPrepared.finish(target)"))
     assertTrue(initial.contains("VdisplayController.isNativeDisplayAllocationCurrent(\"virtual-1\", id, allocation)"))
     assertTrue(initial.contains("cuaBindingAllowed(app, consent)"))
     assertTrue(initial.contains("CUA_FIRST_WINDOW_BUDGET_MS"))
