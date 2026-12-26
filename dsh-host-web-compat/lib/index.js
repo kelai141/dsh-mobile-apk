@@ -116,8 +116,8 @@ function clone(v,seen,transfers){
   if(v instanceof Map){out=new Map();seen.set(v,out);v.forEach(function(val,key){out.set(clone(key,seen,transfers),clone(val,seen,transfers))});return out}
   if(v instanceof Set){out=new Set();seen.set(v,out);v.forEach(function(val){out.add(clone(val,seen,transfers))});return out}
   if(v instanceof Error||/Error$/.test(tag)){
-    var ECtor=typeof globalThis[v.name]==='function'&&globalThis[v.name].prototype instanceof Error?globalThis[v.name]:Error
-    out=new ECtor(v.message);out.name=v.name;if(v.stack!==undefined)out.stack=v.stack;seen.set(v,out);return out}
+    var ECtor=(v.name==='EvalError'||v.name==='RangeError'||v.name==='ReferenceError'||v.name==='SyntaxError'||v.name==='TypeError'||v.name==='URIError')&&typeof globalThis[v.name]==='function'?globalThis[v.name]:Error
+    out=new ECtor(v.message);if(v.stack!==undefined)out.stack=v.stack;seen.set(v,out);return out}
   if(v instanceof Boolean||v instanceof Number||v instanceof String){out=Object(v.valueOf());seen.set(v,out);return out}
   if(typeof WeakMap!=='undefined'&&(v instanceof WeakMap||v instanceof WeakSet))throw DCE(tag+' could not be cloned')
   if(typeof Promise!=='undefined'&&v instanceof Promise)throw DCE('Promise could not be cloned')
@@ -175,8 +175,8 @@ if(search instanceof RegExp){
 }
 var needle=String(search),isFn=typeof replace==='function',sub=isFn?replace:String(replace)
 if(needle===''){
-  var out=isFn?sub('',0,str):applySub(sub,'',str,0,str)
-  for(var i=0;i<str.length;i++){out+=str.charAt(i);out+=isFn?sub(str.charAt(i),i+1,str):applySub(sub,str.charAt(i),str,i+1,str)}
+  var out=isFn?String(sub('',0,str)):applySub(sub,'',str,0,str)
+  for(var i=0;i<str.length;i++){out+=str.charAt(i);out+=isFn?String(sub('',i+1,str)):applySub(sub,'',str,i+1,str)}
   return out
 }
 var result='',from=0,idx
