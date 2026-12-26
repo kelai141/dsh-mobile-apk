@@ -38,9 +38,24 @@ test('later companion metadata cannot erase main required markers', () => {
   // 合并结果必须是「主 + 伴生」的并集，不能因为后写就把主的那条抹掉。
   const companion = { id: 'companion', target: 'main.js', marker: 'companion-marker', verifier: 'exact-verifier', requiredMarkers: ['companion-required'] }
   const meta = metadata(companion, main.target, want)
-  assert.deepEqual(Array.from(meta.requiredMarkers).sort(), ['companion-required', 'main-required'])
-  assert.equal(failures(meta, 'companion-marker\ncompanion-required').length, 1, '主补丁的 required 缺席仍须判红')
-  assert.equal(failures(meta, 'companion-marker\ncompanion-required\nmain-required').length, 0)
+  assert.deepEqual(Array.from(meta.requiredMarkers).sort(), ['companion-required', 'main-marker', 'main-required'])
+  assert.equal(failures(meta, 'main-marker\ncompanion-marker\ncompanion-required').length, 1, '主补丁的 required 缺席仍须判红')
+  assert.equal(failures(meta, 'companion-marker\ncompanion-required\nmain-required').length, 1)
+  assert.equal(failures(meta, 'main-marker\ncompanion-required\nmain-required').length, 0)
+})
+
+test('the input dock cannot hide a missing draft lifecycle in the same conversation bundle', () => {
+  const edits = ['draft-persistence-lifecycle', 'conversation-input-dock']
+    .map(id => registry.patches.find(patch => patch.id === id))
+  const target = edits[0].target
+  assert.equal(edits[1].target, target)
+  for (const order of [edits, [...edits].reverse()]) {
+    const want = new Map()
+    for (const patch of order) metadata(patch, target, want)
+    const meta = want.get(target)
+    assert.equal(failures(meta, edits.map(patch => patch.marker).join('\n')).length, 0)
+    for (const patch of edits) assert.equal(failures(meta, patch.marker).length, 1)
+  }
 })
 
 test('retired client-registry-scan-C4 stays retired and out of the overlay', () => {

@@ -55,3 +55,13 @@ test('original ownership/rect anchor and idempotence; upstream drift fails loudl
   assert.throws(()=>patch.apply(source.replace('const preferredY=', 'let preferredY=')),/unsupported/)
   assert.throws(()=>patch.apply(patched.replace('quoteViewport?.removeEventListener("scroll"','quoteViewport?.addEventListener("scroll"')),/partial/)
 })
+
+test('the snapshot gate rejects the old quote fallback on a cached chat bundle',()=>{
+  const registry = JSON.parse(readFileSync(new URL('../registry.json',import.meta.url),'utf8'))
+  const entry = registry.patches.find(item=>item.id==='android-quote-placement')
+  assert.ok(entry.requiredMarkers.length)
+  const stale = patched.replace(/const nativeFlippedBelow=[^;]*;/,'const nativeFlippedBelow=roomBelow>0;')
+  assert.ok(stale.includes(entry.marker))
+  assert.ok(entry.requiredMarkers.every(marker=>patched.includes(marker)))
+  assert.ok(entry.requiredMarkers.some(marker=>!stale.includes(marker)))
+})

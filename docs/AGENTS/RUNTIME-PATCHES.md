@@ -138,6 +138,12 @@
 | `mobile-preview-notice` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js` |
 | `android-quote-placement` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `chat-tail-metrics` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
+| `streaming-markdown-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js` |
+| `chat-navigation-reuse` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
+| `history-page-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js` |
+| `draft-persistence` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js` |
+| `draft-persistence-lifecycle` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
+| `conversation-input-dock` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `session-delete-staging` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js` |
 | `incoming-workspace-delete-host` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/index.js` |
 | `incoming-workspace-delete-menu` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js` |
@@ -154,6 +160,20 @@
 ### 6.2 `appboot-scope-fastpath-S1` 缓存生命周期
 
 S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectInstallationScopePackages` 与 `dependencyClosure` 各自创建上下文，并把同一对象传给本次扫描的 `realModuleDirectory` / `packageDirFromAnchor` 调用。源码中不保留模块级缓存，因此下一轮扫描和并发扫描都不继承旧结果；非扫描路径仍直接 realpath，符号链接仍走完整 realpath。回归断言同时检查无模块级变量、两个入口各有局部上下文，以及两处调用各出现两次。[生命周期说明与实现](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L21-L24>)、[入口上下文](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L90-L116>)、[回归](<scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs#L65-L79>)。
+
+### RC2 长会话的计算与交付边界
+
+| 位置 | 可省略的工作 | 一致性条件 |
+|---|---|---|
+| 输入区 `conversation-input-dock` | 把输入订阅下放到实际使用者，输入不再使会话父级和宽度计算跟着执行 | 原有渲染槽仍收到每次更新。会话切换继续走上游的订阅清理 |
+| 流式正文 `streaming-markdown-budget` | 以同一渲染器最近收到的文本判断连续追加。活跃尾部达到 2,048 个 UTF-16 单元时最小间隔 64 ms，8,192 起 120 ms | 待显示的尾部被改写、回退时立即更新，回到已渲染文本时取消等待。短消息、未闭合代码块保持原路径。标签变化和结束态立即处理，卸载取消定时器。连续追加不延后首次确定的期限 |
+| 轮次导航 `chat-navigation-reuse` | 轮次顺序不变时只重算受影响的预览，包括移动前后和删除的轮次 | 顺序变更走完整重建。真实预览变化仍会复制有序索引 |
+| 历史读取 `history-page-budget` | 只对带 turnWindow 的分页请求增加 1,024 条记录、512 KiB 的软上限，缩小首屏传输和投影 | 截至 `throughSeq` 的首屏保留上游窗口内进行中轮次的 `turn/start`，使客户端能识别并停止该轮。已结束、向前翻页或没有起始标记时沿用原分组切分。进行中的轮次和不可拆的工具、事件引用组可超限 |
+| 草稿 `draft-persistence` | 只合并前台、非空、仅草稿变化的同步存储，第一笔起 200 ms 内按最新值写入 | 清空、发送、切换和页面生命周期边界主动提交。删除持久化记录时立即取消待写并释放当前写入者。普通卸载保留同一存储的重挂能力。支持 `FinalizationRegistry` 时，废弃写入者被回收后按身份清理索引，不影响同名新实例。系统强行终止进程时仍可能损失尚未提交的编辑 |
+
+六个补丁共用 RC2 的真实发布夹具，草稿的存储和生命周期入口是一对。多条补丁作用于同一个文件时，`check-engine-overlay.mjs` 对每条补丁的标记取并集，精确验证器独立执行。仅保留输入区标记且缺少草稿生命周期标记的会话文件会被拒绝。回退时同步移除对应实现登记、测试、夹具记录和生成的活动清单并重建快照。无需修改用户数据格式。升级上游时先运行 `node scripts/probe-engine-anchors.mjs` 和 `node --test --test-concurrency=1 "scripts/patches/tests/*.test.mjs"`，再用实际快照核对补丁命中。
+
+`streaming-markdown-budget.test.mjs` 以发布版解析器和可控时钟检查 256 次、每次 64 字符的追加，要求流式稳定后及完成态语法树与原实现一致，累计解析量低于原来的四分之一。只统计解析器输入，设备帧率和真实会话延迟须另外测量。
 
 ## 7. 0.13.7 重出（引擎 0.1.5-rc.1，2026-09-10）
 
