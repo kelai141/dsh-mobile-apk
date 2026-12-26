@@ -247,7 +247,7 @@ internal class NativeControlDispatcher(
         val currentPlan = check.optJSONObject("plan")
         val matchesBinding = expectedRevision == null || (currentPlan?.opt("revision") == expectedRevision &&
           (cuaReader == null || currentPlan?.opt("backend") == cuaReader) &&
-          (cuaStatus == null || target != null && currentPlan != null && target.matches(currentPlan, requireNode = false) &&
+          (cuaStatus == null || target != null && target.matches(currentPlan, requireNode = false) &&
             cuaStatus.invoke().admits(cuaRevision, target.screen)))
         // Fact capture and Rust validation may block for a while. Recheck the live peer
         // and deadline immediately before returning the one-shot platform permit.

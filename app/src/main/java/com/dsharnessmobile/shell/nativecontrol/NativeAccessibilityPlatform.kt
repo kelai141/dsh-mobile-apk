@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import com.dsharnessmobile.shell.BuildConfig
 import com.dsharnessmobile.shell.GlobalActionCatalog
 import com.dsharnessmobile.shell.ScreenTargets
 import java.util.concurrent.CompletableFuture
@@ -222,13 +223,7 @@ internal class NativeAccessibilityPlatform(
   fun screenshotsSupported(displayId: Int): Boolean = guardCapture(displayId) == null
   fun windowContentSupported(displayId: Int): Boolean {
     if (guardContent(displayId) != null) return false
-    if (!com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA) return true
-    if (Build.VERSION.SDK_INT < 30) {
-      if (displayId != ScreenTargets.REAL_DISPLAY_ID) return false
-      val root = runCatching { service.rootInActiveWindow }.getOrNull() ?: return false
-      recycle(root)
-      return true
-    }
+    if (!BuildConfig.PHONE_CONTROL_CUA) return true
     return when (val selected = selectDisplayRoot(displayId,null)) {
       is RootResult.Ok -> { recycle(selected.root); true }
       is RootResult.Rejected -> false
@@ -735,11 +730,11 @@ internal class NativeAccessibilityPlatform(
    * active 优先，其次 focused。
    * 节点动作（expectedWindowId >= 0）：只接受该 id 的窗口，不因它不再 active/focused 而
    * 换树，也不退回当前活动窗口；找不到即拒绝。窗口选择状态由 Rust 保存，本类不持有。
-   * API < 30：只允许真实屏 display 0，走 rootInActiveWindow；虚拟屏直接 target-unsupported，
-   * 绝不用真实屏窗口冒充。
+   * API < 30 的托管请求只允许默认屏，必须使用只返回默认屏的 getWindows()。
+   * rootInActiveWindow 可能来自任意逻辑屏，仅保留给原有非托管适配器。
    */
   private fun selectRoot(target: RawTarget, expectedWindowId: Int?): RootResult {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+    if (!BuildConfig.PHONE_CONTROL_CUA && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
       if (target.displayId != ScreenTargets.REAL_DISPLAY_ID) {
         return RootResult.Rejected("target-unsupported", "window enumeration requires API 30")
       }
@@ -766,17 +761,20 @@ internal class NativeAccessibilityPlatform(
   }
 
   private fun selectDisplayRoot(displayId: Int, expectedWindowId: Int?): RootResult {
-    val byDisplay = try {
-      service.windowsOnAllDisplays
+    val windows = try {
+      when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> service.windowsOnAllDisplays.get(displayId)
+        displayId == ScreenTargets.REAL_DISPLAY_ID -> service.windows
+        else -> return RootResult.Rejected("target-unsupported", "window enumeration requires API 30")
+      }
     } catch (t: Throwable) {
       return RootResult.Rejected("windows-api-failed", describe(t))
-    }
-    val windows = byDisplay.get(displayId)
-      ?: return RootResult.Rejected("no-window-on-display", "displayId=" + displayId)
+    } ?: return RootResult.Rejected("no-window-on-display", "displayId=" + displayId)
     if (expectedWindowId != null) {
       for (window in windows) {
         val chosen = try {
-          if (window.displayId == displayId && window.id == expectedWindowId) window.root else null
+          if ((Build.VERSION.SDK_INT < Build.VERSION_CODES.R || window.displayId == displayId) &&
+            window.id == expectedWindowId) window.root else null
         } catch (_: Throwable) {
           null
         }
@@ -790,16 +788,19 @@ internal class NativeAccessibilityPlatform(
     val candidates = ArrayList<Candidate>(windows.size)
     for (window in windows) {
       try {
-        if (window.displayId != displayId) continue
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.displayId != displayId) continue
         val active = window.isActive
         val focused = window.isFocused
-        val canCheckOwnWindow = com.dsharnessmobile.shell.BuildConfig.PHONE_CONTROL_CUA && displayId > 0
+        val canCheckOwnWindow = BuildConfig.PHONE_CONTROL_CUA && displayId > 0
         if (!active && !focused && !canCheckOwnWindow) continue
         val root = window.root ?: continue
         if (!active && !focused && root.packageName?.toString() != service.packageName) {
           recycle(root); continue
         }
         candidates.add(Candidate(window.id, active, focused, root))
+        // No later window can outrank a readable active window. Avoid asking
+        // Android for roots from the rest of the visible window stack.
+        if (active) break
       } catch (_: Throwable) {
         // 单个窗口读失败不影响其它窗口；全部失败时由下方给出结构化原因。
       }

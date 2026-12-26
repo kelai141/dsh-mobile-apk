@@ -241,11 +241,28 @@ class NativeControlDispatcherTest {
     }
   }
 
+  @Test fun managedReadsAndNodeLookupUseTheSameDisplayScopedWindowListOnAllAndroidVersions() {
+    val relative = "main/java/com/dsharnessmobile/shell/nativecontrol/NativeAccessibilityPlatform.kt"
+    val source = listOf(java.io.File("src/$relative"), java.io.File("app/src/$relative"))
+      .first { it.isFile }.readText()
+    val probe = source.substringAfter("fun windowContentSupported(").substringBefore("fun globalActionsSupported(")
+    assertTrue(probe.contains("selectDisplayRoot(displayId,null)"))
+    assertFalse(probe.contains("rootInActiveWindow"))
+    val read = source.substringAfter("private fun selectRoot(").substringBefore("private fun selectDisplayRoot(")
+    assertTrue(read.contains("if (!BuildConfig.PHONE_CONTROL_CUA && Build.VERSION.SDK_INT < Build.VERSION_CODES.R)"))
+    assertTrue(read.contains("selectDisplayRoot(target.displayId,expectedWindowId)"))
+    val windows = source.substringAfter("private fun selectDisplayRoot(").substringBefore("private fun resolveNode(")
+    assertTrue(windows.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> service.windowsOnAllDisplays.get(displayId)"))
+    assertTrue(windows.contains("displayId == ScreenTargets.REAL_DISPLAY_ID -> service.windows"))
+    assertFalse(windows.contains("rootInActiveWindow"))
+    assertTrue(windows.contains("window.id == expectedWindowId"))
+  }
+
   @Test fun managedMixedReaderDoesNotAdvertiseA11yCaptureWithoutItsOwnTree() {
     assertEquals(emptyList<String>(), a11yOperations(true,true,true,false,false))
     assertEquals(listOf("screenshot","readRegion","snapshot","click","longClick","scroll","setText","nodeText"),
       a11yOperations(true,true,true,false,true))
-    // Real screens and legacy adapters retain standalone screenshot support.
+    // Legacy adapters retain standalone screenshot support.
     assertTrue("screenshot" in a11yOperations(false,false,true,false,false))
     assertFalse("snapshot" in a11yOperations(false,false,true,false,false))
   }
