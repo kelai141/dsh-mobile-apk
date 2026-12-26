@@ -33,15 +33,8 @@ internal class OwnedEngineStop(
   private val signal: (pid: Int, sig: Int) -> Unit = { pid, sig ->
     android.os.Process.sendSignal(pid, sig)
   },
-  private val sleep: (Long) -> Unit = { ms ->
-    if (ms > 0L) {
-      try {
-        Thread.sleep(ms)
-      } catch (_: InterruptedException) {
-        Thread.currentThread().interrupt()
-      }
-    }
-  },
+  private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+  private val nowMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
   private val self = selfPid
   private val myUid = selfUid
@@ -81,11 +74,16 @@ internal class OwnedEngineStop(
     if (!handle.isAlive()) return TrackedOutcome(exited = true, forced = false, handleRetained = false)
     var forced = false
     try {
+      checkInterruption()
       handle.terminate()
       if (awaitExit(handle, graceMs)) return TrackedOutcome(true, false, false)
+      checkInterruption()
       forced = true
       handle.forceKill()
       if (awaitExit(handle, forceWaitMs)) return TrackedOutcome(true, true, false)
+    } catch (_: InterruptedException) {
+      // Cancellation is not evidence that the grace expired. Keep a live handle.
+      Thread.currentThread().interrupt()
     } catch (_: Throwable) {
       // Fall through to the liveness answer; the handle is never dropped on a throw.
     }
@@ -93,15 +91,19 @@ internal class OwnedEngineStop(
     return TrackedOutcome(exited = !alive, forced = forced, handleRetained = alive)
   }
 
-  /** Bounded by our own polling so a false reap cannot shorten the grace. */
+  private fun checkInterruption() {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+  }
+
+  /** Only actual elapsed time can exhaust the shutdown grace. */
   private fun awaitExit(handle: OwnedStopHandle, budgetMs: Long): Boolean {
-    var waited = 0L
-    val step = POLL_STEP_MS.coerceAtMost(budgetMs.coerceAtLeast(1L))
+    val start = nowMs()
     while (true) {
       if (!runCatching { handle.isAlive() }.getOrDefault(true)) return true
-      if (waited >= budgetMs) return false
-      sleep(step)
-      waited += step
+      checkInterruption()
+      val remaining = budgetMs - (nowMs() - start)
+      if (remaining <= 0) return false
+      sleep(minOf(POLL_STEP_MS, remaining))
     }
   }
 
@@ -154,9 +156,16 @@ internal class OwnedEngineStop(
     if (live.isEmpty()) return ReapOutcome(emptyList(), emptyList(), emptyList(), emptyList(), null)
 
     val terminated = ArrayList<Int>()
+    val killed = ArrayList<Int>()
+    fun interrupted(): ReapOutcome {
+      Thread.currentThread().interrupt()
+      // The ledger must keep all identities, including those not visited yet.
+      return ReapOutcome(terminated, killed, emptyList(), live.map { it.pid }, "interrupted")
+    }
     val survivors = ArrayList<Int>()
     val unverified = ArrayList<Int>()
     for (member in live) {
+      if (Thread.currentThread().isInterrupted) return interrupted()
       when (verify(member)) {
         true -> if (sendVerified(member, SIGTERM)) terminated += member.pid else survivors += member.pid
         // Already gone (or the pid now belongs to a different process): nothing to signal.
@@ -165,18 +174,22 @@ internal class OwnedEngineStop(
       }
     }
     val pending = live.filter { it.pid in terminated }
-    val stillThere = waitForExit(pending, termMs)
+    val stillThere = try { waitForExit(pending, termMs) } catch (_: InterruptedException) { return interrupted() }
 
-    val killed = ArrayList<Int>()
     val afterForce = ArrayList<Int>()
     for (member in stillThere) {
+      if (Thread.currentThread().isInterrupted) return interrupted()
       when (verify(member)) {
         true -> if (sendVerified(member, SIGKILL)) killed += member.pid else afterForce += member.pid
         false -> Unit
         null -> unverified += member.pid
       }
     }
-    val survivorsAfterForce = waitForExit(stillThere.filter { it.pid in killed }, forceMs)
+    val survivorsAfterForce = try {
+      waitForExit(stillThere.filter { it.pid in killed }, forceMs)
+    } catch (_: InterruptedException) {
+      return interrupted()
+    }
     survivors.addAll(afterForce)
     survivors.addAll(survivorsAfterForce.map { it.pid })
     return ReapOutcome(
@@ -205,9 +218,9 @@ internal class OwnedEngineStop(
   private fun waitForExit(members: Collection<Member>, budgetMs: Long): List<Member> {
     var remaining = members.toList()
     if (remaining.isEmpty()) return emptyList()
-    val step = POLL_STEP_MS.coerceAtMost(budgetMs.coerceAtLeast(1L))
-    var waited = 0L
+    val start = nowMs()
     while (true) {
+      checkInterruption()
       remaining = remaining.filter { member ->
         val dir = File(procRoot, member.pid.toString())
         val row = readRow(dir)
@@ -223,9 +236,9 @@ internal class OwnedEngineStop(
         }
       }
       if (remaining.isEmpty()) return emptyList()
-      if (waited >= budgetMs) return remaining
-      sleep(step)
-      waited += step
+      val left = budgetMs - (nowMs() - start)
+      if (left <= 0) return remaining
+      sleep(minOf(POLL_STEP_MS, left))
     }
   }
 

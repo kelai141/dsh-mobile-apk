@@ -71,6 +71,7 @@ class FarmSymlinkMergeTest {
     }
 
     override fun isLink(file: File): Boolean = links.containsKey(keyOf(file))
+    override fun existsNoFollow(file: File): Boolean = isLink(file) || super.existsNoFollow(file)
 
     override fun linkTargetOf(file: File): Path =
       Paths.get(links[keyOf(file)] ?: error("not a link: " + file.absolutePath))

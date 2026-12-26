@@ -9,7 +9,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
-import org.json.JSONObject
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ExecutorService
 
 /**
  * 未启动引擎时的插件管理入口：直接对 live 装配清单做启停，不依赖运行中的引擎。
@@ -22,7 +25,7 @@ import org.json.JSONObject
  * 事务纪律（参照 [PluginMounts] / [SafeMode] 的既有做法）：
  * - 读：每次现读 live 清单，不缓存（用户可能刚在别处改过）；
  * - 写：先读一次核对目标当前状态 → 纯函数算出新全文 → 写临时文件 fsync 后原子替换；
- * - 写后回读校验：目标状态必须真的翻过来，否则报失败并保留原文；
+ * - 发布前回读临时文件，验证目标变化、其他插件不变，最后复核 live 原字节。
  * - Hard 清单缺失/不匹配：拒绝任何写入（与启动闸门同口径，绝不猜测归属）。
  */
 internal class PluginOfflineRepository(private val context: android.content.Context) {
@@ -37,50 +40,56 @@ internal class PluginOfflineRepository(private val context: android.content.Cont
 
   /** 离线可管理的 soft 插件；清单还没落到设备上时返回空表（不是错误，属于首启前的正常态）。 */
   internal fun rows(): List<PluginPatchOffline.Row> {
-    val hard = hardManifest() ?: throw PluginManagementRepository.PluginManagementException("当前版本的插件归属清单不可用，已停止离线插件管理")
+    val hard = hardManifest() ?: throw PluginManagementRepository.PluginManagementException(
+      UiText.t(context, "无法确认插件归属，已停止离线管理", "Plugin ownership is unavailable. Offline management has stopped."))
     val patch = patchFile()
-    val text = runCatching { if (patch.isFile) patch.readText() else "" }.getOrDefault("")
-    return PluginPatchOffline.rows(text, hard)
+    if (Files.notExists(patch.toPath(), NOFOLLOW_LINKS)) return emptyList()
+    return PluginPatchOffline.rows(OfflinePatchCommit.read(patch), hard)
   }
 
-  /**
-   * 写入一次启用状态变更。
-   * @return 变更后的状态（true = 已启用）。
-   * @throws PluginManagementRepository.PluginManagementException 定位不到、清单不可信或回读不一致。
-   */
   internal fun setEnabled(id: String, name: String?, enabled: Boolean): Boolean {
-    val hard = hardManifest() ?: throw PluginManagementRepository.PluginManagementException("当前版本的插件归属清单不可用，已停止离线插件管理")
-    if (hard.owns(id, name)) throw PluginManagementRepository.PluginManagementException("Hard 清单中的插件不可在离线页修改")
-    val patch = patchFile()
-    if (patch.exists() && (!patch.isFile || java.nio.file.Files.isSymbolicLink(patch.toPath()))) {
-      throw PluginManagementRepository.PluginManagementException("装配清单不是普通文件，已拒绝写入")
-    }
-    val before = runCatching { if (patch.isFile) patch.readText() else "" }.getOrDefault("")
-    val next = PluginPatchOffline.setEnabled(before, id, name, enabled)
-      ?: throw PluginManagementRepository.PluginManagementException(if (enabled) "该插件当前已是启用状态，无需修改" else "定位不到可写入的插件条目，已拒绝修改")
-    writeAtomically(patch, next)
-    // 回读：写进去的东西必须真的生效（解析口径与读取侧同源），否则这次操作不算成功。
-    val observed = PluginPatchOffline.rows(patch.readText(), hard).firstOrNull { it.id == id }
-      ?: throw PluginManagementRepository.PluginManagementException("写入后回读不到该插件，已保留原清单内容")
-    if (observed.enabled != enabled) throw PluginManagementRepository.PluginManagementException("写入后回读的状态与请求不一致，请稍后重试")
-    return observed.enabled
+    val hard = hardManifest() ?: throw PluginManagementRepository.PluginManagementException(
+      UiText.t(context, "无法确认插件归属，已停止离线编辑", "Plugin ownership is unavailable. Offline editing has stopped."))
+    return OfflinePatchCommit.update(patchFile(), hard, id, name, enabled)
+  }
+}
+
+/** Offline panels share the same web profile, even across Activity recreations. No UI thread takes this lock. */
+internal object OfflinePatchCommit {
+  fun read(file: File): String {
+    check(Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) { "装配清单不可用 / Missing or unreadable plugin manifest" }
+    return file.readBytes().decodeToString(throwOnInvalidSequence = true)
   }
 
-  /** 原子写入：同目录临时文件 → 逐字节校验 → 替换；失败不留下半份清单。 */
-  private fun writeAtomically(target: File, text: String) {
-    val dir = target.absoluteFile.parentFile ?: throw PluginManagementRepository.PluginManagementException("装配清单目录不可用")
-    if (!dir.exists() && !dir.mkdirs()) throw PluginManagementRepository.PluginManagementException("无法创建装配清单目录")
-    val tmp = File.createTempFile(".cordis-patch-", ".tmp", dir)
+  @Synchronized
+  fun update(
+    file: File, hard: PluginMounts.HardManifest, id: String, name: String?, enabled: Boolean,
+    load: (File) -> String = ::read,
+  ): Boolean {
+    val before = load(file)
+    val rows = PluginPatchOffline.rows(before, hard)
+    val target = rows.singleOrNull { it.id == id && it.name == name }
+      ?: error("插件已变化或不可编辑 / Plugin has changed or is read-only")
+    if (target.enabled == enabled) return enabled
+    val next = PluginPatchOffline.setEnabled(before, id, name, enabled)
+      ?: error("无法唯一定位插件 / Cannot identify the plugin unambiguously")
+    val desired = rows.map { if (it == target) it.copy(enabled = enabled) else it }
+    val temporary = File.createTempFile(".cordis-patch-", ".tmp", checkNotNull(file.absoluteFile.parentFile))
     try {
-      tmp.writeText(text)
-      val written = tmp.readText()
-      if (written != text) throw PluginManagementRepository.PluginManagementException("清单写入校验失败，未替换原文件")
-      java.nio.file.Files.move(
-        tmp.toPath(), target.toPath(),
-        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-      )
+      temporary.outputStream().use { out ->
+        out.write(next.toByteArray())
+        out.fd.sync()
+      }
+      val staged = load(temporary)
+      check(staged == next && PluginPatchOffline.rows(staged, hard) == desired) {
+        "清单校验失败，未替换原文件 / Plugin manifest validation failed. The original file is unchanged."
+      }
+      check(load(file) == before) { "清单已变更，请刷新后重试 / Plugin manifest changed. Refresh and retry." }
+      Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+      AtomicFileReplace.syncParentDir(file)
+      return enabled
     } finally {
-      if (tmp.exists()) tmp.delete()
+      temporary.delete()
     }
   }
 }
@@ -92,7 +101,8 @@ internal class PluginOfflineRepository(private val context: android.content.Cont
  * 迁移时不用重学。差异只有一条但很重要：离线态**不提供配置编辑**（配置事务要求引擎的 settings
  * 服务），并在页首明示「重启引擎后生效」。
  */
-internal class PluginOfflinePanel(private val activity: MainActivity) {
+internal class PluginOfflinePanel(private val activity: MainActivity, private val worker: ExecutorService) {
+  private var generation = 0
 
   private val repository = PluginOfflineRepository(activity)
   private val black = activity.getColor(R.color.ds_bg)
@@ -134,13 +144,15 @@ internal class PluginOfflinePanel(private val activity: MainActivity) {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(15), dp(18), dp(9))
         addView(TextView(activity).apply {
-          text = "离线插件管理"
+          text = UiText.t(activity, "离线插件管理", "Offline plugins")
           textSize = 18f
           setTextColor(white)
           typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         })
         addView(TextView(activity).apply {
-          text = "引擎未启动也能改：改动写入装配清单，下次启动引擎生效。Hard 清单里的产品插件不在列表内。"
+          text = UiText.t(activity,
+            "引擎未启动时也能编辑。改动写入装配清单，下次启动引擎生效。内置插件不在列表中。",
+            "You can edit plugins while the engine is stopped. Changes take effect at the next start. Built-in plugins are hidden.")
           textSize = 13f
           setTextColor(gray1)
           setLineSpacing(0f, 1.25f)
@@ -159,7 +171,6 @@ internal class PluginOfflinePanel(private val activity: MainActivity) {
       isFillViewport = true
       addView(content, ViewGroup.LayoutParams(-1, -2))
     }, LinearLayout.LayoutParams(-1, 0, 1f))
-    reload()
   }
 
   /**
@@ -170,17 +181,25 @@ internal class PluginOfflinePanel(private val activity: MainActivity) {
    *   用户只看到「没变化」，一个字的解释都没有。
    */
   fun reload(keepError: Boolean = false) {
+    if (worker.isShutdown) return
     if (!keepError) error.visibility = View.GONE
     rowsHost.removeAllViews()
-    val rows = try {
-      repository.rows()
-    } catch (t: Throwable) {
-      showError(t.message ?: "读取装配清单失败")
-      countLabel.text = ""
-      return
+    val expected = ++generation
+    countLabel.text = UiText.t(activity, "正在读取清单…", "Reading plugin manifest…")
+    worker.execute {
+      val result = runCatching { repository.rows() }
+      activity.runOnUiThread {
+        if (generation != expected || worker.isShutdown || activity.isDestroyed || activity.isFinishing || root.parent == null) return@runOnUiThread
+        val rows = result.getOrElse {
+          showError(it.message ?: UiText.t(activity, "读取装配清单失败", "Could not read the plugin manifest"))
+          countLabel.text = ""
+          return@runOnUiThread
+        }
+        countLabel.text = if (rows.isEmpty()) UiText.t(activity, "当前没有可管理的第三方插件", "No editable third-party plugins")
+          else UiText.t(activity, rows.size.toString() + " 个第三方插件", rows.size.toString() + " third-party plugins")
+        rows.forEach { rowsHost.addView(rowView(it)) }
+      }
     }
-    countLabel.text = if (rows.isEmpty()) "当前装配清单里没有可管理的第三方插件" else rows.size.toString() + " 个第三方插件"
-    rows.forEach { rowsHost.addView(rowView(it)) }
   }
 
   private fun rowView(row: PluginPatchOffline.Row): View {
@@ -202,13 +221,14 @@ internal class PluginOfflinePanel(private val activity: MainActivity) {
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     })
     text.addView(TextView(activity).apply {
-      this.text = row.id + if (row.enabled) " · 已启用" else " · 已停用（下次启动生效）"
+      this.text = row.id + if (row.enabled) UiText.t(activity, " · 已启用", " · Enabled")
+        else UiText.t(activity, " · 已停用（下次启动生效）", " · Disabled on next start")
       textSize = 12f
       setTextColor(gray3)
       setPadding(0, dp(4), 0, 0)
     })
     val toggle = Button(activity).apply {
-      this.text = if (row.enabled) "停用" else "启用"
+      this.text = if (row.enabled) UiText.t(activity, "停用", "Disable") else UiText.t(activity, "启用", "Enable")
       isAllCaps = false
       textSize = 13f
       minimumHeight = dp(44)
@@ -218,7 +238,8 @@ internal class PluginOfflinePanel(private val activity: MainActivity) {
         DsUi.roundRect(if (row.enabled) gray4 else accent, dp(10).toFloat()),
         activity.getColor(R.color.ds_accent_pressed),
       )
-      contentDescription = (row.name ?: row.id) + if (row.enabled) "，停用插件" else "，启用插件"
+      contentDescription = (row.name ?: row.id) + if (row.enabled) UiText.t(activity, "，停用插件", ", disable plugin")
+        else UiText.t(activity, "，启用插件", ", enable plugin")
       setOnClickListener { apply(row, this) }
     }
     card.addView(text)
@@ -227,25 +248,28 @@ internal class PluginOfflinePanel(private val activity: MainActivity) {
   }
 
   private fun apply(row: PluginPatchOffline.Row, button: Button) {
+    if (worker.isShutdown) return
     button.isEnabled = false
-    Thread {
+    worker.execute {
       val result = runCatching { repository.setEnabled(row.id, row.name, !row.enabled) }
       activity.runOnUiThread {
+        if (worker.isShutdown || activity.isDestroyed || activity.isFinishing || root.parent == null) return@runOnUiThread
         if (button.isAttachedToWindow) button.isEnabled = true
         result.onSuccess { enabled ->
           reload()
           android.widget.Toast.makeText(
             activity,
-            (row.name ?: row.id) + if (enabled) " 已启用，重启引擎后生效" else " 已停用，重启引擎后生效",
+            (row.name ?: row.id) + if (enabled) UiText.t(activity, " 已启用，重启引擎后生效", " will be enabled on the next engine start.")
+              else UiText.t(activity, " 已停用，重启引擎后生效", " will be disabled on the next engine start."),
             android.widget.Toast.LENGTH_SHORT,
           ).show()
         }.onFailure { failure ->
           // 先重绘（此时数据可能已被写坏到读不出来），再把真因覆盖到错误条上。
           reload(keepError = true)
-          showError(failure.message ?: "修改失败")
+          showError(failure.message ?: UiText.t(activity, "修改失败", "Could not update the plugin"))
         }
       }
-    }.start()
+    }
   }
 
   private fun showError(message: String) {

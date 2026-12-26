@@ -248,7 +248,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
   private lateinit var brandBlock: View
   private lateinit var cardBlock: View
   private lateinit var actionBlock: View
-  var lastGuidePhase: GuidePhase = GuidePhase.Idle
+  @Volatile var lastGuidePhase: GuidePhase = GuidePhase.Idle
     private set
   private var statusPulse: ObjectAnimator? = null
 
@@ -546,78 +546,79 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
    * 重启前清快照刷新账本与重试计数：与既有「手动重试」同口径——用户显式要求「以 safe 状态运行」，
    * 就该真的发起一次启动尝试，而不是被上一次失败的降级闸门挡住。
    */
-  private fun enterSafeMode() = activity.runOnUiThread {
-    val engine = activity.engineManager
-    val hardManifest = PluginMounts.ensureHard(activity, PluginMounts.currentFingerprint(activity))
-    val (stage, logTail) = SafeMode.readFailureContext(activity)
-    val result = SafeMode.enter(
-      patch = SafeMode.patchFile(engine),
-      homePatch = SafeMode.homePatchFile(engine),
-      autoDir = SafeMode.autoDir(engine),
-      id = SafeMode.newId(),
-      // 归属判定的权威来源：本版本实际装配的条目（不再是包名前缀，见 [SafeMode.isProductOwned]）。
-      hardManifestAvailable = hardManifest != null,
-      hardEntries = hardManifest?.entries,
-      factoryBundles = hardManifest?.factoryBundles,
-    )
-    if (!result.ok) {
-      // 备份失败时 live 配置未动；marker 落盘后的 live 写失败可能部分生效，但恢复来源仍保留，回执必须带真因。
-      applyGuideHint(activity.getString(R.string.ds_safe_failed, result.message))
-      return@runOnUiThread
+  private fun enterSafeMode() {
+    if (lastGuidePhase != GuidePhase.Error) return
+    val flow = activity.engineFlow
+    val token = flow.beginSafeModeWork()
+    if (token == null) {
+      applyGuideHint(UiText.t(activity, "请先完成当前启动或修复，再尝试安全模式。", "Finish the current startup or repair before trying safe mode."))
+      return
     }
-    activity.clearEngineWebViewCache("safe-mode-enter")
-    val prompt = buildSafeModePrompt(
-      stage = stage,
-      detail = result.message,
-      logTail = logTail,
-      safeModeActive = true,
-    )
-    val copied = SafeMode.copyToClipboard(activity, prompt)
-    // 回执按「剪贴板成没成」分两句：prompt 的交付是这条路径的主要价值，不能含糊过去。
-    applyGuideHint(
-      if (copied) activity.getString(R.string.ds_safe_entered)
-      else activity.getString(R.string.ds_safe_prompt_copy_failed),
-    )
-    // issue #309：错误页的显式动作**同时**是闸门 A 的手动出口。
-    //
-    // 为什么必须是这个按钮：本仓的错误页只有它一个主按钮（Error 相位下它就是「安全模式启动」），
-    // 而 issue 现场用户能自救的唯一途径是壳侧终端手工补库——那等于没有出路。自动路径刻意克制
-    // （只有确诊项缺失才花掉那次重抽取），所以低置信度条目命中时必须留一个**用户显式**的出口。
-    //
-    // 为什么限定在「上一次拒启就是 live 树残缺」：`lastStartRefusalCode` 非空即表示本进程刚被
-    // 闸门 A 挡下（错误页正是在同一次启动尝试后出现的）；否则无差别地花掉一次 8-12 分钟全量
-    // 重抽取，对「插件装配失败」一类完全可以回滚的问题就是纯损失。
-    //
-    // 预算没有被这里放行：真要修不好（安装包本身缺件 / 存储坏块），一次之后仍会停在可读错误页。
-    //
-    // 如实声明（独立评审 C1/C2）：这一次点击**可能什么都不做**——本次运行已花过预算时它是
-    // 静默空操作（日志会写 budget already spent）。另外它不是「强制启动」：只放行证据分级去删
-    // 指纹，spawn 仍归闸门 A 把关，重抽取完成前带病的树照样起不来（安全属性，非缺陷）。
-    if (engine.lastStartRefusalCode == EngineManager.REFUSAL_LIVE_RUNTIME_INCOMPLETE) {
-      // **必须离开 UI 线程**（独立评审 C6）：恢复动作里含诊断镜像（拷贝六代 engine.log，
-      // 单代有界 2MB）与一次有界 logcat 抽取，**可能阻塞到 10s 级**。本方法运行在
-      // `runOnUiThread` 上，原地调用就是一条真实的 ANR 路径。自动路径本来就跑在启动流的
-      // worker 线程上，这里对齐同一执行上下文；世代校验由 lambda 负责，换代即停手。
-      Thread {
-        maybeRecoverFromIncompleteLiveRuntime(
-          activity,
-          confirmedMissing = engine.lastStartRefusalConfirmed,
-          userForced = true,
-        ) { !activity.isDestroyed && !activity.isFinishing }
-      }.start()
+    fun current() = flow.safeModeCurrent(token) && lastGuidePhase == GuidePhase.Error
+    fun failed(detail: String) = activity.runOnUiThread {
+      if (current()) applyGuideHint(activity.getString(R.string.ds_safe_failed, detail))
     }
-    // 回执看一小会儿，然后真的以 safe 状态重启（见方法注释：为什么留延时、为什么用 View 的 postDelayed）。
-    chrome.root.postDelayed({
-      if (activity.isDestroyed || activity.isFinishing || lastGuidePhase != GuidePhase.Error ||
-        RootMaintenanceLease.outstanding(activity.applicationContext) != null || RootExecutionFence.maintenanceActive) return@postDelayed
-      // D3（0.14.6）：安全模式改的是**装配清单**，引擎必须用新清单重建才生效。
-      // 原先这里直接走 startEngineFlow()，而那条路探到旧引擎仍在就 early-return（只 showWeb），
-      // 既不经过 startEngine 的两道闸门，也让旧进程继续服务**旧 manifest** —— 用户现场就是
-      // 「UI 看似拉起、随后一大堆报错」。改走 restartOwnedEngineForSafeMode()：先停本壳托管的
-      // 旧引擎（复用既有 stopOwnedEngine，绝不按名字杀未归属监听器），再走同一条启动流；
-      // 「停旧起新」窗口由该方法切如实中间态，未就绪绝不放行。
-      activity.engineFlow.restartOwnedEngineForSafeMode()
-    }, SAFE_RESTART_DELAY_MS)
+    try {
+      val worker = Thread {
+        try {
+          if (!current()) return@Thread
+          if (RootMaintenanceLease.outstanding(activity.applicationContext) != null || RootExecutionFence.maintenanceActive ||
+            EngineManager.snapshotRefreshing.get() || EngineManager.onlineUpdateActive.get()) {
+            failed(UiText.t(activity, "运行时维护尚未完成，请稍后重试。", "Runtime maintenance is still in progress. Try again later."))
+            return@Thread
+          }
+          val engine = activity.engineManager
+          val hardManifest = PluginMounts.ensureHard(activity, PluginMounts.currentFingerprint(activity))
+          val (stage, logTail) = SafeMode.readFailureContext(activity)
+          if (!current()) return@Thread
+          val result = SafeMode.enter(
+            patch = SafeMode.patchFile(engine),
+            homePatch = SafeMode.homePatchFile(engine),
+            autoDir = SafeMode.autoDir(engine),
+            id = SafeMode.newId(),
+            hardManifestAvailable = hardManifest != null,
+            hardEntries = hardManifest?.entries,
+            factoryBundles = hardManifest?.factoryBundles,
+          )
+          if (!result.ok) {
+            failed(result.message)
+            return@Thread
+          }
+          val prompt = buildSafeModePrompt(stage = stage, detail = result.message, logTail = logTail, safeModeActive = true)
+          // Only the explicit request after an incomplete live runtime may spend this repair attempt.
+          // Complete it before the restart reads the fingerprint.
+          if (current() && engine.lastStartRefusalCode == EngineManager.REFUSAL_LIVE_RUNTIME_INCOMPLETE) {
+            maybeRecoverFromIncompleteLiveRuntime(
+              activity,
+              confirmedMissing = engine.lastStartRefusalConfirmed,
+              userForced = true,
+            ) { current() }
+          }
+          activity.runOnUiThread {
+            if (!current()) return@runOnUiThread
+            activity.clearEngineWebViewCache("safe-mode-enter")
+            val copied = SafeMode.copyToClipboard(activity, prompt)
+            applyGuideHint(
+              if (copied) activity.getString(R.string.ds_safe_entered)
+              else activity.getString(R.string.ds_safe_prompt_copy_failed),
+            )
+            chrome.root.postDelayed({
+              if (current()) activity.engineFlow.restartOwnedEngineForSafeMode()
+            }, SAFE_RESTART_DELAY_MS)
+          }
+        } catch (t: Throwable) {
+          failed(t.javaClass.simpleName)
+        } finally {
+          token.detach(Thread.currentThread())
+          flow.finishSafeModeWork(token)
+        }
+      }.apply { isDaemon = true; name = "dsh-safe-mode-prepare" }
+      token.attach(worker)
+      worker.start()
+    } catch (t: Throwable) {
+      flow.finishSafeModeWork(token)
+      failed(t.javaClass.simpleName)
+    }
   }
 
   private companion object {
@@ -631,6 +632,12 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
    *  不该抢占状态行——否则「正在更新运行时 686MB」会被一行「本版不提供在线更新」顶掉，
    *  用户以为解压被取消了（设备实测：首启解压期间点「检查更新」正是这个现象）。 */
   fun applyGuideHint(text: String) = pushHint(text, HintSource.SIDE)
+
+  internal fun replaceFailureHint(expected: String, text: String) {
+    if (lastGuidePhase == GuidePhase.Error && chrome.statusHint.text.toString() == expected) {
+      pushHint(text, HintSource.PHASE, sticky = hintSticky)
+    }
+  }
 
   /** 流程内进度/阶段文案（优先级高于旁路回执、低于相位文案）。 */
   fun applyFlowHint(text: String) = pushHint(text, HintSource.FLOW)

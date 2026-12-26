@@ -1,6 +1,7 @@
 package com.dsharnessmobile.shell
 
 import android.content.Context
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -9,6 +10,24 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Executors
+
+/** A repeated offset or a restarted mirror must not extend the stall window. */
+internal class LinuxInstallProgress(private val started: Long) {
+  private var changed = started
+  private var stage = ""
+  private var highWater = 0L
+
+  fun expired(now: Long, currentStage: String, bytes: Long): Boolean {
+    if (stage != currentStage || bytes > highWater) {
+      changed = now
+      highWater = bytes
+      stage = currentStage
+    }
+    // Verification and extraction legitimately run without byte updates.
+    val limit = if (stage == "downloading") 5 * 60_000L else 25 * 60_000L
+    return now - changed >= limit || now - started >= 6 * 60 * 60_000L
+  }
+}
 
 /** Persists the manifest asset queue before downloading and resumes it when the engine service returns. */
 internal object LinuxInstallJob {
@@ -62,13 +81,14 @@ internal object LinuxInstallJob {
     val app = context.applicationContext
     worker.execute {
       runCatching {
+        val deadline = UpdateCheckDeadline.after(60_000L, SystemClock::elapsedRealtime)
         repeat(12) {
-          val status = statusFromEngine(app, "status")
+          val status = statusFromEngine(app, "status", deadline = deadline)
           if (!status.optBoolean("installed") || !status.optBoolean("autoUpdate") || !status.optBoolean("enabled")) return@runCatching
           if (status.optBoolean("busy")) { Thread.sleep(1_000); return@repeat }
           if (!status.optBoolean("updateAvailable")) return@runCatching
           val runtimeId = status.optString("runtimeId")
-          val manifest = statusFromEngine(app, "manifest").getJSONObject("manifest")
+          val manifest = statusFromEngine(app, "manifest", deadline = deadline).getJSONObject("manifest")
           val runtimes = manifest.getJSONArray("runtimes")
           val runtime = (0 until runtimes.length()).map(runtimes::getJSONObject)
             .firstOrNull { it.optString("id") == runtimeId } ?: return@runCatching
@@ -207,11 +227,24 @@ internal object LinuxInstallJob {
         if (synchronized(lock) { read(path)?.optString("state") == "paused" }) return
         val response = JSONObject(LinuxAssetPrepare.start(app.filesDir, asset.toString(), app.cacheDir))
         if (!response.optBoolean("ok")) error(response.optString("detail", response.optString("code")))
+        val owner = response.getLong("attempt")
+        val progress = LinuxInstallProgress(SystemClock.elapsedRealtime())
         var result: JSONObject
-        do {
+        while (true) {
           Thread.sleep(300)
           result = JSONObject(LinuxAssetPrepare.status())
-        } while (result.optString("phase") == "running")
+          check(result.getLong("attempt") == owner) { "Linux transfer changed" }
+          if (result.optString("phase") != "running") break
+          if (progress.expired(SystemClock.elapsedRealtime(), result.optString("stage"), result.optLong("bytes"))) {
+            LinuxAssetPrepare.pause(owner)
+            synchronized(lock) {
+              if (read(path)?.optString("state") != "paused") {
+                save(path, job, "failed", "Linux asset preparation timed out. Retry to resume.")
+              }
+            }
+            return
+          }
+        }
         when (result.optString("phase")) {
           "ok" -> {
             check(result.optString("sha256") == asset.getString("sha256")) { "Prepared asset changed" }
@@ -259,9 +292,19 @@ internal object LinuxInstallJob {
       runtime.optBoolean("healthy") && runtime.optString("version") == version && runtime.optString("runtimeId") == runtimeId
   }
 
-  private fun statusFromEngine(app: Context, action: String, payload: JSONObject? = null): JSONObject {
+  private fun statusFromEngine(
+    app: Context, action: String, payload: JSONObject? = null,
+    deadline: UpdateCheckDeadline = UpdateCheckDeadline.after(
+      if (action == "install") 25 * 60_000L else 60_000L, SystemClock::elapsedRealtime,
+    ),
+  ): JSONObject {
     val login = EngineAuth.LoginRetry()
     repeat(20) {
+      try {
+        deadline.remainingMs()
+      } catch (error: IOException) {
+        throw EngineUnavailable(error)
+      }
       if (!EngineEndpoint.confirmed || (EngineAuth.cookie(app) ?: EngineAuth.refresh(app)) == null) {
         Thread.sleep(500)
         return@repeat
@@ -269,10 +312,10 @@ internal object LinuxInstallJob {
       val connection = URL(EngineEndpoint.url + "/api/android/linux-environment/" + action)
         .openConnection(Proxy.NO_PROXY) as HttpURLConnection
       connection.instanceFollowRedirects = false
-      connection.connectTimeout = 3000
-      connection.readTimeout = 25 * 60_000
       try {
         EngineAuth.attach(app, connection)
+        connection.connectTimeout = deadline.timeoutMs(3_000)
+        connection.readTimeout = deadline.timeoutMs(if (action == "install") 25 * 60_000 else 30_000)
         if (payload != null) {
           connection.requestMethod = "POST"
           connection.doOutput = true
@@ -280,8 +323,8 @@ internal object LinuxInstallJob {
           connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         }
         val code = connection.responseCode
-        if (code in 200..299) return JSONObject(connection.inputStream.bufferedReader().use { input -> input.readText() })
-        val detail = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code in 200..299) return JSONObject(readReply(connection.inputStream, deadline))
+        val detail = connection.errorStream?.let { readReply(it, deadline) }.orEmpty()
         if (code == 409 && runCatching { JSONObject(detail).optString("reason") }.getOrNull() == "linux-node-stage-required") {
           throw NodeStageRequired()
         }
@@ -299,6 +342,20 @@ internal object LinuxInstallJob {
     }
     throw EngineUnavailable()
   }
+
+  private fun readReply(stream: java.io.InputStream, deadline: UpdateCheckDeadline): String =
+    stream.bufferedReader().use { reader ->
+      val buffer = CharArray(8192)
+      buildString {
+        while (true) {
+          deadline.remainingMs()
+          val count = reader.read(buffer)
+          if (count < 0) break
+          append(buffer, 0, count)
+        }
+        deadline.remainingMs()
+      }
+    }
 
   private fun path(context: Context) = File(File(context.filesDir, LinuxAssetIO.ENV_DIR), NAME)
   private fun read(path: File): JSONObject? = runCatching { JSONObject(path.readText()) }.getOrNull()

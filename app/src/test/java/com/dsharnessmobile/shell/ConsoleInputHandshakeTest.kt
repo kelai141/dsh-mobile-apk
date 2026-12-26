@@ -111,4 +111,41 @@ class ConsoleInputHandshakeTest {
     assertFalse(session.completePtyHandshake(relay, 0))
     assertFalse(session.hasPty())
   }
+
+  @Test fun destroyDetachesBeforeWaitingForAFullPipeAndReapsOnlyTheOldProcess() {
+    val killEntered = CountDownLatch(1)
+    val destroyed = CountDownLatch(1)
+    val released = CountDownLatch(1)
+    val full = object : OutputStream() {
+      override fun write(value: Int) {
+        killEntered.countDown()
+        check(released.await(5, TimeUnit.SECONDS))
+      }
+    }
+    val relay = object : Process() {
+      override fun getOutputStream() = full
+      override fun getInputStream() = ByteArrayInputStream(byteArrayOf())
+      override fun getErrorStream() = inputStream
+      override fun waitFor(): Int { destroyed.await(); return 0 }
+      override fun waitFor(timeout: Long, unit: TimeUnit) = destroyed.await(timeout, unit)
+      override fun exitValue() = if (destroyed.count == 0L) 0 else throw IllegalThreadStateException()
+      override fun destroy() { destroyed.countDown(); released.countDown() }
+    }
+    val session = session(relay)
+    assertTrue(session.completePtyHandshake(relay, 0))
+    val caller = java.util.concurrent.FutureTask { session.destroy() }
+    try {
+      synchronized(field("inputLock").get(session)) {
+        Thread(caller).apply { isDaemon = true }.start()
+        caller.get(2, TimeUnit.SECONDS)
+        assertNull(field("process").get(session))
+        assertTrue(killEntered.await(2, TimeUnit.SECONDS))
+        assertTrue(destroyed.await(2, TimeUnit.SECONDS))
+      }
+      assertFalse(session.completePtyHandshake(relay, 0))
+      session.destroy()
+    } finally {
+      released.countDown()
+    }
+  }
 }

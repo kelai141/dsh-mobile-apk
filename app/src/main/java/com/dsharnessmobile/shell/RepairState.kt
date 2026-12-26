@@ -6,7 +6,16 @@ import android.content.Context
 internal object RepairState {
   @Volatile var active = false
   @Volatile var startupInProgress = false
-  @Volatile var retryPending = false
+  internal class RetryTicket(val owner: Any)
+  private val retry = java.util.concurrent.atomic.AtomicReference<RetryTicket?>(null)
+  val retryPending: Boolean get() = retry.get() != null
+
+  fun reserveRetry(owner: Any): RetryTicket? = RetryTicket(owner).takeIf { retry.compareAndSet(null, it) }
+  fun ownsRetry(ticket: RetryTicket): Boolean = retry.get() === ticket
+  fun finishRetry(ticket: RetryTicket): Boolean = retry.compareAndSet(ticket, null)
+  fun cancelRetry(owner: Any) {
+    retry.get()?.takeIf { it.owner === owner }?.let { finishRetry(it) }
+  }
 
   /**
    * 冷启自动尝试（0.14.10 修复）的进程内簿记：
@@ -66,6 +75,7 @@ internal object RepairState {
 
   /** 仅供 JVM 单测复位进程内簿记；生产代码不得调用。 */
   internal fun resetProcessStateForTest() {
+    retry.set(null)
     armedInThisProcess = false
     autoAttemptSpent = false
   }
@@ -77,15 +87,17 @@ internal object RepairState {
    * budget again by looping through the gate.
    */
   fun beginUserRetry(context: Context): Boolean {
+    val previous = retry.get()
     if (!clearGate(context)) return false
     active = false
-    retryPending = false
+    if (previous != null) finishRetry(previous)
     return true
   }
 
   /** Successful health convergence also clears the failure ledger; it is not a new attempt. */
   fun reset(context: Context) {
-    if (clearGate(context)) retryPending = false
+    val previous = retry.get()
+    if (clearGate(context) && previous != null) finishRetry(previous)
   }
 
   private fun clearGate(context: Context): Boolean =

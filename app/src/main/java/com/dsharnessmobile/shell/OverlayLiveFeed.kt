@@ -9,17 +9,25 @@ import java.io.RandomAccessFile
  *  （turn_start/tool_call/tool_result/turn_end）+ android_* 自动化避让（F7）+ debug 合成 pending 注入。 */
 class OverlayLiveFeed(private val svc: OverlayService) {
 
-  companion object {
-    /** 单次 drain 读取上限（#178 契约：生产者 bridge 每行一次 appendFileSync、行长硬上限
-     *  240/160 字符；256KB 内必含整行边界，溢出部分因按消费量推进而自然留到下一轮）。 */
-    private const val LIVE_READ_CAP_BYTES = 256 * 1024
+  private companion object {
+    val reader = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+      Thread(task, "dsh-overlay-live").apply { isDaemon = true }
+    }
   }
 
+  private class Cursor {
+    var offset = 0L
+    var source: String? = null
+    val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile var changed = false
+  }
+
+  @Volatile private var current: Cursor? = null
   private var watchSubscription: AutoCloseable? = null
-  private var readOffset = 0L
 
   /** 只退出悬浮窗订阅，通知仍使用同一个目录监听。 */
   fun stopWatcher() {
+    current = null
     watchSubscription?.close()
     watchSubscription = null
   }
@@ -30,10 +38,17 @@ class OverlayLiveFeed(private val svc: OverlayService) {
   fun startWatcher() {
     if (watchSubscription != null) return
     val dir = NotifyStore.dir(svc)
-    readOffset = liveFile().takeIf { it.exists() }?.length() ?: 0L
+    val cursor = Cursor()
+    current = cursor
+    runCatching {
+      RandomAccessFile(liveFile(), "r").use { raf ->
+        cursor.source = NotifyStore.fileIdentity(raf)
+        cursor.offset = raf.length()
+      }
+    }
     watchSubscription = NotifyStore.watchOverlayFiles(svc) { event, path ->
       if (event and (FileObserver.MODIFY or FileObserver.CREATE or FileObserver.MOVED_TO) != 0) {
-        if (path == ".live.ndjson") drainLive()
+        if (path == ".live.ndjson") drainLive(cursor)
         else if (path == ".overlay-test-pending" &&
           (svc.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
           // 调试注入（debuggable 包）：run-as 写 question|approval|clear 到该文件 → 合成 pending。
@@ -59,55 +74,70 @@ class OverlayLiveFeed(private val svc: OverlayService) {
         }
       }
     }
-    drainLive()
+    drainLive(cursor)
   }
 
-  /**
-   * live 行消费（0.13.8 #178 行边界修复）：只消费到最后一个 `\n`，偏移按**消费量**推进——
-   * 原实现 `readOffset = len` 把未消费的截断部分/半行一并跳过（偏移记账 ≠ 消费量）；
-   * 多字节截断与半行随「找不到换行就不推进」自然消失。CAP 提为具名常量并写明契约
-   * （生产者 bridge 每行一次 appendFileSync、行长硬上限 240/160 字符）。
-   */
-  @Synchronized
-  private fun drainLive() {
-    val f = liveFile()
-    if (!f.exists()) return
-    val lines = ArrayList<String>()
-    try {
-      RandomAccessFile(f, "r").use { raf ->
-        val len = raf.length()
-        if (len < readOffset) readOffset = 0 // 文件被轮转重建
-        if (len > readOffset) {
-          raf.seek(readOffset)
-          val buf = ByteArray((len - readOffset).toInt().coerceAtMost(LIVE_READ_CAP_BYTES))
-          raf.readFully(buf)
-          val lastNewline = buf.lastIndexOf('\n'.code.toByte())
-          if (lastNewline < 0) return // 半行：等下次补齐，偏移不动
-          val consumable = String(buf, 0, lastNewline, Charsets.UTF_8)
-          readOffset += lastNewline + 1 // 只推进到已消费边界（非 len）
-          for (line in consumable.split("\n")) {
-            val t = line.trim()
-            if (t.isNotEmpty()) lines.add(t)
-          }
-        }
+  /** 同一订阅最多一批在途。高频事件只置位，前一批在主线程按帧应用完毕后再取下一批。 */
+  private fun drainLive(cursor: Cursor) {
+    if (current !== cursor) return
+    cursor.changed = true
+    if (!cursor.busy.compareAndSet(false, true)) return
+    reader.execute {
+      cursor.changed = false
+      if (current !== cursor) return@execute
+      val batch = try {
+        readLive(cursor)
+      } catch (e: Exception) {
+        LogCollector.log("OverlayLiveFeed", "live drain failed: " + e.javaClass.simpleName)
+        emptyList()
       }
-    } catch (_: Exception) {
-      return
+      if (batch.isEmpty()) release(cursor)
+      else svc.main.post { applyLive(cursor, batch, 0) }
     }
-    if (lines.isEmpty()) return
-    svc.main.post {
-      if (watchSubscription == null) return@post
-      var changed = false
-      for (line in lines) {
+  }
+
+  private fun release(cursor: Cursor) {
+    cursor.busy.set(false)
+    if (cursor.changed) drainLive(cursor)
+  }
+
+  private fun readLive(cursor: Cursor): List<ParsedLiveEvent> {
+    val f = liveFile()
+    if (!f.exists()) return emptyList()
+    return RandomAccessFile(f, "r").use { raf ->
+      val len = raf.length()
+      val source = NotifyStore.fileIdentity(raf)
+      if (NotifyStore.sourceChanged(cursor.offset, len, cursor.source, source)) cursor.offset = 0L
+      cursor.source = source
+      val batch = NotifyStore.readFrames(raf, cursor.offset, len, decode = { buf, _ ->
+        val lastNewline = buf.lastIndexOf('\n'.code.toByte())
+        if (lastNewline < 0) NotifyStore.DrainResult(emptyList(), 0L)
+        else NotifyStore.drainBytes(buf, lastNewline + 1)
+      }, oversized = { count ->
+        LogCollector.log("OverlayLiveFeed", "oversize live event ignored: bytes=" + count)
+      })
+      if (batch.consumed <= 0) return emptyList()
+      cursor.offset += batch.consumed
+      if (cursor.offset < len) cursor.changed = true
+      parseLiveEvents(batch.lines)
+    }
+  }
+
+  private fun applyLive(cursor: Cursor, batch: List<ParsedLiveEvent>, start: Int) {
+    if (current !== cursor) return
+    val until = android.os.SystemClock.uptimeMillis() + 4L
+    var index = start
+    var changed = false
+    try {
+      while (index < batch.size && index - start < 32) {
+        if (index > start && android.os.SystemClock.uptimeMillis() >= until) break
+        val item = batch[index++]
+        val event = item.event
         try {
-          val j = JSONObject(line)
-          // v2 聚合层入口：先转发原始事件（含旧实现不消费的 k=think / k=text），
-          // 再走下面的旧消费逻辑——两套 UI 各自决定怎么用，互不干扰（开关只允许一套窗口存在）。
-          svc.liveSink?.invoke(liveEventOf(j))
-          when (j.optString("k")) {
-            // 注：turn_start 分支删除（bridge 0.1.4 起退役该行，lib 里仅剩注释——#178 取证确认死代码）
+          svc.liveSink?.invoke(event)
+          when (event.kind) {
             "tool_call" -> {
-              val s = j.optString("s", "")
+              val s = event.sessionId
               // 会话感知：仅当事件属于当前目标会话（或尚无目标）才置忙，
               // 避免其它会话/陈旧行的 tool_call 让 busy 永久卡死（#2）。
               if (svc.activeSessionId.isEmpty() || s == svc.activeSessionId) {
@@ -121,8 +151,8 @@ class OverlayLiveFeed(private val svc: OverlayService) {
                 svc.toolCount++
                 // 模板化显示（用户拍板）：live 行自带 name + args（bridge 0.1.1 已在产）——
                 // 思考=Deep diving 扫光；调工具=工具类型+概览。
-                svc.currentToolName = j.optString("name", "")
-                svc.currentToolSummary = toolSummary(j.optString("args", ""))
+                svc.currentToolName = event.name
+                svc.currentToolSummary = event.summary
                 // ADB-F7 自动化避让（2026-09-05 真机实测）：android_* 工具（ADB 语义控制）
                 // 执行期间面板会挡住被控 App 的坐标命中区（「点列表第2条实点面板」）——
                 // 识别到自动化工具调用即自动收起面板；不自动恢复（用户点球重开），
@@ -140,7 +170,7 @@ class OverlayLiveFeed(private val svc: OverlayService) {
               }
             }
             "tool_result" -> {
-              val s = j.optString("s", "")
+              val s = event.sessionId
               // 工具结束 → 回「思考」显示（Deep diving 扫光），概览清空。
               if (svc.activeSessionId.isEmpty() || s == svc.activeSessionId) {
                 svc.currentToolName = ""; svc.currentToolSummary = ""
@@ -149,7 +179,7 @@ class OverlayLiveFeed(private val svc: OverlayService) {
               }
             }
             "turn_end" -> {
-              val s = j.optString("s", "")
+              val s = event.sessionId
               // 任何一次 turn/end 都取消忙碌（当前会话 end 或引擎兜底 end）。
               if (svc.activeSessionId.isEmpty() || s == svc.activeSessionId) {
                 svc.optimisticBusyAt = 0L
@@ -161,12 +191,7 @@ class OverlayLiveFeed(private val svc: OverlayService) {
                 //   kind 在场 → 映射为「已完成」/失败类标签（失败不得伪装成完成）；
                 //   只有 ok   → true→「已完成」/false→「结果未知」（不得把失败当成功）；
                 //   都缺      → 不置位，交给权威信号 api-session/status 的默认文案。
-                val kind = j.optString("kind", "")
-                val label = when {
-                  kind.isNotEmpty() -> turnEndLabel(kind)
-                  j.has("ok") -> if (j.optBoolean("ok", false)) "已完成" else "结果未知"
-                  else -> ""
-                }
+                val label = item.completion
                 if (label.isNotEmpty()) svc.onTurnEnd(s, label)
                 // 0.13.8 G1-2（缺陷 B-2）：turn_end 同时清理该会话的待答/待审批
                 // （轮次已结束，pending 必然过期——原实现只回白光环，卡片永挂）；
@@ -184,32 +209,42 @@ class OverlayLiveFeed(private val svc: OverlayService) {
       }
       if (changed) svc.renderPanelOnly()
       svc.updateBallOnly()
+    } finally {
+      if (index < batch.size && current === cursor) {
+        android.view.Choreographer.getInstance().postFrameCallback { applyLive(cursor, batch, index) }
+      } else release(cursor)
     }
   }
+}
 
-  /** 工具参数 JSON → 一行概览（bash=命令 / search=查询 / read·edit=路径；兜底取首个字符串值）。 */
-  private fun toolSummary(argsJson: String): String = toolSummaryOf(argsJson)
+internal data class ParsedLiveEvent(val event: LiveEvent, val completion: String)
 
-  /**
-   * live 行 → [LiveEvent]（**顶层纯映射**，字段全部来自既有行，不做业务判断）。
-   *
-   * 为什么单独抽出来：v2 聚合层要按 kind 分流，而「哪种行带哪个字段」是线格式知识，
-   * 只应存在于消费侧这一处；散进多个 when 分支就必然漂移（旧实现里 turn_end 的 ok/kind
-   * 双读就是一次真实漂移的修法）。
-   */
-  private fun liveEventOf(j: JSONObject): LiveEvent {
-    val kind = j.optString("k")
-    return LiveEvent(
-      kind = kind,
+/** 后台把原行和工具参数各解一次。只把两个 UI 都需要的值带到主线程，顺序与源文件一致。 */
+internal fun parseLiveEvents(lines: List<String>): List<ParsedLiveEvent> = lines.mapNotNull { line ->
+  try {
+    val j = JSONObject(line)
+    val type = j.optString("k")
+    val kind = j.optString("kind", "")
+    val label = when {
+      type != "turn_end" -> ""
+      kind.isNotEmpty() -> turnEndLabel(kind)
+      j.has("ok") -> if (j.optBoolean("ok", false)) "已完成" else "结果未知"
+      else -> ""
+    }
+    val event = LiveEvent(
+      kind = type,
       sessionId = j.optString("s", ""),
       callId = j.optString("callId", ""),
       name = j.optString("name", ""),
-      summary = toolSummary(j.optString("args", "")),
-      text = if (kind == LiveEvent.KIND_TEXT || kind == LiveEvent.KIND_THINK) j.optString("sum", "") else "",
-      turnKind = j.optString("kind", ""),
+      summary = toolSummaryOf(j.optString("args", "")),
+      text = if (type == LiveEvent.KIND_TEXT || type == LiveEvent.KIND_THINK) j.optString("sum", "") else "",
+      turnKind = kind,
       atMs = j.optLong("t", System.currentTimeMillis()),
       failed = j.optBoolean("err", false),
     )
+    ParsedLiveEvent(event, label)
+  } catch (_: Exception) {
+    null
   }
 }
 

@@ -70,7 +70,7 @@ class ForegroundPageRecoveryWiringTest {
     val manager = source("EngineManager.kt")
     val refresh = between(manager, "fun refreshSnapshot(", "private fun refreshSnapshotInternal(")
     assertTrue(ordered(refresh, "snapshotFingerprintProblem()", "refreshSnapshotInternal(onProgress"))
-    val spawn = between(manager, "fun startEngine(", "private fun ")
+    val spawn = between(manager, "private fun startEngineGuarded(", "private fun ")
     assertTrue(spawn.contains("snapshotFingerprintProblem()"))
     assertTrue(ordered(spawn, "SnapshotUserData.retireReseededFactorySettings(", "val args = arrayOf("))
     val internalRefresh = between(manager, "private fun refreshSnapshotInternal(", "fun recoverInterruptedRefresh()")

@@ -585,4 +585,65 @@ class SnapshotParallelDecodeTest {
       host.delete()
     }
   }
+
+  @Test
+  fun cancellationFatalWorkerFailureAndArchiveLimitsNeverBecomeASequentialRetry() {
+    val multi = multiStreamXz(tarBytes(), pieces = 3)
+    val file = writeTemp(multi)
+    val dest = Files.createTempDirectory("xz-no-retry").toFile()
+    try {
+      for (failure in listOf(java.util.concurrent.CancellationException("cancel"),
+        java.io.InterruptedIOException("cancel"), OutOfMemoryError("injected"))) {
+        var callerOpens = 0
+        val source = SnapshotSeekableSource {
+          if (Thread.currentThread().name == WORKER_THREAD_NAME) throw failure
+          callerOpens++
+          sourceOf(file).open()
+        }
+        val result = runCatching {
+          SnapshotExtractor.extractParallel(source, multi.size.toLong(), dest, { _, _ -> },
+            plan = SnapshotExtractor.ParallelPlan(2))
+        }
+        assertTrue(result.exceptionOrNull() === failure)
+        assertEquals(1, callerOpens)
+      }
+      var callerOpens = 0
+      val source = SnapshotSeekableSource {
+        if (Thread.currentThread().name != WORKER_THREAD_NAME) callerOpens++
+        sourceOf(file).open()
+      }
+      val result = runCatching {
+        SnapshotExtractor.extractParallel(source, multi.size.toLong(), dest, { _, _ -> },
+          limits = SnapshotExtractor.Limits(maxEntries = 0), plan = SnapshotExtractor.ParallelPlan(2))
+      }
+      assertTrue(result.exceptionOrNull() is java.io.IOException)
+      assertEquals(1, callerOpens)
+    } finally {
+      file.delete()
+      SnapshotFs.deletePath(dest)
+    }
+  }
+
+  @Test
+  fun consumerCanAbortWhenItsNextBlockMakesNoProgressWithoutWaitingForRealTime() {
+    val file = writeTemp(multiStreamXz(tarBytes(), pieces = 2))
+    val gate = java.util.concurrent.CountDownLatch(1)
+    try {
+      var time = 0L
+      val source = SnapshotSeekableSource {
+        if (Thread.currentThread().name == WORKER_THREAD_NAME) gate.await()
+        sourceOf(file).open()
+      }
+      SnapshotExtractor.ParallelXzInputStream(source, 2, nanoTime = {
+        time += java.util.concurrent.TimeUnit.MINUTES.toNanos(3)
+        time
+      }).use { stream ->
+        val failure = runCatching { stream.read() }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException && failure.message.orEmpty().contains("stalled"))
+      }
+    } finally {
+      gate.countDown()
+      file.delete()
+    }
+  }
 }

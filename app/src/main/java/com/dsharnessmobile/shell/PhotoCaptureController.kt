@@ -26,6 +26,8 @@ import org.json.JSONObject
 internal class PhotoCaptureController(private val activity: MainActivity) {
 
   private companion object {
+    // 跨 Activity 的恢复与原任务共享同一组占用标识。
+    val inFlightRawNames: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     // 顺序保证：上一张的清理结束后才准备下一张，清理不会扫到下一张新建的原图。
     val cameraIo = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
       Thread(task, "dsh-camera-io").apply { isDaemon = true }
@@ -80,6 +82,30 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
    */
   fun restoreNow() {
     restorePendingState()
+    cameraIo.execute { restoreCaptured() }
+  }
+
+  /** 等待系统返回的记录不能自动投递。成功返回并移交的每个请求则可独立续传。 */
+  private fun restoreCaptured() {
+    val markers = PhotoCapture.capturedFiles(activity.filesDir) ?: return
+    for (marker in markers) {
+      try {
+        val record = PhotoCapture.readCaptured(marker, activity.filesDir, activity.cacheDir)
+        if (record == null) {
+          LogCollector.log("dsh-photo", "captured recovery refused invalid record")
+          activity.runOnUiThread {
+            toast(UiText.t(activity, "无法验证拍照记录，已保留文件。", "Capture record could not be verified. Files retained."))
+          }
+          continue
+        }
+        val job = Pending(File(record.raw), File(record.target), record.startedAt, record.route) {
+          payload -> queueReceipt(tagReceipt(payload, record.route))
+        }
+        finish(job, marker)
+      } catch (e: Exception) {
+        LogCollector.log("dsh-photo", "capture recovery deferred: " + e.javaClass.simpleName)
+      }
+    }
   }
 
   private fun pendingStateFile(route: CameraCaptureRoute?): File = if (route == null)
@@ -164,6 +190,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
         LogCollector.log("dsh-photo", "pending capture restored: " + recovery.raw.name)
       }
       is PhotoCapture.PendingRecovery.Lost -> {
+        if (recovery.reason == "stale") PhotoCapture.preserveMalformedRaw(text, rawDir(routed))
         clearPendingState(record.route)
         queueReceipt(
           tagReceipt(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, "pending-lost:" + recovery.reason), record?.route),
@@ -171,16 +198,6 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
       }
     }
   }
-
-  /**
-   * 正在被压缩线程读取的原图文件名（issue #1387）。
-   *
-   * 连拍的时序：第一张相机返回 → `pending` 立刻放开（用户马上能拍第二张）→ 后台线程还在压缩；
-   * 第二张的 `capture()` 会先跑 `sweepOld`，keep=0 会把第一张的原图当垃圾清掉。这里把在途名字
-   * 交给清理侧排除，既保住第一张，也不把压缩串行化（第二张照样能马上拍）。
-   */
-  private val inFlightRawNames: MutableSet<String> =
-    java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
   /** 排队一条回执；页面未就绪就等 onPageFinished（[flushDeferredReceipt]）。 */
   private fun queueReceipt(payload: String) {
@@ -205,14 +222,29 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
         return@registerForActivityResult
       }
       pending = null
-      clearPendingState(job.route)
       if (result.resultCode != Activity.RESULT_OK) {
+        clearPendingState(job.route)
         // 取消：原图（可能已建了 0 字节）直接删，不留垃圾。
         job.raw.delete()
         job.reply(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CANCELLED))
         return@registerForActivityResult
       }
-      finish(job)
+      val marker = if (job.route != null) {
+        try {
+          PhotoCapture.confirmCapture(activity.filesDir,
+            PhotoCapture.PendingRecord(job.raw.absolutePath, job.target.absolutePath, job.startedAt, job.route))
+        } catch (e: Exception) {
+          val kept = PhotoCapture.keepRaw(job.raw)
+          LogCollector.log("dsh-photo", "capture state handoff failed: " + e.javaClass.simpleName)
+          job.reply(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, kept.absolutePath))
+          return@registerForActivityResult
+        }
+      } else {
+        // 旧版没有可恢复的会话身份，只能在真实系统回调里交付。
+        clearPendingState(null)
+        null
+      }
+      finish(job, marker)
     }
 
   /** CAMERA 权限结果：授予则立刻拉起相机；拒绝则**明确报错**（不弹二次窗、不静默）。 */
@@ -269,14 +301,16 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
       }
       pending = null
       clearPendingState(inFlight.route)
-      inFlight.raw.delete()
+      if (inFlight.raw.length() > 0L) PhotoCapture.keepRaw(inFlight.raw) else inFlight.raw.delete()
       inFlight.reply(
         PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, "pending-stale"),
       )
     }
     val names = PhotoCapture.namesFor(System.currentTimeMillis())
-    val raw = File(rawDir(true), names.first)
-    val target = File(outputDir(true), names.second)
+    // 即使系统时钟回拨，同一毫秒的两次请求也不能复用另一张照片的缓存。
+    val suffix = "-" + route.requestId + ".jpg"
+    val raw = File(rawDir(true), names.first.removeSuffix(".jpg") + suffix)
+    val target = File(outputDir(true), names.second.removeSuffix(".jpg") + suffix)
     val job = Pending(raw = raw, target = target, route = route, reply = reply)
     pending = job
     cameraIo.execute {
@@ -335,48 +369,59 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     // 不等清缓存再开相机。保留当前相机写入的原图和仍在压缩的照片（#1387）。
     val protected = synchronized(inFlightRawNames) { inFlightRawNames.toSet() + job.raw.name }
     cameraIo.execute {
-      PhotoCapture.sweepOld(outputDir(job.route != null), rawDir(job.route != null), exclude = protected)
+      val saved = runCatching {
+        val markers = PhotoCapture.capturedFiles(activity.filesDir) ?: return@execute
+        markers.flatMap { marker ->
+          val record = PhotoCapture.readCaptured(marker, activity.filesDir, activity.cacheDir) ?: return@execute
+          listOf(File(record.raw).name, File(record.target).name)
+        }
+      }.getOrNull() ?: return@execute
+      PhotoCapture.sweepOld(outputDir(job.route != null), rawDir(job.route != null), exclude = protected + saved)
     }
   }
 
-  /**
-   * 拍完之后的收尾：压缩（后台线程）→ 删原图 → 交给外部附件通路 → 回执。
-   *
-   * 顺序有意如此：**先压缩再投递**。先把原图丢进 hand-off 会让会话里出现那张 4000px 的原图，
-   * 而用户要的是压缩后的成品；反过来（先投递后压缩）则要靠「替换」语义去改已入队的条目，
-   * 那条通路没有这个能力。
-   */
-  private fun finish(job: Pending) {
-    // 相机回调已清理本次状态；后台不得再删除新拍照的状态。
-    if (!job.raw.isFile || job.raw.length() <= 0L) {
-      job.raw.delete()
-      job.reply(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED))
-      return
-    }
-    // issue #1387：先登记再起线程（起线程之后再登记会有窗口期让并发的 sweepOld 抢在前面）。
-    inFlightRawNames.add(job.raw.name)
-    Thread({
+  /** 转码、复制、入队任一边界被中断时，从当前已发布的最远一步继续。 */
+  private fun finish(job: Pending, marker: File?) {
+    if (!inFlightRawNames.add(job.raw.name)) return
+    cameraIo.execute {
       try {
-        val bytes = PhotoCapture.compress(job.raw, job.target)
-        if (bytes == null || bytes <= 0L) {
-          // 压缩失败：**保留原图**（用户刚拍的那张是唯一副本，不能丢）。这里真的改名落进
-          // 保留位（issue #995）：只「不删」的话它和「拍完就删」的普通原图同名同形，下一次
-          // 拍照的 sweepOld 会把它当垃圾清掉——承诺必须落成磁盘上可判定的事实。
-          val kept = PhotoCapture.keepRaw(job.raw)
-          val payload = PhotoCapture.errorPayload(
-            UiText.isEnglish(activity), PhotoCapture.CODE_COMPRESS_FAILED, kept.absolutePath,
-          )
-          activity.runOnUiThread { job.reply(payload) }
-          return@Thread
+        if (marker != null) {
+          if (!marker.isFile) return@execute
+          AtomicFileReplace.syncParentDir(marker)
         }
-        // 压缩成功 → 原图使命完成（用户要求「原图可删」）。
-        job.raw.delete()
-        deliver(job, bytes)
+        val staged = job.route?.let { FileIncoming.stagedCameraFile(FileIncoming.tmpWorkspace(activity), it) }
+        val bytes = when {
+          staged != null -> staged.length()
+          marker != null && job.target.isFile && job.target.length() > 0L -> job.target.length()
+          job.raw.isFile && job.raw.length() > 0L -> PhotoCapture.compress(job.raw, job.target)
+          else -> {
+            marker?.delete()
+            activity.runOnUiThread { job.reply(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED)) }
+            return@execute
+          }
+        }
+        if (bytes == null || bytes <= 0L) {
+          val kept = PhotoCapture.keepRaw(job.raw)
+          if (kept != job.raw) marker?.delete()
+          val payload = PhotoCapture.errorPayload(english, PhotoCapture.CODE_COMPRESS_FAILED, kept.absolutePath)
+          activity.runOnUiThread { job.reply(payload) }
+          return@execute
+        }
+        val admitted = FileIncoming.reserveCopy().use { deliver(job, bytes, staged) }
+        if (admitted) {
+          // 到此队列已有原会话和稳定文件名。即使在清理前进程死亡，重放仍是同一个 requestId。
+          if (marker != null && marker.delete()) AtomicFileReplace.syncParentDir(marker)
+          job.raw.delete()
+        } else if (marker == null) {
+          PhotoCapture.keepRaw(job.raw)
+        }
+      } catch (e: Exception) {
+        LogCollector.log("dsh-photo", "capture completion deferred: " + e.javaClass.simpleName)
+        activity.runOnUiThread { job.reply(PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED)) }
       } finally {
-        // 无论成败都要注销：留在集合里会让同名原图永远清不掉（名字带时间戳，实际是泄漏）。
         inFlightRawNames.remove(job.raw.name)
       }
-    }, "dsh-photo-capture").apply { isDaemon = true }.start()
+    }
   }
 
   /**
@@ -388,8 +433,8 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
    * 踩过的形态）。所以这里走它的 copyIn：content Uri → 拷贝进工作区 → 入队。
    * 我们自己不拼那条投递链，只喂它一个它认得的 Uri。
    */
-  private fun deliver(job: Pending, bytes: Long) {
-    val copied = try {
+  private fun deliver(job: Pending, bytes: Long, staged: File?): Boolean {
+    val copied = staged ?: try {
       val uri: Uri = PhotoCapture.uriFor(activity, job.target)
       FileIncoming.copyIn(activity, uri, job.route)
     } catch (_: Throwable) {
@@ -399,7 +444,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
       // 成品还在（cacheDir），如实说清「已拍好但没能送进会话」，不谎报成功。
       val payload = PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, job.target.absolutePath)
       activity.runOnUiThread { job.reply(payload) }
-      return
+      return false
     }
     // 交给既有投递链（待发清单 + 重试 + 引擎受理），但**声明来源是 camera**：
     // 外部分享的语义是「强制新会话」（PRD F5.2，那时可能根本没有当前会话），而拍照是用户在
@@ -411,7 +456,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     if (!admitted) {
       val payload = PhotoCapture.errorPayload(english, PhotoCapture.CODE_CAMERA_FAILED, copied.absolutePath)
       activity.runOnUiThread { job.reply(payload) }
-      return
+      return false
     }
     val longEdge = try {
       val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -422,6 +467,7 @@ internal class PhotoCaptureController(private val activity: MainActivity) {
     }
     val payload = PhotoCapture.okPayload(copied.absolutePath, bytes, longEdge)
     activity.runOnUiThread { job.reply(payload) }
+    return true
   }
 
   /**

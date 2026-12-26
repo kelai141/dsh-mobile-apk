@@ -327,7 +327,7 @@ class NotificationContractTest {
     val store = codeOnly(shellSource("NotifyStore.kt"))
     assertTrue("必须有兜底入口", store.contains("fun drainTick(context: Context)"))
     assertTrue("drain 必须可重入加锁（三个驱动者并发跑同一份 offset 会重复投递）",
-      Regex("""@Synchronized\s+fun drain\(context: Context, trigger: String\)""").containsMatchIn(store))
+      Regex("""fun drain\(context: Context, trigger: String\)\s*\{\s*synchronized\(drainLock\)""").containsMatchIn(store))
     val svc = codeOnly(shellSource("EngineService.kt"))
     assertTrue("看门狗 tick 必须真的调它（写了不调 = 等于没做）", svc.contains("NotifyStore.drainTick(this)"))
     assertTrue("兜底必须在引擎状态判定之前（DEAD/DEGRADED 态下它是唯一活着的消费者）",
@@ -521,7 +521,7 @@ class NotificationContractTest {
     val queue = codeOnly(shellSource("NotifyDecisionQueue.kt"))
     assertTrue(queue.contains("postDeliveryFailure"))
     assertTrue(queue.contains("MAX_BACKOFF_MS = 60_000"))
-    assertTrue("先落盘再发送", queue.contains("enqueue(") && queue.contains("appendText("))
+    assertTrue("先落盘再发送", queue.contains("enqueue(") && queue.contains("appendRecord(") && queue.contains("out.fd.sync()"))
     assertTrue(queue.contains("requestId"))
     assertTrue("失效场景要有专门提示", shellSource("NotifyDecisionQueue.kt").contains("该请求已失效"))
     // 文案归属：失败/失效文案由「做终局判定的那一处」给出（NotifyDecisionQueue 的 FAILED/EXPIRED 分支），

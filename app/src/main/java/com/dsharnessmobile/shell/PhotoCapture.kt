@@ -386,7 +386,7 @@ internal object PhotoCapture {
      */
     exclude: Set<String> = emptySet(),
   ): Int {
-    return sweepDir(photoDir, keep) { it.isFile && it.name.startsWith(PHOTO_PREFIX) } +
+    return sweepDir(photoDir, keep) { it.isFile && it.name.startsWith(PHOTO_PREFIX) && it.name !in exclude } +
       sweepDir(rawDir, 0) {
         it.isFile && it.name.startsWith(RAW_PREFIX) && !isKeptRawName(it.name) && it.name !in exclude
       } +
@@ -540,6 +540,44 @@ internal object PhotoCapture {
   /** 在途状态文件的位置（纯函数，单测直接断言，不碰 Context）。 */
   internal fun pendingStateFile(cacheDir: File): File = File(cacheDir, PENDING_FILE)
   internal fun routedPendingStateFile(filesDir: File): File = File(filesDir, ROUTED_PENDING_FILE)
+
+  private const val CAPTURED_PREFIX = ".photo-captured-v2-"
+
+  private fun capturedFile(filesDir: File, route: CameraCaptureRoute) =
+    File(filesDir, CAPTURED_PREFIX + route.requestId + ".json")
+
+  /** 相机明确返回成功后原子移交同一份记录，下一次拍照不能覆盖已完成的请求。 */
+  internal fun confirmCapture(filesDir: File, expected: PendingRecord): File {
+    val route = requireNotNull(expected.route)
+    val pending = routedPendingStateFile(filesDir)
+    val marker = capturedFile(filesDir, route)
+    check(java.nio.file.Files.isRegularFile(pending.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+    check(decodePending(pending.readText()) == expected && !marker.exists())
+    java.nio.file.Files.move(pending.toPath(), marker.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    return marker
+  }
+
+  internal fun capturedFiles(filesDir: File): List<File>? =
+    filesDir.listFiles { file -> file.name.startsWith(CAPTURED_PREFIX) && file.name.endsWith(".json") }
+      ?.sortedBy { it.lastModified() }
+
+  /** 只有明确移交过的记录可以重放，旧版记录、改名、跨目录或符号链接都不自动交付。 */
+  internal fun readCaptured(marker: File, filesDir: File, cacheDir: File): PendingRecord? {
+    if (!java.nio.file.Files.isRegularFile(marker.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
+    val record = decodePending(marker.readText()) ?: return null
+    val route = record.route ?: return null
+    if (marker.absoluteFile != capturedFile(filesDir, route).absoluteFile) return null
+    val raw = File(record.raw)
+    val target = File(record.target)
+    val rawDir = routedRawDir(cacheDir)
+    val outDir = routedOutputDir(cacheDir)
+    if (raw.parentFile != rawDir || target.parentFile != outDir ||
+        raw.canonicalFile != File(rawDir.canonicalFile, raw.name) ||
+        target.canonicalFile != File(outDir.canonicalFile, target.name) ||
+        !raw.name.startsWith(RAW_PREFIX) || !raw.name.endsWith(".jpg") ||
+        target.name != PHOTO_PREFIX + raw.name.removePrefix(RAW_PREFIX)) return null
+    return record
+  }
 
   /** Recover identity for a failure receipt even when the target field is malformed. Never obtain a target this way. */
   internal fun pendingRequestId(text: String?): String? = runCatching {

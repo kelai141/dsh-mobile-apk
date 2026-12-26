@@ -106,4 +106,79 @@ class NotifyDecisionQueueRetryTest {
     assertEquals("submitted", NotifyDecisionQueue.load(context).single { it.requestId == "rid-sub" }.state)
     assertEquals("expired", NotifyDecisionQueue.load(context).single { it.requestId == "rid-exp" }.state)
   }
+
+  @Test fun failedAdmissionDoesNotPoisonRequestIdentity() {
+    val dir = tempDir()
+    try {
+      val ctx = filesContext(dir)
+      val journal = NotifyDecisionQueue.file(ctx)
+      val decision = NotifyDecisionQueue.Decision("retry-" + dir.name, "e1", "approval", "{}", 1L)
+      assertTrue(journal.mkdir())
+      assertFalse(NotifyDecisionQueue.enqueue(ctx, decision))
+      assertTrue(journal.delete())
+      assertTrue(NotifyDecisionQueue.enqueue(ctx, decision))
+      assertFalse(NotifyDecisionQueue.enqueue(ctx, decision))
+      assertEquals(listOf(decision), NotifyDecisionQueue.load(ctx))
+    } finally { dir.deleteRecursively() }
+  }
+
+  @Test fun compactRefusesMalformedOrUnreadableJournalAndKeepsAllEvidence() {
+    val dir = tempDir()
+    try {
+      val ctx = filesContext(dir)
+      val journal = NotifyDecisionQueue.file(ctx)
+      var published = false
+      val valid = NotifyDecisionQueue.serialize(NotifyDecisionQueue.Decision("a", "e", "approval", "{}", 1L))
+      for (tail in listOf("{", "{}", valid + "junk", valid.replace("pending", "future"),
+        org.json.JSONObject(valid).apply { remove("outcome") }.toString())) {
+        val before = valid + "\n" + tail
+        journal.writeText(before)
+        assertTrue(NotifyDecisionQueue.readJournal(journal) is NotifyDecisionQueue.Journal.Corrupt)
+        NotifyDecisionQueue.compact(ctx) { _, _ -> published = true; false }
+        assertEquals(before, journal.readText())
+      }
+      assertTrue(journal.delete())
+      assertTrue(journal.mkdir())
+      assertTrue(NotifyDecisionQueue.readJournal(journal) is NotifyDecisionQueue.Journal.Unreadable)
+      NotifyDecisionQueue.compact(ctx) { _, _ -> published = true; false }
+      assertFalse(published)
+    } finally { dir.deleteRecursively() }
+  }
+
+  @Test fun concurrentBroadcastReadyAndTimerMustShareOneDurableClaim() {
+    val dir = tempDir()
+    val workers = java.util.concurrent.Executors.newFixedThreadPool(3)
+    try {
+      val ctx = filesContext(dir)
+      val item = NotifyDecisionQueue.Decision("claim-" + dir.name, "same", "approval", "{}", 1L)
+      assertTrue(NotifyDecisionQueue.enqueue(ctx, item))
+      val barrier = java.util.concurrent.CyclicBarrier(3)
+      val accepted = List(3) {
+        workers.submit<Boolean> {
+          val snapshot = NotifyDecisionQueue.load(ctx).single()
+          barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+          NotifyDecisionQueue.claim(ctx, snapshot)
+        }
+      }.count { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(1, accepted)
+      assertEquals("posting", NotifyDecisionQueue.load(ctx).single().state)
+      assertTrue(NotifyDecisionQueue.recoverInterrupted(ctx).isEmpty())
+      NotifyDecisionQueue.compact(ctx)
+      NotifyDecisionQueue.releaseClaim(item.requestId)
+      assertEquals(item.requestId, NotifyDecisionQueue.recoverInterrupted(ctx).single().requestId)
+      assertTrue(NotifyDecisionQueue.recoverInterrupted(ctx).isEmpty())
+      assertEquals("unconfirmed", NotifyDecisionQueue.load(ctx).single().state)
+      assertFalse(NotifyDecisionQueue.retryFailed(ctx, item.eventId))
+      assertFalse(NotifyDecisionQueue.claim(ctx, item))
+      assertTrue(NotifyDecisionQueue.mark(ctx, item, NotifyDecisionQueue.State.PENDING, attempts = 1))
+      assertFalse(NotifyDecisionQueue.claim(ctx, item))
+      assertTrue(NotifyDecisionQueue.claim(ctx, NotifyDecisionQueue.load(ctx).single()))
+      assertTrue(NotifyDecisionQueue.mark(ctx, item, NotifyDecisionQueue.State.SUBMITTED))
+      NotifyDecisionQueue.releaseClaim(item.requestId)
+      assertFalse(NotifyDecisionQueue.claim(ctx, item))
+    } finally {
+      workers.shutdownNow()
+      dir.deleteRecursively()
+    }
+  }
 }

@@ -246,8 +246,8 @@ class UpdateManager(private val context: Context) {
   }
 
   private fun awaitOnlineSettlement(expectedFingerprint: String, baseFingerprint: String, priorFingerprint: String): UpdateStatus {
-    val deadline = System.currentTimeMillis() + EngineManager.UPDATE_ROLLBACK_MS + UPDATE_SETTLEMENT_GRACE_MS
-    while (System.currentTimeMillis() < deadline) {
+    val deadline = android.os.SystemClock.elapsedRealtime() + EngineManager.UPDATE_ROLLBACK_MS + UPDATE_SETTLEMENT_GRACE_MS
+    while (android.os.SystemClock.elapsedRealtime() < deadline) {
       val markerPresent = SnapshotTransaction.readMarker(context.filesDir) != null
       val pendingPresent = File(context.filesDir, ".update-pending").exists()
       val liveFingerprint = File(context.filesDir, ".snapshot-fingerprint")

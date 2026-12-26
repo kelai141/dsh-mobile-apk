@@ -322,4 +322,110 @@ class FileIncomingCleanupTest {
       dir.deleteRecursively()
     }
   }
+
+  private fun contextFor(dir: File): android.content.Context = object : android.content.ContextWrapper(null) {
+    override fun getFilesDir() = dir
+    override fun getApplicationContext(): android.content.Context = this
+  }
+
+  @Test fun slowTransportDoesNotHoldAdmissionOrCleanupLockAndCommitsOnlyItsOwnSnapshot() {
+    val dir = Files.createTempDirectory("incoming-slow-send").toFile()
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+    val sending = java.util.concurrent.CountDownLatch(1)
+    val release = java.util.concurrent.CountDownLatch(1)
+    val seconds = java.util.concurrent.TimeUnit.SECONDS
+    try {
+      val ctx = contextFor(dir)
+      val workspace = FileIncoming.tmpWorkspace(ctx)
+      val first = File(workspace, "one.pdf").apply { writeText("one") }
+      val next = File(workspace, "two.pdf").apply { writeText("two") }
+      val journal = File(workspace, ".pending-notify.ndjson")
+      assertTrue(FileIncoming.enqueuePending(ctx, first.absolutePath, FileIncoming.ORIGIN_EXTERNAL))
+      val ledgers = listOf(journal to false)
+      val delivery = pool.submit<Boolean> {
+        FileIncoming.flushLedgers(ledgers) { path, _, _ ->
+          assertEquals(first.absolutePath, path)
+          sending.countDown()
+          release.await(10, seconds)
+        }
+      }
+      assertTrue(sending.await(5, seconds))
+      val other = pool.submit<Boolean> {
+        assertFalse(FileIncoming.flushLedgers(ledgers) { _, _, _ -> error("duplicate sender") })
+        FileIncoming.cleanupTmp(ctx)
+        assertTrue(first.isFile && next.isFile)
+        FileIncoming.enqueuePending(ctx, next.absolutePath, FileIncoming.ORIGIN_EXTERNAL)
+      }
+      assertTrue(other.get(5, seconds))
+      release.countDown()
+      assertFalse(delivery.get(5, seconds))
+      assertEquals(listOf(FileIncoming.ORIGIN_EXTERNAL to next.absolutePath), FileIncoming.readPending(journal))
+      FileIncoming.cleanupTmp(ctx)
+      assertFalse(first.exists())
+      assertTrue(next.isFile)
+      assertTrue(FileIncoming.flushLedgers(ledgers) { path, _, _ -> path == next.absolutePath })
+      assertTrue(FileIncoming.readPending(journal)!!.isEmpty())
+    } finally {
+      release.countDown()
+      pool.shutdownNow()
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test fun unavailableOrMalformedLedgerNeverLosesAnUnadmittedAttachment() {
+    val dir = Files.createTempDirectory("incoming-unsent").toFile()
+    try {
+      val ctx = contextFor(dir)
+      val workspace = FileIncoming.tmpWorkspace(ctx)
+      val journal = File(workspace, ".pending-notify.ndjson")
+      val target = File(workspace, "report.txt").apply { writeText("only copy") }
+      journal.writeText("camera\t\n")
+      assertFalse(FileIncoming.enqueuePending(ctx, target.absolutePath, FileIncoming.ORIGIN_EXTERNAL))
+      assertEquals("camera\t\n", journal.readText())
+      assertTrue(journal.delete() && journal.mkdir())
+      assertFalse(FileIncoming.enqueuePending(ctx, target.absolutePath, FileIncoming.ORIGIN_EXTERNAL))
+      val kept = FileIncoming.retainUnqueued(target)
+      assertTrue(journal.delete())
+      FileIncoming.cleanupTmp(contextFor(dir))
+      assertEquals("only copy", kept.readText())
+    } finally { dir.deleteRecursively() }
+  }
+
+  @Test fun simultaneousPublicationNeverOverwritesOtherBytesAndFailedCopyCleansOnlyItsTemp() {
+    val dir = Files.createTempDirectory("incoming-same-name").toFile()
+    val workers = java.util.concurrent.Executors.newFixedThreadPool(2)
+    try {
+      val barrier = java.util.concurrent.CyclicBarrier(2)
+      val futures = listOf("external", "overlay").map { value ->
+        workers.submit<File> {
+          val stream = object : java.io.ByteArrayInputStream(value.toByteArray()) {
+            override fun read(buf: ByteArray, off: Int, len: Int): Int {
+              val count = super.read(buf, off, len)
+              if (count == -1) barrier.await(5, java.util.concurrent.TimeUnit.SECONDS)
+              return count
+            }
+          }
+          FileIncoming.stageIncoming(dir, "shared.bin", stream)
+        }
+      }
+      val files = futures.map { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+      assertEquals(2, files.distinct().size)
+      assertEquals(listOf("external", "overlay"), files.map { it.readText() })
+      assertTrue(runCatching {
+        FileIncoming.stageIncoming(dir, "shared.bin", "third".byteInputStream(), maxBytes = 2)
+      }.isFailure)
+      assertEquals(files.toSet(), dir.listFiles()!!.toSet())
+      assertEquals(listOf("external", "overlay"), files.map { it.readText() })
+    } finally {
+      workers.shutdownNow()
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test fun multibyteNamesNeverSplitASurrogateOrExceedPrivateWorkspaceLimit() {
+    val nonBmp = String(Character.toChars(0x20000))
+    val safe = FileIncoming.sanitizeName("a" + nonBmp.repeat(120) + ".jpg")
+    assertEquals(safe, safe.encodeToByteArray().decodeToString(throwOnInvalidSequence = true))
+    assertTrue(safe.toByteArray().size <= 207)
+  }
 }

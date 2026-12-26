@@ -12,6 +12,100 @@ internal object ReverseMigration {
   private const val STAGE_SUFFIX = ".reverse-migration-stage"
   private const val OWNER_SUFFIX = ".reverse-migration-owner"
 
+  /** 白名单以外的 profile、配置与用户文件继续留在公共目录。 */
+  internal fun migrateKnownFiles(privateDsh: File, publicDsh: File): List<String> {
+    val removed = mutableListOf<String>()
+    val paths = mutableListOf("settings.yaml")
+    for (profile in listOf("web", "headless")) {
+      for (name in listOf("cordis.yml", "cordis.patch.yml")) paths += "profiles/$profile/$name"
+    }
+    for (path in paths) {
+      val src = File(publicDsh, path)
+      val dst = File(privateDsh, path)
+      if (path.startsWith("profiles/") && listOf(src.parentFile, dst.parentFile,
+          File(publicDsh, "profiles"), File(privateDsh, "profiles")).any {
+          it != null && Files.isSymbolicLink(it.toPath())
+        }) throw IOException("unexpected linked profile directory: $path")
+      if (migrateFile(dst, src)) removed += src.absolutePath
+    }
+    val marker = File(publicDsh, ".migrated-from")
+    if (marker.isFile && Files.deleteIfExists(marker.toPath())) removed += marker.absolutePath
+    return removed
+  }
+
+  internal fun migrateFile(
+    target: File,
+    source: File,
+    retire: (File) -> Unit = { Files.delete(it.toPath()) },
+  ): Boolean {
+    if (!source.isFile) {
+      if (Files.isSymbolicLink(target.toPath()) && !target.exists()) Files.delete(target.toPath())
+      return false
+    }
+    if (Files.isSymbolicLink(source.toPath())) throw IOException("linked migration source: $source")
+    val parent = target.parentFile ?: throw IOException("missing migration parent")
+    Files.createDirectories(parent.toPath())
+    val linked = Files.isSymbolicLink(target.toPath())
+    if (linked || !sameBytes(source, target)) {
+      val tmp = Files.createTempFile(parent.toPath(), ".migration-", ".tmp").toFile()
+      try {
+        source.inputStream().use { input ->
+          FileOutputStream(tmp).use { output ->
+            input.copyTo(output)
+            output.fd.sync()
+          }
+        }
+        if (!sameBytes(source, tmp)) throw IOException("copy verification failed: $source")
+        if (!linked && SnapshotFs.exists(target)) {
+          if (!target.isFile) throw IOException("non-file migration target: $target")
+          var backup = File(parent, target.name + ".private-backup")
+          var i = 1
+          while (SnapshotFs.exists(backup)) backup = File(parent, target.name + ".private-backup-" + i++)
+          Files.move(target.toPath(), backup.toPath())
+        }
+        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        AtomicFileReplace.syncParentDir(target)
+      } finally {
+        Files.deleteIfExists(tmp.toPath())
+      }
+    }
+    // 发布后中断重跑时直接校验同一份内容，不重复改名或生成额外备份。
+    if (!sameBytes(source, target)) throw IOException("source changed during migration: $source")
+    retire(source)
+    return true
+  }
+
+  private fun sameBytes(a: File, b: File): Boolean {
+    if (!a.isFile || !b.isFile || a.length() != b.length()) return false
+    a.inputStream().buffered().use { input ->
+      b.inputStream().buffered().use { copy ->
+        val left = ByteArray(DEFAULT_BUFFER_SIZE)
+        val right = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+          val n = input.read(left)
+          if (copy.read(right) != n) return false
+          if (n < 0) return true
+          if (!left.contentEquals(right)) return false
+        }
+      }
+    }
+  }
+
+  private fun verifySourceBackedUp(publicDir: File, privateDir: File) {
+    if (!SnapshotFs.exists(publicDir)) return
+    if (SnapshotFs.isSymbolicLink(publicDir) || SnapshotFs.isSymbolicLink(privateDir)) {
+      throw IOException("linked migration directory: $publicDir")
+    }
+    for (entry in publicDir.listFiles() ?: throw IOException("cannot verify $publicDir")) {
+      val target = File(privateDir, entry.name)
+      if (SnapshotFs.isSymbolicLink(entry) || SnapshotFs.isSymbolicLink(target)) {
+        throw IOException("linked migration entry: $entry")
+      }
+      if (entry.isDirectory && target.isDirectory) verifySourceBackedUp(entry, target)
+      else if (!sameBytes(entry, target)) throw IOException("source changed during migration: $entry")
+    }
+  }
+
   internal fun migrateDir(
     privateDir: File,
     publicDir: File,
@@ -35,6 +129,7 @@ internal object ReverseMigration {
     if (SnapshotFs.exists(owner)) {
       requireOwned(owner)
       if (privateDir.isDirectory && !SnapshotFs.exists(stage)) {
+        verifySourceBackedUp(publicDir, privateDir)
         deleteTree(publicDir)
         if (SnapshotFs.exists(publicDir)) throw IOException("failed to delete public source " + publicDir.absolutePath)
         if (!owner.delete()) throw IOException("failed to clear migration owner " + owner.absolutePath)
@@ -74,6 +169,7 @@ internal object ReverseMigration {
     try {
       copyTree(publicDir, stage)
       if (!rename(stage, privateDir)) throw IOException("failed to activate reverse migration stage " + stage.absolutePath)
+      verifySourceBackedUp(publicDir, privateDir)
       deleteTree(publicDir)
       if (SnapshotFs.exists(publicDir)) throw IOException("failed to delete public source " + publicDir.absolutePath)
       if (!owner.delete()) throw IOException("failed to clear migration owner " + owner.absolutePath)
@@ -128,6 +224,7 @@ internal object ReverseMigration {
     val children = listFiles(src) ?: throw IOException("could not list migration source: " + src.absolutePath)
     children.forEach { f ->
       val target = File(dst, f.name)
+      if (SnapshotFs.isSymbolicLink(f)) throw IOException("linked migration source: $f")
       if (f.isDirectory) copyTreeVerified(f, target, listFiles) else f.copyTo(target, overwrite = true)
     }
     val srcFiles = src.walkBottomUp().filter { it.isFile }.toList()

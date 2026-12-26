@@ -348,4 +348,23 @@ class SnapshotUserDataTest {
       assertTrue(Files.isSymbolicLink(backup.toPath()))
     } finally { SnapshotFs.deletePath(root) }
   }
+
+  @Test
+  fun importPublishesOnlyTheValidatedBytesWhenSharedDocumentChangesConcurrently() {
+    val root = Files.createTempDirectory("config-snapshot").toFile()
+    try {
+      val clean = "providers: {local: true}\n"
+      val (dsh, shared) = importFixture(root, clean)
+      val src = File(shared, "exports/config/cordis.patch.yml")
+      val target = SnapshotUserData.importConfiguration(dsh, shared) { src.writeText("other: changed\n") }
+      assertEquals(clean, target.readText())
+      assertEquals("# live config\nproviders: {}\n", File(target.parentFile, target.name + ".import-backup").readText())
+      java.io.RandomAccessFile(src, "rw").use { it.setLength(SnapshotUserData.MAX_IMPORT_BYTES + 1L) }
+      assertTrue(runCatching { SnapshotUserData.importConfiguration(dsh, shared) }.isFailure)
+      assertEquals(clean, target.readText())
+      assertFalse(target.parentFile!!.list()!!.any { it.startsWith(".import-") })
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
 }

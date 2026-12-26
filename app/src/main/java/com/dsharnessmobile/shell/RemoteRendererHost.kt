@@ -25,8 +25,7 @@ import org.json.JSONObject
  * 绑定连接、每个 tab 的 SurfacePackage、宿主 SurfaceView 与手动输入转发。
  *
  * 生命周期：MULTI_PROFILE 缺位且 API>=30 时由 BrowserHost 创建，由开页请求触发绑定；
- * 绑定完成后 start() 下发受保护引擎端口快照；引擎换代时 BrowserHost 调 refreshEndpoint()
- * 重发。进程死亡走 onServiceDisconnected → 状态退回 unbound，由 BrowserHost 决定重连。
+ * 绑定后在后台握手，后续建页请求随配置同步最新的已确认引擎端口。进程死亡走 onServiceDisconnected → 状态退回 unbound，由 BrowserHost 决定重连。
  *
  * 输入（spike 实锤：原生 child-surface 转发不生效）：宿主 SurfaceView 的触摸经
  * [forwardMotion] 将 SurfaceView 的局部坐标缩放为远端投影坐标，再跨 Binder 重放。
@@ -78,7 +77,6 @@ internal class RemoteRendererHost(
   }
   private val projections = HashMap<String, Projection>()
   private var callback: IBrowserRendererCallback? = null
-  private var endpoint: String? = null
 
   /** tabId → 投影尺寸（px），输入坐标换算用。 */
   val projectionSizes = ConcurrentHashMap<String, Pair<Int, Int>>()
@@ -109,19 +107,26 @@ internal class RemoteRendererHost(
         val receiver = newCallback()
         callback = receiver
         val config = startConfig()
-        renderer = runCatching {
-          api?.also {
-            val result = JSONObject(it.start(receiver, config))
-            trace("host.handshake.reply", "connection=${System.identityHashCode(this)} service=${result.optInt("measureService")}")
-            check(result.optBoolean("suffixApplied"))
-            endpoint = config
+        val owner = this
+        val latch = bindLatch
+        Thread({
+          val verified = runCatching {
+            api?.also {
+              val result = JSONObject(it.start(receiver, config))
+              trace("host.handshake.reply", "connection=${System.identityHashCode(owner)} service=${result.optInt("measureService")}")
+              check(result.optBoolean("suffixApplied"))
+            }
+          }.getOrNull()
+          main.post {
+            if (connection !== owner || callback !== receiver || bindLatch !== latch) return@post
+            renderer = verified
+            latch.countDown()
+            if (ready) {
+              connected = true
+              listener.onRendererEvent("", JSONObject().put("type", "rendererConnected"))
+            } else loseConnection(owner, connected)
           }
-        }.getOrNull()
-        bindLatch.countDown()
-        if (ready) {
-          connected = true
-          listener.onRendererEvent("", JSONObject().put("type", "rendererConnected"))
-        } else loseConnection(this, connected)
+        }, "dsh-browser-handshake").apply { isDaemon = true }.start()
       }
 
       override fun onServiceDisconnected(name: ComponentName?) {
@@ -164,22 +169,20 @@ internal class RemoteRendererHost(
     }, 5_000L)
   }
 
-  /** Send endpoint changes only. The initial handshake already publishes this configuration. */
-  fun refreshEndpoint() {
-    val api = renderer ?: return
-    val config = startConfig()
-    if (endpoint != config) runCatching {
-      api.start(checkNotNull(callback), config)
-      endpoint = config
-    }
-  }
-
   private fun startConfig(): String = JSONObject()
     .put("allowAnonymousEngineAccess", allowAnonymousEngineAccess)
     .put("enginePort", EngineEndpoint.port)
     .toString()
 
-  fun awaitBound(timeoutS: Long = BIND_TIMEOUT_S): Boolean = bindLatch.await(timeoutS, TimeUnit.SECONDS) && ready
+  fun awaitBound(timeoutS: Long = BIND_TIMEOUT_S): Boolean {
+    val latch = bindLatch
+    return try {
+      latch.await(timeoutS, TimeUnit.SECONDS) && bindLatch === latch && ready
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      false
+    }
+  }
 
   fun disconnect() {
     val old = connection
@@ -197,7 +200,6 @@ internal class RemoteRendererHost(
   private fun resetRenderer() {
     renderer = null
     callback = null
-    endpoint = null
     bindLatch.countDown()
     for (id in projections.keys.toList()) forgetProjection(id)
   }

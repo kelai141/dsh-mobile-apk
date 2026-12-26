@@ -202,7 +202,9 @@ export class MobileFormMarker {
   private readonly syncForm = (): void => {
     const matches = this.media === null ? window.innerWidth <= MOBILE_FORM_MAX_WIDTH : this.media.matches
     const form = currentDeviceForm()
-    document.documentElement.setAttribute(DEVICE_FORM_ATTR, form)
+    if (document.documentElement.getAttribute(DEVICE_FORM_ATTR) !== form) {
+      document.documentElement.setAttribute(DEVICE_FORM_ATTR, form)
+    }
     document.documentElement.toggleAttribute(BUBBLE_CHROME_ATTR, usesBubbleChrome(form))
     document.documentElement.toggleAttribute('data-dsh-mobile-form', matches && form !== 'desktop-landscape')
   }

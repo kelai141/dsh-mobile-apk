@@ -21,7 +21,7 @@ class OverlayV2IntegrationTest {
     assertTrue(teardown.contains("languagePrefs.unregisterOnSharedPreferenceChangeListener(languageListener)"))
     assertTrue(teardown.contains("liveSink = null"))
     assertTrue(teardown.contains("cachedV2?.destroy()"))
-    assertTrue(source("OverlayLiveFeed.kt").contains("svc.liveSink?.invoke(liveEventOf(j))"))
+    assertTrue(source("OverlayLiveFeed.kt").contains("svc.liveSink?.invoke(event)"))
   }
   @Test fun statusFilterRunsBeforeAdoptingEventAgent() {
     val service = source("OverlayService.kt").substringAfter("internal fun applyAgentStatus(")
@@ -386,5 +386,21 @@ class OverlayV2IntegrationTest {
     assertTrue(source("OverlayV2.kt").contains("private var hostForeground = OverlayHostVisibility.foreground"))
     assertTrue(source("OverlayHostVisibility.kt").contains("app.registerActivityLifecycleCallbacks(this)"))
     assertTrue(source("MainActivity.kt").contains("OverlayHostVisibility.install(application)"))
+  }
+
+  @Test fun backgroundParserPreservesOrderAndTurnOutcomeAcrossMultipleFrames() {
+    val rows = List(75) { n ->
+      """{"k":"tool_call","s":"session-a","name":"tool","callId":"$n","args":"{\"command\":\"run\"}"}"""
+    } + listOf("malformed", """{"k":"turn_end","s":"session-a","kind":"error","ok":true}""",
+      """{"k":"turn_end","s":"session-b","ok":false}""")
+    val parsed = parseLiveEvents(rows)
+    assertTrue(parsed.size == 77)
+    assertTrue(parsed.take(75).map { it.event.callId } == List(75) { it.toString() })
+    assertTrue(parsed.first().event.summary == "run")
+    assertTrue(parsed[75].completion == turnEndLabel("error"))
+    assertTrue(parsed.last().completion == "结果未知")
+    val ui = source("OverlayLiveFeed.kt").substringAfter("private fun applyLive(").substringBefore("internal data class")
+    assertFalse(ui.contains("JSONObject("))
+    assertTrue(ui.contains("postFrameCallback"))
   }
 }

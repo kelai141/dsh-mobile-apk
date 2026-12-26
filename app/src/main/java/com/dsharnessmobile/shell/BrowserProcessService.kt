@@ -76,7 +76,6 @@ class BrowserProcessService : Service() {
 
   companion object {
     const val SUFFIX = "dsh-browser-v1"
-    private const val MAIN_TIMEOUT_S = 10L
     private const val VIEWPORT_JS =
       "(function(){return JSON.stringify({w:window.innerWidth||0,h:window.innerHeight||0,dpr:window.devicePixelRatio||0})})()"
     private const val BLOCKED_REQUEST_LOG_LIMIT = 8
@@ -147,7 +146,8 @@ class BrowserProcessService : Service() {
 
     override fun start(cb: IBrowserRendererCallback?, configJson: String?): String {
       trace("service.handshake.binder", "-")
-      return onMain {
+      return onMain(10_000L) {
+        if (!isCurrent()) return@onMain fail("browser-renderer-unavailable")
         trace("service.handshake.main", "-")
         if (cb != null) callback = cb
         val config = runCatching { JSONObject(configJson ?: "{}") }.getOrNull() ?: JSONObject()
@@ -159,8 +159,22 @@ class BrowserProcessService : Service() {
       }
     }
 
-    override fun ensureTab(tabId: String?, hostToken: IBinder?, configJson: String?): String = onMain {
-      ensureTabOnMain(tabId, hostToken, configJson)
+    override fun ensureTab(tabId: String?, hostToken: IBinder?, configJson: String?): String {
+      val until = runCatching { JSONObject(configJson ?: "{}").optLong("untilMs", Long.MAX_VALUE) }.getOrNull()
+        ?: return fail("invalid-config")
+      val request = BrowserCallWindow(minOf(until, SystemClock.elapsedRealtime() + BrowserCallWindow.SYNC_MS), SystemClock::elapsedRealtime)
+      return try {
+        onMain(request.remaining()) {
+          ensureTabOnMain(tabId, hostToken, configJson) { !isCurrent() || request.expired() }
+        }
+      } catch (_: java.util.concurrent.TimeoutException) {
+        request.cancel()
+        fail("browser-main-thread-timeout")
+      } catch (_: InterruptedException) {
+        request.cancel()
+        Thread.currentThread().interrupt()
+        fail("browser-open-cancelled")
+      }
     }
 
     override fun openTab(tabId: String?, hostToken: IBinder?, configJson: String?) {
@@ -300,7 +314,7 @@ class BrowserProcessService : Service() {
       scheduleMotionDrain()
     }
 
-    override fun capture(tabId: String?, fd: ParcelFileDescriptor?, maxWidthPx: Int, maxHeightPx: Int): Boolean = onMain {
+    override fun capture(tabId: String?, fd: ParcelFileDescriptor?, maxWidthPx: Int, maxHeightPx: Int): Boolean = onMain(10_000L) {
       val tab = liveTab(tabId) ?: return@onMain false
       if (fd == null) return@onMain false
       tab.capture(fd, maxWidthPx, maxHeightPx)
@@ -324,17 +338,27 @@ class BrowserProcessService : Service() {
       }
     }
 
-    override fun clearBrowsingData(): String = onMain {
-      // 进程级单例作用于后缀档案：与 tier-1 的 limited clear 同语义（不承诺
-      // IndexedDB/CacheStorage 彻底擦除；彻底路径=停进程删目录，由主进程编排）。
-      try {
-        WebStorage.getInstance().deleteAllData()
-        val done = java.util.concurrent.CountDownLatch(1)
-        CookieManager.getInstance().removeAllCookies { done.countDown() }
-        done.await(5, TimeUnit.SECONDS)
+    override fun clearBrowsingData(): String {
+      // CookieManager 将回调投递到发起线程。仅 Binder 等待，主线程始终可分派回调。
+      if (Looper.myLooper() == Looper.getMainLooper() || !isCurrent()) return fail("clear-failed")
+      val request = BrowserCallWindow(SystemClock.elapsedRealtime() + 5_000L, SystemClock::elapsedRealtime)
+      val cleared = request.awaitClear({ main.post(it) }) { complete ->
+        if (!isCurrent()) {
+          complete(false)
+        } else {
+          WebStorage.getInstance().deleteAllData()
+          val manager = CookieManager.getInstance()
+          manager.removeAllCookies { removed ->
+            // 空档案也可成功。仍有 cookie 或无法确认时不可声称清理成功。
+            complete(isCurrent() && runCatching { removed == true || !manager.hasCookies() }.getOrDefault(false))
+          }
+        }
+      }
+      if (!cleared || !isCurrent()) return fail("clear-failed")
+      return try {
         CookieManager.getInstance().flush()
         JSONObject().put("ok", true).toString()
-      } catch (t: Throwable) {
+      } catch (_: Exception) {
         fail("clear-failed")
       }
     }
@@ -361,6 +385,10 @@ class BrowserProcessService : Service() {
     val width = config.optInt("widthPx", 0).coerceAtLeast(1)
     val height = config.optInt("heightPx", 0).coerceAtLeast(1)
     val token = hostToken ?: return fail("host-token-required")
+    if (cancelled()) return fail("browser-open-cancelled")
+    if (config.has("enginePort") && !EngineEndpoint.adoptConfirmedPort(config.optInt("enginePort", 0))) {
+      return fail("invalid-config")
+    }
     val initialUrl = if (config.has("initialUrl")) {
       normalizeNavigationTarget(config.optString("initialUrl")) ?: return fail("unsupported-url")
     } else null
@@ -396,6 +424,10 @@ class BrowserProcessService : Service() {
         }
         return fail("tab-navigation-failed:" + failure.javaClass.simpleName)
       }
+    }
+    if (cancelled()) {
+      if (existing == null) removeTab(id)
+      return fail("browser-open-cancelled")
     }
     if (!debugEnabled) main.post { enableWebViewDebugging() }
     return JSONObject().put("ok", true).put("tabId", id).put("reused", existing != null).toString()
@@ -461,14 +493,14 @@ class BrowserProcessService : Service() {
     }
   }
 
-  private fun <T> onMain(block: () -> T): T {
+  private fun <T> onMain(timeoutMs: Long = BrowserCallWindow.SYNC_MS, block: () -> T): T {
+    if (Looper.myLooper() == Looper.getMainLooper()) return block()
     val task = FutureTask(Callable { block() })
-    main.post(task)
-    return try {
-      task.get(MAIN_TIMEOUT_S, TimeUnit.SECONDS)
-    } catch (timeout: java.util.concurrent.TimeoutException) {
+    if (!main.post(task)) throw java.util.concurrent.TimeoutException()
+    try {
+      return task.get(timeoutMs, TimeUnit.MILLISECONDS)
+    } finally {
       task.cancel(false)
-      throw timeout
     }
   }
 

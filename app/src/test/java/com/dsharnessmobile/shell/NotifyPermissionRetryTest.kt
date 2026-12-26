@@ -51,7 +51,7 @@ class NotifyPermissionRetryTest {
 
   @Test
   fun drainRetriesRetainedInteractions() {
-    val body = functionBody(source("NotifyStore.kt"), "fun drain(context: Context, trigger: String)")
+    val body = functionBody(source("NotifyStore.kt"), "private fun drainLocked(context: Context, trigger: String)")
     assertTrue("retained interactive items are retried", body.contains("retryRetained("))
   }
 

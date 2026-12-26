@@ -483,7 +483,7 @@ class SnapshotTransactionTest {
       SnapshotFs.createDirectories(stage)
       SnapshotTransaction.writeMarker(
         filesDir,
-        SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING, "fp1", 1L, listOf("usr")),
+        SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING, "fp1", 1L, listOf("usr"), created = setOf("usr")),
       )
 
       SnapshotTransaction.recover(filesDir, stage, File(live, "usr"), File(live, "home"))
@@ -558,7 +558,7 @@ class SnapshotTransactionTest {
       SnapshotFs.createDirectories(stage)
       SnapshotTransaction.writeMarker(
         filesDir,
-        SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING, "fp2", 1L, listOf("usr")),
+        SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING, "fp2", 1L, listOf("usr"), created = setOf("usr")),
       )
 
       val recovery = SnapshotTransaction.recover(filesDir, stage, File(live, "usr"), File(live, "home"))
@@ -725,6 +725,195 @@ class SnapshotTransactionTest {
     } finally {
       SnapshotFs.deletePath(filesDir)
     }
+  }
+
+  @Test
+  fun rollbackCanResumeAfterCompensationAndAfterFinalCleanupWithoutLosingAnyOriginal() {
+    val root = tempDir()
+    try {
+      val stage = SnapshotTransaction.stageRoot(root)
+      val usr = File(root, "usr")
+      val home = File(root, "home")
+      writeRuntime(root, "old-node", "old-profile")
+      writeRuntime(stage, "new-node", "new-profile")
+      val dsh = File(home, ".dsh")
+      val profiles = File(dsh, "profiles")
+      val web = File(profiles, "web")
+      val originals = mutableMapOf<File, String>()
+      for (name in SnapshotUserData.preservedNames) {
+        originals[File(dsh, name)] = "global-$name"
+        originals[File(web, name)] = "web-$name"
+      }
+      originals[File(web, ".pre-user")] = "older recovery"
+      originals[File(profiles, "custom/.pre-cache/a.txt")] = "custom recovery"
+      originals[File(profiles, "custom/asset.txt")] = "user asset"
+      originals.forEach { (file, data) -> file.parentFile!!.mkdirs(); file.writeText(data) }
+      val thrown = runCatching {
+        SnapshotTransaction.swap(root, stage, usr, home, SnapshotUserData.preservedNames.toSet(),
+          "target", 13L, onEntry = { if (it.contains("(merged")) throw IOException("crash after merge") })
+      }.exceptionOrNull()
+      assertEquals("crash after merge", thrown?.message)
+      val marker = SnapshotTransaction.readMarker(root)!!
+      assertTrue(SnapshotTransaction.rollback(root, stage, usr, home, marker).ok)
+      val done = SnapshotTransaction.readMarker(root)!!
+      assertTrue(done.rollbackComplete)
+      assertTrue(done.restored.containsAll(done.moved))
+      // 模拟已恢复全部文件、尚未清 marker 时被杀，再连续启动两次。
+      for (expected in listOf(SnapshotTransaction.Outcome.ROLLED_BACK, SnapshotTransaction.Outcome.NONE)) {
+        assertEquals(expected, SnapshotTransaction.recover(root, stage, usr, home).outcome)
+        assertEquals("old-node", File(usr, "bin/node").readText())
+        assertEquals("old-profile", File(web, "cordis.yml").readText())
+        originals.forEach { (file, data) -> assertEquals(file.path, data, file.readText()) }
+        assertEquals(listOf(".pre-user"), web.list()!!.filter { it.startsWith(".pre-") })
+      }
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun firstRenameWindowIsSafeForFreshInstallAndUpgrade() {
+    for (upgrade in listOf(true, false)) for (recorded in listOf(true, false)) {
+      val root = tempDir()
+      try {
+        val stage = SnapshotTransaction.stageRoot(root)
+        writeRuntime(stage, "new", "new")
+        if (upgrade) writeRuntime(root, "old", "old")
+        SnapshotTransaction.previousRoot(root).mkdirs()
+        val moved = if (recorded) listOf("usr") else emptyList()
+        SnapshotTransaction.writeMarker(root, SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING,
+          "next", 1L, moved, created = if (upgrade) emptySet() else moved.toSet()))
+        val result = SnapshotTransaction.recover(root, stage, File(root, "usr"), File(root, "home"))
+        assertEquals(SnapshotTransaction.Outcome.ROLLED_BACK, result.outcome)
+        if (upgrade) assertEquals("old", File(root, "usr/bin/node").readText())
+        else assertFalse(File(root, "usr").exists())
+        assertNull(SnapshotTransaction.readMarker(root))
+      } finally {
+        SnapshotFs.deletePath(root)
+      }
+    }
+  }
+
+  @Test
+  fun interruptedRenameBackIsAcknowledgedButMissingLegacyEvidenceBlocksRecovery() {
+    for (intent in listOf(null, "usr")) {
+      val root = tempDir()
+      try {
+        writeRuntime(root, "original", "original")
+        val stage = SnapshotTransaction.stageRoot(root)
+        SnapshotTransaction.previousRoot(root).mkdirs()
+        SnapshotTransaction.writeMarker(root, SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING,
+          "next", 1L, listOf("usr"), restoring = intent))
+        val result = SnapshotTransaction.recover(root, stage, File(root, "usr"), File(root, "home"))
+        assertEquals(if (intent == null) SnapshotTransaction.Outcome.ROLLBACK_FAILED
+          else SnapshotTransaction.Outcome.ROLLED_BACK, result.outcome)
+        assertEquals(intent == null, SnapshotTransaction.readMarker(root) != null)
+        assertEquals("original", File(root, "usr/bin/node").readText())
+      } finally {
+        SnapshotFs.deletePath(root)
+      }
+    }
+  }
+
+  @Test
+  fun identicalProfilesStayInPlaceAndSuccessfulMergeKeepsExistingPreFiles() {
+    val root = tempDir()
+    try {
+      val stage = SnapshotTransaction.stageRoot(root)
+      writeRuntime(root, "old-node", "same")
+      writeRuntime(stage, "new-node", "same")
+      val original = File(root, "home/.dsh/profiles/web/cordis.yml")
+      val pre = File(original.parentFile, ".pre-keep").apply { writeText("prior") }
+      original.setLastModified(100_000L)
+      val stamp = original.lastModified()
+      SnapshotTransaction.swap(root, stage, File(root, "usr"), File(root, "home"), preserved, "next", 2L)
+      assertEquals(stamp, original.lastModified())
+      assertEquals("same", original.readText())
+      assertEquals("prior", pre.readText())
+      SnapshotTransaction.finish(root)
+      assertEquals("prior", pre.readText())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun onlyOwnedOnlineProbationCanStartWithAnUnsettledJournal() {
+    val marker = SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPED, "archive", 1L,
+      purpose = SnapshotTransaction.Purpose.ONLINE_UPDATE)
+    assertFalse(SnapshotTransaction.blocksRuntimeStart(null, false, false))
+    assertFalse(SnapshotTransaction.blocksRuntimeStart(marker, true, true))
+    assertTrue(SnapshotTransaction.blocksRuntimeStart(marker, false, true))
+    assertTrue(SnapshotTransaction.blocksRuntimeStart(null, true, false))
+    assertTrue(SnapshotTransaction.blocksRuntimeStart(marker, true, false))
+    assertTrue(SnapshotTransaction.blocksRuntimeStart(marker.copy(phase = SnapshotTransaction.Phase.SWAPPING), true, true))
+    assertTrue(SnapshotTransaction.blocksRuntimeStart(marker.copy(purpose = SnapshotTransaction.Purpose.FACTORY), true, true))
+  }
+
+  @Test
+  fun unresolvedRollbackRejectsSwapAndResidueReclaimWithoutTouchingLiveOrOriginals() {
+    val root = tempDir()
+    try {
+      val stage = SnapshotTransaction.stageRoot(root)
+      val previous = SnapshotTransaction.previousRoot(root)
+      val live = File(root, "live").apply { writeText("obstruction") }
+      writeRuntime(stage, "next", "next")
+      File(previous, "usr/bin/node").apply { parentFile!!.mkdirs(); writeText("only original") }
+      SnapshotTransaction.writeMarker(root, SnapshotTransaction.Marker(SnapshotTransaction.Phase.SWAPPING,
+        "failed", 1L, listOf("usr")))
+      val usr = File(live, "usr")
+      val home = File(live, "home")
+      val failed = SnapshotTransaction.recover(root, stage, usr, home)
+      assertEquals(SnapshotTransaction.Outcome.ROLLBACK_FAILED, failed.outcome)
+      val journal = SnapshotTransaction.readMarker(root)
+      assertTrue(SnapshotTransaction.reclaimResidue(root).isEmpty())
+      assertTrue(runCatching {
+        SnapshotTransaction.swap(root, stage, usr, home, preserved, "unrelated", 2L)
+      }.exceptionOrNull() is IOException)
+      assertEquals(journal, SnapshotTransaction.readMarker(root))
+      assertEquals("only original", File(previous, "usr/bin/node").readText())
+      assertEquals("next", File(stage, "usr/bin/node").readText())
+      assertEquals("obstruction", live.readText())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun shortProfilePublicationKeepsOriginalAndPermissions() {
+    val root = tempDir()
+    try {
+      val source = File(root, "new").apply { writeText("complete") }
+      val target = File(root, "old").apply { writeText("original") }
+      val executable = target.canExecute()
+      val failed = runCatching {
+        SnapshotTransaction.publishProfileFile(source, target) { _, output -> output.writeText("cut") }
+      }
+      assertTrue(failed.exceptionOrNull() is IOException)
+      assertEquals("original", target.readText())
+      assertEquals(executable, target.canExecute())
+      assertEquals(setOf("new", "old"), root.list()!!.toSet())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun repairRequiresConfirmedStopAndVerificationBeforePublishingTheFingerprint() {
+    fun source(name: String): String {
+      val relative = "src/main/java/com/dsharnessmobile/shell/$name.kt"
+      return listOf(File(relative), File("app", relative)).first { it.isFile }.readText()
+    }
+    val repair = source("RepairTools").substringAfter("private fun refreshRuntime(").substringBefore("private fun finish(")
+    assertTrue(repair.indexOf("if (!stopped)") in 1 until repair.indexOf("forceRebuild = true"))
+    val refresh = source("EngineManager").substringAfter("private fun refreshSnapshotInternal(")
+      .substringBefore("private fun liveRuntimeEvidence(")
+    assertTrue(refresh.contains("if (forceRebuild && engineProcessAlive())"))
+    assertTrue(refresh.contains("if (!forceRebuild && snapshotFresh() && liveRuntimeComplete())"))
+    assertTrue(refresh.indexOf("SnapshotTransaction.Outcome.ROLLBACK_FAILED") in 1 until refresh.indexOf("snapshotFresh()"))
+    val afterSwap = refresh.substringAfter("val swapNotes = SnapshotTransaction.swap(")
+    assertTrue(afterSwap.indexOf("if (!liveRuntimeComplete())") in 1 until afterSwap.indexOf("writeFingerprint(fingerprint)"))
+    assertTrue(afterSwap.indexOf("if (result.ok)") in 1 until afterSwap.indexOf("SnapshotTransaction.clearMarker(filesDir)"))
   }
 
   private fun writeRuntime(root: File, nodeMarker: String, profileMarker: String) {
@@ -1240,6 +1429,7 @@ class SnapshotTransactionTest {
 
       // 幂等：再来一次完整交换（必须重新铺好 staged 树——上一轮已把它换进 live），
       // 迁移不得再有动作、更不得抛错。
+      SnapshotTransaction.finish(filesDir)
       val stage2 = SnapshotTransaction.stageRoot(filesDir)
       SnapshotFs.createDirectories(stage2)
       writeRuntime(stage2, "new-node-2", "new-profile-2")
@@ -1734,6 +1924,7 @@ class SnapshotTransactionTest {
         "第一轮必须留下清退记录：" + first.joinToString("；"),
         first.any { it.contains("android-manage") },
       )
+      SnapshotTransaction.finish(filesDir)
       val stage2 = SnapshotTransaction.stageRoot(filesDir)
       writeRuntime(stage2, "n2", "p2")
       val second = SnapshotTransaction.swap(
@@ -2266,6 +2457,7 @@ class SnapshotTransactionTest {
     val readTargets = LinkedHashMap<String, String>()
 
     override fun isLink(file: File): Boolean = file.absolutePath in links
+    override fun existsNoFollow(file: File): Boolean = isLink(file) || super.existsNoFollow(file)
 
     override fun linkTargetOf(file: File): java.nio.file.Path {
       if (failOnRead) throw java.io.IOException("synthetic read-link failure")

@@ -25,9 +25,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -317,13 +315,14 @@ class RepairActivity : Activity() {
   // #1017：候选在后台解码，打开会话时先把会话偏好的模型身份/强度寄存在这里。
   private var pendingIdentity: String? = null
   private var pendingEffort: String? = null
-  /**
-   * 会话落盘器。所有 `saveCurrentSession()` 都只是提交快照，序列化与磁盘写发生在
-   * `dsh-repair-session-writer` 线程上；onDestroy 会 flush 到落盘为止。
-   */
-  private val sessionWriter = RepairSessionWriter { session ->
-    RepairConversationStore.save(filesDir, session)
+  private val uiCalls = RepairUiCalls()
+  private val sessionWriter by lazy { writerFor(applicationContext) }
+  private val sessionReads = java.util.concurrent.Executors.newSingleThreadExecutor { work ->
+    Thread(work, "dsh-repair-session-read").apply { isDaemon = true }
   }
+  private var drawerRequest = 0L
+  private var sessionRequest = 0L
+  private var restoringId: String? = null
   @Volatile private var diagnosticsReady = false
   @Volatile private var defaultModelAvailable = false
   @Volatile private var modelSources = ""
@@ -418,10 +417,25 @@ class RepairActivity : Activity() {
     applyInsets()
     applyResponsiveLayout()
 
-    val hadRepairSessions = RepairConversationStore.list(filesDir).isNotEmpty()
-    openOrCreateSession(restored?.getString(STATE_SESSION_ID))
+    val restoredId = restored?.getString(STATE_SESSION_ID)
+    restoringId = restoredId
     restored?.getString(STATE_INPUT)?.let { input.setText(it) }
     worker = Thread {
+      val hadRepairSessions = try {
+        val hadSessions = RepairConversationStore.list(filesDir).isNotEmpty()
+        val session = restoredId?.let { loadSession(it) } ?: RepairConversationStore.create(filesDir)
+        uiSync { openOrCreateSession(session) }
+        hadSessions
+      } catch (_: InterruptedException) {
+        return@Thread
+      } catch (error: Exception) {
+        runOnUiThread {
+          if (!alive) return@runOnUiThread
+          Toast.makeText(this, s("无法打开修复会话，请检查可用空间。", "Could not open repair conversation. Check available storage."), Toast.LENGTH_LONG).show()
+          finish()
+        }
+        return@Thread
+      }
       // A fresh install may still have the archive the user kept from the previous
       // installation. Import it before the first automatic repair turn so those
       // records are visible in the history drawer.
@@ -808,8 +822,23 @@ class RepairActivity : Activity() {
   }
 
   private fun openConversationDrawer() {
+    if (currentSessionId == null) return
+    val request = ++drawerRequest
+    sessionReads.execute {
+      val refs = runCatching { RepairConversationStore.list(filesDir) }.getOrNull()
+      runOnUiThread {
+        if (!alive || request != drawerRequest) return@runOnUiThread
+        if (refs == null) {
+          Toast.makeText(this, s("无法读取会话列表。", "Could not load conversations."), Toast.LENGTH_SHORT).show()
+        } else {
+          showConversationDrawer(refs)
+        }
+      }
+    }
+  }
+
+  private fun showConversationDrawer(refs: List<RepairConversationRef>) {
     drawerList.removeAllViews()
-    val refs = RepairConversationStore.list(filesDir)
     if (refs.isEmpty()) {
       drawerList.addView(TextView(this).apply {
         text = copy.noConversations
@@ -852,6 +881,7 @@ class RepairActivity : Activity() {
   }
 
   private fun closeConversationDrawer() {
+    drawerRequest++
     drawer?.visibility = View.GONE
     drawerScrim?.visibility = View.GONE
   }
@@ -883,14 +913,13 @@ class RepairActivity : Activity() {
    * `repair-model-source.json`）。现在唯一解码点是后台的 `loadRepairModels()`；
    * 这里只记下恢复出的模型偏好，等候选到达后由 `restoreSelection()` 落定。
    */
-  private fun openOrCreateSession(restoredId: String? = null) {
-    val session = restoredId?.let { RepairConversationStore.load(filesDir, it) }
-      ?: RepairConversationStore.create(filesDir)
+  private fun openOrCreateSession(session: RepairConversation) {
+    restoringId = null
     val (interruptedClosed, eventsSnapshot) = synchronized(sessionLock) {
       currentSessionId = session.id
       currentTitle = session.title
-      history = JSONArray(session.history.toString())
-      eventLog = JSONArray(session.events.toString())
+      history = RepairSessionJson.copy(session.history)
+      eventLog = RepairSessionJson.copy(session.events)
       val closed = RepairToolCallParser.completeInterruptedTail(history)
       closed to RepairSessionJson.copy(eventLog)
     }
@@ -902,10 +931,11 @@ class RepairActivity : Activity() {
   }
 
   private fun createNewConversation() {
-    if (busy.get()) return
+    if (currentSessionId == null || busy.get()) return
+    sessionRequest++
     saveCurrentSession()
     clearStreamingUi(removePending = true)
-    val session = RepairConversationStore.create(filesDir)
+    val session = RepairConversation(java.util.UUID.randomUUID().toString(), "新的修复", JSONArray(), JSONArray())
     synchronized(sessionLock) {
       currentSessionId = session.id
       currentTitle = session.title
@@ -937,16 +967,33 @@ class RepairActivity : Activity() {
     }
   }
 
+  private fun loadSession(id: String): RepairConversation? =
+    sessionWriter.latest(id) ?: RepairConversationStore.load(filesDir, id)
+
   private fun switchConversation(id: String) {
-    if (busy.get()) return
+    if (currentSessionId == null || busy.get()) return
+    val request = ++sessionRequest
+    sessionReads.execute {
+      val session = runCatching { loadSession(id) }.getOrNull()
+      runOnUiThread {
+        if (!alive || request != sessionRequest || busy.get()) return@runOnUiThread
+        if (session == null) {
+          Toast.makeText(this, s("无法读取该会话。", "Could not load conversation."), Toast.LENGTH_SHORT).show()
+        } else {
+          showSession(session)
+        }
+      }
+    }
+  }
+
+  private fun showSession(session: RepairConversation) {
     saveCurrentSession()
     clearStreamingUi(removePending = true)
-    val session = RepairConversationStore.load(filesDir, id) ?: return
     val (interruptedClosed, eventsSnapshot) = synchronized(sessionLock) {
       currentSessionId = session.id
       currentTitle = session.title
-      history = JSONArray(session.history.toString())
-      eventLog = JSONArray(session.events.toString())
+      history = RepairSessionJson.copy(session.history)
+      eventLog = RepairSessionJson.copy(session.events)
       val closed = RepairToolCallParser.completeInterruptedTail(history)
       closed to RepairSessionJson.copy(eventLog)
     }
@@ -1022,11 +1069,11 @@ class RepairActivity : Activity() {
    *
    * 现在：主线程只做 O(元素数) 的结构深拷贝（不起整份字符串），落盘交给
    * [RepairSessionWriter] 的单线程串行写。顺序语义由写线程保证——同一时刻只有一笔在写，
-   * 且提交之间以最新一笔覆盖旧的，所以「切会话时先存旧、再载新」不会出现旧数据覆盖新数据。
-   * 退出（onDestroy）显式 [RepairSessionWriter.flush]，最后一笔不丢。
+   * 每个会话单独合并。快照与入队在同一把锁内完成，销毁后旧工作线程不能覆盖新页面。
    */
-  private fun saveCurrentSession() {
-    val snapshot = synchronized(sessionLock) {
+  private fun saveCurrentSession(finalSave: Boolean = false) {
+    synchronized(sessionLock) {
+      if (!alive && !finalSave) return
       val id = currentSessionId ?: return
       var firstUser = ""
       for (i in 0 until history.length()) {
@@ -1035,7 +1082,7 @@ class RepairActivity : Activity() {
       }
       if (firstUser.isNotBlank()) currentTitle = firstUser.lineSequence().firstOrNull()
         ?.trim()?.take(48)?.takeIf { it.isNotBlank() } ?: currentTitle
-      RepairConversation(
+      val snapshot = RepairConversation(
         id = id,
         title = currentTitle,
         history = RepairSessionJson.copy(history),
@@ -1043,8 +1090,8 @@ class RepairActivity : Activity() {
         modelIdentity = connections.getOrNull(selectedModel)?.identity ?: pendingIdentity,
         reasoningEffort = selectedEffort,
       )
+      sessionWriter.submit(snapshot)
     }
-    sessionWriter.submit(snapshot)
   }
 
   private fun onSendButton() {
@@ -1078,7 +1125,7 @@ class RepairActivity : Activity() {
   }
 
   private fun submit() {
-    if (busy.get()) return
+    if (currentSessionId == null || busy.get()) return
     val text = input.text.toString().trim()
     // 判定在 RepairModelNotice（纯函数、可单测）；这里只落结果。
     // 关键顺序（issue #1012 A3）：先按判定确认真的要发，再清空输入。
@@ -1100,6 +1147,7 @@ class RepairActivity : Activity() {
 
   private fun runAgent(prompt: String, displayPrompt: String = prompt) {
     if (connections.isEmpty() || !busy.compareAndSet(false, true)) return
+    sessionRequest++
     val connection = connections[selectedModel.coerceIn(0, connections.lastIndex)]
     activeConnection = connection
     val effort = selectedEffort.takeIf { id ->
@@ -1931,37 +1979,9 @@ class RepairActivity : Activity() {
   private fun scrollToBottom() = scroll.post { if (alive) scroll.fullScroll(ScrollView.FOCUS_DOWN) }
 
   private fun <T> uiSync(block: () -> T): T {
-    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return block()
-    val result = AtomicReference<T>()
-    val failure = AtomicReference<Throwable>()
-    val latch = CountDownLatch(1)
-    runOnUiThread {
-      try {
-        if (alive) result.set(block()) else failure.set(InterruptedException())
-      } catch (error: Throwable) {
-        failure.set(error)
-      } finally {
-        latch.countDown()
-      }
-    }
-    // A stop press interrupts this worker while a view update may still be in
-    // flight. Wait until the main thread owns and finishes that update, then
-    // restore the flag so the outer catch/finally can run its durable save.
-    var interrupted = false
-    while (true) {
-      try {
-        latch.await()
-        break
-      } catch (_: InterruptedException) {
-        interrupted = true
-      }
-    }
-    if (interrupted) Thread.currentThread().interrupt()
-    val error = failure.get()
-    if (error is InterruptedException) throw InterruptedException()
-    if (error != null) throw RuntimeException(error)
-    @Suppress("UNCHECKED_CAST")
-    return result.get() as T
+    if (!alive) throw InterruptedException()
+    if (Looper.myLooper() == Looper.getMainLooper()) return block()
+    return uiCalls.call({ runOnUiThread(it) }, block)
   }
 
   private fun showModelSheet() {
@@ -2190,11 +2210,10 @@ class RepairActivity : Activity() {
 
   override fun onDestroy() {
     alive = false
+    uiCalls.close()
+    sessionReads.shutdownNow()
     cancelWork()
-    saveCurrentSession()
-    // #1017：落盘已经在写线程上，退出前必须等到它落完，否则切后台/旋转后的最后一笔会话会丢。
-    // flush 超时会在调用线程把最后一笔同步写完，宁慢不丢。
-    sessionWriter.flush()
+    saveCurrentSession(finalSave = true)
     RepairState.active = false
     super.onDestroy()
   }
@@ -2202,12 +2221,29 @@ class RepairActivity : Activity() {
   override fun onSaveInstanceState(outState: Bundle) {
     // The durable store owns the transcript and complete protocol history. Only
     // the small Activity selection and composer draft need Android's bundle.
-    currentSessionId?.let { outState.putString(STATE_SESSION_ID, it) }
+    (currentSessionId ?: restoringId)?.let { outState.putString(STATE_SESSION_ID, it) }
     if (::input.isInitialized) outState.putString(STATE_INPUT, input.text.toString())
     super.onSaveInstanceState(outState)
   }
 
   companion object {
+    // 旋转时前一页的写入可能还没结束。进程内共享一个写入者，只保留应用上下文。
+    private var sharedWriter: RepairSessionWriter? = null
+    @Synchronized private fun writerFor(app: android.content.Context): RepairSessionWriter {
+      return sharedWriter ?: RepairSessionWriter { session ->
+        try {
+          RepairConversationStore.save(app.filesDir, session)
+        } catch (error: Exception) {
+          android.util.Log.e("RepairActivity", "Session save failed: " + error.javaClass.simpleName)
+          Handler(Looper.getMainLooper()).post {
+            Toast.makeText(app, UiText.t(app, "修复会话未保存，请检查可用空间。",
+              "Could not save repair conversation. Check available storage."), Toast.LENGTH_LONG).show()
+          }
+          throw error
+        }
+      }.also { sharedWriter = it }
+    }
+
     private const val STATE_SESSION_ID = "repair.session.id"
     private const val STATE_INPUT = "repair.input"
     private const val STREAM_THROTTLE_MS = 60L

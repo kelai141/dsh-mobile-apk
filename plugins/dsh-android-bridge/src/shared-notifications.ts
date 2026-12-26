@@ -5,8 +5,7 @@
  * Writes stay batched at a 100 ms window with a synchronous flush path so a
  * reader that needs an immediate tail can call `flushPendingAppends()`.
  */
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, readFileSync, renameSync, statSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   SessionNotifyState,
@@ -22,7 +21,7 @@ import {
 import { controlTokenFrom } from './route-auth.js'
 
 export interface AppendBatcher {
-  push(line: string): void
+  push(line: string, final?: boolean): void
   flush(): void
   pending(): boolean
   dispose(): void
@@ -38,54 +37,96 @@ export const LIVE_MAX = 512 * 1024
 export function createAppendBatcher(file: string, options: {
   windowMs?: number
   maxBytes?: number
+  maxPendingBytes?: number
+  warn?: (message: string) => void
   append?: (file: string, text: string) => void
   setTimer?: (fn: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
 } = {}): AppendBatcher {
   const windowMs = options.windowMs ?? APPEND_BATCH_WINDOW_MS
-  const maxBytes = options.maxBytes ?? APPEND_BATCH_MAX_BYTES
+  const maxBytes = Math.max(1, options.maxBytes ?? APPEND_BATCH_MAX_BYTES)
+  const maxPending = Math.max(1, options.maxPendingBytes ?? NOTIFY_MAX)
   const append = options.append ?? ((target: string, text: string) => { appendFileSync(target, text) })
-  const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms))
+  const setTimer = options.setTimer ?? ((fn: () => void, ms: number) => {
+    const timer = setTimeout(fn, ms)
+    // Exit hooks perform one final flush. A failing disk must not keep an otherwise idle engine alive.
+    timer.unref()
+    return timer
+  })
   const clearTimer = options.clearTimer ?? ((handle: unknown) => { clearTimeout(handle as ReturnType<typeof setTimeout>) })
-  let queue: string[] = []
+  const queue: Array<{ text: string, size: number, final: boolean }> = []
   let bytes = 0
   let timer: unknown = null
   let disposed = false
+  let writing = false
+  let failures = 0
+  let dropped = 0
+  const warn = (message: string): void => {
+    try { options.warn?.(message) } catch { /* logging is never a second queue failure */ }
+  }
+  const noteDrop = (): void => {
+    dropped++
+    if (dropped === 1 || dropped % 128 === 0) warn('Notification backlog limit reached, dropped=' + dropped)
+  }
   const stopTimer = (): void => {
     if (timer === null) return
     clearTimer(timer)
     timer = null
   }
-  const flush = (): void => {
-    if (queue.length === 0) { stopTimer(); return }
-    const text = queue.join('')
-    try { append(file, text) } catch { return }
-    let dropped = 0
-    let removedBytes = 0
-    while (dropped < queue.length && removedBytes < text.length) {
-      removedBytes += queue[dropped].length
-      dropped += 1
-    }
-    queue = queue.slice(dropped)
-    bytes = Math.max(0, bytes - removedBytes)
-    if (queue.length === 0) stopTimer()
-  }
   const ensureTimer = (): void => {
-    if (timer !== null || disposed) return
-    timer = setTimer(() => { timer = null; flush() }, windowMs)
+    if (timer !== null || disposed || !queue.length) return
+    const delay = failures ? Math.min(30_000, 500 * 2 ** (failures - 1)) : windowMs
+    timer = setTimer(() => { timer = null; flush() }, delay)
+  }
+  const flush = (): void => {
+    if (writing) return
+    stopTimer()
+    writing = true
+    try {
+      // A failed batch stays at the head. Never join the full backlog on every new event.
+      const available = queue.length
+      for (let left = available; left > 0;) {
+        let count = 1
+        let size = queue[0].size
+        while (count < left && size + queue[count].size <= maxBytes) size += queue[count++].size
+        try {
+          append(file, queue.slice(0, count).map(row => row.text).join(''))
+        } catch {
+          failures = Math.min(7, failures + 1)
+          if (failures === 1) warn('Notification write failed, retry scheduled. Pending bytes=' + bytes)
+          break
+        }
+        failures = 0
+        queue.splice(0, count)
+        bytes -= size
+        left -= count
+      }
+    } finally {
+      writing = false
+      ensureTimer()
+    }
   }
   return {
-    push(line) {
+    push(line, final = false) {
       if (disposed) return
       const text = line.endsWith('\n') ? line : line + '\n'
-      queue.push(text)
-      bytes += text.length
-      if (bytes >= maxBytes) { stopTimer(); flush(); return }
-      ensureTimer()
+      const size = Buffer.byteLength(text)
+      if (size > maxPending) { noteDrop(); return }
+      while (queue.length >= 2048 || bytes + size > maxPending) {
+        // Keep final reports ahead of progress. A reentrant writer must never evict its active batch.
+        const progress = queue.findIndex(row => !row.final)
+        if (writing || (progress === -1 && !final)) { noteDrop(); return }
+        bytes -= queue.splice(Math.max(0, progress), 1)[0].size
+        noteDrop()
+      }
+      queue.push({ text, size, final })
+      bytes += size
+      if (!failures && !writing && bytes >= maxBytes) flush()
+      else ensureTimer()
     },
     flush,
-    pending: () => timer !== null,
-    dispose() { disposed = true; stopTimer() },
+    pending: () => queue.length !== 0 && !disposed,
+    dispose() { disposed = true; stopTimer(); if (!writing) { queue.length = 0; bytes = 0 } },
   }
 }
 
@@ -201,49 +242,39 @@ export function installSharedNotifications(
   const taskDoneFile = home + '/.task-done.ndjson'
   const notifyFile = home + '/.notify.ndjson'
   const liveFile = home + '/.live.ndjson'
-  const taskMarkerBatch = createFileAppendix(taskDoneFile)
-  let notifyBytes = 0
-  try { notifyBytes = statSync(notifyFile).size } catch { notifyBytes = 0 }
-  const notifyBatch = createFileAppendix(notifyFile, {
-    append: (target, text) => { appendFileSync(target, text); notifyBytes += Buffer.byteLength(text) },
-  })
-  let liveBytes = 0
-  try { liveBytes = statSync(liveFile).size } catch { liveBytes = 0 }
-  const liveBatch = createFileAppendix(liveFile, {
-    append: (target, text) => { appendFileSync(target, text); liveBytes += Buffer.byteLength(text) },
-  })
+  const warn = (message: string): void => options.logger?.warn?.(message)
+  const taskMarkerBatch = createFileAppendix(taskDoneFile, { warn })
+  const rotatingBatch = (file: string, limit: number): AppendBatcher => {
+    let bytes = 0
+    try { bytes = statSync(file).size } catch { /* first write */ }
+    return createFileAppendix(file, {
+      warn,
+      append(target, text) {
+        const incoming = Buffer.byteLength(text)
+        // Size checks belong to the batch that actually publishes. Failed rotation must keep the old file.
+        if (bytes && bytes + incoming > limit) {
+          try { renameSync(target, target + '.1') } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          }
+          bytes = 0
+        }
+        appendFileSync(target, text)
+        bytes += incoming
+      },
+    })
+  }
+  const notifyBatch = rotatingBatch(notifyFile, NOTIFY_MAX)
+  const liveBatch = rotatingBatch(liveFile, LIVE_MAX)
   const notifyState = new SessionNotifyState()
   const appendTaskMarker = (sessionId: unknown, title: string | undefined, text: string): void => {
     try {
-      taskMarkerBatch.push(JSON.stringify({ ts: new Date().toISOString(), sessionId: String(sessionId), title: title ?? '', text }))
+      taskMarkerBatch.push(JSON.stringify({ ts: new Date().toISOString(), sessionId: String(sessionId), title: title ?? '', text }), true)
     } catch { /* notification best effort */ }
-  }
-  const rotateNotify = (incoming: number): void => {
-    if (notifyBytes + incoming <= NOTIFY_MAX) return
-    notifyBatch.flush()
-    try { renameSync(notifyFile, notifyFile + '.1') } catch { rmSync(notifyFile, { force: true }) }
-    notifyBytes = 0
   }
   const appendNotify = (entry: Record<string, unknown>): void => {
-    try {
-      const line = JSON.stringify({ ts: new Date().toISOString(), ...entry })
-      rotateNotify(Buffer.byteLength(line) + 1)
-      notifyBatch.push(line)
-    } catch { /* notification best effort */ }
+    notifyBatch.push(JSON.stringify({ ts: new Date().toISOString(), ...entry }), entry.kind === 'report')
   }
-  const rotateLive = (incoming: number): void => {
-    if (liveBytes + incoming <= LIVE_MAX) return
-    liveBatch.flush()
-    try { renameSync(liveFile, liveFile + '.1') } catch { rmSync(liveFile, { force: true }) }
-    liveBytes = 0
-  }
-  const appendLive = (line: string): void => {
-    try {
-      const text = line.endsWith('\n') ? line : line + '\n'
-      rotateLive(Buffer.byteLength(text))
-      liveBatch.push(text)
-    } catch { /* live best effort */ }
-  }
+  const appendLive = (line: string, final = false): void => liveBatch.push(line, final)
   type LiveCall = { sessionId: string; callId: string; name: string; args: string; start: number }
   const liveCalls: LiveCall[] = []
   let nextAnonCall = 0
@@ -283,7 +314,7 @@ export function installSharedNotifications(
     }
     if (kind === 'turn/end') {
       const reason = (ev.data as { reason?: unknown })?.reason
-      appendLive(JSON.stringify({ t, s: sessionId, k: 'turn_end', ok: turnEndOk(reason), kind: turnEndKind(reason) }))
+      appendLive(JSON.stringify({ t, s: sessionId, k: 'turn_end', ok: turnEndOk(reason), kind: turnEndKind(reason) }), true)
       return
     }
     if (kind === 'session/title') {

@@ -105,4 +105,25 @@ class CompileCachePolicyTest {
     assertNull("missing live fingerprint must not fall back to cache root", CompileCachePolicy.delayedRuntimePruneGeneration(false, false, ""))
     assertNull("malformed live fingerprint", CompileCachePolicy.delayedRuntimePruneGeneration(false, false, "not-a-fingerprint"))
   }
+
+  @Test
+  fun generationChangeBetweenScanAndMutationStopsStaleAndActiveEviction() {
+    val cache = tmp.newFolder("cache")
+    val active = File(cache, "current").apply { mkdirs() }
+    val stale = File(cache, "stale").apply { mkdirs() }
+    File(stale, "blob").writeText("stale")
+    assertEquals(0, CompileCachePolicy.pruneStaleGenerations(cache, active.name) { false })
+    assertTrue(File(stale, "blob").isFile)
+    for (i in 1..20) File(active, "blob-$i").writeText("cache data")
+    var batches = 0
+    val evicted = pruneCompileCacheDir(active, maxBytes = 0) { mutate ->
+      if (batches++ > 0) false else {
+        mutate()
+        true
+      }
+    }
+    assertTrue(evicted in 1..8)
+    assertEquals(20 - evicted, active.list()!!.size)
+    assertEquals(2, batches)
+  }
 }

@@ -129,4 +129,36 @@ class SafeModePartialPhaseTest {
     assertTrue("退出必须成功：" + exited.message, exited.ok)
     assertEquals("退出后必须回到首次进入前的原文（第三方条目不得丢失）", before, patch.readText())
   }
+
+  @Test
+  fun interruptedWritesReuseAllOriginalsWhenProfileWasMissingOrEmpty() {
+    for (original in listOf(null, "[]\n", "")) for (stopAt in listOf("patch.yml", "home.yml", "package.json")) {
+      val (patch, home, auto) = setup()
+      try {
+        if (original == null) patch.delete() else patch.writeText(original)
+        val originalHome = "enabled: true\n"
+        val originalPackage = """{"dsh.profile.bundles":["third-party"]}"""
+        home.writeText(originalHome)
+        val pkg = File(patch.parentFile, "package.json").apply { writeText(originalPackage) }
+        val enter = SafeMode.enter(patch, home, auto, "first", atomicWrite = { target, bytes ->
+          target.parentFile!!.mkdirs()
+          target.writeBytes(bytes)
+          if (target.name == stopAt) throw java.io.IOException("interrupted")
+        }, hardEntries = hardEntries, factoryBundles = emptySet())
+        assertFalse(enter.ok)
+        assertEquals(SafeMode.PHASE_WRITING, stateOf(auto).optString("phase"))
+        File(stateOf(auto).getString("backup")).delete() // 独立恢复副本也必须可复用。
+        val retry = SafeMode.enter(patch, home, auto, "retry", hardEntries = hardEntries, factoryBundles = emptySet())
+        assertTrue(retry.message, retry.ok)
+        assertEquals("first", stateOf(auto).optString("snapshotId"))
+        val exited = SafeMode.exit(patch, home, auto)
+        assertTrue(exited.message, exited.ok)
+        assertEquals(original, patch.takeIf { it.isFile }?.readText())
+        assertEquals(originalHome, home.readText())
+        assertEquals(originalPackage, pkg.readText())
+      } finally {
+        SnapshotFs.deletePath(patch.parentFile!!)
+      }
+    }
+  }
 }

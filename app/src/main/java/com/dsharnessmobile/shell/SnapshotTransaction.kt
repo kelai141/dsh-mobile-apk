@@ -93,6 +93,12 @@ internal object SnapshotTransaction {
     stageResiduePresent: Boolean = false,
   ): Boolean = !factoryBusy && !onlineBusy && !markerPresent && !previousRuntimePresent && !stageResiduePresent
 
+  // 仅持有准入权的在线升级在已切换、等待健康确认时允许启动试运行。
+  internal fun blocksRuntimeStart(marker: Marker?, onlineActive: Boolean, pending: Boolean): Boolean {
+    if (marker == null) return onlineActive
+    return !(onlineActive && pending && marker.purpose == Purpose.ONLINE_UPDATE && marker.phase == Phase.SWAPPED)
+  }
+
   data class Marker(
     val phase: Phase,
     val fingerprint: String,
@@ -103,6 +109,11 @@ internal object SnapshotTransaction {
     val priorFingerprint: String = "",
     /** Embedded APK snapshot identity authorizing any online Hard sidecar. */
     val baseFingerprint: String = "",
+    // 只有明确记为新建的条目才能在无备份时移除。旧 journal 缺少该证明，须保留 live。
+    val created: Set<String> = emptySet(),
+    val restoring: String? = null,
+    val restored: Set<String> = emptySet(),
+    val rollbackComplete: Boolean = false,
   )
 
   enum class Outcome { NONE, DISCARDED_STAGE, ROLLED_BACK, ROLLED_FORWARD, ROLLBACK_FAILED }
@@ -247,6 +258,10 @@ internal object SnapshotTransaction {
     var priorFingerprint = ""
     var baseFingerprint = ""
     val moved = mutableListOf<String>()
+    val created = mutableSetOf<String>()
+    var restoring: String? = null
+    val restored = mutableSetOf<String>()
+    var rollbackComplete = false
     text.lineSequence().forEach { line ->
       val separator = line.indexOf('=')
       if (separator <= 0) return@forEach
@@ -262,16 +277,26 @@ internal object SnapshotTransaction {
         "priorFingerprint" -> priorFingerprint = line.substring(separator + 1)
         "baseFingerprint" -> baseFingerprint = line.substring(separator + 1)
         "moved" -> moved += line.substring(separator + 1)
+        "created" -> created += line.substring(separator + 1)
+        "restoring" -> restoring = line.substring(separator + 1)
+        "restored" -> restored += line.substring(separator + 1)
+        "rollbackComplete" -> rollbackComplete = line.substring(separator + 1) == "true"
       }
     }
     // An unknown phase is an interrupted swap: rolling back is the only outcome
     // that cannot leave a half-activated runtime behind.
     val parsedPhase = phase ?: Phase.UNKNOWN
-    return Marker(parsedPhase, fingerprint, startedAt, moved, purpose, priorFingerprint, baseFingerprint)
+    if (moved.any { !validJournalName(it) } || !moved.containsAll(created) ||
+      !moved.containsAll(restored) || restoring?.let { it !in moved || it in restored } == true ||
+      (rollbackComplete && (restoring != null || !restored.containsAll(moved)))) {
+      return Marker(Phase.UNKNOWN, "", 0L, purpose = Purpose.UNKNOWN)
+    }
+    return Marker(parsedPhase, fingerprint, startedAt, moved, purpose, priorFingerprint, baseFingerprint,
+      created, restoring, restored, rollbackComplete)
   }
 
   fun clearMarker(filesDir: File) {
-    SnapshotFs.deletePath(markerFile(filesDir))
+    Files.deleteIfExists(markerFile(filesDir).toPath())
     // 历史遗留清理：写入路径已改用唯一临时名（#1057），但**已经在设备上**的旧版本可能留下
     // 固定名残留，这里继续把它当残留清掉（只删、不写，没有新窗口）。
     SnapshotFs.deletePath(File(filesDir, TMP_MARKER_NAME))
@@ -301,11 +326,19 @@ internal object SnapshotTransaction {
     //   ② 结构上，marker 是恢复权威，它的清除应当是**无条件**的——任何「先在别处判定这次清理
     //      算不算成功」的设计都会把同一个死角再造一遍。
     // 清理失败可以下一轮重试，marker 残留却会让「下一轮」也永远走同一条路。
+    preservePreviousPython(filesDir)
     try {
       delete(previousRoot(filesDir))
       delete(stageRoot(filesDir))
     } finally {
       clearMarker(filesDir)
+    }
+  }
+
+  private fun preservePreviousPython(filesDir: File) {
+    val previous = previousRoot(filesDir)
+    if (Files.isDirectory(previous.toPath(), NOFOLLOW_LINKS)) {
+      PythonPackages.preserveBeforeReclaim(filesDir, File(previous, "usr"))
     }
   }
 
@@ -333,8 +366,10 @@ internal object SnapshotTransaction {
    * @returns 实际回收的条目名（供调用方写日志；空 = 无残渣）。
    */
   fun reclaimResidue(filesDir: File, now: Long = System.currentTimeMillis()): List<String> {
+    if (readMarker(filesDir) != null) return emptyList()
     val reclaimed = mutableListOf<String>()
     if (SnapshotFs.exists(previousRoot(filesDir))) {
+      preservePreviousPython(filesDir)
       SnapshotFs.deletePath(previousRoot(filesDir))
       if (!SnapshotFs.exists(previousRoot(filesDir))) reclaimed += PREVIOUS_NAME
     }
@@ -620,6 +655,11 @@ internal object SnapshotTransaction {
     /** Fault-injection seam for preservation; appended to keep existing positional arguments stable. */
     preserveCopy: (File, File) -> Unit = { from, to -> Files.copy(from.toPath(), to.toPath(), REPLACE_EXISTING) },
   ): List<String> {
+    val current = readMarker(filesDir)
+    if (current != null && (current.phase != Phase.STAGED || current.purpose != purpose ||
+      current.fingerprint != fingerprint || current.startedAt != startedAt)) {
+      throw IOException("snapshot recovery is incomplete; journal and previous runtime retained")
+    }
     val stagedUsr = File(stagedRoot, "usr")
     if (!SnapshotFs.exists(stagedUsr)) throw IOException("staged runtime is missing usr/")
     // An online archive may be the same full usr/ + home/ snapshot used for factory
@@ -659,14 +699,16 @@ internal object SnapshotTransaction {
     // 预检必须在**动第一棵树之前**：这里失败 = 本次刷新干净失败（live 未动、可重试），
     // 而不是「live 已搬走、staged 搬不进来」的半搬态。
     requireDeletableResidue(previous, ownerProbe)
+    preservePreviousPython(filesDir)
     SnapshotFs.deletePathStrict(previous)
     SnapshotFs.createDirectories(previous)
     writeMarker(filesDir, Marker(Phase.SWAPPING, fingerprint, startedAt, purpose = purpose, priorFingerprint = priorFingerprint, baseFingerprint = baseFingerprint))
     val moved = mutableListOf<String>()
+    val created = mutableSetOf<String>()
     // #214：profiles 合并期间的工厂语义纠正说明（返回给调用方写日志/诊断）。
     val notes = mutableListOf<String>()
 
-    replaceEntry(filesDir, moved, fingerprint, startedAt, "usr", stagedUsr, usrDir, File(previous, "usr"), onEntry, move, purpose, priorFingerprint, baseFingerprint)
+    replaceEntry(filesDir, moved, created, fingerprint, startedAt, "usr", stagedUsr, usrDir, File(previous, "usr"), onEntry, move, purpose, priorFingerprint, baseFingerprint)
 
     val stagedHome = File(stagedRoot, "home")
     if (purpose == Purpose.FACTORY && SnapshotFs.exists(stagedHome)) {
@@ -689,7 +731,7 @@ internal object SnapshotTransaction {
               // 0.14.0 #214：工厂对同 id 的 disabled 语义改为权威（旧规则「以 live 为基」使
               // 旧版遗留的 ui-layout disable 永不被纠正 → 根服务 layout 不 activate）。
               mergeProfiles(
-                filesDir, moved, fingerprint, startedAt, child, liveChild,
+                filesDir, moved, created, fingerprint, startedAt, child, liveChild,
                 File(previousDsh, "profiles"), onEntry, notes, links, preserveCopy,
               )
               continue
@@ -701,7 +743,7 @@ internal object SnapshotTransaction {
               continue
             }
             replaceEntry(
-              filesDir, moved, fingerprint, startedAt,
+              filesDir, moved, created, fingerprint, startedAt,
               "home/.dsh/" + child.name, child, liveChild, File(previousDsh, child.name), onEntry, move,
             )
           }
@@ -716,13 +758,13 @@ internal object SnapshotTransaction {
             continue
           }
           replaceEntry(
-            filesDir, moved, fingerprint, startedAt,
+            filesDir, moved, created, fingerprint, startedAt,
             "home/" + entry.name, entry, liveEntry, File(previous, "home/" + entry.name), onEntry, move,
           )
         }
       }
     }
-    writeMarker(filesDir, Marker(Phase.SWAPPED, fingerprint, startedAt, moved, purpose, priorFingerprint, baseFingerprint))
+    writeMarker(filesDir, Marker(Phase.SWAPPED, fingerprint, startedAt, moved, purpose, priorFingerprint, baseFingerprint, created))
     return notes
   }
 
@@ -836,6 +878,7 @@ internal object SnapshotTransaction {
     liveProfiles: File,
     stagedProfiles: File,
     notes: MutableList<String>,
+    recordBackups: (List<File>) -> Unit,
   ) {
     val profiles = liveProfiles.listFiles() ?: return
     val factoryNames = (stagedProfiles.listFiles() ?: emptyArray())
@@ -944,7 +987,8 @@ internal object SnapshotTransaction {
             if (backupFragments.isNotEmpty()) {
               val stamp = System.currentTimeMillis().toString() + "-" + java.util.UUID.randomUUID()
               val backup = File(patch.parentFile, ".pre-cordis.patch.yml-" + stamp + ".retired")
-              backup.writeText(backupFragments.joinToString("\n") + "\n")
+              recordBackups(listOf(backup))
+              AtomicFileReplace.writeText(backup, backupFragments.joinToString("\n") + "\n")
               notes += "profile " + profile.name + "：退役条目的用户配置已备份 -> " + backup.name
             }
           }
@@ -990,6 +1034,7 @@ internal object SnapshotTransaction {
   private fun mergeProfiles(
     filesDir: File,
     moved: MutableList<String>,
+    created: MutableSet<String>,
     fingerprint: String,
     startedAt: Long,
     stagedProfiles: File,
@@ -1017,15 +1062,18 @@ internal object SnapshotTransaction {
     SnapshotFs.deletePathStrict(previousProfiles)
     SnapshotFs.move(copying, previousProfiles)
     moved += "home/.dsh/profiles"
-    writeMarker(filesDir, Marker(Phase.SWAPPING, fingerprint, startedAt, moved.toList()))
+    writeMarker(filesDir, Marker(Phase.SWAPPING, fingerprint, startedAt, moved.toList(), created = created))
     try {
       // 用户面 = 只有 **profile 根** 的两个清单（profiles/<name>/package.json 与 cordis.patch.yml）：
       // 用户 pin / 用户追加块只可能在这里。其下 node_modules 子树内的清单属工厂面——0.14.0 P0：
       // 旧实现把「并集」规则递归套到嵌套清单，只合并 dependencies/bundles 而丢掉工厂新增的
       // exports 等字段，live 树因此变成「旧清单 + 新文件」的混合体，插件跨包 import
       // "./route-auth" 直接 ERR_PACKAGE_PATH_NOT_EXPORTED（引擎 exit=1）。
-      mergeTree(stagedProfiles, liveProfiles, notes, userFacingFiles, preserveCopy, links)
-      reconcileRemovedProfilePlugins(liveProfiles, stagedProfiles, notes)
+      val recordBackups: (List<File>) -> Unit = { paths ->
+        if (backupPlan.narrowed) recordNarrowedBackups(previousProfiles, liveProfiles, paths)
+      }
+      mergeTree(stagedProfiles, liveProfiles, notes, userFacingFiles, preserveCopy, links, recordBackups)
+      reconcileRemovedProfilePlugins(liveProfiles, stagedProfiles, notes, recordBackups)
       val suffix = if (notes.isEmpty()) "" else "；工厂语义纠正 " + notes.size + " 处"
       onEntry("home/.dsh/profiles (merged" + suffix + ")")
     } catch (t: Throwable) {
@@ -1117,6 +1165,13 @@ internal object SnapshotTransaction {
   internal interface LinkPrimitives {
     /** 该条目是否为符号链接（NOFOLLOW 语义）。 */
     fun isLink(file: File): Boolean
+    /** Broken links count as entries. An I/O error is not evidence of absence. */
+    fun existsNoFollow(file: File): Boolean = try {
+      Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+      true
+    } catch (_: java.nio.file.NoSuchFileException) {
+      false
+    }
     /** 读出链接目标（不解析、可为悬空）。 */
     fun linkTargetOf(file: File): java.nio.file.Path
     /** 在 [dest] 处创建指向 [target] 的符号链接。 */
@@ -1323,7 +1378,7 @@ internal object SnapshotTransaction {
               stagedChild != null &&
               stagedChild.isFile &&
               !SnapshotFs.isSymbolicLink(stagedChild) &&
-              sameContent(stagedChild, child)
+              sameFileMode(stagedChild, child) && sameContent(stagedChild, child)
             if (!identicalFactory) {
               hasContent = true
               childDsts += { recordAndCopyLeaf(child, childDst) }
@@ -1341,7 +1396,7 @@ internal object SnapshotTransaction {
           stagedDir != null &&
           stagedDir.isFile &&
           !SnapshotFs.isSymbolicLink(stagedDir) &&
-          sameContent(stagedDir, liveDir)
+          sameFileMode(stagedDir, liveDir) && sameContent(stagedDir, liveDir)
         if (mustInclude || !identicalFactory) {
           recordAndCopyLeaf(liveDir, dstDir)
         }
@@ -1439,10 +1494,27 @@ internal object SnapshotTransaction {
     val lines = buildString {
       append("v1\n")
       for (rel in addedRelPaths) {
+        require('\n' !in rel && '\r' !in rel)
         append("added=").append(rel).append('\n')
       }
     }
-    File(copying, NARROWED_PROFILES_MARKER).writeText(lines)
+    AtomicFileReplace.writeText(File(copying, NARROWED_PROFILES_MARKER), lines)
+  }
+
+  // 动态生成的备份名须先记账才可写入。只追加完整行，断电留下的最后半行永不参与删除。
+  private fun recordNarrowedBackups(previous: File, live: File, paths: List<File>) {
+    val records = buildString {
+      for (file in paths) {
+        val rel = file.relativeTo(live).invariantSeparatorsPath
+        require('\n' !in rel && '\r' !in rel && file.name.startsWith(".pre-"))
+        if (!Files.notExists(file.toPath(), NOFOLLOW_LINKS)) throw IOException("backup name already in use")
+        append("pre=").append(rel).append('\n')
+      }
+    }
+    java.io.FileOutputStream(File(previous, NARROWED_PROFILES_MARKER), true).use {
+      it.write(records.toByteArray(Charsets.UTF_8))
+      it.fd.sync()
+    }
   }
 
   private fun restoreNarrowedProfiles(
@@ -1452,29 +1524,30 @@ internal object SnapshotTransaction {
   ) {
     SnapshotFs.createDirectories(liveProfiles)
     val markerFile = File(displacedProfiles, NARROWED_PROFILES_MARKER)
-    if (markerFile.isFile) {
-      for (line in markerFile.readLines()) {
-        if (!line.startsWith("added=")) continue
-        val rel = line.substringAfter("added=")
-        if (rel.isEmpty() || rel.startsWith("/") || rel.split('/').any { it == ".." || it.isEmpty() }) continue
-        SnapshotFs.deletePath(File(liveProfiles, rel))
+    val log = markerFile.readText()
+    if (!log.startsWith("v1\n")) throw IOException("invalid narrowed profiles journal")
+    for (line in log.substringBeforeLast('\n').lineSequence()) {
+      val backup = line.startsWith("pre=")
+      if (!backup && !line.startsWith("added=")) continue
+      val parts = line.substringAfter('=').split('/')
+      if (parts.any { it.isEmpty() || it == "." || it == ".." || '\\' in it }) {
+        throw IOException("invalid narrowed profiles path")
+      }
+      var target = liveProfiles
+      for (part in parts) {
+        if (SnapshotFs.isSymbolicLink(target)) throw IOException("unexpected link in profile path")
+        target = File(target, part)
+      }
+      if (backup) {
+        if (!target.name.startsWith(".pre-")) throw IOException("invalid backup path")
+        Files.deleteIfExists(target.toPath())
+      } else {
+        SnapshotFs.deletePathStrict(target)
       }
     }
-    // Remove .pre-<name>-* artifacts generated by failed merge before restoring original files.
-    fun cleanPreBackups(dir: File) {
-      if (!dir.isDirectory || SnapshotFs.isSymbolicLink(dir)) return
-      for (child in dir.listFiles() ?: emptyArray()) {
-        if (child.name.startsWith(".pre-") && !SnapshotFs.isSymbolicLink(child)) {
-          SnapshotFs.deletePath(child)
-        } else if (child.isDirectory && !SnapshotFs.isSymbolicLink(child)) {
-          cleanPreBackups(child)
-        }
-      }
-    }
-    cleanPreBackups(liveProfiles)
     fun overlayRestore(srcDir: File, dstDir: File) {
       SnapshotFs.createDirectories(dstDir)
-      for (child in srcDir.listFiles() ?: emptyArray()) {
+      for (child in srcDir.listFiles() ?: throw IOException("unreadable profile backup: $srcDir")) {
         if (srcDir == displacedProfiles && child.name == NARROWED_PROFILES_MARKER) continue
         val dstChild = File(dstDir, child.name)
         when {
@@ -1490,14 +1563,36 @@ internal object SnapshotTransaction {
             overlayRestore(child, dstChild)
           }
           else -> {
-            if (isEntryPresentNoFollow(dstChild, links)) SnapshotFs.deletePathStrict(dstChild)
-            SnapshotFs.move(child, dstChild)
+            if (dstChild.isDirectory && !links.isLink(dstChild)) SnapshotFs.deletePathStrict(dstChild)
+            publishProfileFile(child, dstChild)
           }
         }
       }
     }
+    // 立即补偿和随后外层回滚可重复进入。原件一直保留至整份回滚完成。
     overlayRestore(displacedProfiles, liveProfiles)
-    SnapshotFs.deletePath(displacedProfiles)
+  }
+
+  internal fun publishProfileFile(
+    source: File,
+    target: File,
+    copy: (File, File) -> Unit = { from, to -> Files.copy(from.toPath(), to.toPath(), REPLACE_EXISTING, COPY_ATTRIBUTES) },
+  ) {
+    val tmp = Files.createTempFile(target.parentFile!!.toPath(), ".snapshot-", ".tmp")
+    try {
+      val expected = source.length()
+      copy(source, tmp.toFile())
+      if (Files.size(tmp) != expected) throw IOException("short profile copy: $source")
+      Files.move(tmp, target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, REPLACE_EXISTING)
+    } finally {
+      Files.deleteIfExists(tmp)
+    }
+  }
+
+  private fun sameFileMode(a: File, b: File): Boolean = try {
+    Files.getPosixFilePermissions(a.toPath(), NOFOLLOW_LINKS) == Files.getPosixFilePermissions(b.toPath(), NOFOLLOW_LINKS)
+  } catch (_: UnsupportedOperationException) {
+    a.canRead() == b.canRead() && a.canWrite() == b.canWrite() && a.canExecute() == b.canExecute()
   }
 
   private fun verifyBackupStatsComplete(source: File, copied: File, want: SnapshotFs.TreeStats) {
@@ -1534,14 +1629,16 @@ internal object SnapshotTransaction {
     staged: File,
     live: File,
     notes: MutableList<String>,
-    copy: (File, File) -> Unit = { from, to -> Files.copy(from.toPath(), to.toPath(), REPLACE_EXISTING) },
-  ) {
-    if (!SnapshotFs.exists(live)) return
-    if (SnapshotFs.isSymbolicLink(live)) return
+    copy: (File, File) -> Unit,
+    recordBackups: (List<File>) -> Unit,
+  ): Boolean {
+    if (!SnapshotFs.exists(live) || SnapshotFs.isSymbolicLink(live)) return true
     val liveSize = live.length()
-    if (sameContent(staged, live)) return
+    // 字节和权限相同时保留原 inode 与时间戳；仅权限变更也需经临时件原子替换。
+    if (sameContent(staged, live)) return !sameFileMode(staged, live)
     val backup = File(live.parentFile, ".pre-" + live.name + "-" + System.currentTimeMillis() + "-" + java.util.UUID.randomUUID())
     val temporary = File(live.parentFile, ".pre-" + live.name + ".tmp-" + java.util.UUID.randomUUID())
+    recordBackups(listOf(temporary, backup))
     try {
       copy(live, temporary)
       if (!temporary.isFile || temporary.length() != liveSize || !sameContent(live, temporary)) {
@@ -1570,6 +1667,7 @@ internal object SnapshotTransaction {
       )
     }
     notes += "保留被工厂件覆盖的用户版本: " + live.absolutePath + " -> " + backup.name
+    return true
   }
 
   private fun sameContent(left: File, right: File): Boolean {
@@ -1577,8 +1675,9 @@ internal object SnapshotTransaction {
     var same = true
     java.io.FileInputStream(left).use { a ->
       java.io.FileInputStream(right).use { b ->
-        val one = ByteArray(64 * 1024)
-        val two = ByteArray(64 * 1024)
+        val capacity = left.length().coerceIn(1L, 64L * 1024).toInt()
+        val one = ByteArray(capacity)
+        val two = ByteArray(capacity)
         while (true) {
           val n = a.read(one)
           val m = b.read(two)
@@ -1627,6 +1726,9 @@ internal object SnapshotTransaction {
     return result
   }
 
+  private fun isEntryPresentNoFollow(file: File, links: LinkPrimitives): Boolean =
+    links.existsNoFollow(file)
+
   /**
    * 递归合并：staged 权威 + live-only 不动；**只有 [userFacingFiles]（profile 根清单）走特殊合并**。
    *
@@ -1636,52 +1738,14 @@ internal object SnapshotTransaction {
    * 的混合体（实测：@dsh-android/dsh-android-file-open 的 live manifest 缺 "./route-auth"，
    * 而快照 tar 内有 → ERR_PACKAGE_PATH_NOT_EXPORTED，引擎起不来）。
    */
-  /**
-   * 条目**在不在**——按 NOFOLLOW 判定，且**路径不存在时返回 false 而不是抛**。
-   *
-   * 为什么不能直接用 [LinkPrimitives.isLink]：生产实现是
-   * `Files.readAttributes(path, NOFOLLOW_LINKS)`，**路径不存在会抛 NoSuchFileException**。
-   * 而「live 里没有这一项」恰恰是 mergeTree 链接分支要处理的主要情形，
-   * 用 isLink 当存在性判据 ⇒ 每个缺项抛一次 ⇒ 整次刷新失败
-   * （设备实锤见下面链接分支的注释）。
-   *
-   * 为什么还要看链接：`File.exists()` 会**跟随**链接，悬空链接被它判成不存在；
-   * 而悬空链接在本函数语义里属于「live 已有条目」，不该被覆盖。
-   *
-   * 判据靠父目录列举而不是 readAttributes：列举对不存在的父目录返回空数组，
-   * 不会抛；而一旦条目在（无论是否悬空）就必然出现在列举结果里。
-   */
-  private fun isEntryPresentNoFollow(file: File, links: LinkPrimitives): Boolean {
-    // ① 先问链接接缝（NOFOLLOW）：悬空链接在这里能被看见。
-    //    生产实现 readAttributes 对**不存在的路径**会抛——所以必须先确认父目录里有同名的条目
-    //    才不会把「缺项」误报成异常（见 ② ）。两者顺序不能换。
-    // ② 再按父目录列举确认普通条目（链接接缝为生产实现时，① 已覆盖全部情形；
-    //    测试替身把链接装在内存表里时，② 保证普通文件/目录仍被判为存在）。
-    //
-    // **不得**用 file.exists() / File.isFile 这类**跟随式**判据替代：
-    // 设备实测的失败正是「live 里那条链接的 target 暂时不在 ⇒ exists()=false ⇒ 被覆盖」。
-    // 悬空链接在 refresh 语义里是**既有条目**。
-    // ① 链接接缝：先问父目录列举（对不存在不抛），条目在场才问 isLink。
-    //    这样「悬空链接」能被看见，而「完全缺项」不会把 readAttributes 的异常带出来。
-    val parent = file.parentFile ?: return file.exists()
-    val sibling = parent.listFiles()?.firstOrNull { it.name == file.name }
-    if (sibling != null) {
-      // 条目在（可能是悬空链接；listFiles 不跟随）。问一次 isLink 走接缝，结果不影响判定。
-      links.isLink(sibling)
-      return true
-    }
-    // ② 磁盘列举没看到：交给接缝自己回答（测试替身把链接装在内存表里；
-    //    生产实现的 isLink 在此路径必然抛，故用 runCatching 兜住并视为「不存在」）。
-    return runCatching { links.isLink(file) }.getOrDefault(false)
-  }
-
   private fun mergeTree(
     staged: File,
     live: File,
     notes: MutableList<String>,
     userFacingFiles: Set<String>,
-    preserveCopy: (File, File) -> Unit = { from, to -> Files.copy(from.toPath(), to.toPath(), REPLACE_EXISTING) },
-    links: LinkPrimitives = PRODUCTION_LINKS,
+    preserveCopy: (File, File) -> Unit,
+    links: LinkPrimitives,
+    recordBackups: (List<File>) -> Unit,
   ) {
     val attrs = Files.readAttributes(
       staged.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS,
@@ -1739,7 +1803,7 @@ internal object SnapshotTransaction {
           // 判据看着还在（代码里写着 links.isLink），实际深一层的条目全问的是生产实现，
           // 测试替身永远收不到问题 ⇒ 用例「通过」而缺陷照旧。本轮实测就是这么暴露的
           // （farm 顶层目录被问到 7 次，undici 那层一次都没问）。
-          mergeTree(child, File(live, child.name), notes, userFacingFiles, preserveCopy, links)
+          mergeTree(child, File(live, child.name), notes, userFacingFiles, preserveCopy, links, recordBackups)
         }
       }
       attrs.isRegularFile -> when {
@@ -1754,11 +1818,9 @@ internal object SnapshotTransaction {
           // 为什么不做真三方合并：node_modules 下的工厂件是**整包发行物**，字段级合并会造出
           // 「旧清单 + 新文件」的混合体（0.14.0 P0 实锤：ERR_PACKAGE_PATH_NOT_EXPORTED）。
           // 覆盖是正确的语义，缺的只是「可发现」。
-          preserveOverwrittenUserFile(staged, live, notes, preserveCopy)
-          Files.copy(
-            staged.toPath(), live.toPath(),
-            REPLACE_EXISTING, COPY_ATTRIBUTES,
-          )
+          if (preserveOverwrittenUserFile(staged, live, notes, preserveCopy, recordBackups)) {
+            publishProfileFile(staged, live)
+          }
         }
       }
     }
@@ -1940,6 +2002,7 @@ internal object SnapshotTransaction {
       return Recovery(Outcome.ROLLBACK_FAILED, failures = listOf("transaction marker has unknown or incompatible phase/purpose; retained for recovery"))
     }
     if (marker.phase == Phase.STAGED) {
+      preservePreviousPython(filesDir)
       SnapshotFs.deletePath(stagedRoot)
       SnapshotFs.deletePath(previousRoot(filesDir))
       clearMarker(filesDir)
@@ -1952,7 +2015,7 @@ internal object SnapshotTransaction {
       if (marker.purpose == Purpose.ONLINE_UPDATE) {
         val result = rollbackOnlineUpdate(filesDir, stagedRoot, usrDir, homeDir, marker)
         if (!result.ok) return Recovery(Outcome.ROLLBACK_FAILED, failures = result.failures)
-        clearMarker(filesDir)
+        finishRollback(filesDir, marker)
         return Recovery(Outcome.ROLLED_BACK, fingerprintToRestore = marker.priorFingerprint)
       }
       return Recovery(Outcome.ROLLED_FORWARD, marker.fingerprint.ifEmpty { null })
@@ -1971,11 +2034,21 @@ internal object SnapshotTransaction {
       // 由它在 boot-fail.log 里落结构化字段（recovery=rollback_failed + 失败条目）。
       return Recovery(Outcome.ROLLBACK_FAILED, null, result.failures)
     }
-    clearMarker(filesDir)
+    finishRollback(filesDir, marker)
     return Recovery(
       Outcome.ROLLED_BACK,
       fingerprintToRestore = marker.priorFingerprint.takeIf { marker.purpose == Purpose.ONLINE_UPDATE },
     )
+  }
+
+  private fun finishRollback(filesDir: File, marker: Marker) {
+    if (marker.purpose == Purpose.ONLINE_UPDATE) {
+      // 先恢复旧运行时身份，最后去掉完成日志。中断可在下一次 recover 中重复执行。
+      AtomicFileReplace.writeText(File(filesDir, ".snapshot-fingerprint"), marker.priorFingerprint)
+      SnapshotFs.deletePathStrict(File(filesDir, ".update-pending"))
+      SnapshotFs.deletePathStrict(File(filesDir, ".update-pending-at"))
+    }
+    clearMarker(filesDir)
   }
 
   /**
@@ -1997,35 +2070,60 @@ internal object SnapshotTransaction {
     links: LinkPrimitives = PRODUCTION_LINKS,
   ): RollbackResult {
     val previous = previousRoot(filesDir)
-    // 【issue #273 ①】回滚是**破坏性**动作：它把 previous 搬回 live。若这份 previous 是残次品
-    // （半份备份、或 .copying 那种未完成残渣），搬回去等于用残缺覆盖可用的 live ——
-    // 正是「回滚反而丢数据」的成因。故**先校验、再动**：不通过就明确报错并保留现场。
-    val integrity = verifyPreviousForRollback(previous)
-    if (integrity != null) return RollbackResult(false, listOf(integrity))
-    val names = LinkedHashSet<String>()
-    names += marker.moved
-    // An entry displaced by the first half of a rename pair is journaled, but an
-    // entry whose journal write itself was lost is still discoverable here.
-    collectDisplacedNames(previous, names)
-    val failures = mutableListOf<String>()
+    val names = LinkedHashSet(marker.moved)
     val notes = mutableListOf<String>()
     val relinkShortfalls = mutableListOf<String>()
-    for (name in names.toList().asReversed()) {
-      try {
-        rollbackEntry(stagedRoot, name, usrDir, homeDir, previous, notes, relinkShortfalls, links)
-      } catch (t: Throwable) {
-        // 单条失败：记账后继续恢复其余条目（一条坏条目不该让整棵树停在半成品）。
-        failures += name + " (" + t.javaClass.simpleName + ")"
+    fun failed(detail: String) = RollbackResult(false, listOf(detail), notes.toList(), relinkShortfalls.toList())
+    // 终态先于残留清理落盘。中途断电只会再次清理，绝不再猜测 live 的来源。
+    if (!marker.rollbackComplete) {
+      if (marker.phase != Phase.SWAPPING && marker.phase != Phase.SWAPPED) {
+        return failed("rollback requires a swapping or swapped journal")
       }
+      collectDisplacedNames(previous, names)
+      if (names.any { !validJournalName(it) }) return failed("unrecognized rollback entry")
+      val noRenameYet = marker.phase == Phase.SWAPPING && names.all { it == "usr" } &&
+        File(stagedRoot, "usr/bin/node").isFile && !SnapshotFs.exists(File(previous, "usr")) &&
+        (!SnapshotFs.exists(usrDir) || File(usrDir, "bin/node").isFile)
+      // 首次安装没有旧树；上次回滚也可能已消费最后一份旧件，但尚未写终态。
+      val allowEmpty = noRenameYet || names.isNotEmpty() && names.all {
+        it in marker.created || it in marker.restored || it == marker.restoring
+      }
+      val integrity = verifyPreviousForRollback(previous, allowEmpty)
+      if (integrity != null) return failed(integrity)
+      val onlyUnpublishedCopy = names.isEmpty() && File(previous, "home/.dsh/profiles.copying").isDirectory &&
+        File(usrDir, "bin/node").isFile
+      if (names.isEmpty() && !noRenameYet && !onlyUnpublishedCopy) return failed("no evidence of an untouched stage")
+      var progress = marker.copy(phase = Phase.SWAPPING, moved = names.toList())
+      for (name in names.toList().asReversed()) {
+        if (name in progress.restored) continue
+        val displaced = File(previous, name)
+        val live = livePath(name, usrDir, homeDir)
+        val staged = File(stagedRoot, name)
+        val created = name in progress.created
+        val hasOriginal = SnapshotFs.exists(displaced)
+        if (created && hasOriginal) return failed("$name (unexpected original)")
+        // 已写改名意图、尚未移动旧件，以及旧件已原子搬回、尚未写 restored 两个窗口。
+        // 若旧 journal 没有 created，不准再靠 staged 消失来推断可删 live。
+        if (!created && !hasOriginal && !noRenameYet &&
+          !(SnapshotFs.exists(live) && (progress.restoring == name ||
+            (SnapshotFs.exists(staged) && name != "home/.dsh/profiles")))) {
+          return failed("$name (rollback source missing; live retained)")
+        }
+        try {
+          progress = progress.copy(restoring = name)
+          writeMarker(filesDir, progress)
+          rollbackEntry(stagedRoot, name, usrDir, homeDir, previous, notes, relinkShortfalls, links, created)
+          progress = progress.copy(restoring = null, restored = progress.restored + name)
+          writeMarker(filesDir, progress)
+        } catch (t: Throwable) {
+          return failed(name + " (" + t.javaClass.simpleName + ")")
+        }
+      }
+      writeMarker(filesDir, progress.copy(rollbackComplete = true))
     }
-    // 只有整次回滚成功才清残渣：失败时 previous 仍是唯一回滚源，删了就再也回不去。
-    return if (failures.isEmpty()) {
-      SnapshotFs.deletePath(previous)
-      SnapshotFs.deletePath(stagedRoot)
-      RollbackResult(true, emptyList(), notes.toList(), relinkShortfalls.toList())
-    } else {
-      RollbackResult(false, failures, notes.toList(), relinkShortfalls.toList())
-    }
+    SnapshotFs.deletePath(previous)
+    SnapshotFs.deletePath(stagedRoot)
+    return RollbackResult(true, emptyList(), notes.toList(), relinkShortfalls.toList())
   }
 
   /** Online updates always replace an existing runtime, so its displaced usr is mandatory rollback evidence. */
@@ -2038,16 +2136,10 @@ internal object SnapshotTransaction {
   ): RollbackResult {
     if (marker.purpose != Purpose.ONLINE_UPDATE) return RollbackResult(false, listOf("marker purpose mismatch"))
     val previousUsr = File(previousRoot(filesDir), "usr")
-    // The journal is written before the first rename. A cold kill in that tiny
-    // window leaves the complete old runtime live and no previous/usr yet; this
-    // is a safe no-op rollback, not missing recovery evidence.
-    if (marker.phase == Phase.SWAPPING && !SnapshotFs.exists(previousUsr) &&
-      File(usrDir, "bin/node").isFile) {
-      SnapshotFs.deletePath(stagedRoot)
-      SnapshotFs.deletePath(previousRoot(filesDir))
-      return RollbackResult(true, emptyList())
-    }
-    if (!SnapshotFs.exists(previousUsr) || !File(previousUsr, "bin/node").isFile) {
+    val oldLive = marker.phase == Phase.SWAPPING && !SnapshotFs.exists(previousUsr) &&
+      File(usrDir, "bin/node").isFile && (marker.rollbackComplete || "usr" in marker.restored ||
+        marker.restoring == "usr" || File(stagedRoot, "usr/bin/node").isFile)
+    if (!oldLive && !File(previousUsr, "bin/node").isFile) {
       return RollbackResult(false, listOf("usr (online rollback source missing; live runtime retained)"))
     }
     return rollback(filesDir, stagedRoot, usrDir, homeDir, marker)
@@ -2056,6 +2148,7 @@ internal object SnapshotTransaction {
   private fun replaceEntry(
     filesDir: File,
     moved: MutableList<String>,
+    created: MutableSet<String>,
     fingerprint: String,
     startedAt: Long,
     journalName: String,
@@ -2072,9 +2165,12 @@ internal object SnapshotTransaction {
     SnapshotFs.createDirectories(previous.parentFile ?: filesDir)
     // Journal first: if the process dies between the two renames the recovery
     // path still knows this entry was in flight.
+    require(validJournalName(journalName))
     moved += journalName
-    writeMarker(filesDir, Marker(Phase.SWAPPING, fingerprint, startedAt, moved.toList(), purpose, priorFingerprint, baseFingerprint))
-    if (SnapshotFs.exists(live)) {
+    if (Files.notExists(live.toPath(), NOFOLLOW_LINKS)) created += journalName
+    writeMarker(filesDir, Marker(Phase.SWAPPING, fingerprint, startedAt, moved.toList(), purpose,
+      priorFingerprint, baseFingerprint, created))
+    if (journalName !in created) {
       // issue #271：目标必须先清空。容错版 deletePath 可能正常返回而目录仍非空，
       // 随后 move 就抛 Directory not empty（半搬态的起点）——此处用严格版，删不净即抛。
       // 严格版由 [SnapshotFs.move] 自己再兜一层（它内部也走 deletePathStrict + 断言）。
@@ -2108,11 +2204,12 @@ internal object SnapshotTransaction {
     previous: File,
     notes: MutableList<String>,
     relinkShortfalls: MutableList<String>,
-    links: LinkPrimitives = PRODUCTION_LINKS,
+    links: LinkPrimitives,
+    created: Boolean,
   ) {
     val staged = File(stagedRoot, name)
     val live = livePath(name, usrDir, homeDir)
-      val displaced = File(previous, name)
+    val displaced = File(previous, name)
     if (SnapshotFs.exists(displaced)) {
       if (name.endsWith("profiles") && File(displaced, NARROWED_PROFILES_MARKER).isFile) {
         restoreNarrowedProfiles(displaced, live, links)
@@ -2166,9 +2263,9 @@ internal object SnapshotTransaction {
         }
         relinkShortfalls += relink.shortfalls
       }
-    } else if (!SnapshotFs.exists(staged) && SnapshotFs.exists(live)) {
-      // No displaced copy and the staged entry is gone: it was newly installed.
-      SnapshotFs.deletePath(live)
+    } else if (created && !SnapshotFs.exists(staged) && SnapshotFs.exists(live)) {
+      // 仅当日志明确记录“此前不存在”，才撤回本次发布的新件。
+      SnapshotFs.deletePathStrict(live)
     }
   }
 
@@ -2187,10 +2284,10 @@ internal object SnapshotTransaction {
    *
    * @return null = 通过；否则为可直接写进日志的中文拒绝理由。
    */
-  private fun verifyPreviousForRollback(previous: File): String? {
+  private fun verifyPreviousForRollback(previous: File, allowEmpty: Boolean): String? {
     if (!SnapshotFs.exists(previous)) return null
     val stats = SnapshotFs.treeStats(previous)
-    if (stats.entries == 0L) {
+    if (!allowEmpty && stats.entries == 0L) {
       return (
         "回滚被拒：备份 " + previous.absolutePath + " 是空的（半份/未完成残渣），"
           + "搬回去只会清空用户数据。已保留现场，需人工确认。"
@@ -2205,6 +2302,8 @@ internal object SnapshotTransaction {
           + "搬回去会清空用户插件生态。已保留现场。"
         )
     }
+    // 窄备份只覆盖有变化的叶子，完整 live 中的链接不一定在此子集中。
+    if (File(profiles, NARROWED_PROFILES_MARKER).isFile) return null
     val nodeModules = File(profiles, "web/node_modules")
     if (SnapshotFs.exists(nodeModules) && SnapshotFs.treeStats(nodeModules).links == 0L) {
       return (
@@ -2288,6 +2387,15 @@ internal object SnapshotTransaction {
     }
   }
 
+  private fun validJournalName(name: String): Boolean {
+    if (name == "usr") return true
+    val parts = name.split('/')
+    return parts.first() == "home" && (parts.size == 2 && parts[1] != ".dsh" ||
+      parts.size == 3 && parts[1] == ".dsh") && parts.all {
+      it.isNotEmpty() && it != "." && it != ".." && '\r' !in it && '\n' !in it && '\\' !in it
+    }
+  }
+
   private fun livePath(name: String, usrDir: File, homeDir: File): File = when {
     name == "usr" -> usrDir
     name.startsWith("home/") -> File(homeDir, name.removePrefix("home/"))
@@ -2302,5 +2410,9 @@ internal object SnapshotTransaction {
     if (marker.priorFingerprint.isNotEmpty()) append("priorFingerprint=").append(marker.priorFingerprint).append('\n')
     if (marker.baseFingerprint.isNotEmpty()) append("baseFingerprint=").append(marker.baseFingerprint).append('\n')
     for (entry in marker.moved) append("moved=").append(entry).append('\n')
+    for (entry in marker.created) append("created=").append(entry).append('\n')
+    marker.restoring?.let { append("restoring=").append(it).append('\n') }
+    for (entry in marker.restored) append("restored=").append(entry).append('\n')
+    if (marker.rollbackComplete) append("rollbackComplete=true\n")
   }
 }

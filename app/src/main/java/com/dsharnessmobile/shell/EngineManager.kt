@@ -35,6 +35,25 @@ enum class EngineStartOutcome {
   REFUSED,
 }
 
+/** Snapshot admission uses the same lock. Never hold it during I/O or process shutdown. */
+internal fun runSingleEngineLaunch(
+  transactionLock: Any,
+  starting: java.util.concurrent.atomic.AtomicBoolean,
+  refreshing: java.util.concurrent.atomic.AtomicBoolean,
+  launch: () -> EngineStartOutcome,
+): EngineStartOutcome {
+  synchronized(transactionLock) {
+    if (refreshing.get()) return EngineStartOutcome.DEFERRED_REFRESHING
+    if (!starting.compareAndSet(false, true)) return EngineStartOutcome.STARTED
+  }
+  return try {
+    launch()
+  } finally {
+    // Exactly one release, including preflight exceptions and refused starts.
+    starting.set(false)
+  }
+}
+
 class EngineManager(private val context: Context, private val pickToken: String? = null) {
 
   init { EngineEndpoint.init(context) }
@@ -60,8 +79,15 @@ class EngineManager(private val context: Context, private val pickToken: String?
   private var engineProcess: Process?
     get() = sharedEngineProcess
     set(value) {
-      sharedEngineProcess = value
+      synchronized(handleLock) { sharedEngineProcess = value }
     }
+
+  private fun retireExitedHandle(held: Process) = synchronized(handleLock) {
+    if (held === sharedEngineProcess && !held.isAlive) {
+      sharedEngineProcess = null
+      EngineEndpoint.invalidate()
+    }
+  }
 
   /** Consecutive healthy probe ticks since the last update swap (update-v2 confirmation state). */
   private var updateHealthTicks = 0
@@ -200,6 +226,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
   fun refreshSnapshot(
     onProgress: (Long, Long) -> Unit,
     onStage: (String) -> Unit = {},
+    forceRebuild: Boolean = false,
   ): Boolean {
     snapshotFingerprintProblem()?.let { problem ->
       lastRefreshFailureCode = problem.failureCode
@@ -211,7 +238,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     lastRefreshFailureCode = null
     lastRefreshDeferred = false
     val fingerprint = bundledFingerprint()
-    val ok = refreshSnapshotInternal(onProgress, onStage)
+    val ok = refreshSnapshotInternal(onProgress, onStage, forceRebuild)
     // 0.14.1 D2（issue #240 建议 2）：把成败**跨进程**记账。失败账本按 fingerprint 计键，
     // 是「同一份快照连续失败」与「换了快照又失败」的唯一区分依据——内存里那个
     // engineRetryCount 是引擎启动重试计数（#118），进程一死即清零，管不到这里。
@@ -240,6 +267,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
   private fun refreshSnapshotInternal(
     onProgress: (Long, Long) -> Unit,
     onStage: (String) -> Unit = {},
+    forceRebuild: Boolean = false,
   ): Boolean {
     val filesDir = context.filesDir
     if (!beginSnapshotTransaction()) {
@@ -259,10 +287,26 @@ class EngineManager(private val context: Context, private val pickToken: String?
     val fingerprint = bundledFingerprint()
     val startedAt = System.currentTimeMillis()
     val stage = SnapshotTransaction.stageRoot(filesDir)
+    var recoveryComplete = false
+    var committed = false
     try {
+      // 停机与准入之间若另一次启动已抢先完成，拒绝在运行中的引擎下方换树。
+      if (forceRebuild && engineProcessAlive()) {
+        lastRefreshFailureCode = "snapshot-engine-still-running"
+        lastRefreshFailure = IllegalStateException("引擎尚未确认停止，已拒绝重建运行时。")
+        return false
+      }
       onStage(UiText.t(context, "正在检查上次更新…", "Checking the last update…"))
-      applyRecovery(SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir))
-      if (snapshotFresh()) {
+      val recovery = SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir)
+      applyRecovery(recovery)
+      if (recovery.outcome == SnapshotTransaction.Outcome.ROLLBACK_FAILED ||
+        SnapshotTransaction.readMarker(filesDir) != null) {
+        lastRefreshFailureCode = SnapshotRecoveryNotice.CODE
+        lastRefreshFailure = IllegalStateException(pendingRecoveryFailure ?: "snapshot recovery is incomplete")
+        return false
+      }
+      recoveryComplete = true
+      if (!forceRebuild && snapshotFresh() && liveRuntimeComplete()) {
         // A rolled-forward transaction already activated this snapshot.
         return true
       }
@@ -409,7 +453,13 @@ class EngineManager(private val context: Context, private val pickToken: String?
         LogCollector.log(TAG, "source mirror replayed after snapshot refresh: " + rememberedSource + " ok=" + replayed)
       }
       // Commit point: the fingerprint is durable only after the swap completed.
+      if (!liveRuntimeComplete()) {
+        throw SnapshotFsException(SnapshotBundledAsset.CODE_STAGE_INCOMPLETE, listOf(usrDir),
+          "运行时切换后完整性校验失败，正在恢复原件。")
+      }
       writeFingerprint(fingerprint)
+      committed = true
+      SnapshotFs.deletePathStrict(File(filesDir, ONLINE_SNAPSHOT_NAME))
       SnapshotTransaction.finish(filesDir)
       Log.i(TAG, "snapshot refreshed (fingerprint " + fingerprint.take(12) + ")")
       return true
@@ -430,16 +480,29 @@ class EngineManager(private val context: Context, private val pickToken: String?
       lastRefreshFailureUnclassified = unclassified
       try {
         val marker = SnapshotTransaction.readMarker(filesDir)
-        if (marker != null) {
-          SnapshotTransaction.rollback(filesDir, stage, usrDir, homeDir, marker)
-          SnapshotTransaction.clearMarker(filesDir)
-        } else {
-          SnapshotFs.deletePath(stage)
+        when {
+          // 上次事务尚未收敛，或指纹已提交：保留 journal，不能倒退或清掉他人的恢复源。
+          !recoveryComplete || committed -> {
+            if (marker != null) pendingRecoveryFailure = t.message ?: t.javaClass.simpleName
+          }
+          marker == null -> SnapshotFs.deletePath(stage)
+          marker.phase == SnapshotTransaction.Phase.STAGED -> {
+            applyRecovery(SnapshotTransaction.recover(filesDir, stage, usrDir, homeDir))
+          }
+          marker.purpose == SnapshotTransaction.Purpose.FACTORY -> {
+            val result = SnapshotTransaction.rollback(filesDir, stage, usrDir, homeDir, marker)
+            if (result.ok) {
+              SnapshotTransaction.clearMarker(filesDir)
+            } else {
+              applyRecovery(SnapshotTransaction.Recovery(SnapshotTransaction.Outcome.ROLLBACK_FAILED,
+                failures = result.failures))
+            }
+          }
+          else -> pendingRecoveryFailure = "unexpected snapshot journal"
         }
       } catch (rollbackError: Throwable) {
-        // Keep the marker: the next start retries the rollback before anything else.
+        pendingRecoveryFailure = rollbackError.message ?: rollbackError.javaClass.simpleName
         Log.e(TAG, "snapshot refresh rollback failed; recovery marker retained", rollbackError)
-        // 补偿失败也要留证（它是「marker 为何留着」的直接解释），但不得取代真因。
         t.addSuppressed(rollbackError)
       }
       return false
@@ -603,10 +666,12 @@ class EngineManager(private val context: Context, private val pickToken: String?
   var pendingRecoveryFailure: String? = null
     private set
 
-  internal fun snapshotRecoveryBlocksRuntime(): Boolean = SnapshotRecoveryNotice.blocksRuntimeStart(
-    pendingRecoveryFailure,
-    SnapshotTransaction.readMarker(context.filesDir) != null,
-  )
+  internal fun snapshotRecoveryBlocksRuntime(): Boolean {
+    val marker = SnapshotTransaction.readMarker(context.filesDir)
+    if (SnapshotRecoveryNotice.blocksRuntimeStart(pendingRecoveryFailure, marker != null)) return true
+    return SnapshotTransaction.blocksRuntimeStart(marker, onlineUpdateActive.get(),
+      File(context.filesDir, ".update-pending").isFile)
+  }
 
   /**
    * issue #963 第 3 步：把用户 Python 包从"会被 usr 整树替换带走"的位置搬进
@@ -653,13 +718,9 @@ class EngineManager(private val context: Context, private val pickToken: String?
     try {
       val marker = SnapshotTransaction.readMarker(filesDir)
       if (onlineUpdateActive.get()) return
-      // issue #963 第 3 步：**救援要在回收之前**。
-      // 下面两条路都会删 `.snapshot-previous`（marker 缺席时的 reclaimResidue、marker 存在时的
-      // applyRecovery → finish），而上一轮"已经丢掉"的用户包就躺在 `.snapshot-previous/usr` 里。
-      // 放在这里是因为它排在「引擎已在跑」早退之前（startupRecoverThenProbe 的顺序契约）——
-      // prelude 那次会被那个早退整段跳过。
-      migratePythonPackages("startup-recovery")
+      // 未结事务保留原树等待恢复。旧 usr 回收前另有按 Python 次版本保留冲突包的兜底。
       if (marker == null) {
+        migratePythonPackages("startup-recovery")
         // No marker: only a stale stage directory can survive (a rollback that was
         // interrupted before it deleted the stage).
         //
@@ -687,6 +748,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       // 照旧打印会把「残渣没扫完」误报成「事务未收敛」，正是反馈一里「日志与事实不符」的同类形态。
       val markerStillThere = SnapshotTransaction.readMarker(filesDir) != null
       if (markerStillThere) {
+        pendingRecoveryFailure = t.message ?: t.javaClass.simpleName
         Log.e(TAG, "snapshot transaction recovery failed; marker retained", t)
       } else {
         Log.e(TAG, "snapshot transaction recovery failed after the marker was cleared "
@@ -705,7 +767,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
   }
 
   private fun beginSnapshotTransaction(): Boolean = synchronized(EngineManager.transactionStateLock) {
-    SnapshotTransaction.canBeginFactoryTransaction(snapshotRefreshing.get(), onlineUpdateActive.get()) &&
+    !STARTING.get() && SnapshotTransaction.canBeginFactoryTransaction(snapshotRefreshing.get(), onlineUpdateActive.get()) &&
       snapshotRefreshing.compareAndSet(false, true)
   }
 
@@ -714,7 +776,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
   }
 
   internal fun beginOnlineUpdateTransaction(): Boolean = synchronized(EngineManager.transactionStateLock) {
-    SnapshotTransaction.canBeginOnlineTransaction(
+    !STARTING.get() && SnapshotTransaction.canBeginOnlineTransaction(
       factoryBusy = snapshotRefreshing.get(),
       onlineBusy = onlineUpdateActive.get(),
       markerPresent = SnapshotTransaction.readMarker(context.filesDir) != null,
@@ -736,12 +798,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         Log.w(TAG, "interrupted refresh discarded (staged runtime was never activated)")
       }
       SnapshotTransaction.Outcome.ROLLED_BACK -> {
-        if (recovery.fingerprintToRestore != null) {
-          writeFingerprint(recovery.fingerprintToRestore)
-          File(context.filesDir, ".update-pending").delete()
-          File(context.filesDir, ".update-pending-at").delete()
-          onlineUpdateActive.set(false)
-        }
+        if (recovery.fingerprintToRestore != null) onlineUpdateActive.set(false)
         Log.w(TAG, "interrupted refresh rolled back to the previous factory runtime")
       }
       SnapshotTransaction.Outcome.ROLLED_FORWARD -> {
@@ -752,6 +809,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
           File(context.filesDir, ".update-pending").delete()
           File(context.filesDir, ".update-pending-at").delete()
         }
+        if (!recovery.onlineUpdateCommit) SnapshotFs.deletePathStrict(File(context.filesDir, ONLINE_SNAPSHOT_NAME))
         SnapshotTransaction.finish(context.filesDir)
         if (recovery.onlineUpdateCommit) onlineUpdateActive.set(false)
         Log.w(TAG, "interrupted refresh completed (runtime was already activated)")
@@ -1197,7 +1255,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     if (isLegacyPublicLayout(dshData, privateDsh)) {
       try {
         reverseMigrate(dshData, privateDsh)
-        privateMarker.writeText("private")
+        AtomicFileReplace.writeText(privateMarker, "private")
         provisionPublicRepo(PublicRepoProvision.TRIGGER_ENGINE_START)
         Log.i(TAG, "dshdata reverse migration done -> " + privateDsh.absolutePath)
       } catch (t: Throwable) {
@@ -1235,29 +1293,12 @@ class EngineManager(private val context: Context, private val pickToken: String?
     for (name in listOf("sessions", "storages", "attachments")) {
       reverseMigrateDir(File(privateDsh, name), File(dshData, name))
     }
-    for (profile in listOf("web", "headless")) {
-      for (name in listOf("cordis.yml", "cordis.patch.yml")) {
-        reverseMigrateFile(
-          File(privateDsh, "profiles/$profile/$name"),
-          File(dshData, "profiles/$profile/$name"),
-        )
-      }
-    }
-    reverseMigrateFile(File(privateDsh, "settings.yaml"), File(dshData, "settings.yaml"))
-
-    // Clean up stale public data (conflicts were renamed *.public-backup, so they're untouched).
-    val removedPaths = mutableListOf<String>()
-    for (name in listOf("sessions", "storages", "attachments", "profiles", "settings.yaml", ".migrated-from")) {
-      val f = File(dshData, name)
-      if (f.exists()) {
-        removedPaths += f.absolutePath
-        // 审查 I-9：`deleteRecursively` 的 walkBottomUp 用 File.isDirectory 判目录，**跟随符号链接**
-        // ⇒ 用户数据树里若有一条指向别处的链，删除会穿过去。一律走项目既有的 NOFOLLOW 原语。
-        SnapshotFs.deletePath(f)
-        if (SnapshotFs.exists(f)) {
-          throw java.io.IOException("failed to delete public path " + f.absolutePath)
-        }
-      }
+    val removedPaths = ReverseMigration.migrateKnownFiles(privateDsh, dshData)
+    val retained = File(dshData, "profiles").listFiles()?.filter {
+      !it.isDirectory || isSymlink(it) || it.list()?.isNotEmpty() != false
+    }.orEmpty()
+    if (retained.isNotEmpty()) {
+      Log.w(TAG, "unmigrated public profiles retained: " + retained.joinToString(limit = 20) { it.name })
     }
     // Tell MediaScanner the old public subdirs are gone, clearing the fake video entries it indexed.
     if (removedPaths.isNotEmpty()) {
@@ -1275,35 +1316,6 @@ class EngineManager(private val context: Context, private val pickToken: String?
       Files.delete(privateDir.toPath())
     }
     ReverseMigration.migrateDir(privateDir, publicDir)
-  }
-
-  /** File-level reverse migration: drop the private symlink, copy the public file back, then delete the public source. */
-  private fun reverseMigrateFile(privateFile: File, publicFile: File) {
-    if (isSymlink(privateFile)) {
-      Files.delete(privateFile.toPath())
-    }
-    if (!publicFile.isFile) return
-    if (privateFile.exists()) {
-      if (privateFile.length() > 0) {
-        // The public file is the post-migration active copy (settings/profiles); the public one wins,
-        // and the stale private entity is kept as a backup rather than silently deleted.
-        val backup = uniquePrivateBackup(privateFile)
-        if (!privateFile.renameTo(backup)) {
-          throw java.io.IOException("failed to backup private file " + privateFile.absolutePath)
-        }
-        Log.w(TAG, "private file backed up as " + backup.absolutePath)
-      } else {
-        privateFile.delete()
-      }
-    }
-    privateFile.parentFile?.mkdirs()
-    publicFile.copyTo(privateFile, overwrite = true)
-    if (privateFile.length() != publicFile.length()) {
-      throw java.io.IOException("copy verification failed for " + publicFile.absolutePath)
-    }
-    if (!publicFile.delete()) {
-      throw java.io.IOException("failed to delete public source " + publicFile.absolutePath)
-    }
   }
 
   /** 供给结果落点（**私有目录**：公共目录刚建失败时往它里面写结果必然也失败）。 */
@@ -1428,16 +1440,6 @@ class EngineManager(private val context: Context, private val pickToken: String?
 
   private fun isSymlink(file: File): Boolean = Files.isSymbolicLink(file.toPath())
 
-  private fun uniquePrivateBackup(privateFile: File): File {
-    var candidate = File(privateFile.parentFile, privateFile.name + ".private-backup")
-    var i = 1
-    while (candidate.exists()) {
-      candidate = File(privateFile.parentFile, privateFile.name + ".private-backup-" + i)
-      i++
-    }
-    return candidate
-  }
-
   /**
    * Runtime patches: overlay fix files from assets/patched onto the corresponding snapshot
    * locations (idempotent). Overlayed fixes (all marked by a sentinel string in the target file,
@@ -1553,6 +1555,16 @@ class EngineManager(private val context: Context, private val pickToken: String?
     watchdogMayRestart: () -> Boolean = { true },
   ): EngineStartOutcome {
     if (!watchdogMayRestart()) return EngineStartOutcome.DEFERRED_WATCHDOG
+    return runSingleEngineLaunch(transactionStateLock, STARTING, snapshotRefreshing) {
+      startEngineGuarded(port, force, watchdogMayRestart)
+    }
+  }
+
+  private fun startEngineGuarded(
+    port: Int,
+    force: Boolean,
+    watchdogMayRestart: () -> Boolean,
+  ): EngineStartOutcome {
     // 独立评审 6(a)：每次进入先**清掉上一次的拒启结论**，让「有码」严格等价于「本次就是被
     // 闸门 A 拒的」。旧实现只在**通过**闸门 A 时清码，于是闸门 A 之前的那几条 return false
     // （打包指纹不可用 / termux-exec 预载库缺失）会把**上一次**的 live-runtime 码与确诊项留下
@@ -1582,15 +1594,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
       LogCollector.writeBootFail(context, record.first, record.second)
       return EngineStartOutcome.REFUSED
     }
-    // 启动时按系统语言落一次具体 locale：「跟随系统」不再是设置页里的可见选项。
-    // 非中文一律 en（zh / zh-CN / zh-HK / zh-TW 等 zh-* 都算中文）；显式选过语言的用户
-    // 由 dshLocale 的 mode 分支返回自己的选择，这里不会覆盖。
-    AppLanguage.syncDshLocale(context)
     snapshotFingerprintProblem()?.let { problem ->
       return refuse(REFUSAL_RUNTIME_UNAVAILABLE, problem.failureCode + ": " + problem.detail)
     }
-    // 快照刷新进行中禁止拉起（看门狗旁路闸门）：主流程刷新完成后自会启动；期间拉起只会
-    // 起在半新半旧的运行时上。返回 true = 「无需再启动」（与冷却窗语义一致，5s 后看门狗复检）。
+    // Recheck inside the guard before any write to the live tree.
     if (EngineManager.snapshotRefreshing.get()) {
       // issue #684：这里**没有** spawn，所以不能回「已发起」。旧实现返回 true，调用方的存活
       // 判据立刻为假（STARTING 未置位 + 无子进程），把 8-12 分钟的正常刷新误判成
@@ -1598,6 +1605,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
       LogCollector.log(TAG, "engine start deferred (snapshot refresh in progress)")
       return EngineStartOutcome.DEFERRED_REFRESHING
     }
+    if (snapshotRecoveryBlocksRuntime()) {
+      return refuse(REFUSAL_RUNTIME_UNAVAILABLE, "运行时快照事务尚未完成，暂不启动引擎")
+    }
+    AppLanguage.syncDshLocale(context)
     // LD_PRELOAD depends on the snapshot's termux-exec lib: when missing, every child exec fails,
     // and combined with the cooldown window that means a silent 90s engine outage — assert explicitly
     // before starting and fail loudly if absent.
@@ -1685,28 +1696,22 @@ class EngineManager(private val context: Context, private val pickToken: String?
     val restartForHardBundleRepair = hardBundleRepair.changed || legacyPinsRepaired
     // 通过闸门 A：码与确诊项已在入口清过（见函数头注释），此处无需重复。
     // 取证字段**刻意不清**：它是只增的现场记录，供诊断包读取。
-    val now = System.currentTimeMillis()
-    // Process-level CAS: only one concurrent call really starts (device-measured EADDRINUSE double-start).
-    // 另一路已经进入 spawn 段：对本次调用而言「无需再启动」，但仍属已发起（有进程在起）。
-    if (!STARTING.compareAndSet(false, true)) return EngineStartOutcome.STARTED
     // A tracked child proves exactly whether another manager is cold-booting.
     // If it has exited, a caller may retry immediately; deferring on a timestamp
     // alone turns a real early crash into a 90-second outage.
-    val withinCooldown = now - EngineManager.lastStartAttemptAt < START_COOLDOWN_MS
+    val withinCooldown = bootAgeMs() < START_COOLDOWN_MS
     val availability = probeAvailability(1_000)
     val managedProcessAlive = engineProcess?.isAlive == true
     lastAvailability = availability
     var bindPort = if (availability == EngineProbe.EngineAvailability.PORT_FOREIGN) 0 else port
     val engineUsable = availability == EngineProbe.EngineAvailability.OUR_PROCESS ||
       availability == EngineProbe.EngineAvailability.OUR_HTTP
-    val degradedHttp = engineUsable && WatchdogV2.degradedHttpTripped()
+    val degradedHttp = engineUsable && WatchdogV2.degradedRestartAllowed()
     if (!force && !restartForHardBundleRepair && engineUsable && !degradedHttp) {
-      STARTING.set(false)
       LogCollector.log(TAG, "engine start skipped (existing engine usable: " + availability + ")")
       return EngineStartOutcome.STARTED
     }
     if ((force || restartForHardBundleRepair || degradedHttp) && availability == EngineProbe.EngineAvailability.OUR_HTTP && !managedProcessAlive) {
-      STARTING.set(false)
       return refuse(null, "引擎 HTTP 响应可归属，但本壳没有可安全停止的子进程句柄；拒绝盲目重启")
     }
     if (withinCooldown) {
@@ -1722,18 +1727,17 @@ class EngineManager(private val context: Context, private val pickToken: String?
       val ownedLiveToken = sharedEngineInstanceToken.takeIf { engineProcess?.isAlive == true }
       if (!reapOlderGenerations(ownedLiveToken)) {
         lastStartRefusal = "上一代引擎的 guest 进程未能确认清理；拒绝启动新引擎"
-        STARTING.set(false)
         return refuse(null, lastStartRefusal ?: "引擎启动被拒绝")
       }
       // Ownership reaping can block. Recheck the automatic caller before replacing the child.
       if (!watchdogMayRestart()) return EngineStartOutcome.DEFERRED_WATCHDOG
       // 只停止持有句柄的本壳子进程；未归属监听器绝不通过名称匹配清理。
-      if (managedProcessAlive && !killExistingEngine()) {
-        if (engineProcess?.isAlive == true) {
-          return refuse(null, "本壳旧引擎未停止，拒绝重复启动")
+      if (managedProcessAlive) {
+        when (killExistingEngine()) {
+          ReplacementStop.CLEAN -> Unit
+          ReplacementStop.PORT_BUSY -> bindPort = 0
+          ReplacementStop.UNSETTLED -> return refuse(null, lastStartRefusal ?: "本壳旧引擎未安全停止，拒绝重复启动")
         }
-        // The owned child exited but another listener won the old port. Never touch it.
-        bindPort = 0
       }
       // ── 审计 §6.1 同批：spawn 前串行前置的**分段耗时探针** ────────────────────────────
       // 审计原文（§6.1 落地批次第 8 项）要求「先把各步耗时打出来，再决定是否并行化」。
@@ -1871,7 +1875,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
         return refuse(null, "引擎进程在监听前退出，请查看本轮 engine.log")
       }
       // The cooldown is written only after a real start: failure paths don't consume the window (retry is immediate).
-      EngineManager.lastStartAttemptAt = now
+      EngineManager.lastStartAttemptAt = System.currentTimeMillis()
       engineStopped = false
       lastStopNote = null
       LogCollector.log(TAG, "engine started")
@@ -1891,8 +1895,6 @@ class EngineManager(private val context: Context, private val pickToken: String?
         t,
       )
       EngineStartOutcome.REFUSED
-    } finally {
-      STARTING.set(false)
     }
   }
 
@@ -2023,10 +2025,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
    */
   private fun watchEngineListen() {
     Thread {
-      val deadline = System.currentTimeMillis() + LISTEN_WATCH_WINDOW_MS
+      val deadline = android.os.SystemClock.elapsedRealtime() + LISTEN_WATCH_WINDOW_MS
       var attempt = 0
       while (true) {
-        val remaining = deadline - System.currentTimeMillis()
+        val remaining = deadline - android.os.SystemClock.elapsedRealtime()
         if (remaining <= 0L) return@Thread
         val connectTimeoutMs = minOf(LISTEN_PROBE_CONNECT_TIMEOUT_MS, remaining).toInt()
         if (EngineProbe.portReachable(connectTimeoutMs)) {
@@ -2548,7 +2550,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       val domain = captureDomainForStop(stopper, token)
       // No snapshot = no attribution authority: signalling now could strand guests
       // with nothing left to identify them. Abort before anything is sent.
-      if (held != null && domain == null) {
+      if (held != null && (domain == null || token.isNullOrBlank())) {
         lastStopNote = "engine stop aborted: guest domain unknown (/proc unreadable); handle kept"
         return@synchronized false
       }
@@ -2587,7 +2589,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       if (!outcome.exited) {
         // Keep the handle: a wedged host must not become an invisible orphan.
         lastStopNote = "engine did not exit within the shutdown grace; handle retained"
-        LogCollector.log(TAG, "engine stop FAILED: still alive after SIGTERM+SIGKILL (pid kept)")
+        LogCollector.log(TAG, "engine stop incomplete: host still alive (pid kept, forced=" + outcome.forced + ")")
         return@synchronized false
       }
       engineProcess = null
@@ -2617,17 +2619,17 @@ class EngineManager(private val context: Context, private val pickToken: String?
    * instruction later. Bounded so shutdown never hangs behind a long refresh.
    */
   private fun acquireStartGuardForStop(budgetMs: Long): Boolean {
-    var waited = 0L
+    val deadline = android.os.SystemClock.elapsedRealtime() + budgetMs
     while (true) {
       if (STARTING.compareAndSet(false, true)) return true
-      if (waited >= budgetMs) return false
+      val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+      if (remaining <= 0) return false
       try {
-        Thread.sleep(STOP_START_STEP_MS)
+        Thread.sleep(minOf(STOP_START_STEP_MS, remaining))
       } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
         return false
       }
-      waited += STOP_START_STEP_MS
     }
   }
 
@@ -2650,8 +2652,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
   fun probeAvailability(timeoutMs: Int = 1_000): EngineProbe.EngineAvailability {
     val held = engineProcess
     if (held != null && !held.isAlive) {
-      engineProcess = null
-      EngineEndpoint.invalidate()
+      retireExitedHandle(held)
     }
     val managedAlive = engineProcess?.isAlive == true
     val tokenLine = runCatching { EngineAuth.tokenFromLog(context) != null }.getOrDefault(false)
@@ -2665,6 +2666,18 @@ class EngineManager(private val context: Context, private val pickToken: String?
 
   /** Stop only this process-owned child; an inferred HTTP listener is never kill authority. */
   fun stopOwnedEngine(): Boolean {
+    // Do not wait behind a replacement and then stop its new child.
+    synchronized(transactionStateLock) {
+      if (snapshotRefreshing.get() || !STARTING.compareAndSet(false, true)) return false
+    }
+    return try {
+      stopOwnedEngineGuarded()
+    } finally {
+      STARTING.set(false)
+    }
+  }
+
+  private fun stopOwnedEngineGuarded(): Boolean {
     val availability = probeAvailability(500)
     val trackedAlive = engineProcess?.isAlive == true
     if (availability == EngineProbe.EngineAvailability.PORT_FOREIGN ||
@@ -2673,9 +2686,9 @@ class EngineManager(private val context: Context, private val pickToken: String?
       LogCollector.log(TAG, "stop refused (unowned listener: " + availability + ")")
       return false
     }
-    if (!trackedAlive) return !EngineProbe.portReachable(250)
+    if (!trackedAlive) return !EngineProbe.portReachable(250) && reapOlderGenerations(null)
     if (!EngineProbe.canStopTrackedEngine(availability, trackedAlive)) return false
-    return killExistingEngine()
+    return killExistingEngine() == ReplacementStop.CLEAN
   }
 
   /**
@@ -2686,8 +2699,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
     val held = engineProcess
     if (held != null && held.isAlive) return true
     if (held != null && !held.isAlive) {
-      engineProcess = null
-      EngineEndpoint.invalidate()
+      retireExitedHandle(held)
     }
     if (held == null) {
       // 句柄丢失（看门狗曾被 fork 或孤儿）：以端口可达性兜底判定。
@@ -2713,51 +2725,33 @@ class EngineManager(private val context: Context, private val pickToken: String?
     processAlive = { engineProcessAlive() },
   )
 
-  /**
-   * Terminate only the tracked child process. We intentionally do not use pkill: a process-name
-   * match cannot prove ownership and could kill an unrelated listener. The port must be observed
-   * released before a caller is allowed to spawn a replacement.
-   */
-  private fun killExistingEngine(): Boolean {
-    val held = engineProcess
-    if (held == null && EngineProbe.portReachable(250)) {
-      LogCollector.log(TAG, "killExistingEngine refused: reachable port has no tracked child")
-      return false
+  private enum class ReplacementStop { CLEAN, PORT_BUSY, UNSETTLED }
+
+  /** Only a proven-clean host and guest domain permits a different listener to win the port. */
+  private fun killExistingEngine(): ReplacementStop {
+    val held = engineProcess ?: return ReplacementStop.UNSETTLED
+    val token = sharedEngineInstanceToken
+    val oldPort = EngineEndpoint.port
+    val stopper = OwnedEngineStop()
+    val domain = captureDomainForStop(stopper, token)
+    if (domain == null || token.isNullOrBlank() || !persistDomain(token, domain)) {
+      lastStartRefusal = "上一代引擎的 guest 进程归属无法确认或记录，保留句柄并拒绝重启"
+      return ReplacementStop.UNSETTLED
     }
-    if (held != null) {
-      val token = sharedEngineInstanceToken
-      // Same bounded policy as manual stop: grace for the host's orderly shutdown, then force,
-      // and never release the handle before it has really exited.
-      val stopper = OwnedEngineStop()
-      val domain = captureDomainForStop(stopper, token)
-      if (domain != null && !token.isNullOrBlank()) {
-        if (!persistDomain(token, domain)) {
-          lastStartRefusal = "上一代引擎的 guest 记录无法落盘；拒绝停止与重启"
-          return false
-        }
-      }
-      val outcome = stopper.stopTracked(held.asOwnedStopHandle())
-      if (!outcome.exited) {
-        lastStartRefusal = "本壳旧引擎未在关闭宽限内退出，拒绝重复启动（保留句柄）"
-        LogCollector.log(TAG, "killExistingEngine: tracked child still alive; refusing a second spawn")
-        return false
-      }
-      engineProcess = null
-      EngineEndpoint.invalidate()
-      if (outcome.forced) LogCollector.log(TAG, "killExistingEngine: grace expired, forced SIGKILL")
-      // A dirty domain must block the new spawn: restarting on top of live guest
-      // processes is exactly the double-engine state this path exists to prevent.
-      if (!reapGeneration(stopper, token, domain, "restart")) {
-        lastStartRefusal = lastStopNote ?: "上一代引擎的 guest 进程未确认退出；拒绝启动新引擎"
-        return false
-      }
+    val outcome = stopper.stopTracked(held.asOwnedStopHandle())
+    if (!outcome.exited) {
+      lastStartRefusal = "本壳旧引擎尚未退出，拒绝重复启动（保留句柄）"
+      return ReplacementStop.UNSETTLED
     }
-    repeat(5) {
-      if (!EngineProbe.portReachable(250)) return true
-      try { Thread.sleep(1_000) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return false }
+    engineProcess = null
+    EngineEndpoint.invalidate()
+    if (outcome.forced) LogCollector.log(TAG, "killExistingEngine: grace expired, forced SIGKILL")
+    if (!reapGeneration(stopper, token, domain, "restart")) {
+      lastStartRefusal = lastStopNote ?: "上一代引擎的 guest 进程未确认退出；拒绝启动新引擎"
+      return ReplacementStop.UNSETTLED
     }
-    LogCollector.log(TAG, "killExistingEngine: " + EngineProbe.ENGINE_AUTHORITY + " remains occupied; refusing spawn")
-    return false
+    // invalidate() made the public endpoint unbound. Check only the captured port, without auth.
+    return if (EngineProbe.localPortReachable(oldPort, 250)) ReplacementStop.PORT_BUSY else ReplacementStop.CLEAN
   }
 
   /** Record the pre-signal domain; a snapshot failure is itself a stop failure. */
@@ -2897,7 +2891,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       // fresh discovery adds anything still carrying this exact token.
       val members = (entry.members + discovery.filter { d -> entry.members.none { it.pid == d.pid } })
       val outcome = try { stopper.reap(members) } catch (_: Throwable) { null }
-      if (outcome == null || !outcome.clean) {
+      if (outcome == null || !outcome.clean || stopper.captureDomain(listOf(entry.token))?.isEmpty() != true) {
         clean = false
         LogCollector.log(TAG, "startup stop settlement incomplete for a previous generation; spawn blocked")
       } else {
@@ -3036,10 +3030,10 @@ class EngineManager(private val context: Context, private val pickToken: String?
       Log.e(TAG, "online update rollback failed; journal and previous runtime retained: " + result.failures.joinToString(", "))
       return false
     }
+    writeFingerprint(marker.priorFingerprint)
+    SnapshotFs.deletePathStrict(File(context.filesDir, ".update-pending"))
+    SnapshotFs.deletePathStrict(File(context.filesDir, ".update-pending-at"))
     SnapshotTransaction.clearMarker(context.filesDir)
-    if (marker.priorFingerprint.isNotEmpty()) writeFingerprint(marker.priorFingerprint)
-    File(context.filesDir, ".update-pending").delete()
-    File(context.filesDir, ".update-pending-at").delete()
     onlineUpdateActive.set(false)
     updateHealthTicks = 0
     return true
@@ -3247,18 +3241,34 @@ class EngineManager(private val context: Context, private val pickToken: String?
         var staleRemoved = 0
         var evicted = 0
         var cachePruneDeferred = false
-        synchronized(transactionStateLock) {
-          val activeGen = CompileCachePolicy.delayedRuntimePruneGeneration(
-            factoryTransactionActive = snapshotRefreshing.get(),
-            onlineUpdateActive = onlineUpdateActive.get(),
-            currentFingerprint = liveFingerprint(),
-          )
-          if (activeGen == null) {
-            cachePruneDeferred = true
-          } else {
-            val cacheRoot = File(dsh, CompileCachePolicy.ROOT_DIR_NAME)
-            staleRemoved = CompileCachePolicy.pruneStaleGenerations(cacheRoot, activeGen)
-            evicted = pruneCompileCacheDir(File(cacheRoot, activeGen))
+        var longestLockMs = 0L
+        fun currentGeneration() = CompileCachePolicy.delayedRuntimePruneGeneration(
+          factoryTransactionActive = snapshotRefreshing.get(),
+          onlineUpdateActive = onlineUpdateActive.get(),
+          currentFingerprint = liveFingerprint(),
+        )
+        val activeGen = synchronized(transactionStateLock) { currentGeneration() }
+        if (activeGen == null) {
+          cachePruneDeferred = true
+        } else {
+          val cacheRoot = File(dsh, CompileCachePolicy.ROOT_DIR_NAME)
+          fun whileCurrent(action: () -> Unit): Boolean = synchronized(transactionStateLock) {
+            val started = android.os.SystemClock.elapsedRealtime()
+            try {
+              if (currentGeneration() != activeGen || SnapshotFs.isSymbolicLink(cacheRoot)) {
+                cachePruneDeferred = true
+                false
+              } else {
+                action()
+                true
+              }
+            } finally {
+              longestLockMs = maxOf(longestLockMs, android.os.SystemClock.elapsedRealtime() - started)
+            }
+          }
+          staleRemoved = CompileCachePolicy.pruneStaleGenerations(cacheRoot, activeGen, ::whileCurrent)
+          if (!cachePruneDeferred) {
+            evicted = pruneCompileCacheDir(File(cacheRoot, activeGen), whileCurrent = ::whileCurrent)
           }
         }
         val diagPrivate = pruneDiagnosticsDirs(File(filesDir, "diagnostics"))
@@ -3268,6 +3278,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
             TAG,
             "background runtime budget prune: staleGens=" + staleRemoved +
               " evictedBlobs=" + evicted + " cacheDeferred=" + cachePruneDeferred +
+              " maxCacheLockMs=" + longestLockMs +
               " diagPrivate=" + diagPrivate + " diagShared=" + diagShared,
           )
         }
@@ -3364,6 +3375,7 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
     /** Process handle shared by every EngineManager in the application process. */
     @Volatile
     private var sharedEngineProcess: Process? = null
+    private val handleLock = Any()
 
     /** Process-level start CAS: visible across EngineManager instances (double-start race guard). */
     val STARTING = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -3383,6 +3395,10 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
     }
 
     @Volatile private var sharedEngineSpawnedAt = -1L
+    internal fun bootAgeMs(now: Long = android.os.SystemClock.elapsedRealtime()): Long {
+      val start = sharedEngineSpawnedAt
+      return if (start < 0L || lastStartAttemptAt == 0L) Long.MAX_VALUE else (now - start).coerceAtLeast(0L)
+    }
     private val foregroundBootWatchdog = ForegroundBootWatchdogWindow()
 
     internal fun observeForegroundBoot(owner: Any, child: String, untilMs: Long, current: () -> Boolean) {
@@ -3437,7 +3453,7 @@ android_ui_input 是唯一文本输入工具，可指定 ref 或使用当前焦�
     /** 上次残留目录既删不掉也移不开（D-1 的另一条静默 return false）。 */
     private const val CODE_STAGE_RESIDUE = "snapshot-stage-residue"
 
-    /** Last real start time (epoch ms); the watchdog cooldown-window baseline. */
+    /** Wall-clock launch id for persisted reports. Cooldowns use [bootAgeMs]. */
     @Volatile
     var lastStartAttemptAt: Long = 0
 
@@ -3969,28 +3985,40 @@ internal fun pruneDiagnosticsDirs(
 internal fun pruneCompileCacheDir(
   cacheDir: File,
   maxBytes: Long = COMPILE_CACHE_MAX_BYTES,
+  whileCurrent: (() -> Unit) -> Boolean = { action -> action(); true },
 ): Int {
   if (!cacheDir.isDirectory || SnapshotFs.isSymbolicLink(cacheDir)) return 0
-  val files = ArrayList<File>()
+  data class Blob(val file: File, val length: Long, val modified: Long)
+  val files = ArrayList<Blob>()
   fun collect(dir: File) {
     for (child in dir.listFiles() ?: return) {
       if (SnapshotFs.isSymbolicLink(child)) continue
       if (child.isDirectory) collect(child)
-      else if (child.isFile) files += child
+      else if (child.isFile) files += Blob(child, child.length(), child.lastModified())
     }
   }
   collect(cacheDir)
-  var totalBytes = files.sumOf { it.length() }
+  var totalBytes = files.sumOf { it.length }
   if (totalBytes <= maxBytes) return 0
-  files.sortWith(compareBy<File> { it.lastModified() }.thenBy { it.absolutePath })
+  files.sortWith(compareBy<Blob> { it.modified }.thenBy { it.file.absolutePath })
   var removed = 0
-  for (f in files) {
-    if (totalBytes <= maxBytes) break
-    val len = f.length()
-    if (f.delete()) {
-      totalBytes -= len
-      removed += 1
+  // 列举、统计和排序在锁外完成。分小批复核所有权与元数据，换代即停。
+  var index = 0
+  while (index < files.size && totalBytes > maxBytes) {
+    val end = minOf(files.size, index + 8)
+    val current = whileCurrent {
+      if (SnapshotFs.isSymbolicLink(cacheDir)) return@whileCurrent
+      while (index < end && totalBytes > maxBytes) {
+        val blob = files[index++]
+        val f = blob.file
+        if (!SnapshotFs.isSymbolicLink(f) && f.lastModified() == blob.modified &&
+          f.length() == blob.length && f.isFile && f.delete()) {
+          totalBytes -= blob.length
+          removed += 1
+        }
+      }
     }
+    if (!current || index < end) break
   }
   return removed
 }

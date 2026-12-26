@@ -242,7 +242,6 @@ export class ComposerPopupGuard {
   })
   private lastImeInset = ''
   private lastPageImeOverlap = 0
-  private lastImeLayout = ''
   /** Open popup count from the last apply(); 0 short-circuits viewport-driven passes. */
   private openPopups = 0
   private frame: number | null = null
@@ -254,14 +253,11 @@ export class ComposerPopupGuard {
     this.mutationObserver.observe(document.body, {
       childList: true,
       subtree: true,
-      attributes: true,
-      attributeFilter: ['data-dsh-ime-motion'],
     })
     // Some WebViews keep visualViewport unchanged while the shell moves the
     // composer through its IME CSS inset. Observe that input, never our styles.
     this.lastImeInset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
     this.lastPageImeOverlap = pageImeOverlap()
-    this.lastImeLayout = document.documentElement.style.getPropertyValue('--dsh-page-ime-layout')
     this.mutationObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     window.addEventListener('resize', this.onViewportChange)
     window.addEventListener('scroll', this.onViewportChange, true)
@@ -292,13 +288,6 @@ export class ComposerPopupGuard {
 
   private apply(): void {
     const card = document.querySelector<HTMLElement>('[data-composer-card]')
-    // 0.14.2 P4: [data-dsh-mobile-topbar] is gone, so the clamp measures the real
-    // top chrome instead — upstream's own header. Without this the upward caps
-    // would loosen by the header's whole height and menus would run up under it.
-    // Fallback chain: the header's own element, then the legacy band (still present
-    // on a shell that has not picked this change up), then 0.
-    const topbar = headerTopChrome()
-      ?? document.querySelector<HTMLElement>('[data-dsh-mobile-topbar]')
     if (card === null) {
       this.openPopups = 0
       this.clear()
@@ -326,6 +315,13 @@ export class ComposerPopupGuard {
       return
     }
 
+    // 0.14.2 P4: [data-dsh-mobile-topbar] is gone, so the clamp measures the real
+    // top chrome instead — upstream's own header. Without this the upward caps
+    // would loosen by the header's whole height and menus would run up under it.
+    // Fallback chain: the header's own element, then the legacy band (still present
+    // on a shell that has not picked this change up), then 0.
+    const topbar = headerTopChrome()
+      ?? document.querySelector<HTMLElement>('[data-dsh-mobile-topbar]')
     const viewportWidth = document.documentElement.clientWidth
     const phoneForm = document.documentElement.hasAttribute('data-dsh-mobile-form')
     const android = window.androidBridge !== undefined
@@ -458,20 +454,17 @@ export class ComposerPopupGuard {
   }
 
   private isRelevantMutation(record: MutationRecord): boolean {
-    // Closing commits layout before the transform ends. Its removal can move
-    // the composer without another resize or inset change.
-    if (record.attributeName === 'data-dsh-ime-motion') return this.openPopups > 0
     if (record.type === 'attributes' && record.target === document.documentElement) {
       const inset = document.documentElement.style.getPropertyValue('--dsh-android-ime-bottom')
       const overlap = pageImeOverlap()
-      const layout = document.documentElement.style.getPropertyValue('--dsh-page-ime-layout')
-      if (inset === this.lastImeInset && overlap === this.lastPageImeOverlap && layout === this.lastImeLayout) return false
+      if (inset === this.lastImeInset && overlap === this.lastPageImeOverlap) return false
       this.lastImeInset = inset
       this.lastPageImeOverlap = overlap
-      this.lastImeLayout = layout
-      return true
+      return this.openPopups > 0
     }
-    if (record.target instanceof Element && record.target.closest('[data-composer-card]') !== null) return true
+    // Text edits and caret markers cannot open a menu. New popup subtrees
+    // and removals below are still relevant even with no previous popup.
+    if (this.openPopups > 0 && record.target instanceof Element && record.target.closest('[data-composer-card]') !== null) return true
     return [...record.addedNodes, ...record.removedNodes].some(node => {
       if (!(node instanceof Element)) return false
       return node.matches('[data-composer-card], [role="listbox"], [role="menu"], [role="group"][data-menu-material="translucent"], [data-dsh-mobile-model-menu]') ||

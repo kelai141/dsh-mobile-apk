@@ -194,7 +194,11 @@ class CallSiteContractTest {
    */
   @Test
   fun startSwitchesToStartingBeforeTheWorkerThread() {
-    val body = memberBody(codeOnly(source("EngineStartFlow.kt")), "fun start(")
+    val flow = codeOnly(source("EngineStartFlow.kt"))
+    val entry = memberBody(flow, "fun start(")
+    assertTrue(entry.contains("flowOwnership.launchWorker(token) { launchStartupWorker(token) }"))
+    assertTrue(entry.indexOf("android.os.Looper.getMainLooper()") in 0 until entry.indexOf("flowOwnership.begin(entry)"))
+    val body = memberBody(flow, "private fun launchStartupWorker(")
     val phaseAt = body.indexOf("applyGuidePhase(GuidePhase.Starting")
     val workerAt = body.indexOf("val caller = Thread {")
     assertTrue("相位切换必须存在（启动即有反馈）", phaseAt >= 0)
@@ -827,7 +831,15 @@ class BootDiagnosticsContractTest {
     )
     // 真源表达式：先停、再启；且停止失败不得继续 spawn。
     val flow = codeOnly(source("EngineStartFlow.kt"))
-    val body = memberBody(flow, "private fun performSafeModeRestart()")
+    val body = memberBody(flow, "private fun performSafeModeRestart(token:")
+    assertTrue(tail.indexOf("Thread {") in 0 until tail.indexOf("SafeMode.readFailureContext("))
+    assertTrue(tail.indexOf("Thread {") in 0 until tail.indexOf("SafeMode.enter("))
+    assertTrue(tail.indexOf("activity.runOnUiThread {", tail.indexOf("SafeMode.enter(")) in 0 until tail.indexOf("SafeMode.copyToClipboard("))
+    val handoff = body.substringAfter("engine.clearRefreshLedger()")
+    assertTrue(handoff.indexOf("activity.runOnUiThread {") in 0 until handoff.indexOf("activity.startEngineFlow("))
+    assertTrue(handoff.indexOf("if (!safeModeCurrent(token))") in 0 until handoff.indexOf("activity.startEngineFlow("))
+    assertTrue(flow.substringAfter("internal fun beginSafeModeWork(").substringBefore("internal fun finishSafeModeWork(")
+      .contains("RepairState.required(activity)"))
     assertTrue(
       "D3：必须先调用 stopOwnedEngine()（只停本壳持有句柄的子进程）",
       body.contains("engine.stopOwnedEngine()"),
@@ -877,7 +889,7 @@ class BootDiagnosticsContractTest {
     )
     assertTrue(
       "D3：线程体必须是独立的 performSafeModeRestart()，不在 UI 线程上直接执行",
-      entry.contains("performSafeModeRestart()"),
+      entry.contains("performSafeModeRestart(token)"),
     )
     assertFalse(
       "D3：入口方法本身不得直接调用阻塞的 liveRuntimeComplete()/stopOwnedEngine()",

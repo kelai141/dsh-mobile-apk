@@ -31,7 +31,8 @@ object LogCollector {
   private const val MAX_ENGINE_CHUNK = 256 * 1024
 
   private var executor: ScheduledExecutorService? = null
-  private var appContext: Context? = null
+  @Volatile private var appContext: Context? = null
+  private val events = LogEventBuffer()
 
   /** 事件写盘专用单线程执行器（0.13.8 #174：log() 曾同步 appendText——FileIncoming 来件
    *  管线与 MainActivity 通知链都在主线程调它，磁盘慢时直接卡首帧）。FIFO 保序；daemon。 */
@@ -413,7 +414,7 @@ object LogCollector {
       RandomAccessFile(f, "r").use { raf ->
         val start = if (probeThreshold > raf.length()) 0L else probeThreshold
         raf.seek(start)
-        val size = (raf.length() - start).toInt().coerceAtMost(MAX_ENGINE_CHUNK)
+        val size = (raf.length() - start).coerceIn(0L, MAX_ENGINE_CHUNK.toLong()).toInt()
         if (size <= 0) return ""
         val buf = ByteArray(size)
         val n = raf.read(buf)
@@ -998,12 +999,14 @@ object LogCollector {
    */
   fun log(tag: String, message: String) {
     val ctx = appContext ?: return
-    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+    if (!events.offer(System.currentTimeMillis(), tag, message)) return
     logExecutor.execute {
-      try {
-        appendToDayFile(ctx, "$ts $tag: $message\n")
-      } catch (t: Throwable) {
-        Log.w(TAG, "event log write failed: " + (t.message ?: t.javaClass.simpleName))
+      events.drain { text ->
+        try {
+          appendToDayFile(ctx, text)
+        } catch (t: Throwable) {
+          Log.w(TAG, "event log write failed: " + (t.message ?: t.javaClass.simpleName))
+        }
       }
     }
   }
@@ -1079,7 +1082,7 @@ object LogCollector {
       RandomAccessFile(f, "r").use { raf ->
         if (engineLogOffset > raf.length()) engineLogOffset = 0 // file was rotated/truncated
         raf.seek(engineLogOffset)
-        val size = (raf.length() - engineLogOffset).toInt().coerceAtMost(MAX_ENGINE_CHUNK)
+        val size = (raf.length() - engineLogOffset).coerceIn(0L, MAX_ENGINE_CHUNK.toLong()).toInt()
         val buf = ByteArray(size)
         val n = raf.read(buf)
         engineLogOffset = raf.filePointer

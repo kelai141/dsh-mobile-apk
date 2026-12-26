@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Log
@@ -83,8 +82,7 @@ class MainActivity : ComponentActivity() {
   private var webSystemTopInset = 0
   private var webImeBottomInset = 0
   private var webImeLayoutInset = 0
-  private var webImeTargetInset: Int? = null
-  private var webImeTransitionMs = 0L
+  private var lastWebInsetsScript: String? = null
   /** apk #182-2：横屏 + 侧边挖孔（short edge = 左右）时页面需要左右 inset 才能避让。 */
   private var webSystemLeftInset = 0
   private var fullScreenDisplay = false
@@ -794,18 +792,6 @@ class MainActivity : ComponentActivity() {
     val imeType = WindowInsetsCompat.Type.ime()
     val imeAnimations = mutableSetOf<WindowInsetsAnimationCompat>()
     var lastImeBottom = 0
-    var lastImeTargetBottom = 0
-    fun updateWebImeTarget(bottom: Int, durationMs: Long = 0) {
-      if (Build.VERSION.SDK_INT < 30) return
-      lastImeTargetBottom = bottom
-      val target = pxToCssPx(imeLayout.overlap(bottom), resources.displayMetrics.density)
-      if (webImeTargetInset == target) return
-      webImeTargetInset = target
-      val scale = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        .takeIf { it.isFinite() && it >= 0f } ?: 1f
-      webImeTransitionMs = ((if (durationMs < 0) 200L else durationMs) * scale).toLong()
-      scheduleWebInsetsPush()
-    }
     fun updateWebIme(bottom: Int) {
       lastImeBottom = bottom
       val density = resources.displayMetrics.density
@@ -820,7 +806,6 @@ class MainActivity : ComponentActivity() {
       if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
         imeLayout.refreshWindowBounds()
         updateWebIme(lastImeBottom)
-        updateWebImeTarget(lastImeTargetBottom, imeAnimations.lastOrNull()?.durationMillis ?: 0)
       }
     }
     // The DOM frame handles the overlap. Keep Chromium from applying it a second time.
@@ -845,10 +830,9 @@ class MainActivity : ComponentActivity() {
       // #182-2：左右同样取系统栏与挖孔的较大者（横屏且侧边挖孔时 cutout.left/right > 0）。
       webSystemLeftInset = edge(bars.left, cutout.left)
       webSystemRightInset = edge(bars.right, cutout.right)
-      // onApply receives the destination before the first animation frame.
-      // Send that destination once so Chromium can interpolate even when IME samples arrive late.
-      updateWebImeTarget(ime, imeAnimations.lastOrNull()?.durationMillis ?: 0)
-      if (imeAnimations.isEmpty()) updateWebIme(ime)
+      // Commit the destination once. Forwarding intermediate animation insets
+      // invalidates the entire document style while a long chat is on screen.
+      updateWebIme(ime)
       scheduleWebInsetsPush()
       if (guideViewReady) {
         val gutter = resources.getDimensionPixelSize(R.dimen.ds_guide_gutter)
@@ -871,18 +855,13 @@ class MainActivity : ComponentActivity() {
         override fun onProgress(
           insets: WindowInsetsCompat,
           runningAnimations: MutableList<WindowInsetsAnimationCompat>,
-        ): WindowInsetsCompat {
-          if (runningAnimations.any { it.typeMask and imeType != 0 }) {
-            updateWebIme(insets.getInsets(imeType).bottom)
-          }
-          return insets
-        }
+        ): WindowInsetsCompat = insets
 
         override fun onEnd(animation: WindowInsetsAnimationCompat) {
           if (!imeAnimations.remove(animation) || imeAnimations.isNotEmpty()) return
           val settled = ViewCompat.getRootWindowInsets(root) ?: return
           val ime = settled.getInsets(imeType).bottom
-          updateWebImeTarget(ime, animation.durationMillis)
+          imeLayout.refreshWindowBounds()
           updateWebIme(ime)
         }
       },
@@ -1727,6 +1706,7 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        dirPickerController.onDocumentChanged()
         attachmentDownloads?.reset()
         // #686：主线程镜像顶层帧 URL（桥面门禁在 JavaBridge 线程只读这个字段）。
         trustedTopFrameUrl = url
@@ -2363,11 +2343,11 @@ class MainActivity : ComponentActivity() {
     webInsetsPushScheduled = true
     webView.post {
       webInsetsPushScheduled = false
-      pushWebInsets()
+      pushWebInsets(force = false)
     }
   }
 
-  private fun pushWebInsets(view: WebView = webView) {
+  private fun pushWebInsets(view: WebView = webView, force: Boolean = true) {
     if (!pageUiActive || view !== webView) return
     try {
       val insetsScript =
@@ -2376,9 +2356,8 @@ class MainActivity : ComponentActivity() {
           "px';var navbar='" + webNavBarBottomInset +
           "px';var ime='" + webImeBottomInset +
           "px';var overlap='" + webImeLayoutInset +
-          "px';var target=" + (webImeTargetInset?.let { "'${it}px'" } ?: "null") +
-          ";var duration='" + webImeTransitionMs +
-          "ms';var left='" + webSystemLeftInset +
+          "px';var target=" + (if (Build.VERSION.SDK_INT >= 30) "overlap" else "null") +
+          ";var left='" + webSystemLeftInset +
           "px';var right='" + webSystemRightInset +
           "px';var style=root.style;function set(name,value){" +
           "if(style.getPropertyValue(name)!==value)style.setProperty(name,value);}" +
@@ -2390,12 +2369,16 @@ class MainActivity : ComponentActivity() {
           "var changed=style.getPropertyValue('--dsh-android-page-ime-overlap')!==overlap;" +
           "set('--dsh-android-page-ime-overlap',overlap);" +
           "if(target!==null&&style.getPropertyValue('--dsh-android-page-ime-target')!==target){" +
-          "set('--dsh-android-page-ime-duration',duration);set('--dsh-android-page-ime-target',target);" +
+          "set('--dsh-android-page-ime-duration','0ms');set('--dsh-android-page-ime-target',target);" +
           "root.setAttribute('data-dsh-ime-transition','');changed=true;}" +
           "if(changed){" +
           "window.dispatchEvent(new Event('dsh-page-ime-change'));}" +
           "})()"
+      // A new document or a foreground restore must receive the current state
+      // even when the physical window has not changed since the last dispatch.
+      if (!force && lastWebInsetsScript == insetsScript) return
       view.evaluateJavascript(insetsScript, null)
+      lastWebInsetsScript = insetsScript
     } catch (_: Exception) {
       // onPageFinished republishes the current insets after navigation.
     }

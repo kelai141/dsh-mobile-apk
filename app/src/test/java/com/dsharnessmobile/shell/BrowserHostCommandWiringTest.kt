@@ -47,7 +47,11 @@ class BrowserHostCommandWiringTest {
   fun legacyProjectionWaitsForTheStartedServiceAndAValidHostSurface() {
     val file = "RemoteRendererHost.kt"
     val connected = body(file, "override fun onServiceConnected(")
-    assertBefore(connected, "it.start(", "bindLatch.countDown()")
+    assertBefore(connected, "val latch = bindLatch", "Thread({")
+    assertBefore(connected, "Thread({", "it.start(")
+    assertBefore(connected, "it.start(", "main.post {")
+    assertBefore(connected, "bindLatch !== latch", "renderer = verified")
+    assertBefore(connected, "renderer = verified", "latch.countDown()")
     val attachHost = body(file, "fun layoutTab(")
     assertBefore(attachHost, "surface.holder.addCallback(", "root.addView(")
     assertTrue(attachHost.contains("root.indexOfChild(chrome) + 1"))
@@ -138,7 +142,7 @@ class BrowserHostCommandWiringTest {
     assertBefore(navigate, "needsRemoteTab && ensureSurface(tab, normalized)", "recordNavigation(normalized)")
     assertTrue(navigate.contains("if (!needsRemoteTab) loadInto(tab, normalized)"))
     val host = body("BrowserHost.kt", "private fun ensureViewFor(")
-    assertTrue(host.contains("rh.renderer?.ensureTab(id, root.windowToken, remoteConfig(tab, size, initialRemoteUrl))"))
+    assertTrue(host.contains("rh.renderer?.ensureTab(id, root.windowToken, remoteConfig(tab, size, initialRemoteUrl, request.expiresAt))"))
     val uiOpen = body("BrowserHost.kt", "private fun dispatchUiOpen(")
     assertTrue(uiOpen.contains("api.openTab(id, token, remoteConfig(tab, size, url))"))
     val ipc = body("BrowserProcessService.kt", "override fun openTab(").substringBefore("override fun retireTab(")

@@ -6,6 +6,8 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.security.MessageDigest
 
 /**
@@ -17,7 +19,7 @@ import java.security.MessageDigest
  *
  * 幂等三层（§5.4.3）：
  *  ① 本地 requestId LRU（同一次点击重复触发只投一次）；
- *  ② 网关对已结算事件的重复应答是 no-op（上游 gateway index.ts:527-529）；
+ *  ② 每条请求发出前先持久化 POSTING，未拿到明确回执转为 UNCONFIRMED，避免依赖网关去重。
  *  ③ 通知侧 pending -> submitted -> settled 状态机（NotifyBridge 收 cancel 帧落 settled）。
  *
  * 落盘格式：files/notify-decisions.ndjson，逐行 JSON 追加；状态变更也追加一行（同 requestId
@@ -79,6 +81,7 @@ object NotifyDecisionQueue {
     SUBMITTED("submitted"),
     SETTLED("settled"),
     FAILED("failed"),
+    POSTING("posting"),
     UNCONFIRMED("unconfirmed"),
     EXPIRED("expired");
     companion object {
@@ -131,9 +134,18 @@ object NotifyDecisionQueue {
     .toString()
 
   fun parse(line: String): Decision? {
-    val j = try { JSONObject(line) } catch (_: Exception) { return null }
-    val id = j.optString("requestId", "")
-    if (id.isEmpty()) return null
+    val j = try {
+      val tokens = org.json.JSONTokener(line)
+      val value = tokens.nextValue() as? JSONObject ?: return null
+      if (tokens.nextClean() != '\u0000') return null
+      value
+    } catch (_: Exception) { return null }
+    for (key in listOf("requestId", "eventId", "kind", "outcome", "state")) {
+      if ((j.opt(key) as? String).isNullOrBlank()) return null
+    }
+    if (j.opt("ts") !is Number || j.opt("attempts") !is Number ||
+      (j.has("waitAttempts") && j.opt("waitAttempts") !is Number)) return null
+    val id = j.getString("requestId")
     return Decision(
       requestId = id,
       eventId = j.optString("eventId", ""),
@@ -189,31 +201,83 @@ object NotifyDecisionQueue {
 
   fun file(context: Context): File = File(context.filesDir, FILE_NAME)
 
+  internal enum class Admission { QUEUED, DUPLICATE, UNAVAILABLE }
+
+  /** Empty, unreadable and corrupt journals have different publication rights. */
+  internal sealed class Journal {
+    class Records(val items: List<Decision>) : Journal()
+    object Unreadable : Journal()
+    object Corrupt : Journal()
+  }
+
   @Synchronized
-  fun enqueue(context: Context, decision: Decision): Boolean {
-    if (!lru.accept(decision.requestId)) {
-      LogCollector.log(TAG, "decision ignored (requestId LRU): " + decision.requestId)
-      return false
+  internal fun readJournal(f: File): Journal {
+    if (Files.notExists(f.toPath())) return Journal.Records(emptyList())
+    val entries = LinkedHashMap<String, Decision>()
+    try {
+      Files.newBufferedReader(f.toPath(), Charsets.UTF_8).useLines { lines ->
+        for (line in lines) {
+          if (line.isBlank()) continue
+          val d = parse(line) ?: return Journal.Corrupt
+          if (d.attempts < 0 || d.waitAttempts < 0 || d.ts < 0 ||
+            State.values().none { it.wire == d.state } || runCatching { JSONObject(d.outcomeJson) }.isFailure
+          ) return Journal.Corrupt
+          entries[d.requestId] = d
+        }
+      }
+    } catch (_: Exception) {
+      return Journal.Unreadable
     }
-    return try {
-      val f = file(context)
-      f.appendText(serialize(decision) + "\n")
-      LogCollector.log(TAG, "decision queued: " + decision.requestId + " kind=" + decision.kind + " eventId=" + decision.eventId)
-      if (f.length() > COMPACT_BYTES) compact(context)
-      true
-    } catch (t: Throwable) {
-      LogCollector.log(TAG, "decision enqueue failed: " + t.message)
-      false
+    return Journal.Records(entries.values.toList())
+  }
+
+  private fun records(context: Context): List<Decision>? {
+    val journal = readJournal(file(context))
+    if (journal is Journal.Records) return journal.items
+    LogCollector.log(TAG, "decision journal unavailable: " + journal.javaClass.simpleName)
+    return null
+  }
+
+  /** Under the journal monitor. A failed append must not poison a retry with a torn trailing line. */
+  private fun appendRecord(f: File, decision: Decision) {
+    val bytes = (serialize(decision) + "\n").toByteArray(Charsets.UTF_8)
+    RandomAccessFile(f, "rw").use { out ->
+      val start = out.length()
+      try {
+        if (start > 0) {
+          out.seek(start - 1)
+          if (out.read() != '\n'.code) out.write('\n'.code)
+        }
+        out.write(bytes)
+        out.fd.sync()
+      } catch (failure: Throwable) {
+        runCatching { out.setLength(start); out.fd.sync() }
+        throw failure
+      }
     }
   }
 
-  fun load(context: Context): List<Decision> {
+  fun enqueue(context: Context, decision: Decision): Boolean = admit(context, decision) == Admission.QUEUED
+
+  @Synchronized
+  internal fun admit(context: Context, decision: Decision): Admission {
+    if (lru.contains(decision.requestId)) return Admission.DUPLICATE
+    val current = records(context) ?: return Admission.UNAVAILABLE
+    if (current.any { it.requestId == decision.requestId }) return Admission.DUPLICATE
     val f = file(context)
-    if (!f.exists()) return emptyList()
-    return try { fold(f.readLines()) } catch (_: Throwable) { emptyList() }
+    try {
+      appendRecord(f, decision)
+    } catch (t: Throwable) {
+      LogCollector.log(TAG, "decision enqueue failed: " + t.javaClass.simpleName)
+      return Admission.UNAVAILABLE
+    }
+    lru.accept(decision.requestId)
+    if (f.length() > COMPACT_BYTES) compact(context)
+    return Admission.QUEUED
   }
 
-  /** 状态变更：追加一行同 requestId 的新状态（读侧折叠）。 */
+  fun load(context: Context): List<Decision> = records(context).orEmpty()
+
   @Synchronized
   fun mark(
     context: Context,
@@ -221,14 +285,54 @@ object NotifyDecisionQueue {
     state: State,
     attempts: Int = decision.attempts,
     waitAttempts: Int = decision.waitAttempts,
-  ) {
-    try {
-      file(context).appendText(
-        serialize(decision.copy(state = state.wire, attempts = attempts, waitAttempts = waitAttempts)) + "\n",
-      )
+  ): Boolean {
+    return try {
+      appendRecord(file(context), decision.copy(state = state.wire, attempts = attempts, waitAttempts = waitAttempts))
+      true
     } catch (t: Throwable) {
-      LogCollector.log(TAG, "decision mark failed: " + t.message)
+      LogCollector.log(TAG, "decision mark failed: " + t.javaClass.simpleName)
+      false
     }
+  }
+
+  private val posting = mutableSetOf<String>()
+
+  /** Refuse stale snapshots. HTTP runs only after releasing the journal monitor. */
+  @Synchronized
+  internal fun claim(context: Context, decision: Decision): Boolean {
+    if (decision.state != State.PENDING.wire && decision.state != State.FAILED.wire) return false
+    if (decision.requestId in posting) return false
+    val current = records(context) ?: return false
+    if (current.none { it == decision }) return false
+    // If the process exits during POST, no other observer may infer that the request remained unsent.
+    if (!mark(context, decision, State.POSTING)) return false
+    posting.add(decision.requestId)
+    return true
+  }
+
+  @Synchronized
+  internal fun releaseClaim(requestId: String) {
+    posting.remove(requestId)
+  }
+
+  /** 进程中断后无法推断网关是否已经受理。保留原答复，只向用户提示核对。 */
+  @Synchronized
+  internal fun recoverInterrupted(context: Context): List<Decision> {
+    val abandoned = records(context)?.filter {
+      it.state == State.POSTING.wire && it.requestId !in posting
+    }.orEmpty()
+    for (item in abandoned) mark(context, item, State.UNCONFIRMED)
+    return abandoned
+  }
+
+  private fun reportUnconfirmed(context: Context, d: Decision) {
+    NotifyCenter.postDeliveryFailure(
+      context, d.kind, d.eventId,
+      UiText.t(context, "未确认应答", "Reply not confirmed"),
+      UiText.t(context, "请回到会话核对应答，应用不会自动重发。", "Check the reply in the conversation. It will not be sent again automatically."),
+      retryable = false,
+      detail = answerSummary(d),
+    )
   }
 
   /**
@@ -244,7 +348,8 @@ object NotifyDecisionQueue {
   ) {
     try {
       val f = file(context)
-      val keep = load(context).filter { it.state == State.PENDING.wire || it.state == State.FAILED.wire }
+      val live = records(context) ?: return
+      val keep = live.filter { it.state == State.PENDING.wire || it.state == State.FAILED.wire || it.state == State.POSTING.wire || it.state == State.UNCONFIRMED.wire }
       // #1057：旧的固定名 tmp + 「publish 失败就 f.writeText(...)」直写回退必须去掉——
       // 直写不是原子替换，崩溃窗口内的半写行会被 fold 的 parse 跳过，用户作答静默丢失。
       // 发布失败会抛 IOException，由下面的 catch 记账（旧实现会「静默降级成直写并当成成功」）。
@@ -272,10 +377,20 @@ object NotifyDecisionQueue {
    *
    * @return true = 已判失败（否则仍在等待）
    */
-  private fun handleNotReady(context: Context, d: Decision, now: Long): Boolean {
+  private fun handleNotReady(context: Context, d: Decision, now: Long, claimed: Boolean = false): Boolean {
+    val expired = notReadyAction(d.ts, now) == WaitAction.FAIL
+    val recorded = synchronized(this) {
+      // A later ready callback may already have claimed or submitted this exact record.
+      if (!claimed && records(context)?.contains(d) != true) return false
+      mark(context, d, if (expired) State.FAILED else State.PENDING, d.attempts,
+        if (expired) d.waitAttempts else d.waitAttempts + 1)
+    }
+    if (!recorded) {
+      if (claimed) reportUnconfirmed(context, d) else scheduleRetry(context, 1)
+      return true
+    }
     return when (notReadyAction(d.ts, now)) {
       WaitAction.FAIL -> {
-        mark(context, d, State.FAILED, d.attempts, d.waitAttempts)
         NotifyCenter.postDeliveryFailure(
           context, d.kind, d.eventId,
           "提交失败", "引擎长时间没有就绪，你的作答还没送达——可以点「重试」，也可以回应用里重新作答",
@@ -290,7 +405,6 @@ object NotifyDecisionQueue {
       }
       WaitAction.RETRY -> {
         val w = d.waitAttempts + 1
-        mark(context, d, State.PENDING, d.attempts, w)
         scheduleRetry(context, w)
         LogCollector.log(TAG, "decision waiting (waitAttempts=" + w + "): " + d.requestId)
         false
@@ -304,7 +418,11 @@ object NotifyDecisionQueue {
    * - 回执不明或业务拒绝 -> 提示用户核对，不重发；发送前连接失败 -> 既有 MAX_ATTEMPTS 退避，耗尽 -> FAILED（通知改「提交失败，点击重试」）。
    */
   fun flush(context: Context): Flush {
-    val pending = load(context).filter { it.state == State.PENDING.wire || it.state == State.FAILED.wire }
+    val snapshot = records(context) ?: run {
+      scheduleRetry(context, MAX_ATTEMPTS)
+      return Flush.WAITING
+    }
+    val pending = snapshot.filter { it.state == State.PENDING.wire || it.state == State.FAILED.wire }
     if (pending.isEmpty()) return Flush.EMPTY
     val now = System.currentTimeMillis()
     if (!NotifyBridge.isReady()) {
@@ -315,59 +433,65 @@ object NotifyDecisionQueue {
     }
     var anyFailed = false
     for (d in pending) {
-      val status = try {
-        NotifyBridge.postResult(d.eventId, JSONObject(d.outcomeJson))
-      } catch (_: Exception) {
-        NotifyBridge.PostStatus.FAILED
+      if (!claim(context, d)) {
+        // A duplicate trigger is harmless. Retry only a record that is still pending after a disk failure.
+        val journal = records(context)
+        if (journal == null || d in journal) scheduleRetry(context, 1)
+        continue
       }
-      when (status) {
-        NotifyBridge.PostStatus.OK -> {
-          mark(context, d, State.SUBMITTED, d.attempts)
-          NotifyBridge.markSubmitted(d.eventId)
-          // DEF-NOTIFY-03（设备实测）：提交成功必须**立即本地结算**——网关只给其它持有者发 cancel，
-          // 提交者不会收到；不结算则通知停在「正在发送」（NT-16 判据）。
-          NotifyBridge.markSettled(context, d.eventId, d.kind)
-          LogCollector.log(TAG, "decision delivered: " + d.requestId)
+      try {
+        val status = try {
+          NotifyBridge.postResult(d.eventId, JSONObject(d.outcomeJson))
+        } catch (_: Exception) {
+          NotifyBridge.PostStatus.UNCONFIRMED
         }
-        NotifyBridge.PostStatus.NOT_READY -> {
-          // 同一套预算/退避（独立计数）；到期转 FAILED 并可见
-          if (handleNotReady(context, d, System.currentTimeMillis())) anyFailed = true
-          return if (anyFailed) Flush.FAILED else Flush.WAITING
-        }
-        NotifyBridge.PostStatus.STALE -> {
-          // 引擎重启导致 eventId 不在交付表：撤通知 + 明确提示，不重试、不静默
-          markExpired(context, d)
-          anyFailed = true
-        }
-        NotifyBridge.PostStatus.UNCONFIRMED -> {
-          // Preserve the decision, but do not let a later ready frame silently submit it again.
-          mark(context, d, State.UNCONFIRMED)
-          NotifyCenter.postDeliveryFailure(
-            context, d.kind, d.eventId,
-            "未确认应答", "引擎未接受应答或回执不完整。请回到会话核对，应用不会自动重发。",
-            retryable = false,
-            detail = answerSummary(d),
-          )
-          anyFailed = true
-        }
-        NotifyBridge.PostStatus.FAILED -> {
-          val attempts = d.attempts + 1
-          if (attempts >= MAX_ATTEMPTS) {
-            mark(context, d, State.FAILED, attempts)
-            NotifyCenter.postDeliveryFailure(
-              context, d.kind, d.eventId,
-              "提交失败", "你的作答没能送达引擎（已重试 " + attempts + " 次）——可以点「重试」，也可以回应用里重新作答",
-              retryable = true,
-              detail = answerSummary(d),
-            )
+        when (status) {
+          NotifyBridge.PostStatus.OK -> {
+            mark(context, d, State.SUBMITTED, d.attempts)
+            NotifyBridge.markSubmitted(d.eventId)
+            // DEF-NOTIFY-03（设备实测）：提交成功必须**立即本地结算**——网关只给其它持有者发 cancel，
+            // 提交者不会收到；不结算则通知停在「正在发送」（NT-16 判据）。
+            NotifyBridge.markSettled(context, d.eventId, d.kind)
+            LogCollector.log(TAG, "decision delivered: " + d.requestId)
+          }
+          NotifyBridge.PostStatus.NOT_READY -> {
+            // 同一套预算/退避（独立计数）；到期转 FAILED 并可见
+            if (handleNotReady(context, d, System.currentTimeMillis(), claimed = true)) anyFailed = true
+            return if (anyFailed) Flush.FAILED else Flush.WAITING
+          }
+          NotifyBridge.PostStatus.STALE -> {
+            // 引擎重启导致 eventId 不在交付表：撤通知 + 明确提示，不重试、不静默
+            markExpired(context, d)
             anyFailed = true
-            LogCollector.log(TAG, "decision failed after " + attempts + " attempts: " + d.requestId)
-          } else {
-            mark(context, d, State.PENDING, attempts)
-            scheduleRetry(context, attempts)
-            LogCollector.log(TAG, "decision retry scheduled attempt=" + attempts + " id=" + d.requestId)
+          }
+          NotifyBridge.PostStatus.UNCONFIRMED -> {
+            mark(context, d, State.UNCONFIRMED)
+            reportUnconfirmed(context, d)
+            anyFailed = true
+          }
+          NotifyBridge.PostStatus.FAILED -> {
+            val attempts = d.attempts + 1
+            val exhausted = attempts >= MAX_ATTEMPTS
+            if (!mark(context, d, if (exhausted) State.FAILED else State.PENDING, attempts)) {
+              reportUnconfirmed(context, d)
+              anyFailed = true
+            } else if (exhausted) {
+              NotifyCenter.postDeliveryFailure(
+                context, d.kind, d.eventId,
+                "提交失败", "你的作答没能送达引擎（已重试 " + attempts + " 次）——可以点「重试」，也可以回应用里重新作答",
+                retryable = true,
+                detail = answerSummary(d),
+              )
+              anyFailed = true
+              LogCollector.log(TAG, "decision failed after " + attempts + " attempts: " + d.requestId)
+            } else {
+              scheduleRetry(context, attempts)
+              LogCollector.log(TAG, "decision retry scheduled attempt=" + attempts + " id=" + d.requestId)
+            }
           }
         }
+      } finally {
+        releaseClaim(d.requestId)
       }
     }
     return if (anyFailed) Flush.FAILED else Flush.DELIVERED
@@ -465,10 +589,10 @@ object NotifyDecisionQueue {
     val delay = retryDelayMs(attempt)
     scheduled = true
     try {
-      handler.postDelayed({
+      if (!handler.postDelayed({
         scheduled = false
         Thread { flush(context.applicationContext) }.apply { isDaemon = true }.start()
-      }, delay)
+      }, delay)) scheduled = false
     } catch (t: Throwable) {
       scheduled = false
       LogCollector.log(TAG, "retry scheduling failed: " + t.message)
@@ -486,7 +610,12 @@ object NotifyDecisionQueue {
     val app = context.applicationContext
     val t = Thread {
       try {
-        val plan = resumePlan(load(app), System.currentTimeMillis())
+        for (interrupted in recoverInterrupted(app)) reportUnconfirmed(app, interrupted)
+        val initial = records(app) ?: run {
+          scheduleRetry(app, MAX_ATTEMPTS)
+          return@Thread
+        }
+        val plan = resumePlan(initial, System.currentTimeMillis())
         if (plan.expired.isEmpty() && plan.waiting.isEmpty()) return@Thread
         LogCollector.log(TAG, "resume trigger: expired=" + plan.expired.size + " waiting=" + plan.waiting.size)
         // flush 把到期的转 FAILED（含可见「提交失败，点击重试」）、未到期的续排退避
@@ -529,11 +658,12 @@ object NotifyDecisionQueue {
    * @param eventId - 通知动作携带的事件 id。
    * @returns true = 找到并重排了该决策（false ⇒ 调用方不得假装重试发生过）。
    */
+  @Synchronized
   fun retryFailed(context: Context, eventId: String, now: Long = System.currentTimeMillis()): Boolean {
     val target = load(context).firstOrNull {
       it.eventId == eventId && (it.state == State.FAILED.wire || it.state == State.PENDING.wire)
     } ?: return false
-    mark(context, rearm(target, now), State.PENDING)
+    if (!mark(context, rearm(target, now), State.PENDING)) return false
     LogCollector.log(TAG, "decision rearmed by user retry: " + target.requestId)
     return true
   }
@@ -542,6 +672,7 @@ object NotifyDecisionQueue {
   @Synchronized
   fun reset() {
     lru.clear()
+    posting.clear()
     scheduled = false
   }
 }

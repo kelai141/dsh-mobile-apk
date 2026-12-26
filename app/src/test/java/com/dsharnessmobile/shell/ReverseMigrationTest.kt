@@ -210,4 +210,52 @@ class ReverseMigrationTest {
   private fun contents(root: File): Map<String, String> = root.walkTopDown()
     .filter { it.isFile }
     .associate { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
+
+  @Test
+  fun knownFilesMigrateOnceLeavingOtherProfilesAndBothPrivateAndPublicVersionsIntact() {
+    val root = Files.createTempDirectory("reverse-profile-retry").toFile()
+    try {
+      val shared = File(root, "shared")
+      val local = File(root, "private")
+      val src = File(shared, "profiles/web/cordis.yml").apply { parentFile!!.mkdirs(); writeText("public!") }
+      val dst = File(local, "profiles/web/cordis.yml").apply { parentFile!!.mkdirs(); writeText("private") }
+      val custom = File(shared, "profiles/custom/assets/keep.txt").apply { parentFile!!.mkdirs(); writeText("user") }
+      val extra = File(src.parentFile, "other.yml").apply { writeText("custom web file") }
+      val legacy = File(shared, ".migrated-from").apply { writeText("old layout") }
+      assertThrows(IOException::class.java) {
+        ReverseMigration.migrateFile(dst, src) { throw IOException("process killed after activation") }
+      }
+      assertEquals("public!", src.readText())
+      assertEquals("public!", dst.readText())
+      assertTrue(ReverseMigration.migrateKnownFiles(local, shared).contains(src.absolutePath))
+      assertTrue(ReverseMigration.migrateKnownFiles(local, shared).isEmpty())
+      assertFalse(src.exists())
+      assertFalse(legacy.exists())
+      assertEquals("user", custom.readText())
+      assertEquals("custom web file", extra.readText())
+      assertEquals("private", File(dst.parentFile, "cordis.yml.private-backup").readText())
+      assertFalse(File(dst.parentFile, "cordis.yml.private-backup-1").exists())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
+
+  @Test
+  fun changedPublicSourceAfterActivationIsNotRemovedOnRetry() {
+    val root = Files.createTempDirectory("reverse-source-changed").toFile()
+    try {
+      val shared = File(root, "shared").apply { mkdirs() }
+      val local = File(root, "local")
+      val src = File(shared, "one").apply { writeText("first") }
+      assertThrows(IOException::class.java) {
+        ReverseMigration.migrateDir(local, shared, deleteTree = { throw IOException("interrupted") })
+      }
+      src.writeText("other")
+      assertThrows(IOException::class.java) { ReverseMigration.migrateDir(local, shared) }
+      assertEquals("other", src.readText())
+      assertEquals("first", File(local, "one").readText())
+    } finally {
+      SnapshotFs.deletePath(root)
+    }
+  }
 }

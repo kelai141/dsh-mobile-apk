@@ -53,6 +53,7 @@ internal object LinuxAssetPrepare {
 
   private val lock = Any()
   private var snapshot = Snapshot()
+  private var attempt = 0L
   private var pauseRequested = false
   private var activeSpec: LinuxAssetIO.Spec? = null
   private var activeCache: File? = null
@@ -120,10 +121,11 @@ internal object LinuxAssetPrepare {
     // 第一道：清单字面量。摘要是**路径段的来源**，必须先于任何文件系统使用判定 ——
     // 否则 `sha256 = "../../../app_state"` 会让下面的递归删除删掉环境根之外的目录。
     LinuxAssetIO.specVerdict(spec)?.let { detail ->
-      return finish(LinuxAssetIO.CODE_SPEC_INVALID, detail, spec).toString()
+      return JSONObject().put("ok", false).put("code", LinuxAssetIO.CODE_SPEC_INVALID)
+        .put("detail", detail).put("phase", PHASE_FAILED).toString()
     }
 
-    synchronized(lock) {
+    val owner = synchronized(lock) {
       if (snapshot.phase == PHASE_RUNNING) {
         return JSONObject().put("ok", false).put("code", "linux-asset-busy")
           .put("detail", "已有一次准备在进行中").toString()
@@ -133,6 +135,7 @@ internal object LinuxAssetPrepare {
       activeSpec = spec
       activeCache = cacheDir
       snapshot = Snapshot(phase = PHASE_RUNNING, sha256 = spec.sha256, kind = spec.kind.wire, size = spec.size, rootfsCandidate = candidateId)
+      ++attempt
     }
 
     // 门口就把「环境不在场」和「来源不合规」判掉：这两条不需要起线程，也不该留下任何状态。
@@ -146,15 +149,17 @@ internal object LinuxAssetPrepare {
     val root = File(filesDir!!, LinuxAssetIO.ENV_DIR)
     if (LinuxAssetIO.debugMappedUrl(root, spec.url, debugBuild) == null) {
       finish(LinuxAssetIO.CODE_URL_REJECTED, "无效的调试下载源", spec)
-      return JSONObject().put("ok", true).put("phase", PHASE_RUNNING).toString()
+      return JSONObject().put("ok", true).put("phase", PHASE_RUNNING).put("attempt", owner).toString()
     }
-    runner {
+    val work = work@{
+      if (synchronized(lock) { activeSpec !== spec || snapshot.phase != PHASE_RUNNING }) return@work
       var lastUpdate = 0L
       var lastBytes = 0L
       val failure = try {
         val progress: (String, Long) -> Unit = { stage, bytes ->
           val now = System.nanoTime()
-          synchronized(lock) {
+          val notify = synchronized(lock) {
+            if (activeSpec !== spec || snapshot.phase != PHASE_RUNNING) throw InterruptedException()
             if (snapshot.stage != stage || now - lastUpdate >= 500_000_000L) {
               val speed = if (snapshot.stage == stage && stage == "downloading") {
                 ((bytes - lastBytes).coerceAtLeast(0L) * 1_000_000_000L) / (now - lastUpdate)
@@ -162,9 +167,10 @@ internal object LinuxAssetPrepare {
               snapshot = snapshot.copy(stage = stage, bytes = bytes, speed = speed)
               lastUpdate = now
               lastBytes = bytes
-              LinuxDownloadNotification.show(snapshot.stage, bytes, spec.size)
-            }
+              true
+            } else false
           }
+          if (notify) runCatching { LinuxDownloadNotification.show(stage, bytes, spec.size) }
         }
         if (candidateId == null) prepareInto(root, spec, progress) else prepareCandidate(root, spec, candidateId, cacheDir, progress)
       } catch (e: Exception) {
@@ -176,8 +182,9 @@ internal object LinuxAssetPrepare {
           "准备异常（${e.javaClass.simpleName}）：${e.message}",
         )
       }
-      if (failure == null) {
-        synchronized(lock) {
+      synchronized(lock) {
+        if (activeSpec !== spec || snapshot.phase != PHASE_RUNNING) return@work
+        if (failure == null) {
           snapshot = snapshot.copy(
             phase = PHASE_OK,
             code = null,
@@ -185,19 +192,24 @@ internal object LinuxAssetPrepare {
             bytes = spec.size,
             stagedPath = if (candidateId == null) stagedDir(root, spec.sha256)?.absolutePath else null,
           )
-        }
-      } else {
-        synchronized(lock) {
+        } else {
           snapshot = snapshot.copy(
             phase = if (failure.code == LinuxAssetIO.CODE_PAUSED) "paused" else PHASE_FAILED,
             code = failure.code, detail = failure.detail, speed = 0,
           )
         }
       }
-      LinuxDownloadNotification.show(if (failure?.code == LinuxAssetIO.CODE_PAUSED) "paused" else null, 0, 0)
+      runCatching { LinuxDownloadNotification.show(if (failure?.code == LinuxAssetIO.CODE_PAUSED) "paused" else null, 0, 0) }
+      Unit
+    }
+    try {
+      runner(work)
+    } catch (error: Exception) {
+      return finish(LinuxAssetIO.CODE_DOWNLOAD_FAILED, error.javaClass.simpleName, spec).toString()
     }
     return JSONObject()
       .put("ok", true)
+      .put("attempt", owner)
       .put("phase", PHASE_RUNNING)
       .put("sha256", spec.sha256)
       .put("kind", spec.kind.wire)
@@ -208,6 +220,7 @@ internal object LinuxAssetPrepare {
   /** 读取当前状态（含失败原因）。 */
   fun status(): String = synchronized(lock) {
     JSONObject()
+      .put("attempt", attempt)
       .put("phase", snapshot.phase)
       .put("sha256", snapshot.sha256 ?: JSONObject.NULL)
       .put("kind", snapshot.kind ?: JSONObject.NULL)
@@ -222,7 +235,8 @@ internal object LinuxAssetPrepare {
       .toString()
   }
 
-  fun pause(): Boolean = synchronized(lock) {
+  fun pause(owner: Long? = null): Boolean = synchronized(lock) {
+    if (owner != null && owner != attempt) return@synchronized false
     if (snapshot.phase != PHASE_RUNNING || snapshot.stage != "downloading") return@synchronized false
     pauseRequested = true
     true
@@ -305,7 +319,7 @@ internal object LinuxAssetPrepare {
           if (Files.isSymbolicLink(partial.toPath())) Files.delete(partial.toPath())
           val downloaded = File(partial, "asset.tar.xz")
           LinuxAssetIO.download(spec, downloaded, root, network, debugBuild, progress) {
-            synchronized(lock) { pauseRequested }
+            synchronized(lock) { activeSpec !== spec || pauseRequested }
           }?.let { return it }
           Files.move(downloaded.toPath(), archive.toPath(), ATOMIC_MOVE)
           partial.delete()
@@ -385,7 +399,7 @@ internal object LinuxAssetPrepare {
     val archive = File(staging, "asset.tar.xz")
     if (!archive.isFile || LinuxAssetIO.verifyVerdict(SnapshotBundledAsset.digest({ archive.inputStream() }), spec) != null) {
       LinuxAssetIO.download(spec, archive, root, opener, debugBuild, progress) {
-        synchronized(lock) { pauseRequested }
+        synchronized(lock) { activeSpec !== spec || pauseRequested }
       }?.let { failure ->
         if (opener !== LinuxAssetIO.HttpOpener || failure.code == LinuxAssetIO.CODE_DIGEST_MISMATCH) SnapshotFs.deletePath(staging)
         return failure
@@ -437,7 +451,7 @@ internal object LinuxAssetPrepare {
 
   private fun finish(code: String, detail: String, spec: LinuxAssetIO.Spec): JSONObject {
     synchronized(lock) {
-      snapshot = Snapshot(
+      if (activeSpec === spec && snapshot.phase == PHASE_RUNNING) snapshot = Snapshot(
         phase = PHASE_FAILED,
         code = code,
         detail = detail,

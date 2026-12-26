@@ -75,9 +75,11 @@
 |---|---|---|
 | EngineManager.kt | 快照部署/指纹刷新（事务化）/引擎 spawn（linker64 回退）/shellEnv/运行时补丁部署/publicRepo 标记快路径与后台预算清理调度 | EngineService、EngineStartFlow、ConsoleSession、MainActivity、UpdateManager、UndoGate |
 | CompileCachePolicy.kt | 快照世代隔离的 `NODE_COMPILE_CACHE`（`snap-<fp12>`）、96 MiB 后台预算裁剪与自动重试清缓存熔断 | EngineManager、EngineStartFlow |
-| EngineService.kt | ServiceEpoch拥有startup/watchdog/undo caller与WakeLockOwner；等待后重复epoch检查；pending最多六次2/4/8/16/30/30秒重查，耗尽不自旋 | BootReceiver、EngineStartFlow、MainActivity、WatchdogV2 |
-| WatchdogV2.kt | 深度探活/熔断指数退避/PARTIAL_WAKE_LOCK + task-done 标记按字节偏移消费（ST-12） | EngineService、BootReceiver、EngineStartFlow、UndoGate、GuideChrome（注释） |
-| UndoGate.kt | 看门狗/启动失败恢复：按当前 transaction-authorized Hard `{id,name}` manifest 判归属；非 Hard 故障只追加 disabled override 保留原配置；整份恢复要求同一 Soft digest 在两次实际引擎 spawn 上通过 authenticated Cordis/preset/session/modelCatalog health | EngineService、EngineStartFlow |
+| EngineService.kt | 前台服务可独立初始化认证。同一服务代次只安装一条守护链，首次检查早于解压完成时由启动流补发就绪信号。通知、任务标记、Linux 维护与诊断各限一份在途工作，销毁时取消 | BootReceiver、EngineStartFlow、MainActivity、WatchdogV2 |
+| WatchdogV2.kt | 健康时每 20 秒探活，冷启动或异常时每 5 秒探活。死亡须同一代两次独立观测，退避和熔断保留跨代加权计数。托管子进程仅有 HTTP 超时达到 18 个标准拍后，每分钟一次加长探活，通知提供手动重启。点击后仍须同代复核 | EngineService、EngineStartFlow |
+| EngineAuth.kt / EngineEndpoint.kt | 仅对已确认的本地端点交换登录状态。同代同端口共享在途结果，最长等待 8.5 秒，调用者中断不会取消其他等待者 | EngineService、EngineProbe、MainActivity、MuxClient |
+| OwnedEngineStop.kt | 停机前记录客体进程身份，按真实经过时间等待退出。中断时保留句柄和未结账本，只有主进程与子代均确认清理后才允许更换端口启动 | EngineManager |
+| UndoGate.kt | 保留配置恢复判据与历史快照。生产看门狗与启动重试均不触发自动回滚，手动重启在确认旧进程已停止后重置重试记录 | EngineStartFlow |
 | SnapshotExtractor.kt | xz tar 流式解压（commons-compress）+ security.android.exec xattr 补章 + zip-slip 防护 | EngineManager、UpdateManager |
 | SnapshotTransaction.kt | 工厂刷新与在线更新共用事务 journal/stage/previous；在线事务仅换 usr、冷启动回滚未健康提交，工厂事务保持原契约 | EngineManager、UpdateManager |
 | SnapshotFs.kt / SnapshotFileMode.kt / SnapshotUserData.kt / SnapshotFingerprintPolicy.kt / ProfilePackageManifest.kt | NOFOLLOW文件原语、权限；迁移marker与活动profile配置保留/传输/旧blank seed隔离；未知 `.dsh` 冲突项默认保留；严格内嵌SHA与durable fingerprint准入；profile manifest merge 与快照刷新共用 | SnapshotTransaction、EngineManager |

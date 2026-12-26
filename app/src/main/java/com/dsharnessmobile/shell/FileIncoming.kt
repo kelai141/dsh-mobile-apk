@@ -150,10 +150,18 @@ object FileIncoming {
       .ifEmpty { "file" }
     // 255 字节边界（UTF-8 多字节安全截断）
     var count = 0
-    var cut = cleaned.length
-    for (i in cleaned.indices) {
-      count += cleaned[i].toString().toByteArray(Charsets.UTF_8).size
-      if (count > 200) { cut = i; break }
+    var cut = 0
+    while (cut < cleaned.length) {
+      val code = cleaned.codePointAt(cut)
+      val bytes = when {
+        code <= 0x7F -> 1
+        code <= 0x7FF -> 2
+        code <= 0xFFFF -> 3
+        else -> 4
+      }
+      if (count + bytes > 200) break
+      count += bytes
+      cut += Character.charCount(code)
     }
     val short = cleaned.substring(0, cut)
     if (cut < cleaned.length) {
@@ -202,39 +210,89 @@ object FileIncoming {
     return try {
       val workspace = tmpWorkspace(context)
       val dir = if (cameraRoute != null) cameraFilesDir(workspace) ?: return null else workspace
-      val display = queryDisplayName(context, uri) ?: "file"
-      val name = uniqueName(dir, sanitizeName(display))
-      val target = safeTarget(dir, name) ?: run {
-        android.util.Log.w("dsh-file-open", "incoming rejected (ownership assertion): $display")
-        return null
-      }
+      val name = if (cameraRoute == null) sanitizeName(queryDisplayName(context, uri) ?: "file")
+        else cameraName(cameraRoute)
       val input = context.contentResolver.openInputStream(uri) ?: return null
-      input.use { ins ->
-        // 有界拷贝（R17：大小上限；防御流式读取绕过 SIZE 列声明）
-        var written = 0L
-        java.io.FileOutputStream(target).use { out ->
-          val buf = ByteArray(64 * 1024)
-          while (true) {
-            val n = ins.read(buf)
-            if (n < 0) break
-            written += n
-            if (written > MAX_FILE_BYTES) {
-              target.delete()
-              return null
-            }
-            out.write(buf, 0, n)
-          }
-        }
-      }
-      // 写后复核（TOCTOU / 目录被符号链接替换的窗口）；失败即删，不留孤儿
-      if (target.canonicalFile.parentFile != dir.canonicalFile) {
-        target.delete()
-        return null
-      }
-      target
+      input.use { stageIncoming(dir, name, it, reuse = cameraRoute != null) }
     } catch (_: Exception) {
       null
     }
+  }
+
+  private fun cameraName(route: CameraCaptureRoute) = "photo-" + route.requestId + ".jpg"
+
+  internal fun stagedCameraFile(workspace: File, route: CameraCaptureRoute): File? {
+    val dir = cameraFilesDir(workspace) ?: return null
+    val file = safeTarget(dir, cameraName(route)) ?: return null
+    return file.takeIf {
+      java.nio.file.Files.isRegularFile(it.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) && it.length() > 0L
+    }
+  }
+
+  /** 私有工作区内先完整写入、同步，再用同目录硬链接原子发布。已有名字绝不被覆盖。 */
+  internal fun stageIncoming(
+    dir: File,
+    name: String,
+    input: java.io.InputStream,
+    reuse: Boolean = false,
+    maxBytes: Long = MAX_FILE_BYTES,
+  ): File {
+    require(name == File(name).name && safeTarget(dir, name) != null)
+    val temp = File.createTempFile(".incoming-", ".part", dir)
+    try {
+      temp.outputStream().use { out ->
+        val buf = ByteArray(64 * 1024)
+        var written = 0L
+        while (true) {
+          val n = input.read(buf)
+          if (n < 0) break
+          written += n
+          if (written > maxBytes) throw java.io.IOException("incoming file too large")
+          out.write(buf, 0, n)
+        }
+        out.fd.sync()
+      }
+      while (true) {
+        val candidate = if (reuse) name else uniqueName(dir, name)
+        val target = requireNotNull(safeTarget(dir, candidate))
+        try {
+          java.nio.file.Files.createLink(target.toPath(), temp.toPath())
+        } catch (exists: java.nio.file.FileAlreadyExistsException) {
+          if (java.nio.file.Files.isSymbolicLink(target.toPath())) throw exists
+          if (!reuse) continue
+          // 同一相机请求重放时只能使用上次完整发布的文件，不得覆盖同名文件或更换引擎路径。
+          if (!sameContent(temp, target)) throw exists
+        }
+        check(target.isFile && target.canonicalFile == File(dir.canonicalFile, candidate))
+        AtomicFileReplace.syncParentDir(target)
+        return target
+      }
+    } finally {
+      temp.delete()
+    }
+  }
+
+  private fun sameContent(a: File, b: File): Boolean {
+    if (!b.isFile || a.length() != b.length()) return false
+    a.inputStream().buffered().use { left ->
+      b.inputStream().buffered().use { right ->
+        val l = ByteArray(8192)
+        val r = ByteArray(8192)
+        while (true) {
+          val n = left.read(l)
+          if (n != right.read(r)) return false
+          if (n < 0) return true
+          if (!l.contentEquals(r)) return false
+        }
+      }
+    }
+  }
+
+  /** 悬浮窗和拍照各有独立后台执行器。预留覆盖复制后切回 UI、再交付的间隙。 */
+  internal fun reserveCopy(): AutoCloseable {
+    synchronized(pendingLock) { activeCopies.incrementAndGet() }
+    val open = java.util.concurrent.atomic.AtomicBoolean(true)
+    return AutoCloseable { if (open.compareAndSet(true, false)) activeCopies.decrementAndGet() }
   }
 
   private fun queryDisplayName(context: Context, uri: Uri): String? {
@@ -438,7 +496,8 @@ object FileIncoming {
   private fun pendingPaths(context: Context): List<String>? {
     val legacy = readPending(pendingFile(context)) ?: return null
     val routed = readPending(cameraPendingFile(context.filesDir), routesOnly = true) ?: return null
-    return (legacy + routed).map { it.second }
+    retainedInPlace.removeAll { java.nio.file.Files.notExists(File(it).toPath()) }
+    return (legacy + routed).map { it.second } + retainedInPlace
   }
 
   /** Engine queue records whose source file must survive task removal until the browser claims it. */
@@ -468,6 +527,11 @@ object FileIncoming {
    *  拷贝在途时让路（0.13.8 #174：后台拷贝与 onTaskRemoved 全清曾可竞态删半个文件），
    *  FX-211.2 起**投递/重试在途时同样让路**，且任何仍被待发清单或 `.sessions` 草稿队列引用的来件与三个元数据条目
    *  一律不删（残余内容交给下次 TTL 清扫）。 */
+  fun cleanupTmpAsync(context: Context) {
+    val app = context.applicationContext
+    ioExecutor.execute { cleanupTmp(app) }
+  }
+
   fun cleanupTmp(context: Context) {
     synchronized(pendingLock) {
       if (!workspaceWipeAllowed(activeCopies.get(), activeDeliveries.get())) {
@@ -482,7 +546,7 @@ object FileIncoming {
         val deletions = cleanupDeletions(entries, pending, queued)
         var removed = 0
         for (name in deletions) {
-          if (File(dir, name).delete()) removed++
+          if (File(dir, name).let { !it.isDirectory && it.delete() }) removed++
         }
         LogCollector.log(
           "dsh-file-open",
@@ -514,6 +578,8 @@ object FileIncoming {
 
   /** One serialized read-modify-write owner for the pending ledger and its delivery attempts. */
   private val pendingLock = Any()
+  // A read-only volume can block even a same-directory rename after a successful copy.
+  private val retainedInPlace = mutableSetOf<String>()
 
   /**
    * Run the TTL sweep before reserving the delivery window, with both steps under the
@@ -549,7 +615,7 @@ object FileIncoming {
    * 这条纪律的实际意义是：来源是**来件的属性**，不是调用时刻的属性；重试期间任何一次重复
    * 入队都不该让一个外部分享突然获得「并入用户当前会话」的能力。
    */
-  private fun enqueuePending(context: Context, path: String, origin: String): Boolean {
+  internal fun enqueuePending(context: Context, path: String, origin: String): Boolean {
     synchronized(pendingLock) {
       val routed = origin.startsWith(CameraCaptureRoute.PREFIX)
       return try {
@@ -580,12 +646,18 @@ object FileIncoming {
    * @returns 来源 to 路径；null = 清单存在但读不出来（调用方必须跳过删除/改写）。
    */
   internal fun readPending(f: File, routesOnly: Boolean = false): List<Pair<String, String>>? {
-    if (!f.exists()) return emptyList()
+    if (java.nio.file.Files.notExists(f.toPath())) return emptyList()
     return try {
-      val raw = f.readLines()
-      if (routesOnly && raw.any { it.isNotBlank() &&
-          decodePendingLine(it)?.let { entry -> CameraCaptureRoute.parse(entry.first) } == null }) return null
-      raw.mapNotNull { decodePendingLine(it) }
+      val result = ArrayList<Pair<String, String>>()
+      java.nio.file.Files.newBufferedReader(f.toPath(), Charsets.UTF_8).useLines { lines ->
+        for (line in lines) {
+          if (line.isBlank()) continue
+          val entry = decodePendingLine(line) ?: return null
+          if (entry.second.contains('\t') || (routesOnly && CameraCaptureRoute.parse(entry.first) == null)) return null
+          result.add(entry)
+        }
+      }
+      result
     } catch (_: Exception) {
       null
     }
@@ -642,7 +714,7 @@ object FileIncoming {
   internal fun processTargetedIncomingPath(context: Context, copied: File, targetSessionId: String, requestId: String, mediaType: String, onResult: (Boolean) -> Unit) {
     val app = context.applicationContext
     val main = android.os.Handler(android.os.Looper.getMainLooper())
-    ioExecutor.execute {
+    deliveryRetryExecutor.execute {
       val ok = try {
         require(targetSessionId.isNotBlank() && requestId.isNotBlank())
         require(copied.isFile && copied.canonicalFile.parentFile == tmpWorkspace(app).canonicalFile)
@@ -699,7 +771,17 @@ object FileIncoming {
           if (login.refreshIfRejected(code) { EngineAuth.handleUnauthorized(context) }) continue
         }
         val ok = if (code in 200..299) {
-          val body = conn.inputStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+          val body = conn.inputStream?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            while (true) {
+              val n = input.read(buf)
+              if (n < 0) break
+              if (out.size() + n > 128 * 1024) throw java.io.IOException("oversized receipt")
+              out.write(buf, 0, n)
+            }
+            out.toString("UTF-8")
+          } ?: ""
           if (cameraRoute != null) cameraHandoffAccepted(body, cameraRoute)
           else try { org.json.JSONObject(body).optBoolean("ok", false) } catch (_: Exception) { false }
         } else false
@@ -719,34 +801,84 @@ object FileIncoming {
    * 调用点：来件后台流（短促重试）与引擎就绪钩子（EngineStartFlow boot 探活成功点，
    * 冷启动竞态的确定性补投路径）。
    */
-  fun flushPending(context: Context): Boolean {
-    synchronized(pendingLock) {
+  fun flushPending(context: Context): Boolean =
+    flushLedgers(listOf(pendingFile(context) to false, cameraPendingFile(context.filesDir) to true)) { path, origin, route ->
+      deliverOnce(context, path, origin, cameraRoute = route)
+    }
+
+  private val flushing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+  /** 单个进程只有一个投递者。网络期间允许新入队，提交时只删本批确实收到回执的原始条目。 */
+  internal fun flushLedgers(
+    ledgers: List<Pair<File, Boolean>>,
+    send: (String, String, CameraCaptureRoute?) -> Boolean,
+  ): Boolean {
+    if (!flushing.compareAndSet(false, true)) return false
+    synchronized(pendingLock) { activeDeliveries.incrementAndGet() }
+    try {
       var allFlushed = true
-      for ((f, routed) in listOf(pendingFile(context) to false, cameraPendingFile(context.filesDir) to true)) {
-        val lines = readPending(f, routesOnly = routed)
-        if (lines == null) { allFlushed = false; continue }
-        if (lines.isEmpty()) { try { f.delete() } catch (_: Exception) {}; continue }
+      for ((f, routed) in ledgers) {
+        val snapshot = synchronized(pendingLock) { readPending(f, routesOnly = routed) }
+        if (snapshot == null) { allFlushed = false; continue }
+        if (snapshot.isEmpty()) continue
         val accepted = HashSet<Pair<String, String>>()
-        for (entry in lines) {
+        for (entry in snapshot.distinct()) {
           val route = CameraCaptureRoute.parse(entry.first)
-          val ok = when {
-            route != null && routed -> deliverOnce(context, entry.second, ORIGIN_CAMERA, cameraRoute = route)
-            // An unpublished intermediate build could have mixed a route into the old ledger.
-            // Keep such records intact; never degrade or blindly replay their old protocol.
-            routed || entry.first.startsWith(CameraCaptureRoute.PREFIX) -> false
-            else -> deliverOnce(context, entry.second, entry.first)
-          }
+          val ok = try {
+            when {
+              routed && route != null -> send(entry.second, ORIGIN_CAMERA, route)
+              routed || entry.first.startsWith(CameraCaptureRoute.PREFIX) -> false
+              else -> send(entry.second, entry.first, null)
+            }
+          } catch (_: Exception) { false }
           if (ok) accepted += entry
         }
+        if (accepted.isEmpty()) { allFlushed = false; continue }
         try {
-          val current = readPending(f, routesOnly = routed)
-          if (current == null) { allFlushed = false; continue }
-          val remaining = current.filter { it !in accepted }
-          if (remaining.isEmpty()) f.delete() else { writePending(f, remaining); allFlushed = false }
-          if (remaining.isEmpty()) LogCollector.log("dsh-file-open", "pending incoming flushed (${lines.size} file(s))")
-        } catch (_: Exception) { allFlushed = false }
+          synchronized(pendingLock) {
+            val current = readPending(f, routesOnly = routed)
+            if (current == null) {
+              allFlushed = false
+            } else {
+              val remaining = current.filterNot { it in accepted }
+              if (remaining.size != current.size) writePending(f, remaining)
+              if (remaining.isNotEmpty()) allFlushed = false
+            }
+          }
+        } catch (e: Exception) {
+          LogCollector.log("dsh-file-open", "pending ledger commit failed: " + e.javaClass.simpleName)
+          allFlushed = false
+        }
       }
       return allFlushed
+    } finally {
+      activeDeliveries.decrementAndGet()
+      flushing.set(false)
+    }
+  }
+
+  /** 入队未成功时保存原字节。工作区清理从不递归删除此目录，用户可手动重选。 */
+  internal fun retainUnqueued(target: File): File {
+    return try {
+      val dir = requireNotNull(safeTarget(requireNotNull(target.parentFile), ".undelivered"))
+      check(dir.canonicalFile == File(requireNotNull(target.parentFile).canonicalFile, dir.name))
+      check(dir.isDirectory || dir.mkdir())
+      val saved = requireNotNull(safeTarget(dir, java.util.UUID.randomUUID().toString() + "-" + target.name))
+      java.nio.file.Files.move(target.toPath(), saved.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+      AtomicFileReplace.syncParentDir(saved)
+      saved
+    } catch (_: Exception) {
+      // 只读文件系统无法改名，保留原件；清单不可读时清扫也会中止。
+      synchronized(pendingLock) { retainedInPlace += target.absolutePath }
+      target
+    }
+  }
+
+  private fun notifyUnqueued(context: Context, saved: File, notify: (String, String) -> Unit) {
+    LogCollector.log("dsh-file-open", "incoming not queued; retained for manual retry")
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+      notify(UiText.t(context, "附件未入队", "Attachment not queued"),
+        UiText.t(context, "请重试。文件保留在 ", "Retry. File retained at ") + saved.absolutePath)
     }
   }
 
@@ -767,7 +899,8 @@ object FileIncoming {
     }
     if (uri == null) return
     val validated = validate(uri.toString(), context) ?: run {
-      notify("文件直达被拒绝", "路径不在允许范围（仅系统打开/分享的真实路径）")
+      notify(UiText.t(context, "文件直达被拒绝", "Attachment rejected"),
+        UiText.t(context, "仅支持系统打开或分享的文件", "Open or share a file using Android."))
       return
     }
     val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -785,18 +918,22 @@ object FileIncoming {
             activeCopies.decrementAndGet()
           }
           if (target == null) {
-            main.post { notify("文件拷贝失败", "无法读取传入文件") }
+            main.post { notify(UiText.t(context, "文件拷贝失败", "Attachment copy failed"),
+              UiText.t(context, "无法读取或保存传入文件", "Could not read or save the incoming file.")) }
             return@withIncomingDeliveryAfterSweep
           }
           recordOpening(context, target.absolutePath)
           LogCollector.log("dsh-file-open", "incoming processed: " + target.absolutePath)
           // 引擎侧插件端点：路径交给 dsh-android-file-open 强制新会话。
           // 待发清单 + 短促重试（引擎就绪钩子会再补投，冷启动不再丢件）：
-          enqueuePending(context, target.absolutePath, ORIGIN_EXTERNAL)
-          // issue #1006：重试不在这条单线程上——否则后一个来件要排队等满 20s（旧实现把
-          // 20s 重试循环放在 ioExecutor 上）。拷贝与入队已完成，等待受理交给类尾的
-          // deliveryRetryExecutor；下面这行在 IO 线程上同步返回。
-          retryDelivery(context, deliveryRetryBudgetMs) { }
+          if (!enqueuePending(context, target.absolutePath, ORIGIN_EXTERNAL)) {
+            notifyUnqueued(context, retainUnqueued(target), notify)
+            return@withIncomingDeliveryAfterSweep
+          }
+          retryDelivery(context, deliveryRetryBudgetMs, target.absolutePath) {
+            main.post { notify(UiText.t(context, "附件待投递", "Attachment pending"),
+              UiText.t(context, "已保存，等待引擎受理", "Saved and waiting for the engine.")) }
+          }
         }
       } catch (t: Throwable) {
         android.util.Log.w("dsh-file-open", "incoming pipeline failed: " + (t.message ?: t.javaClass.simpleName))
@@ -828,40 +965,20 @@ object FileIncoming {
   ): Boolean {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
     val normalized = normalizeOrigin(origin)
-    if (cameraRoute != null) {
-      // Camera calls from its background compression worker. Do not acknowledge success before
-      // the route and its source bytes are durably recorded in the new-format ledger.
-      val admitted = synchronized(pendingLock) {
-        val dir = cameraFilesDir(tmpWorkspace(context)) ?: return false
-        if (!copied.isFile || copied.canonicalFile != File(dir.canonicalFile, copied.name)) return false
-        recordOpening(context, copied.absolutePath)
-        enqueuePending(context, copied.absolutePath, cameraRoute.code)
-      }
-      if (!admitted) return false
-      retryDelivery(context, deliveryRetryBudgetMs, copied.absolutePath) {
-        main.post { notify("文件投递未确认", "引擎暂未受理，稍后自动重试") }
-      }
-      return true
+    // 调用方为相机工作线程。同步返回持久受理结果，绝不以“提交给后台线程”冒充成功。
+    val admitted = withIncomingDeliveryAfterSweep(pendingLock, activeDeliveries, { sweepExpired(context) }) {
+      val workspace = tmpWorkspace(context)
+      val dir = if (cameraRoute == null) workspace else cameraFilesDir(workspace) ?: return@withIncomingDeliveryAfterSweep false
+      if (!copied.isFile || copied.canonicalFile != File(dir.canonicalFile, copied.name)) return@withIncomingDeliveryAfterSweep false
+      recordOpening(context, copied.absolutePath)
+      val saved = enqueuePending(context, copied.absolutePath, cameraRoute?.code ?: normalized)
+      if (!saved && cameraRoute == null) notifyUnqueued(context, retainUnqueued(copied), notify)
+      saved
     }
-    ioExecutor.execute {
-      try {
-        withIncomingDeliveryAfterSweep(pendingLock, activeDeliveries, { sweepExpired(context) }) {
-          recordOpening(context, copied.absolutePath)
-          LogCollector.log(
-            "dsh-file-open",
-            "incoming processed (shell-produced, origin=" + normalized + "): " + copied.absolutePath,
-          )
-          enqueuePending(context, copied.absolutePath, normalized)
-        }
-        // issue #1006：重试**不在这条单线程上**——否则后一个来件要排队等满 20s。
-        // 拷贝与入队已经完成，这里只把「等待受理」交给独立的重试线程。
-        retryDelivery(context, deliveryRetryBudgetMs, copied.absolutePath) {
-          main.post { notify("文件投递未确认", "引擎暂未受理，稍后自动重试") }
-        }
-      } catch (t: Throwable) {
-        android.util.Log.w("dsh-file-open", "incoming pipeline failed: " + (t.message ?: t.javaClass.simpleName))
-        main.post { notify("文件投递失败", t.message ?: t.javaClass.simpleName) }
-      }
+    if (!admitted) return false
+    retryDelivery(context, deliveryRetryBudgetMs, copied.absolutePath) {
+      main.post { notify(UiText.t(context, "文件投递未确认", "File delivery not confirmed"),
+        UiText.t(context, "已保存，等待引擎受理", "Saved and waiting for the engine.")) }
     }
     return true
   }
@@ -896,58 +1013,61 @@ object FileIncoming {
     return isExpandedReaderAllowed(activity, file)
   }
 
-  /**
-   * 投递重试专用执行器（issue #1006）：**每个来件一个线程**，不与会话/拷贝串行。
-   *
-   * 为什么必须与 ioExecutor 分开：重试是「等待 + 轮询」，最长 20s，且大部分时间在 Thread.sleep。
-   * 把它放在单线程上等于让 IO 队列为一个纯等待付阻塞代价。这里用 cached pool（线程在等待期间
-   * 不占 CPU，且来件本就低频），daemon 同样不阻断进程退出。
-   *
-   * 放在类尾而非 ioExecutor 旁边：既有 EXECUTION-MAP 锚点按行号引用本文件 30+ 处，插在中段会
-   * 让它们整体位移（本轮实测 13 条漂移）。新增成员集中在末尾可保持零位移。
-   */
-  private val deliveryRetryExecutor: java.util.concurrent.ExecutorService =
-    java.util.concurrent.Executors.newCachedThreadPool { r ->
-      Thread(r, "dsh-file-deliver").apply { isDaemon = true }
-    }
-
-  /** 投递重试的总预算与间隔（issue #1006；与 0.13.8 起的 20s / 4s 口径完全一致）。 */
+  /** 合并冷启动和所有来件的唤醒。每轮只读一份清单，退避期不用线程、不占投递锁。 */
+  private val deliveryRetryExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "dsh-file-deliver").apply { isDaemon = true }
+  }
   private val deliveryRetryBudgetMs = 20_000L
   private val deliveryRetryIntervalMs = 4_000L
+  private class RetryWatch(val deadline: Long, val onExhausted: () -> Unit)
+  private val retryLock = Any()
+  private val watches = mutableMapOf<String?, RetryWatch>()
+  private var scheduled = false
 
-  /**
-   * 有界投递重试（issue #1006）：把「等待 + flushPending」这段从 IO 线程搬到
-   * [deliveryRetryExecutor]，并在整段里持有投递预留计数。
-   *
-   * 为什么不复用 [withIncomingDeliveryAfterSweep]：那个函数把 sweep 与预留做成一个原子步，
-   * 而这里**必须**在拷贝完成、已入待发清单之后才开始（sweep 若在重试期再跑一次，会把刚入队的
-   * 路径当过期条目清掉）。所以这里只做「预留 → 重试 → 释放」，与调用方已完成的拷贝段解耦。
-   */
-  private fun retryDelivery(context: Context, deadlineMs: Long, watchedPath: String? = null, onExhausted: () -> Unit) {
-    deliveryRetryExecutor.execute {
-      activeDeliveries.incrementAndGet()
-      try {
-        val deadline = System.currentTimeMillis() + deadlineMs
-        while (System.currentTimeMillis() < deadline) {
-          if (flushPending(context)) return@execute
-          // A stale share can stay pending even after this photo was accepted.
-          if (watchedPath != null && synchronized(pendingLock) {
-              pendingPaths(context)?.none { it == watchedPath } == true
-            }) return@execute
-          try {
-            Thread.sleep(deliveryRetryIntervalMs)
-          } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return@execute
-          }
+  fun flushPendingAsync(context: Context) {
+    retryDelivery(context, 0L, null) { }
+  }
+
+  private fun retryDelivery(context: Context, deadlineMs: Long, watchedPath: String?, onExhausted: () -> Unit) {
+    val app = context.applicationContext
+    synchronized(retryLock) {
+      watches[watchedPath] = RetryWatch(android.os.SystemClock.elapsedRealtime() + deadlineMs, onExhausted)
+      if (!scheduled) scheduleRetry(app, 0L)
+    }
+  }
+
+  private fun scheduleRetry(context: Context, delayMs: Long) {
+    scheduled = true
+    deliveryRetryExecutor.schedule({ runRetry(context) }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+  }
+
+  private fun runRetry(context: Context) {
+    val batch = synchronized(retryLock) { watches.toMap() }
+    val pending = try {
+      if (flushPending(context)) emptySet() else synchronized(pendingLock) { pendingPaths(context)?.toSet() }
+    } catch (failure: Exception) {
+      LogCollector.log("dsh-file-open", "pending retry failed: " + failure.javaClass.simpleName)
+      null
+    }
+    val expired = mutableListOf<RetryWatch>()
+    synchronized(retryLock) {
+      val now = android.os.SystemClock.elapsedRealtime()
+      for ((path, watch) in batch) {
+        if (watches[path] !== watch) continue
+        if (path == null || (pending != null && path !in pending)) {
+          watches.remove(path)
+        } else if (now >= watch.deadline) {
+          watches.remove(path)
+          expired += watch
         }
-        onExhausted()
-      } catch (t: Throwable) {
-        android.util.Log.w("dsh-file-open", "delivery retry failed: " + (t.message ?: t.javaClass.simpleName))
-      } finally {
-        activeDeliveries.decrementAndGet()
+      }
+      scheduled = false
+      if (watches.isNotEmpty()) {
+        val newArrival = watches.any { (key, value) -> batch[key] !== value }
+        scheduleRetry(context, if (newArrival) 0L else deliveryRetryIntervalMs)
       }
     }
+    for (watch in expired) runCatching { watch.onExhausted() }
   }
 
   /**

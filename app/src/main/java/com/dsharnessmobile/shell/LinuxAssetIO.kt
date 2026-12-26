@@ -410,7 +410,7 @@ internal object LinuxAssetIO {
     @Volatile private var preferred: Pair<Long, List<String>>? = null
 
     fun preferredMirrors(url: String): List<String> {
-      val prefixes = preferred?.takeIf { System.currentTimeMillis() - it.first < 300_000L }?.second ?: run {
+      val prefixes = preferred?.takeIf { System.nanoTime() - it.first < 300_000_000_000L }?.second ?: run {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(MIRRORS.size)
         try {
           val results = pool.invokeAll(MIRRORS.values.map { prefix ->
@@ -418,7 +418,7 @@ internal object LinuxAssetIO {
           }, 4, java.util.concurrent.TimeUnit.SECONDS)
           val picked = results.mapNotNull { runCatching { it.get() }.getOrNull() }
             .filter { it.second != Long.MAX_VALUE }.sortedBy { it.second }.map { it.first }
-          preferred = System.currentTimeMillis() to picked
+          preferred = System.nanoTime() to picked
           picked
         } finally {
           pool.shutdownNow()
@@ -441,6 +441,7 @@ internal object LinuxAssetIO {
             val sample = ByteArray(8192)
             var received = 0
             while (received < 32_768) {
+              if (Thread.currentThread().isInterrupted || System.nanoTime() - start >= 4_000_000_000L) return Long.MAX_VALUE
               val count = input.read(sample)
               if (count <= 0) break
               received += count
@@ -471,7 +472,10 @@ internal object LinuxAssetIO {
       conn.inputStream.use { input ->
         val buffer = ByteArray(128 * 1024)
         var count = 0L
+        val deadline = UpdateCheckDeadline.after(25 * 60_000L) { System.nanoTime() / 1_000_000 }
         while (true) {
+          if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Cancelled range transfer")
+          deadline.remainingMs()
           val n = input.read(buffer)
           if (n < 0) break
           count += n

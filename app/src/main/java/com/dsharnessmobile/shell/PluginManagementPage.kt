@@ -342,7 +342,7 @@ internal class PluginManagementPage(
       showEngineAvailability(state)
       return
     }
-    val panel = offlinePanel ?: PluginOfflinePanel(activity).also { offlinePanel = it }
+    val panel = offlinePanel ?: PluginOfflinePanel(activity, worker).also { offlinePanel = it }
     panel.reload()
     content.removeAllViews()
     content.addView(panel.view, FrameLayout.LayoutParams(-1, -1))

@@ -552,4 +552,45 @@ class LinuxAssetPrepareTest {
     assertTrue(File(unpacked, "package/lib/index.js").isFile)
     assertTrue("离线复解后仍需保留 asset.tar.xz", cachedArchive.isFile)
   }
+
+  @Test
+  fun rejectedManifestCannotReplaceAnActiveTransferOrReleaseItsSlot() {
+    val queued = mutableListOf<() -> Unit>()
+    LinuxAssetPrepare.runner = { queued.add(it) }
+    val bytes = goodArchive()
+    LinuxAssetPrepare.opener = installOpener(bytes)
+    val spec = specJson(bytes)
+    val first = JSONObject(LinuxAssetPrepare.start(root, spec))
+    val before = status().toString()
+    assertEquals("linux-asset-busy", JSONObject(LinuxAssetPrepare.start(root, spec)).getString("code"))
+    val invalid = JSONObject(LinuxAssetPrepare.start(root, specJson(bytes, sha = "bad")))
+    assertEquals(LinuxAssetIO.CODE_SPEC_INVALID, invalid.getString("code"))
+    assertEquals(before, status().toString())
+    assertEquals("linux-asset-busy", JSONObject(LinuxAssetPrepare.start(root, spec)).getString("code"))
+    assertEquals(1, queued.size)
+    queued.single().invoke()
+    assertEquals(first.getLong("attempt"), status().getLong("attempt"))
+    assertEquals(LinuxAssetPrepare.PHASE_OK, status().getString("phase"))
+  }
+
+  @Test
+  fun staleQueuedWorkAndRejectedExecutorCannotTakeOverTheNextTransfer() {
+    val bytes = goodArchive()
+    val spec = specJson(bytes)
+    LinuxAssetPrepare.runner = { throw java.util.concurrent.RejectedExecutionException() }
+    assertFalse(JSONObject(LinuxAssetPrepare.start(root, spec)).getBoolean("ok"))
+    assertEquals(LinuxAssetPrepare.PHASE_FAILED, status().getString("phase"))
+    val queued = mutableListOf<() -> Unit>()
+    LinuxAssetPrepare.runner = { queued.add(it) }
+    LinuxAssetPrepare.opener = installOpener(bytes)
+    val old = JSONObject(LinuxAssetPrepare.start(root, spec))
+    LinuxAssetPrepare.reset()
+    val active = JSONObject(LinuxAssetPrepare.start(root, spec))
+    queued.first().invoke()
+    assertEquals(LinuxAssetPrepare.PHASE_RUNNING, status().getString("phase"))
+    assertFalse(LinuxAssetPrepare.pause(old.getLong("attempt")))
+    queued.last().invoke()
+    assertEquals(active.getLong("attempt"), status().getLong("attempt"))
+    assertEquals(LinuxAssetPrepare.PHASE_OK, status().getString("phase"))
+  }
 }
