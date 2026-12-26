@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
 import { stage } from '../../plugins/dsh-android-phone-control/cua-rc2/stage.mjs'
-import { candidateLock, code94Identity, localCuaIdentity, localCuaStage, rc1, rc2, stageCandidatePeers } from './harness-candidate.mjs'
+import { candidateLock, code94Identity, localCuaIdentity, localCuaStage, rc1, rc2, rc5, stageCandidatePeers } from './harness-candidate.mjs'
 import { rc1RoutePolicy } from './rc1-route-policy.mjs'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
 
@@ -161,6 +161,8 @@ test('CUA94 dispatch pins the upstream workflow, checkout, input, engine, ABI an
     writeFileSync(inputs, JSON.stringify({ ...proof, source: other }))
     assert.throws(() => localCuaStage(dir, abi, env), /expected_sha/)
     assert.throws(() => code94Identity(abi, rc1.version, source, env), /requires RC2/)
+    assert.throws(() => code94Identity(abi, rc5.version, source, { ...env, DSH_CANDIDATE_VERSION: rc5.version }), /requires RC2/)
+    assert.throws(() => localCuaIdentity(abi, rc5.version, { DSH_RC2_CUA_LOCAL: 'true' }), /invalid local managed CUA/)
     assert.throws(() => code94Identity('both', rc2.version, source, { ...env, DSH_CUA94_ABI: 'both' }), /ABI/)
     assert.throws(() => code94Identity(abi, rc2.version, 'a'.repeat(39), {
       ...env, GITHUB_SHA: 'a'.repeat(39), GITHUB_WORKFLOW_SHA: 'a'.repeat(39), DSH_CUA94_EXPECTED_SHA: 'a'.repeat(39),

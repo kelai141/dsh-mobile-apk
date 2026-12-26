@@ -11,7 +11,7 @@ assert.ok(production, 'missing production version')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const installed = name => read('./node_modules/' + name + '/package.json').version
 assert.equal(installed('@deepseek-ai/dsh'), version)
-const usesProjection = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4'].includes(version)
+const usesProjection = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'].includes(version)
 for (const name of ['dshmarketplace-plugin', 'dsh-plugin-subscriptions']) {
   const path = './vendor/' + name + '/package.json'
   const manifest = read(path)

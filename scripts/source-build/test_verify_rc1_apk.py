@@ -138,7 +138,7 @@ class CandidateIdentityTest(unittest.TestCase):
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check("arm64", "0.3.0-rc.2", source, {**env, key: value})
-        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4")]:
+        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
             with self.assertRaises(ValueError):
                 check(abi, version, source, env)
 
@@ -164,7 +164,7 @@ class CandidateIdentityTest(unittest.TestCase):
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check("arm64", "0.3.0-rc.2", source, {**env, key: value})
-        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4")]:
+        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
             with self.assertRaises(ValueError):
                 check(abi, version, source, env)
 
@@ -192,7 +192,7 @@ class CandidateIdentityTest(unittest.TestCase):
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 check("arm64", "0.3.0-rc.2", source, {**env, key: value})
-        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4")]:
+        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
             with self.assertRaises(ValueError):
                 check(abi, version, source, env)
 
@@ -509,10 +509,12 @@ class CuaInventoryTest(unittest.TestCase):
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
                          "dsh-web-app", "dsh-computer-use", "dsh-cua", "dsh-agent-loop",
                          "dsh-client-ui-session-panel"]
-        if version == "0.3.0-rc.4":
+        if version in ("0.3.0-rc.4", "0.3.0-rc.5"):
             package_names.extend(["dsh-tool-bash", "dsh-working-directory-context", "dsh-tool-registry-native"])
+        if version == "0.3.0-rc.5":
+            package_names.extend(["dsh-tool-pwsh", "dsh-client-ui-tool"])
         pkgs = {f"@deepseek-ai/{p}": version for p in package_names}
-        if version == "0.3.0-rc.4":
+        if version in ("0.3.0-rc.4", "0.3.0-rc.5"):
             pkgs.update({"@deepseek-ai/cordis": "4.2.1", "@deepseek-ai/schemastery": "3.20.1",
                          "@deepseek-ai/cosmokit": "1.10.1", "@deepseek-ai/cordis-plugin-timer": "1.3.1"})
             for plugin in ("group", "hmr", "include", "loader"):
@@ -562,9 +564,13 @@ class CuaInventoryTest(unittest.TestCase):
                     before, tail = code.split(b'const toolStep', 1)
                     code = before.split(b'// dsh-mobile managed')[0] + b'const toolStep' + tail + before[before.index(b'// dsh-mobile managed'):]
                 add(tar, base + "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js", code)
-            if version == "0.3.0-rc.4":
-                for package, path, key in [("web-app", "presets/chat.patch.yml", "presets/chat.patch.yml"),
-                                           ("tool-bash", "lib/index.js", "tool-bash/lib/index.js")]:
+            if version in ("0.3.0-rc.4", "0.3.0-rc.5"):
+                entries = [("web-app", "presets/chat.patch.yml", "presets/chat.patch.yml"),
+                           ("tool-bash", "lib/index.js", "tool-bash/lib/index.js")]
+                if version == "0.3.0-rc.5":
+                    entries.extend([("tool-pwsh", "lib/index.js", "tool-pwsh/lib/index.js"),
+                                    ("client-ui-tool", "lib/client.js", "client-ui-tool/lib/client.js")])
+                for package, path, key in entries:
                     assets[key] = sha256(b"reviewed").hexdigest()
                     add(tar, base + "node_modules/@deepseek-ai/dsh-" + package + "/" + path,
                         b"stale" if key == stale else b"reviewed")
@@ -608,6 +614,19 @@ class CuaInventoryTest(unittest.TestCase):
         bytes_.seek(0)
         with tarfile.open(fileobj=bytes_, mode="r|") as tar:
             return check_engine(tar, "arm64", version, assets, target, timings, managed=managed, compiled=compiled)
+
+    def test_rc5_checks_terminal_code_and_rejects_mixed_packages_and_cua(self):
+        args = dict(version="0.3.0-rc.5", target="", packaged="", timings=False)
+        self.assertNotIn("androidCua", self.check(**args))
+        for key in ("tool-pwsh/lib/index.js", "client-ui-tool/lib/client.js",
+                    "presets/chat.patch.yml", "tool-bash/lib/index.js"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong embedded"):
+                self.check(**args, stale=key)
+        for key in ("cordis", "dsh-client-ui-tool", "dsh-tool-pwsh", "dsh-agent-loop"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong package"):
+                self.check(**args, stale="@deepseek-ai/" + key)
+        with self.assertRaisesRegex(ValueError, "invalid Android CUA candidate"):
+            self.check(version="0.3.0-rc.5")
 
     def test_rc4_requires_bash_and_chat_assets_with_standard_phone_control(self):
         args = dict(version="0.3.0-rc.4", target="", packaged="", timings=False)

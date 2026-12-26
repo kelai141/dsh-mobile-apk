@@ -101,9 +101,10 @@ test('RC4 is opt-in on main and excluded from preview-2, Android CUA and normal 
   assert.match(workflow, /harness_rc4:\s+description:[^\n]+\s+type: boolean\s+default: false/)
   assert.match(workflow, /DSH_CANDIDATE_VERSION: .*inputs.harness_rc4 && '0.3.0-rc.4' \|\| inputs.harness_rc1/)
   assert.match(workflow, /DSH_RC2_PREVIEW_2: .*&& !inputs.harness_rc4 &&/)
-  const guard = workflow.split('\n').find(line => line.includes('if: ${{ inputs.harness_rc4 &&'))
+  const guard = workflow.split('\n').find(line => line.includes('if: ${{ (inputs.harness_rc4 || inputs.harness_rc5) &&'))
   for (const condition of ["github.event_name != 'workflow_dispatch'", "github.ref != 'refs/heads/main'",
-    'inputs.harness_rc1', 'inputs.harness_rc2', 'inputs.node_candidate', 'inputs.source_audit',
+    'inputs.harness_rc4 && inputs.harness_rc5', 'inputs.harness_rc1', 'inputs.harness_rc2',
+    'inputs.node_candidate', 'inputs.source_audit',
     "inputs.suffix != '-test2'", "inputs.version_code != '87'", "inputs.android_cua_screen != ''",
     'inputs.android_cua_timings']) assert(guard.includes(condition), condition)
   assert.match(workflow, /上传 APK 产物[^\n]+\n +if: .* !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 /)

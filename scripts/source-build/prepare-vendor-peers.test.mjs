@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
-import { candidateFramework, rc4 } from './harness-candidate.mjs'
+import { candidateFramework, rc4, rc5 } from './harness-candidate.mjs'
 
 const source = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -77,13 +77,14 @@ test('reject target or vendor drift before writing even the first package', t =>
 
 for (const [version, env] of [
   [production, 'DSH_VENDOR_BASE'], [candidate, 'DSH_VENDOR_CANDIDATE'], [rc4.version, 'DSH_VENDOR_RC4'],
+  [rc5.version, 'DSH_VENDOR_RC5'],
 ]) {
   test('real DSH host registration and disposal: ' + version, { skip: !process.env[env] }, t => {
     const { root, stage, contract, manifests } = fixture(t, true)
     assert.equal(contract.baseline, production, 'run the host probes from the production tree')
     if (version !== production) {
       for (const manifest of manifests) cpSync(manifest, manifest + '.before')
-      stage(version === rc4.version ? rc4 : undefined)
+      stage([rc4, rc5].find(pin => pin.version === version))
       prepareVendorPeers(root)
     }
     symlinkSync(resolve(process.env[env], 'node_modules'), join(root, 'node_modules'), 'junction')

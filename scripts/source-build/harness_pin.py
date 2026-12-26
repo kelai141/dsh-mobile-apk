@@ -20,7 +20,7 @@ def candidate_lock(version: str | None) -> dict:
         version = read_harness_identity().version
     if version == base["version"]:
         return base
-    for filename in ("harness-rc2.json", "harness-rc4.json"):
+    for filename in ("harness-rc2.json", "harness-rc4.json", "harness-rc5.json"):
         delta = json.loads(pathlib.Path(__file__).with_name(filename).read_text(encoding="utf-8"))
         if version == delta["version"]:
             lock = base | delta

@@ -33,6 +33,10 @@ describe('Android workspace directory picker', () => {
     ['0.3.0-rc.4', [auto], true],
     ['0.3.0-rc.4', [], true],
     ['0.3.0-rc.4', [native], false],
+    ['0.3.0-rc.5', [native, auto], true],
+    ['0.3.0-rc.5', [auto], true],
+    ['0.3.0-rc.5', [], true],
+    ['0.3.0-rc.5', [native], false],
     ['', [native], true],
   ] as const)('leaves other picker compositions alone (%s, %j, bridge %s)', (version, clients, bridge) => {
     host(version, [...clients], bridge)
@@ -42,7 +46,7 @@ describe('Android workspace directory picker', () => {
     expect(inject).not.toHaveBeenCalled()
   })
 
-  it.each(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4'])('follows directory access and forwards each owner on %s', async version => {
+  it.each(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'])('follows directory access and forwards each owner on %s', async version => {
     const pickDirectory = host(version)
     const ctx = new Context()
     type Outlet = (props: DirectoryFlowOwnerProps & { renderFactorySlot: ReturnType<typeof vi.fn> }) => unknown

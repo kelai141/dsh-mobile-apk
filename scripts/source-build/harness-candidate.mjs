@@ -7,7 +7,8 @@ const read = path => JSON.parse(readFileSync(path, 'utf8'))
 export const rc1 = read(join(import.meta.dirname, 'harness-rc1.json'))
 export const rc2 = read(join(import.meta.dirname, 'harness-rc2.json'))
 export const rc4 = read(join(import.meta.dirname, 'harness-rc4.json'))
-export const candidates = [rc1, rc2, rc4]
+export const rc5 = read(join(import.meta.dirname, 'harness-rc5.json'))
+export const candidates = [rc1, rc2, rc4, rc5]
 
 const code94 = { versionCode: 94, versionName: '0.15.0-preview-cua-local94' }
 
@@ -55,7 +56,7 @@ export function candidateRepo(version) {
 // Never infer a version from a floating tag, installed package or newest release.
 export function candidateLock(version) {
   if (version === rc1.version) return structuredClone(rc1)
-  const delta = [rc2, rc4].find(pin => pin.version === version)
+  const delta = candidates.find(pin => pin.version === version)
   assert(delta, 'unsupported candidate version')
   const lock = structuredClone({ ...rc1, ...delta })
   lock.components = { ...rc1.components, ...delta.components }
