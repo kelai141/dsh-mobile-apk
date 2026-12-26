@@ -18,7 +18,13 @@ const changes = [
     // top. Stay near the passage on tall screens rather than jumping to the footer.
     'const clearance=72;if(roomBelow>=size.height+clearance)preferredY=selection.bottom+clearance;' +
     'else if(roomAbove>=size.height+clearance)preferredY=selection.top-clearance-size.height;' +
-    'else preferredY=roomBelow>=roomAbove?visible.bottom-gap-size.height:visible.top+gap;}'],
+    'else{const viewportTop=viewport?viewport.offsetTop:0;' +
+    // Estimate the native toolbar side from the WebView viewport. Clipping
+    // the chat pane must only constrain the position of the quote action.
+    'const viewportBottom=viewport?viewportTop+viewport.height:(view.innerHeight||visible.bottom);' +
+    'const nativeAbove=Math.max(0,selection.top-viewportTop);' +
+    'const nativeFlippedBelow=nativeAbove<clearance&&viewportBottom-selection.bottom>nativeAbove;' +
+    'preferredY=nativeFlippedBelow?visible.top+gap:visible.bottom-gap-size.height;}}'],
   [mount, mount + 'const quoteViewport=view.androidBridge!==void 0?view.visualViewport:null;' +
     'quoteViewport?.addEventListener("resize",schedulePlacement);quoteViewport?.addEventListener("scroll",schedulePlacement);'],
   [unmount, unmount + 'quoteViewport?.removeEventListener("resize",schedulePlacement);quoteViewport?.removeEventListener("scroll",schedulePlacement);'],
