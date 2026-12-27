@@ -184,12 +184,14 @@ supportedOps 形状为 {"state":"unknown"} 或
 引用，`shizuku.bound` 是最近的绑定观测，均非即时探活。A11y 离线时，snapshot
 也可能走 Shizuku。实际派发会重新核验；读取状态不会执行 shell 或弹出授权。
 
-**诊断不改变执行状态。** `ledger` 在能力快照和容量错误中给出当前记录数、上限、
+**诊断不改变执行状态。** `ledger` 在能力快照、同一请求结果未知和容量错误中给出当前记录数、上限、
 后端是否支持回收已完成记录，以及各阶段与操作的计数。容量也受字节和在途结算预留影响。
 文件账本的 `workingCount/workingLimit` 是工作记录数/上限（默认 512）；`Unknown` 不占工作槽，
 但原 ID、请求指纹、未知回执仍在同一原子快照中，仍计入总记录 `count/limit` 与 `byteLimit`（默认 1 MiB）。
 同 ID 或同请求换 ID 都不能因腾出工作槽而再次派发。真正没有空间保存结算回执时仍拒绝新请求；
 重启、强制重试和清空数据都不是恢复手段。旧版本遇到超过旧上限的新快照会拒绝打开，而非丢弃未知回执。
+容量错误额外返回拒绝新请求前的账本编码字节数 `snapshotBytes`（编码失败时省略工具层展示）和在途结算预留 `reservedBytes`。这两项不含被拒请求。
+若工作槽尚有余量但结算预留较大，等待正在执行的请求结束即可释放对应预留。已经派发的操作仍须核实实际结果。
 `operation-unknown` 的 `blockingCall` 指向同一指纹的原调用，不返回命令或指纹。
 可选的 `blockingCall.cause` 只提供重启、派发后取消、超时、持久化失败或原因不明
 （`restart`、`cancelled-in-flight`、`timeout`、`persistence`、`unconfirmed`）这几种分类，
