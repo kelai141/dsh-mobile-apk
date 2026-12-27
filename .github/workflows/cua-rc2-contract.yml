@@ -3,6 +3,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'docs/AGENTS/EXECUTION-MAP.md'
+      - 'scripts/check-code-map-anchor-baseline.json'
       - 'plugins/dsh-android-phone-control/**'
       - 'native/phone-control-core/**'
       - 'scripts/profile-web.cordis.patch.yml'
