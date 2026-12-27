@@ -29,8 +29,7 @@ vendored 的原因有两类：一是上游未修而我们已止血的缺陷，�
 | M2（2026-11-13，apk issue #1625） | `lib/index.js` | **新增（本版分叉）** | `/api/dshmarketplace/install` 的 `lookup`、`dshmarketplace_install` 工具 `execute` 与 `tools/pre-execute` 守卫 `M()` 三处目录查询均补 `installCheck:"passed"` 与本地 `p(...)` 过滤；判据见 `scripts/marketplace-install-binding.test.mjs` | 搜索侧已过滤 `installCheck:"passed"`，但安装口 `lookup` 与工具执行未传该过滤，直接传 `installCheck:"failed"` 的 `fullName` 可绕过搜索过滤 |
 
 其余文件（`cordis.patch.yml`、`skills/dsh-plugin-store/SKILL.md`、README/LICENSE）
-与 0.1.7 上游逐字节一致。`package.json` 有一处本地差异：两个 dsh peer 的钉由
-`0.2.1-rc.2` 抬到 `0.2.2-rc.3`（随 0.2.2-rc.3 追版；0.2.2-rc.1 为前一跳），包名、版本与其余字段原样。
+与 0.1.7 上游逐字节一致。`package.json` 有一处本地差异：两个 dsh peer（native-command、tools）从上游 `^0.1.0-rc.6` 锁定为 `0.4.0-rc.1`，包名、版本与其余字段原样。
 
 ## 0.1.7 上游新增能力（我们不改，随追版一并获得）
 
