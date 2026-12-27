@@ -58,6 +58,25 @@ def check_local_cua_source(abi, version, source, head, env):
             "invalid local managed CUA provenance or configuration")
 
 
+def check_preview3_source(proof, env):
+    # Only fields emitted by prepare-harness-rc1. Test dispatch and device
+    # conclusions must never be carried over into a release APK proof.
+    require(set(proof) == {"stage", "versionName", "versionCode", "source", "version", "commit",
+                           "overlay", "contract", "lock", "bases", "assets", "abi"}
+            and proof["stage"] == "inputs-only", "unexpected preview-3 inputs")
+    require(proof["abi"] in ("arm64", "x86_64") and proof["version"] == CURRENT_VERSION
+            and proof["versionName"] == "0.15.0-preview-3"
+            and type(proof["versionCode"]) is int and proof["versionCode"] == 95
+            and env.get("DSH_PREVIEW_3") == "true"
+            and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1"
+            and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false"
+            and env.get("ORG_GRADLE_PROJECT_phoneControlCua") == "true", "invalid preview-3 target")
+    require(not any(key.startswith(("DSH_RC2_CUA", "DSH_RC2_PREVIEW")) and env[key] == "true" for key in env),
+            "mixed preview-3 and test switches")
+    subprocess.run(["node", Path(__file__).with_name("shell-identity.mjs"), "--release", proof["source"]],
+                   env=env, check=True)
+
+
 def check_manifest(text, preview3=False, cua91=False, cua92=False, cua93=False, local_cua=False):
     require(sum((preview3, cua91, cua92, cua93, local_cua)) <= 1, "mixed candidate identity")
     suffix = "-cua-local95" if local_cua else "-cua-test93" if cua93 else "-cua-test92" if cua92 else "-cua-test91" if cua91 else "-test2"
@@ -66,9 +85,11 @@ def check_manifest(text, preview3=False, cua91=False, cua92=False, cua93=False, 
     else:
         identity = json.loads(Path(__file__).with_name("shell-test-profiles.json").read_bytes())[suffix]
     code, name = identity["versionCode"], identity["versionName"]
-    package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
+    packages = [line.split() for line in text.splitlines() if line.startswith("package: ")]
+    require(len(packages) == 1, "wrong APK identity: expected one package")
     for field in ("name='com.dsharnessmobile.shell'", f"versionCode='{code}'", f"versionName='{name}'"):
-        require(field in package.split(), "wrong APK identity: " + field)
+        key = field.split("=", 1)[0] + "="
+        require([item for item in packages[0] if item.startswith(key)] == [field], "wrong APK identity: " + field)
     require(re.search("^minSdkVersion:'28'$", text, re.M), "Koffi requires API 28 on this candidate")
     require("application-debuggable" not in text, "unexpected debuggable candidate")
     return code, name
@@ -287,6 +308,7 @@ def replay_assets(root, abi, lock, assets, managed):
 
 
 def check_engine(tar, abi, version, expected_files, cua_screen="", cua_timings=False, managed=False, compiled=None):
+    require(abi in ("arm64", "x86_64"), "unsupported APK ABI")
     prefix = ENGINE
     native = "android_arm64" if abi == "arm64" else "android_x64"
     koffi = "@koromix/koffi-" + native.replace("_", "-")
@@ -463,10 +485,7 @@ def main():
     require(os.environ.get("DSH_RC2_PREVIEW_2") != "true", "retired preview-2 switch")
     preview3 = os.environ.get("DSH_PREVIEW_3") == "true"
     if preview3:
-        require(abi in ("arm64", "x86_64") and lock["version"] == CURRENT_VERSION
-                and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == ""
-                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid preview-3 target")
-        subprocess.run(["node", Path(__file__).with_name("shell-identity.mjs"), "--release", source], check=True)
+        check_preview3_source(proof, os.environ)
     cua91 = os.environ.get("DSH_RC2_CUA91") == "true"
     if cua91:
         check_cua91_source(abi, lock["version"], source, os.environ)
@@ -488,7 +507,8 @@ def main():
         proof["dispatch"] = {"expectedSha": os.environ["DSH_CUA95_EXPECTED_SHA"],
                              "workflow": os.environ["GITHUB_WORKFLOW_REF"], "runId": os.environ["GITHUB_RUN_ID"]}
     require(os.environ.get("DSH_RC2_CUA94") != "true", "obsolete CUA94 switch")
-    managed = cua92 or cua93 or local_cua or hosted_cua
+    # Compiled support is independent of user consent and device acceptance.
+    managed = preview3 or cua92 or cua93 or local_cua or hosted_cua
     identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True),
                               preview3, cua91, cua92, cua93, local_cua or hosted_cua)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
