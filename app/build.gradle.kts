@@ -9,6 +9,17 @@ plugins {
   id("org.jetbrains.kotlin.android")
 }
 
+// Only the public Code 95 package defaults to compiled support. Runtime
+// permission still belongs to the user's disabled-by-default preference.
+val requestedPhoneControlCua = providers.gradleProperty("phoneControlCua").orNull
+
+fun managedCode95(suffix: String, name: String?, code: Int?): Boolean =
+  code == 95 && when (suffix) {
+    "" -> name == "0.15.0-preview-3"
+    "-cua-local95" -> name == "0.15.0-preview-cua-local95"
+    else -> false
+  }
+
 // The release workflow supplies the validated Bionilux manifest as an APK asset.
 providers.environmentVariable("DSH_LINUX_PINNED_MANIFEST_DIR").orNull?.let { manifestDir ->
   require(file("$manifestDir/linux-release.json").isFile) { "Missing pinned Bionilux release manifest" }
@@ -107,7 +118,8 @@ android {
     if (fixedName != null) versionName = fixedName
     else if (snapshotSuffix.isNotEmpty() && !providers.gradleProperty("versionCode").isPresent)
       versionCode = requireNotNull(versionCode) + 1
-    val phoneControlCua = (providers.gradleProperty("phoneControlCua").orNull == "true").toString()
+    val publicCua = snapshotSuffix.isEmpty() && managedCode95(snapshotSuffix, versionName, versionCode)
+    val phoneControlCua = (requestedPhoneControlCua?.let { it == "true" } ?: publicCua).toString()
     buildConfigField("boolean", "PHONE_CONTROL_CUA", phoneControlCua)
     manifestPlaceholders["phoneControlCua"] = phoneControlCua
     buildConfigField("String", "TERMUX_VERSION", "\"0.118.3\"")
@@ -411,6 +423,37 @@ if (devFastStage != null) {
   tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(prepareDevFast) }
 }
 
+val requiresManagedCua = managedCode95(shellSuffix, android.defaultConfig.versionName, android.defaultConfig.versionCode)
+if (requiresManagedCua) {
+  // Read both final variant values, including any build-type overrides. Delay
+  // rejection until packaging so IDE sync, help and JVM tests stay asset-free.
+  androidComponents.onVariants { variant ->
+    val mergeTask = "merge" + variant.name.replaceFirstChar { it.uppercase() } + "Assets"
+    val compiledCua = variant.buildConfigFields.map { fields ->
+      val field = fields["PHONE_CONTROL_CUA"]
+      field?.type == "boolean" && field.value.toString() == "true"
+    }
+    val manifestCua = variant.manifestPlaceholders.map { it["phoneControlCua"] == "true" }
+    tasks.matching { it.name == mergeTask }.configureEach {
+      inputs.property("managedCuaRequested", requestedPhoneControlCua ?: "")
+      inputs.property("managedCuaCompiled", compiledCua)
+      inputs.property("managedCuaManifest", manifestCua)
+      inputs.property("managedCuaVersion", requireNotNull(android.defaultConfig.versionName))
+      inputs.files(runtimeChecksDir.resolve("managed_snapshot.py"), runtimeChecksDir.resolve("verify-rc1-apk.py"),
+        rootProject.file("scripts/profile-web.cordis.patch.yml"),
+        rootProject.file("plugins/dsh-android-phone-control/package.json"))
+      doFirst {
+        require(requestedPhoneControlCua == "true" || (shellSuffix.isEmpty() && requestedPhoneControlCua == null)) {
+          "Code 95 requires managed CUA. Set -PphoneControlCua=true (required for -cua-local95)."
+        }
+        require(compiledCua.get() && manifestCua.get()) {
+          "Code 95 requires PHONE_CONTROL_CUA=true in both BuildConfig and the Android manifest"
+        }
+      }
+    }
+  }
+}
+
 tasks.matching { it.name == "mergeReleaseAssets" || it.name == "mergeDebugAssets" }.configureEach {
   inputs.files(listOf("check-snapshot-pin.py", "harness_pin.py", "apk_native.py", "android-node-candidate.json",
     "shell-identity.mjs", "shell-test-profiles.json").map { runtimeChecksDir.resolve(it) })
@@ -426,6 +469,7 @@ tasks.matching { it.name == "mergeReleaseAssets" || it.name == "mergeDebugAssets
     val python = if (File.separatorChar == '\\') "python" else "python3"
     val command = mutableListOf(python, checker.absolutePath, "--abi", abi, "--snapshot",
       file("src/main/assets/snapshot.tar.xz").absolutePath)
+    if (requiresManagedCua) command.add("--managed-cua")
     if (compatibilityLoader) {
       require(name == "mergeDebugAssets" && shellSuffix == "-DEV-FAST" && abi == "x86_64" && stagedLoader == null) {
         "Experimental Linux compatibility assets are restricted to the x86_64 dev debug build"

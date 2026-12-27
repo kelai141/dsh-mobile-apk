@@ -1,6 +1,6 @@
 """Reject stale engine or Android Node bytes in a local snapshot or final APK."""
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -17,7 +17,11 @@ SNAPSHOT = "assets/snapshot.tar.xz"
 HARD_MANIFEST = "assets/plugin-hard-manifest.json"
 
 
-def check_snapshot(stream, abi, version):
+def check_snapshot(stream, abi, version, managed_cua=False):
+    managed = None
+    if managed_cua:
+        from managed_snapshot import ManagedSnapshot
+        managed = ManagedSnapshot(version)
     expected = ANDROID["runtime"][abi][NODE]
     root = ENGINE + "package.json"
     seen = set()
@@ -27,6 +31,8 @@ def check_snapshot(stream, abi, version):
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError(f"unsafe snapshot path: {entry.name}")
             name = str(path)
+            if managed:
+                managed.observe(archive, entry, name)
             if name == NODE or name == root:
                 package = "@deepseek-ai/dsh"
             else:
@@ -49,10 +55,32 @@ def check_snapshot(stream, abi, version):
                     raise ValueError(f"wrong Harness package: {name}")
     if not {NODE, root} <= seen:
         raise ValueError("missing Android Node or Harness manifest")
+    if managed:
+        managed.finish(seen)
     return len(seen) - 1
 
 
-def check_apk(path, abi, version):
+class FingerprintReader:
+    """Hash the same compressed bytes consumed by the streaming tar reader."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = sha256()
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.digest.update(data)
+        return data
+
+    def fingerprint(self):
+        # tarfile stops at the tar terminator. Include trailing XZ bytes and
+        # exhaust the ZipExtFile so its CRC is checked as well.
+        while self.read(1 << 16):
+            pass
+        return self.digest.hexdigest()
+
+
+def check_apk(path, abi, version, managed_cua=False):
     with zipfile.ZipFile(path) as apk:
         if apk.namelist().count(SNAPSHOT) != 1:
             raise ValueError("missing or ambiguous APK snapshot")
@@ -63,12 +91,18 @@ def check_apk(path, abi, version):
         expected = {k: pin[k] for k in ("version", "commit", "lockSha256", "packagesSha256")}
         if hard.get("schema") != 2 or hard.get("complete") is not True or hard.get("harness") != expected:
             raise ValueError("wrong Harness hard manifest")
-        with apk.open(SNAPSHOT) as stream:
-            if file_digest(stream, "sha256").hexdigest() != hard.get("fingerprint"):
-                raise ValueError("hard manifest snapshot fingerprint mismatch")
+        if managed_cua:
+            from managed_snapshot import check_managed_apk
+            if apk.namelist().count("AndroidManifest.xml") != 1:
+                raise ValueError("missing or ambiguous managed APK manifest")
+            check_managed_apk(path)
         check_native(apk, abi, pin["bionilux"])
         with apk.open(SNAPSHOT) as stream:
-            return check_snapshot(stream, abi, version)
+            reader = FingerprintReader(stream)
+            packages = check_snapshot(reader, abi, version, managed_cua)
+            if reader.fingerprint() != hard.get("fingerprint"):
+                raise ValueError("hard manifest snapshot fingerprint mismatch")
+            return packages
 
 
 def check_staged_bionilux(abi, loader_dir, manifest_dir, pin):
@@ -92,6 +126,8 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--snapshot", type=Path)
     group.add_argument("--apk", type=Path)
+    parser.add_argument("--managed-cua", action="store_true",
+                        help="require Code 95 managed CUA in both profiles and the compiled flag for APKs")
     parser.add_argument("--loader-dir", type=Path)
     parser.add_argument("--manifest-dir", type=Path)
     args = parser.parse_args()
@@ -102,12 +138,12 @@ def main():
             parser.error("Gradle input validation requires a snapshot, loader stage and manifest directory")
         check_staged_bionilux(args.abi, args.loader_dir, args.manifest_dir, pin["bionilux"])
     if args.apk:
-        packages = check_apk(args.apk, args.abi, version)
+        packages = check_apk(args.apk, args.abi, version, args.managed_cua)
     else:
         with args.snapshot.open("rb") as stream:
-            packages = check_snapshot(stream, args.abi, version)
+            packages = check_snapshot(stream, args.abi, version, args.managed_cua)
     print(f"{args.abi}: verified Android Node {ANDROID['packages']['nodejs-lts']['version']} and "
-          f"{packages} Harness {version} manifests")
+          f"{packages} Harness {version} manifests" + (" with managed CUA" if args.managed_cua else ""))
 
 
 if __name__ == "__main__":
