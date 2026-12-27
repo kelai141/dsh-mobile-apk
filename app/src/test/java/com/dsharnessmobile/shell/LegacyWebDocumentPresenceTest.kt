@@ -51,4 +51,26 @@ class LegacyWebDocumentPresenceTest {
     page.committed(true)
     assertNotSame(current, page.ticket(true, false))
   }
+
+  @Test fun genuineSameDocumentHistoryRestoresFreshTicketButReloadOrAnotherTraverseNeverDoes() {
+    val page = LegacyWebDocumentPresence().apply { ready() }
+    val old = page.ticket(true, false)
+    val proof = LegacyBackProof(0)
+    page.historyRequested(proof)
+    page.committed(true) // a late callback cannot accept history
+    page.sameDocumentHistory(proof, false)
+    page.sameDocumentHistory(LegacyBackProof(0), true)
+    assertNull(page.ticket(true, false))
+    page.invalidatePendingCalls() // pause/resume must not resurrect old calls
+    page.sameDocumentHistory(proof, true)
+    assertNotNull(page.ticket(true, false))
+    assertNotSame(old, page.ticket(true, false))
+    val replacement = LegacyBackProof(0)
+    page.historyRequested(replacement)
+    page.navigationStarted() // cross-document back or reload, possibly the exact same URL
+    page.sameDocumentHistory(replacement, true)
+    assertNull(page.ticket(true, false))
+    page.committed(true)
+    assertNotNull(page.ticket(true, false))
+  }
 }

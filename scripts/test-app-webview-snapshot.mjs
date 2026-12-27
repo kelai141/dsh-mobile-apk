@@ -58,14 +58,38 @@ test('native navigation revokes document readiness before WebView may deliver on
     ['if (engineDocument.needsRefresh(confirmed)', 'webView.reload()'],
     ['fun navigate() {', 'webView.reload()'],
     ['fun navigate() {', 'webView.loadUrl(initialUrl)'],
-    ['BackDecision.GO_BACK_HISTORY -> {', 'view.goBack()'],
     ['val targetEngine = EngineEndpoint.confirmedGeneration', 'view.loadUrl(url)'],
   ]) {
     const start = activity.indexOf(entry[0])
     const navigation = activity.indexOf(entry[1], start)
     assert.ok(start >= 0 && navigation > start && activity.slice(start, navigation).includes('legacyWebDocument.navigationRequested()'), entry[1])
   }
+  assert.match(activity, /historyRequested\(proof\)\s+view\.goBack\(\)/)
   assert.match(read('GuidePageRenderer.kt'), /navigationRequested\(\)\s+activity\.webView\.reload\(\)/)
   assert.match(activity, /override fun onPageStarted[^]*?legacyWebDocument\.navigationStarted\(\)/)
   assert.match(activity, /pageRecovery\.pause\(\)\s+legacyWebDocument\.invalidatePendingCalls\(\)/)
+})
+
+test('native back witnesses an actual traversal in the original Document, not merely a matching URL', () => {
+  const src = readFileSync(new URL('../app/src/main/java/com/dsharnessmobile/shell/LegacyWebDocumentPresence.kt', import.meta.url), 'utf8')
+  const arm = src.split('fun decide(script: String): String = """')[1].split('"""')[0]
+  const check = src.split('fun observed(): String = """')[1].split('"""')[0]
+  const make = () => {
+    const listeners = new Map()
+    return {document:{}, location:{href:'https://same.test/#route'}, window:{addEventListener(k, fn) {
+      assert.ok(!listeners.has(k), 'listeners must not accumulate between back operations'); listeners.set(k, fn)
+    }}, listeners}
+  }
+  for (const event of ['popstate','hashchange']) {
+    const a = make(), b = make()
+    const run = (ctx, text, nonce) => vm.runInNewContext(text.replaceAll('$marker',nonce).replace('$script',"'root'"), ctx)
+    assert.equal(run(a, arm, 'a'), 'root')
+    assert.equal(run(a, check, 'a'), false)
+    a.listeners.get(event)({isTrusted:false}); assert.equal(run(a, check, 'a'), false)
+    a.listeners.get(event)({isTrusted:true}); assert.equal(run(a, check, 'a'), true)
+    assert.equal(run(b, check, 'a'), false, 'fresh Document at identical URL must not pass')
+    run(a, arm, 'b')
+    assert.equal(run(a, check, 'a'), false); assert.equal(run(a, check, 'b'), false)
+    a.listeners.get(event)({isTrusted:true}); assert.equal(run(a, check, 'b'), true)
+  }
 })

@@ -1366,8 +1366,23 @@ class MainActivity : ComponentActivity() {
 
   private var pendingBack: Any? = null
   private var backHistoryPending = false
+  private var legacyBackProof: LegacyBackProof? = null
+
+  private fun checkLegacyHistory(view: WebView, proof: LegacyBackProof) {
+    if (view !== webView || legacyBackProof !== proof || !legacyWebDocument.waitingFor(proof) ||
+      pageRecovery.rendererGone || enginePageFailed || view.copyBackForwardList().currentIndex != proof.expectedIndex ||
+      !isEngineSource(view.url ?: "")) return
+    view.evaluateJavascript(proof.observed()) { witnessed ->
+      if (view === webView && legacyBackProof === proof && !pageRecovery.rendererGone && !enginePageFailed &&
+        view.copyBackForwardList().currentIndex == proof.expectedIndex && isEngineSource(view.url ?: "")) {
+        legacyWebDocument.sameDocumentHistory(proof, witnessed == "true")
+        if (!legacyWebDocument.waitingFor(proof)) legacyBackProof = null
+      }
+    }
+  }
 
   private fun resetBackDocument() {
+    legacyBackProof = null
     pendingBack = null
     backHistoryPending = false
     backGateState.onPageStarted()
@@ -1426,7 +1441,10 @@ class MainActivity : ComponentActivity() {
         // Keep one in-flight press per document. Repeated key events during the same
         // renderer turn cannot close a second surface or dispatch two history steps.
         val request = beginBackRequest(view)
-        view.evaluateJavascript(BackGate.DISPATCH_SCRIPT) { result ->
+        val source = legacyWebDocumentTicket()
+        val index = view.copyBackForwardList().currentIndex - 1
+        val proof = if (source != null && index >= 0) LegacyBackProof(index) else null
+        view.evaluateJavascript(proof?.decide(BackGate.DISPATCH_SCRIPT) ?: BackGate.DISPATCH_SCRIPT) { result ->
           if (pendingBack !== request) return@evaluateJavascript
           pendingBack = null
           if (!pageUiActive || view !== webView || view.visibility != View.VISIBLE ||
@@ -1434,18 +1452,22 @@ class MainActivity : ComponentActivity() {
           ) return@evaluateJavascript
           val decision = BackGate.decide(view.canGoBack(), result, backGateState.pageStackAvailable)
           if (BuildConfig.DEBUG) Log.i(BackGate.TAG, "source=android pageResult=$result decision=${decision.name}")
-          applyBackDecision(view, decision)
+          applyBackDecision(view, decision, proof?.takeIf { source === legacyWebDocumentTicket() })
         }
       }
 
-      private fun applyBackDecision(view: WebView, decision: BackDecision) {
+      private fun applyBackDecision(view: WebView, decision: BackDecision, proof: LegacyBackProof? = null) {
         when (decision) {
           BackDecision.CONSUME -> Unit
           BackDecision.GO_BACK_HISTORY -> {
             backHistoryPending = true
             beginBackRequest(view)
-            legacyWebDocument.navigationRequested()
+            legacyBackProof = proof
+            legacyWebDocument.historyRequested(proof)
             view.goBack()
+            // Some WebViews notify visited history before dispatching the DOM event. One later
+            // observation is safe; it never navigates or resends the original operation.
+            if (proof != null) view.postDelayed({ checkLegacyHistory(view, proof) }, 1500)
           }
           BackDecision.FINISH_ACTIVITY -> dispatchActivityBack()
         }
@@ -1770,6 +1792,7 @@ class MainActivity : ComponentActivity() {
 
       override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
         super.doUpdateVisitedHistory(view, url, isReload)
+        if (view === webView) legacyBackProof?.let { checkLegacyHistory(view, it) }
         if (view === webView && backHistoryPending) {
           backHistoryPending = false
           pendingBack = null
