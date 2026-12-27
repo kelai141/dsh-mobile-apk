@@ -655,9 +655,6 @@
     }
   },
   "keepUnpublished": [
-    "@deepseek-ai/dsh-client-runtime (0.1.1-rc.2)",
-    "@deepseek-ai/dsh-host-apiproxy (0.1.1-rc.2)",
-    "@deepseek-ai/dsh-tool-subagent-report (0.1.1-rc.2)",
     "@deepseek-ai/node-addon-landlock-run (0.1.1)"
   ],
   "extraPresent": [
