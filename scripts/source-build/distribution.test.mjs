@@ -36,6 +36,16 @@ test('release cannot inherit a test, branch, fork, previous tag, different workf
     GITHUB_SHA: source, GITHUB_WORKFLOW_SHA: source, GITHUB_REF: ref,
     GITHUB_WORKFLOW_REF: repo + '/.github/workflows/release.yml@' + ref }
   assert.deepEqual(checkReleaseSource(source, env), published)
+  const staged = { ...env, DSH_PREVIEW_3: 'true', ORG_GRADLE_PROJECT_phoneControlCua: 'true',
+    DSH_CUA_EXPECTED_SCREEN: 'virtual-1', DSH_CUA_EXPECTED_TIMINGS: 'false' }
+  assert.deepEqual(checkReleaseSource(source, staged), published)
+  for (const drift of [{ DSH_PREVIEW_3: 'false' }, { DSH_CUA_EXPECTED_SCREEN: '' },
+    { DSH_CUA_EXPECTED_SCREEN: 'real' }, { DSH_CUA_EXPECTED_SCREEN: 'virtual-2' },
+    { DSH_CUA_EXPECTED_TIMINGS: 'true' }, { DSH_CUA_EXPECTED_TIMINGS: undefined },
+    { DSH_RC2_CUA_LOCAL: 'true' }, { DSH_RC2_CUA95: 'true' }, { GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_WORKFLOW_SHA: '2'.repeat(40) }]) {
+    assert.throws(() => checkReleaseSource(source, { ...staged, ...drift }))
+  }
   for (const drift of [{ GITHUB_REF: 'refs/heads/main' }, { GITHUB_REF: 'refs/heads/test' },
     { GITHUB_REF: 'refs/tags/v0.15.0-preview-2' }, { GITHUB_EVENT_NAME: 'push' }, { GITHUB_REPOSITORY: 'fork/mobile' },
     { GITHUB_WORKFLOW_REF: repo + '/.github/workflows/build-apk.yml@' + ref }, { GITHUB_SHA: '2'.repeat(40) },

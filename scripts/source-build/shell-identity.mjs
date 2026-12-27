@@ -45,8 +45,15 @@ export function checkReleaseSource(source, env = process.env) {
     && env.GITHUB_WORKFLOW_REF === repo + '/.github/workflows/release.yml@' + tag
     && /^[a-f0-9]{40}$/.test(source) && source === env.GITHUB_SHA && source === env.GITHUB_WORKFLOW_SHA,
   'release requires the exact upstream tag, workflow and checkout')
-  assert(!Object.keys(env).some(key => /^DSH_RC2_(?:CUA|PREVIEW)/.test(key) && env[key] === 'true')
-    && env.ORG_GRADLE_PROJECT_phoneControlCua !== 'true', 'release cannot mix candidate switches')
+  assert(!Object.keys(env).some(key => /^DSH_RC2_(?:CUA|PREVIEW)/.test(key) && env[key] === 'true'),
+    'release cannot mix candidate switches')
+  // The identity job runs before staging. The APK verifier invokes this again
+  // after the tagged preview has staged the same managed provider on both ABIs.
+  if (env.ORG_GRADLE_PROJECT_phoneControlCua === 'true') {
+    assert(identity.versionName === '0.15.0-preview-3' && identity.versionCode === 95
+      && env.DSH_PREVIEW_3 === 'true' && env.DSH_CUA_EXPECTED_SCREEN === 'virtual-1'
+      && env.DSH_CUA_EXPECTED_TIMINGS === 'false', 'invalid managed preview configuration')
+  }
   return identity
 }
 

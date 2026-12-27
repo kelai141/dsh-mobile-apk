@@ -30,6 +30,7 @@ import { installAndroidSessionFlock } from './source-build/install-android-sessi
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const ABI = process.argv[2] ?? 'arm64'
 if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snapshot-013.mjs <arm64|x86_64>'); process.exit(1) }
+const previewCua = process.env.DSH_PREVIEW_3 === 'true' && (await import('./source-build/preview-cua-stage.mjs')).previewCuaStage(ROOT, ABI)
 const code95Cua = (process.env.DSH_RC2_CUA_LOCAL === 'true' || process.env.DSH_RC2_CUA95 === 'true') && (await import('./source-build/harness-candidate.mjs')).localCuaStage(ROOT, ABI)
 // ── 0. Windows 宿主自动转入 WSL 内执行（0.13.5 W5）────────────────────────
 // 依据（2026-09-10 实测）：同一 125 MB 基座解压在 ext4 是 3.5 s、在 9p(/mnt/d) 是 86.8 s
@@ -342,7 +343,7 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   // 施加后复查（防 exit 0 但补丁缺席的半成品；包含精确多文件 verifier）
   const checked = execSync(`node "${script}" "${stageRoot}" --check --scope engine`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   process.stdout.write(checked)
-  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true' || code95Cua) {
+  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true' || code95Cua || previewCua) {
     const { patchManagedAgentLoop } = await import('../plugins/dsh-android-phone-control/cua-rc2/stage.mjs')
     patchManagedAgentLoop(stageRoot)
     log('managed Android CUA pre-capture lifecycle seam verified')
