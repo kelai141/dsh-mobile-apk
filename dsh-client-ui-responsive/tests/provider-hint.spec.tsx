@@ -1,12 +1,5 @@
-// issue #960 文案止损：自定义 provider 卡片的提示。
-//
-// 守两条：
-//  ① 提示**只**在自定义 provider（`llm-pi-ai`）的卡片上出现 —— 靠上游 keyed 槽的 entries key 保证；
-//  ② 官方 provider（`llm-deepseek` 等）**不会**拿到本提示 —— 这是用户明确要求的边界。
-//
-// 为什么用「key 不相等」当官方侧的证据：上游 `settings.models.provider-card` 是 keyed 槽，
-// 按 `settingsNs` 分发；我们的注册键是 `llm-pi-ai`，官方卡片的 ns 不同，构造上不会被分发到。
-// 这比「渲染后找不到」更本质 —— 后者依赖 DOM 细节，前者是契约。
+// #960 / #979：目录与端点取决于 pi-ai 的路由。上游用 adapterNs 分发，
+// 非 pi-ai 的官方卡片不应显示本提示。
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,7 +24,7 @@ describe('自定义 provider 提示（#960 文案止损）', () => {
   it('注册键是**自定义** provider 的命名空间，任何官方 provider 都不会命中', () => {
     expect(CUSTOM_PROVIDER_NS).toBe('llm-pi-ai')
     // 官方 provider 的命名空间（上游 DeepSeekOnboardingDialog 用 llm-deepseek 判定；其余为常见官方族）。
-    // 这条就是「官方卡片里出现即红」的**契约级**判据：keyed 槽按 settingsNs 分发，
+    // 这条就是「官方卡片里出现即红」的**契约级**判据：keyed 槽按 adapterNs 分发，
     // 键一旦改成官方 ns，提示就会出现在官方卡片上 —— 那时本断言先红。
     const OFFICIAL_NAMESPACES = ['llm-deepseek', 'llm-anthropic', 'llm-openai', 'llm-google']
     for (const ns of OFFICIAL_NAMESPACES) {
@@ -39,19 +32,21 @@ describe('自定义 provider 提示（#960 文案止损）', () => {
     }
   })
 
-  it('中文提示说明「列表来自内置目录」并指向「添加模型」手动填', () => {
+  it('中文区分内置目录和端点查询，保留手填入口', () => {
     const html = render('zh')
     expect(html).toContain('data-dsh-custom-provider-hint')
-    expect(html).toContain('下面的列表来自内置目录')
-    expect(html).toContain('不代表当前端点')
+    expect(html).toContain('内置目录已收录')
+    expect(html).toContain('从端点获取模型')
     expect(html).toContain('添加模型')
-    expect(html).toContain('手动填入端点返回的模型')
+    expect(html).toContain('手动填写模型 ID')
+    expect(html).not.toContain('不代表当前端点')
   })
 
   it('英文提示等价', () => {
     const html = render('en')
     expect(html).toContain('built-in catalog')
-    expect(html).toContain('not from this endpoint')
+    expect(html).toContain('fetch models from the endpoint')
+    expect(html).not.toContain('not from this endpoint')
     expect(html).toContain('Add model')
   })
 
@@ -66,7 +61,7 @@ describe('自定义 provider 提示（#960 文案止损）', () => {
     // 缺陷形态：命名空间未注册时引擎 translate 兜底 `?? key`，灰框里显示 `hint.catalog` 本身。
     expect(render('zh')).not.toContain('hint.catalog')
     expect(render('en')).not.toContain('hint.catalog')
-    // 值本身也要够用：中文说清「来自内置目录」并指向「添加模型」手动填。
+    // 值本身也要够用：中文交代「内置目录」并指向「添加模型」手动填。
     expect(hintZh['hint.catalog']).toContain('内置目录')
     expect(hintZh['hint.catalog']).toContain('添加模型')
     expect(hintEn['hint.catalog']).toContain('built-in catalog')
