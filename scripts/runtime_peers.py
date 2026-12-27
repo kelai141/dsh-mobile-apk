@@ -1,4 +1,4 @@
-"""Apply reviewed peer metadata in memory, never edit a plugin checkout."""
+"""Require exact Harness peers in the source and preserve the injected bytes."""
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -9,22 +9,21 @@ def _policy():
     root = Path(__file__).resolve().parent
     contract = json.loads((root / "contract.json").read_text(encoding="utf-8"))
     gaps = json.loads((root / "contract-pin-gaps.json").read_text(encoding="utf-8"))
-    names = {row["repo"]: row["pkg"] for row in contract["inserted"]}
-    return contract["baseline"], {names[g["repo"]]: g for g in gaps["gaps"] if g.get("runtimePeers")}
+    if any(g.get("runtimePeers") for g in gaps["gaps"]):
+        raise ValueError("runtime peer rewrites are retired; align the source manifest and lock")
+    packages = {row["pkg"] for row in contract["inserted"]}
+    framework = {"@deepseek-ai/" + name: contract[name] for name in ("cordis", "schemastery")}
+    return packages, contract["baseline"], framework
 
 
 def runtime_manifest(data):
     manifest = json.loads(data)
-    baseline, policy = _policy()
-    gap = policy.get(manifest.get("name"))
-    if gap is None:
+    packages, baseline, framework = _policy()
+    if manifest.get("name") not in packages:
         return data
-    peers = manifest["peerDependencies"]
-    for name, change in gap["runtimePeers"].items():
-        before, after = change["from"], change["to"]
-        if (not name.startswith("@deepseek-ai/dsh-") or peers.get(name) != before
-                or "peerDependencies:" + name + "@" + before not in gap["accepted"]
-                or after != "0.2.2-rc.3 || " + baseline or after == before):
-            raise ValueError("unreviewed runtime peer: " + manifest["name"] + " " + name)
-        peers[name] = after
-    return (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    for section in ("peerDependencies", "dependencies", "optionalDependencies", "devDependencies"):
+        for name, version in manifest.get(section, {}).items():
+            wanted = baseline if name == "@deepseek-ai/dsh" or name.startswith("@deepseek-ai/dsh-") else framework.get(name)
+            if wanted is not None and version != wanted:
+                raise ValueError(f"wrong {section} for {manifest['name']}: expected {name}@{wanted}, got {version}")
+    return data

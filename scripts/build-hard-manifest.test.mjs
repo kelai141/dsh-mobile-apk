@@ -12,7 +12,7 @@ const generator = join(root, 'scripts', 'build-hard-manifest.mjs')
 const factoryName = '@vendor/factory'
 const factoryPatches = [['patches/a.yml', 'first patch\n'], ['patches/b.yml', 'second patch\n']]
 
-function fixture(profileText = '', { profile = { dsh: { profile: { bundles: [factoryName] } } }, bundlePackage = { name: factoryName, version: '1.2.3', dsh: { bundle: { patch: factoryPatches.map(([path]) => path) } } }, patchFiles = Object.fromEntries(factoryPatches), profileBundlePackage = null, installBundleSymlink = false } = {}) {
+function fixture(profileText = '', { profile = { dsh: { profile: { bundles: [factoryName] } } }, bundlePackage = { name: factoryName, version: '1.2.3', dsh: { bundle: { patch: factoryPatches.map(([path]) => path) } } }, patchFiles = Object.fromEntries(factoryPatches), profileBundlePackage = null, installBundleSymlink = false, drift = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hard-manifest-'))
   const archive = join(dir, 'snapshot.tar.xz')
   const output = join(dir, 'manifest.json')
@@ -30,17 +30,31 @@ if sys.argv[6] != 'null':
 for path,text in json.loads(sys.argv[5]).items():
   base = 'usr/lib/node_modules/@deepseek-ai/dsh' if sys.argv[4] != 'null' else 'home/.dsh/profiles/web'
   texts[base+'/node_modules/@vendor/factory/'+path]=text.encode()
+from pathlib import Path
+overlay=json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))
+engine='usr/lib/node_modules/@deepseek-ai/dsh/'
+packages={name:version for name,version in overlay['packages'].items() if name.startswith('@deepseek-ai/')}
+packages.update(overlay['pins'])
+packages['@deepseek-ai/dsh']=overlay['engineVersion']
+for name,version in packages.items():
+  path=engine+('' if name=='@deepseek-ai/dsh' else 'node_modules/'+name+'/')+'package.json'
+  if sys.argv[9]=='missing' and name=='@deepseek-ai/dsh-agent-loop': continue
+  if name==sys.argv[9]: version='0.4.0'
+  texts[path]=json.dumps(dict(name=name,version=version)).encode()
+if sys.argv[9]=='nested':
+  texts[engine+'node_modules/a/node_modules/@deepseek-ai/dsh-tools/package.json']=b'{"name":"@deepseek-ai/dsh-tools","version":"0.3.0-rc.2"}'
 with tarfile.open(sys.argv[1],'w:xz') as archive:
   for path,text in reversed(list(texts.items())):
     item=tarfile.TarInfo(path)
     item.size=len(text)
     archive.addfile(item,io.BytesIO(text))
+    if sys.argv[9]=='duplicate' and path==engine+'package.json': archive.addfile(item,io.BytesIO(text))
   if sys.argv[7] == 'true':
     item=tarfile.TarInfo('usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@vendor/factory')
     item.type=tarfile.SYMTYPE
     item.linkname='../../../../profile-copy'
     archive.addfile(item)`
-  const made = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', py, archive, profileText, JSON.stringify(profile), JSON.stringify(bundlePackage), JSON.stringify(patchFiles), JSON.stringify(profileBundlePackage), String(installBundleSymlink)], { encoding: 'utf8' })
+  const made = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', py, archive, profileText, JSON.stringify(profile), JSON.stringify(bundlePackage), JSON.stringify(patchFiles), JSON.stringify(profileBundlePackage), String(installBundleSymlink), join(root, 'scripts/snapshot-config/engine-overlay.json'), drift], { encoding: 'utf8' })
   assert.equal(made.status, 0, made.stderr)
   return { dir, archive, output }
 }
@@ -65,6 +79,9 @@ test('hard manifest binds exact inserts and selected factory bundle patches to f
     const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
     assert.equal(manifest.schema, 2)
     assert.equal(manifest.complete, true)
+    const pin = JSON.parse(readFileSync(join(root, 'scripts/source-build/harness-040rc1.json'), 'utf8'))
+    assert.deepEqual(manifest.harness, { version: pin.version, commit: pin.commit,
+      lockSha256: pin.lockSha256, packagesSha256: pin.packagesSha256 })
     assert.equal(manifest.fingerprint.length, 64)
     assert.deepEqual(manifest.entries, [
       { id: 'base-entry', name: '@vendor/dsh-base' },
@@ -144,7 +161,7 @@ test('factory ownership rejects same-name metadata mismatch and missing patch by
   }
 })
 
-test('bundle identity follows rc2 install-first resolution when profile has an impostor duplicate', () => {
+test('bundle identity follows Harness install-first resolution when profile has an impostor duplicate', () => {
   const f = fixture('', { profileBundlePackage: { name: factoryName, version: '999.0.0', dsh: { bundle: { patch: 'wrong.yml' } } } })
   try {
     const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
@@ -245,6 +262,18 @@ test('archive profile and winning package are checked independently of the gener
         fingerprint: createHash('sha256').update(readFileSync(f.archive)).digest('hex'),
         factoryBundles: [{ name: factoryName, version: pkg.version, patchSha256: bundleHash(factoryPatches) }],
       }, error)
+    } finally { rmSync(f.dir, { recursive: true, force: true }) }
+  }
+})
+
+test('final archive rejects a stable release, stale dependency, hidden copy, missing or duplicate identity', () => {
+  for (const drift of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-agent-loop', '@deepseek-ai/cordis', '@earendil-works/pi-ai',
+    'nested', 'missing', 'duplicate']) {
+    const f = fixture('', { drift })
+    try {
+      const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+      assert.notEqual(run.status, 0, drift)
+      assert.match(run.stderr, /Harness baseline: (wrong package in|missing package metadata|invalid or duplicate metadata)/, drift)
     } finally { rmSync(f.dir, { recursive: true, force: true }) }
   }
 })

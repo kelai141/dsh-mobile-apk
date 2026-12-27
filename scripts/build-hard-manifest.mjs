@@ -12,7 +12,10 @@ const output = resolve(value('--out'))
 if (!value('--snapshot') || !value('--out')) { console.error('usage: build-hard-manifest.mjs --snapshot <final.tar.xz> --out <manifest.json>'); process.exit(2) }
 const py = String.raw`import json,sys,tarfile,hashlib,posixpath,lzma
 from contextlib import ExitStack
-archive,out=sys.argv[1:3]
+archive,out,scripts=sys.argv[1:4]
+sys.path.insert(0,scripts)
+from snapshot_baseline import SnapshotBaseline
+baseline=SnapshotBaseline()
 names=[]
 # The final compressed archive is the only source of ownership and allocation
 # data. Cache common composition inputs as they pass, not the whole unpacked tar.
@@ -30,8 +33,10 @@ with ExitStack() as stack:
         if item.isfile() and item.size <= cache_left and path.endswith(('/package.json','.yml','.yaml')):
           cached[path]=tf.extractfile(item).read()
           cache_left-=item.size
+        baseline.observe(path, item, tf, cached.get(path))
     # Closing before the XZ footer would miss integrity failures after TAR EOF.
     while compressed.read(1024*1024): pass
+  harness=baseline.finish()
   members={path:m for path,m in all_members.items() if m.isfile()}
   indexed=None
   def content(path):
@@ -146,9 +151,9 @@ entries={ (row['id'],row['name']):row for row in names }
 if not entries: raise SystemExit('no plugin insert identities found in final snapshot')
 hard=[{'id':row['id'],'name':row['name']} for row in entries.values()]
 profile=[{'id':row['id'],'name':row['name']} for row in entries.values() if row['source']=='home/.dsh/profiles/web/cordis.patch.yml']
-print(json.dumps({'snapshotStorage':storage,'entries':sorted(hard,key=lambda x:(x['name'],x['id'] or '')),'profileEntries':sorted(profile,key=lambda x:(x['name'],x['id'] or '')),'factoryBundles':sorted(bundles,key=lambda x:x['name'])},separators=(',',':')))`
+print(json.dumps({'harness':harness,'snapshotStorage':storage,'entries':sorted(hard,key=lambda x:(x['name'],x['id'] or '')),'profileEntries':sorted(profile,key=lambda x:(x['name'],x['id'] or '')),'factoryBundles':sorted(bundles,key=lambda x:x['name'])},separators=(',',':')))`
 const python = process.platform === 'win32' ? 'python' : 'python3'
-const extracted = spawnSync(python, ['-c', py, snapshot, output], { encoding: 'utf8' })
+const extracted = spawnSync(python, ['-B', '-c', py, snapshot, output, import.meta.dirname], { encoding: 'utf8' })
 if (extracted.status !== 0) {
   process.stderr.write(extracted.stderr || extracted.stdout || 'manifest extraction failed\n')
   process.exit(extracted.status ?? 1)
@@ -157,7 +162,7 @@ const result = JSON.parse(extracted.stdout)
 const digest = createHash('sha256')
 for await (const chunk of createReadStream(snapshot)) digest.update(chunk)
 const fingerprint = digest.digest('hex')
-const manifest = { schema: 2, complete: true, fingerprint, entries: result.entries, profileEntries: result.profileEntries,
+const manifest = { schema: 2, complete: true, fingerprint, harness: result.harness, entries: result.entries, profileEntries: result.profileEntries,
   factoryBundles: result.factoryBundles,
   snapshotStorage: result.snapshotStorage,
   names: [...new Set(result.entries.map((entry) => entry.name))].sort() }

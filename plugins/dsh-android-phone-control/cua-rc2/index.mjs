@@ -1,4 +1,4 @@
-// Separate RC2 profile only. No desktop bundle or legacy tool registration.
+// The persisted -rc2 suffix identifies the Android profile format, independent of Harness. No desktop bundle or legacy tool registration.
 import { performance } from 'node:perf_hooks'
 import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -22,7 +22,7 @@ export function apply(ctx, config) {
 export function checkOfficialVersions() {
   const require = createRequire(import.meta.url)
   for (const pkg of ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']) {
-    if (require(pkg + '/package.json').version !== '0.3.0-rc.2') throw Error('Android CUA: wrong version of ' + pkg)
+    if (require(pkg + '/package.json').version !== '0.4.0-rc.1') throw Error('Android CUA: wrong version of ' + pkg)
   }
 }
 
@@ -130,7 +130,7 @@ export function installManagedPermissionGate(ctx, bind) {
   })
   return exec => {
     const permission = admitted.get(exec)
-    // All real RC2 registry executions have an executor-generated token. A
+    // All real upstream registry executions have an executor-generated token. A
     // dispatch from that pipeline must carry the same pre-execute authority.
     if (exec.token !== undefined && !permission?.valid())
       throw Error('Android CUA: session permission changed before dispatch')
@@ -144,7 +144,7 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
   if (ctx.get('cuaAccess') || ctx.get('cuaEnabled') !== undefined) throw Error('Conflicting CUA provider')
   const active = new AsyncLocalStorage()
   const bindPermission = lifecycle ? installManagedPermissionGate(ctx, createManagedCuaPermissions(ctx)) : undefined
-  // RC2 createChannel receives a subprocess owner, not the agent. Scope the
+  // Upstream createChannel receives a subprocess owner, not the agent. Scope the
   // agent and session to the awaited host execution, never to JSONL arguments.
   const settings = Config({ enabled: true, blockSystemInput: true })
   activate(ctx, settings)

@@ -6,8 +6,8 @@ import { parseArgs } from 'node:util'
 
 const read = file => readFileSync(file, 'utf8')
 const json = file => JSON.parse(read(file))
-const version = '0.3.0-rc.2'
-const commit = '3c8592f5417a5cb74e52832ac656260f3a3b58ee'
+export const version = json(join(import.meta.dirname, 'package.json')).peerDependencies['@deepseek-ai/dsh-cua']
+export const commit = 'a27af8b2726eccfcbdbffc1c79b5100248bb81bc'
 
 export function stage(out, screenId, traceTimings = false, managed = false) {
   assert(typeof traceTimings === 'boolean', 'Android CUA: invalid timing flag')
@@ -18,7 +18,7 @@ export function stage(out, screenId, traceTimings = false, managed = false) {
   const input = json(join(root, '.deploy-tmp/rc1-inputs.json'))
   const contract = json(join(root, 'scripts/contract.json'))
   assert(input.stage === 'inputs-only' && input.version === version && input.commit === commit &&
-    contract.baseline === version && contract.upstream.commit === commit, 'Android CUA: wrong RC2 stage')
+    contract.baseline === version && contract.upstream.commit === commit, 'Android CUA: wrong Harness stage')
   const plugin = join(root, 'plugins/dsh-android-phone-control')
   const profile = join(root, 'scripts/profile-web.cordis.patch.yml')
   const source = join(plugin, 'src/index.ts')
@@ -67,22 +67,22 @@ export function stage(out, screenId, traceTimings = false, managed = false) {
   return profile
 }
 
-// RC2 captures ToolStep before dispatching agent/pre-step. The managed-only
+// Harness captures ToolStep before dispatching agent/pre-step. The managed-only
 // snapshot seam makes the actual capture wait for the current host lifecycle.
 export const managedCaptureAnchor = 'const toolStep = ToolStep.capture(this.loopCtx.tools, this);'
 export const managedCaptureRefresh = 'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
 const managedCaptureFiltered = 'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);'
-const managedCaptureMarker = '// dsh-mobile managed CUA before tool capture (RC2)'
+const managedCaptureMarker = '// dsh-mobile managed CUA before tool capture (0.4.0-rc.1)'
 const managedCaptureBlock = [managedCaptureMarker, managedCaptureRefresh, 'signal.throwIfAborted();', managedCaptureFiltered].join('\n\t\t')
 
 export function patchManagedAgentLoopSource(code) {
   const captured = code.includes(managedCaptureMarker) ? managedCaptureFiltered : managedCaptureAnchor
-  assert(code.split(captured).length === 2, 'Managed CUA: unexpected RC2 tool capture anchor')
+  assert(code.split(captured).length === 2, 'Managed CUA: unexpected upstream tool capture anchor')
   const before = code.indexOf('async preStep(target, position) {')
   const capture = code.indexOf(captured)
   const assembly = code.indexOf('const assembly = await this.loopCtx.systemPrompt.assemble(', capture)
   const hook = code.indexOf('this.dispatch.waterfall("agent/pre-step"', capture)
-  assert(before >= 0 && before < capture && capture < assembly && assembly < hook, 'Managed CUA: RC2 loop changed')
+  assert(before >= 0 && before < capture && capture < assembly && assembly < hook, 'Managed CUA: upstream loop changed')
   if (code.includes(managedCaptureMarker)) {
     assert(code.split(managedCaptureMarker).length === 2 && code.split(managedCaptureBlock).length === 2 && code.split(managedCaptureRefresh).length === 2, 'Managed CUA: partial capture patch')
     return code
@@ -94,7 +94,7 @@ export function patchManagedAgentLoopSource(code) {
 export function patchManagedAgentLoop(root) {
   const dir = join(root, 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-agent-loop')
   const pkg = json(join(dir, 'package.json'))
-  assert(pkg.name === '@deepseek-ai/dsh-agent-loop' && pkg.version === version, 'Managed CUA: expected exact RC2 agent-loop')
+  assert(pkg.name === '@deepseek-ai/dsh-agent-loop' && pkg.version === version, 'Managed CUA: expected exact Harness agent-loop')
   const path = join(dir, 'lib/index.js')
   const entry = relative(realpathSync(root), realpathSync(path))
   assert(entry && !isAbsolute(entry) && entry !== '..' && !entry.startsWith('..' + sep),

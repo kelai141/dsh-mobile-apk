@@ -27,7 +27,7 @@ import { installAndroidSessionFlock } from './source-build/install-android-sessi
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const ABI = process.argv[2] ?? 'arm64'
 if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snapshot-013.mjs <arm64|x86_64>'); process.exit(1) }
-const code94Cua = (process.env.DSH_RC2_CUA_LOCAL === 'true' || process.env.DSH_RC2_CUA94 === 'true') && (await import('./source-build/harness-candidate.mjs')).localCuaStage(ROOT, ABI)
+const code95Cua = (process.env.DSH_RC2_CUA_LOCAL === 'true' || process.env.DSH_RC2_CUA95 === 'true') && (await import('./source-build/harness-candidate.mjs')).localCuaStage(ROOT, ABI)
 // ── 0. Windows 宿主自动转入 WSL 内执行（0.13.5 W5）────────────────────────
 // 依据（2026-09-10 实测）：同一 125 MB 基座解压在 ext4 是 3.5 s、在 9p(/mnt/d) 是 86.8 s
 // （CPU 时间相同，差 25 倍）；而 Windows 经 \\wsl.localhost 访问 ext4 的小文件 I/O 反而比
@@ -342,10 +342,10 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
   // 施加后复查（防 exit 0 但补丁缺席的半成品；包含精确多文件 verifier）
   const checked = execSync(`node "${script}" "${stageRoot}" --check --scope engine`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   process.stdout.write(checked)
-  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true' || code94Cua) {
+  if (process.env.DSH_RC2_CUA92 === 'true' || process.env.DSH_RC2_CUA93 === 'true' || code95Cua) {
     const { patchManagedAgentLoop } = await import('../plugins/dsh-android-phone-control/cua-rc2/stage.mjs')
     patchManagedAgentLoop(stageRoot)
-    log('managed RC2 CUA pre-capture lifecycle seam verified')
+    log('managed Android CUA pre-capture lifecycle seam verified')
   }
   if (process.env.DSH_ANDROID_SESSION_FLOCK === '1') {
     installAndroidSessionFlock(stageRoot)
@@ -1262,10 +1262,13 @@ const PROFILE_SHARED_LINKS = [
   'undici',
 ]
 const ANDROID_CUA_PROFILE = /^ *androidCuaProfile: (?:virtual|managed)-rc2$/m.test(readFileSync(cordisTpl, 'utf8'))
+const ANDROID_CUA_VERSION = '0.4.0-rc.1'
 const ANDROID_CUA_PEERS = ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use']
 if (ANDROID_CUA_PROFILE) {
   const contract = JSON.parse(readFileSync(join(ROOT, 'scripts/contract.json'), 'utf8'))
-  if (contract.baseline !== '0.3.0-rc.2') throw new Error('Android CUA requires the RC2 candidate')
+  if (contract.baseline !== ANDROID_CUA_VERSION || contract.upstream.rootVersion !== ANDROID_CUA_VERSION) {
+    throw new Error('Android CUA requires Harness ' + ANDROID_CUA_VERSION)
+  }
   PROFILE_SHARED_LINKS.push(...ANDROID_CUA_PEERS)
 }
 {
@@ -1277,7 +1280,7 @@ if (ANDROID_CUA_PROFILE) {
       const target = join(ENGINE_NM_STAGE, name)
       if (ANDROID_CUA_PROFILE && ANDROID_CUA_PEERS.includes(name)) {
         const pkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'))
-        if (pkg.name !== name || pkg.version !== '0.3.0-rc.2') throw new Error('Wrong Android CUA peer: ' + name)
+        if (pkg.name !== name || pkg.version !== ANDROID_CUA_VERSION) throw new Error('Wrong Android CUA peer: ' + name)
       }
       if (!existsSync(join(target, 'package.json'))) {
         console.warn('  警告: 共享农场依赖在引擎树缺席: ' + name + '（' + target + '）')

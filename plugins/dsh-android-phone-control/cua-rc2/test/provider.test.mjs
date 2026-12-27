@@ -14,9 +14,9 @@ const ref = 'e11:g21:s5:n1'
 function app(t, answer = 'Allow for this session', traceTimings = false, lifecycle) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  const session = { id: 'sample' }, agent = { id: session.id, session, ctx }
+  const session = { id: 'sample', header: { origin: 'user' } }, agent = { id: session.id, session, ctx }
   const screen = { screenId, generation: '21', width: 360, height: 800, displayId: 2, rotation: 0 }
-  const state = { ops: [], approved: 0, mode: 'danger-full-access', scope: 'virtual-only', reads: 0, text: '',
+  const state = { ops: [], approved: 0, notices: 0, mode: 'danger-full-access', scope: 'virtual-only', reads: 0, text: '',
     revision: '7', a11yOnline: 'yes', available: ['snapshot', 'click', 'setText'], questions: [], preparations:0 }
   const client = {
     async capabilities() {
@@ -93,8 +93,13 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
     return () => registrations.delete(tool.name)
   } })
   ctx.provide('computerUse', { get providerName() { return state.provider }, register(name) { state.provider = name; return () => { state.provider = undefined } } })
-  ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: section => { state.guidance = section.text(); return () => {} } })
+  ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: section => { state.guidance = section.text({ agent, scope: agent }); return () => {} } })
   ctx.provide('userQuestions', { async ask({questions}) {
+    if (questions[0].id === 'cua-first-use') {
+      assert.deepEqual(questions[0].options.map(o => o.label), ['Got it'])
+      state.notices++
+      return { answers: [{ id: questions[0].id, selected: ['Got it'] }] }
+    }
     state.approved++
     state.questions.push(questions[0].question)
     assert.match(questions[0].question, /virtual-1|real screen/)
@@ -125,7 +130,7 @@ function managedApp(t, answer) {
   const fixture = app(t, answer, false, { active:true, async check() { return true } })
   fixture.state.real = { ...fixture.screen, screenId:'real', displayId:0 }
   fixture.state.scope = 'real-only'
-  // The RC2 helper exposes only its cross-platform fields. Android-specific
+  // The Harness helper exposes only its cross-platform fields. Android-specific
   // capability metadata is present on the raw registered tool.
   fixture.capabilities = () => fixture.send({method:'getCapabilities',params:{}})
   return fixture
@@ -174,6 +179,7 @@ test('all screens remain separately authorized, switch invalidates old handle, a
   assert.equal(state.preparations,0)
   const virtual = await api.getApp('virtual-1')
   assert.equal(state.preparations,1)
+  assert.equal(state.notices,1, 'first-use acknowledgement is separate from either screen grant')
   assert.equal(state.approved,2)
   assert.match(state.questions[0],/real screen/)
   assert.match(state.questions[1],/virtual-1/)
@@ -290,7 +296,7 @@ test('real screen shell-only node capabilities are measured on display 0; user r
   assert.deepEqual(state.ops,[])
 })
 
-test('real RC2 tool and native bridge with a fixture socket client: inspect, invoke, replace and observe', async t => {
+test('real Harness tool and native bridge with a fixture socket client: inspect, invoke, replace and observe', async t => {
   const { api, state, select } = app(t)
   const caps = await api.getCapabilities()
   assert.equal(caps.platform, 'android')
@@ -392,7 +398,7 @@ test('A11y can expose a partially actionable tree rather than require all three 
   assert.deepEqual(state.ops.map(row => row.operation), ['snapshot', 'setText'])
 })
 
-test('verified virtual Shizuku tree works read-only, with normal RC2 session approval', async t => {
+test('verified virtual Shizuku tree works read-only, with normal Harness session approval', async t => {
   const { state, select, api } = app(t)
   state.a11yOnline = 'no'
   state.shizuku = shellTree()
@@ -580,7 +586,7 @@ test('image receipt, data, region and digest are bound before image admission', 
   assert.equal(state.ops.length, 7)
 })
 
-test('native Rust RGB and cache receipt round-trip through the RC2 provider', {
+test('native Rust RGB and cache receipt round-trip through the Harness provider', {
   skip: process.env.CUA_NATIVE_FIXTURE !== '1',
 }, async t => {
   const { capture, render, saved, state } = await setupShot(t)

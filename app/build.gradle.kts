@@ -2,6 +2,7 @@
 // 在 Kotlin DSL 里写全限定名 `java.security.MessageDigest` 会先解析到 Gradle 的 `java` 扩展，
 // 报 "Unresolved reference: security"（实测踩到）。
 import java.security.MessageDigest
+import groovy.json.JsonSlurper
 
 plugins {
   id("com.android.application")
@@ -180,6 +181,10 @@ android {
 // The runtime snapshot comes from GitHub Releases (large files are not committed); the build fails with fetch guidance when it is missing.
 tasks.whenTaskAdded {
   if (name == "mergeDebugAssets" || name == "mergeReleaseAssets") {
+    // A previously self-consistent set of ignored assets is still stale after a rebase.
+    val harnessPin = rootProject.file("scripts/source-build/harness-040rc1.json")
+    val harnessContract = rootProject.file("scripts/contract.json")
+    inputs.files(harnessPin, harnessContract)
     doFirst {
       val snap = file("src/main/assets/snapshot.tar.xz")
       if (!snap.exists()) {
@@ -208,7 +213,8 @@ tasks.whenTaskAdded {
         "修复：先跑 scripts/build-apk-013.ps1 重建（拷贝 tar 后会一并重写 snapshot.sha256 与 " +
           "plugin-hard-manifest.json），或删掉 app/src/main/assets/ 下这三份陈旧产物后重跑构建链。"
       val shaFile = file("src/main/assets/snapshot.sha256")
-      if (shaFile.exists()) {
+      if (!shaFile.isFile) throw GradleException("缺少快照摘要。\n" + howToFix)
+      run {
         val declaredHex = shaFile.readText().trim().lowercase()
         if (declaredHex != actualHex) {
           throw GradleException(
@@ -220,11 +226,20 @@ tasks.whenTaskAdded {
         }
       }
       val hardFile = file("src/main/assets/plugin-hard-manifest.json")
-      if (hardFile.exists()) {
-        // fingerprint 的绑定关系已坐实：build-hard-manifest.mjs 把 sha256(tar 字节) 直接写进该字段。
-        val fingerprint = Regex("\"fingerprint\"\\s*:\\s*\"([0-9a-fA-F]{64})\"")
-          .find(hardFile.readText())?.groupValues?.get(1)?.lowercase()
-        if (fingerprint != null && fingerprint != actualHex) {
+      if (!hardFile.isFile) throw GradleException("缺少快照硬清单。\n" + howToFix)
+      run {
+        val manifest = JsonSlurper().parse(hardFile) as Map<*, *>
+        val identity = manifest["harness"] as? Map<*, *>
+        val pin = JsonSlurper().parse(harnessPin) as Map<*, *>
+        val contract = JsonSlurper().parse(harnessContract) as Map<*, *>
+        val upstream = contract["upstream"] as Map<*, *>
+        val fields = listOf("version", "commit", "lockSha256", "packagesSha256")
+        if (identity == null || fields.any { pin[it] !is String || identity[it] != pin[it] } ||
+          contract["baseline"] != pin["version"] || upstream["commit"] != pin["commit"]) {
+          throw GradleException("快照的 Harness 版本、提交或依赖锁与当前源码不一致。\n" + howToFix)
+        }
+        val fingerprint = (manifest["fingerprint"] as? String)?.lowercase()
+        if (fingerprint != actualHex) {
           throw GradleException(
             "内嵌 Hard 插件清单与快照不同代：plugin-hard-manifest.json 的 fingerprint=" + fingerprint +
               "，但 snapshot.tar.xz 实际是 " + actualHex + "。\n" +
