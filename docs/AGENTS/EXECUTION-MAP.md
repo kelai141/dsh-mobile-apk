@@ -781,6 +781,12 @@ scripts/patches/lib/removal-seam.mjs
 # 与 B03 的设备验收套件同属「人手动执行、无 CI 接入」那一档，故随 B03 显式登记。
 scripts/verify-frame-timing.mjs
 scripts/verify-frame-timing.test.mjs
+scripts/verify-long-chat-040.device.mjs
+scripts/verify-long-chat-040.metrics.mjs
+scripts/verify-long-chat-040.mjs
+scripts/verify-long-chat-040.page.mjs
+scripts/verify-long-chat-040.seed.mjs
+scripts/verify-long-chat-040.test.mjs
 scripts/verify-to-bottom-gutter.mjs
 # 底部预留的两条通道（#783 缺陷 A）：同属「决策抽出来给 JVM 单测驱动」的纯对象，
 # 与 MainActivity 的 insets 监听同属 K01；显式登记，避免被误当成可 glob 收走的细节。
