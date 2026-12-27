@@ -111,10 +111,14 @@ internal object NativeShizukuTree {
         if (!safe(authorized)) {
           refusal = "authorize-denied"
           null
-        } else capture(ui, displayId, deadlineMs, cancel) ?: run { refusal = "no-active-window"; null }
+        } else {
+          capture(ui, displayId, deadlineMs, cancel) { reason -> refusal = reason }
+        }
       }
-      if (body == null) return refuse(refusal
-        ?: if (SystemClock.elapsedRealtime() >= deadlineMs) "shizuku-tree-deadline" else "shizuku-tree-unavailable")
+      if (body == null && refusal != null && !safe(stillCurrent)) return refuse("shizuku-tree-stale")
+      if (body == null) return refuse(NativeShizukuTreeBody.readRefusal(
+        refusal, SystemClock.elapsedRealtime() >= deadlineMs, displayId > 0,
+      ))
       // 读取完成后核对代次/授权：结果只对发起它的那次授权有效。
       if (!safe(stillCurrent)) return refuse("shizuku-tree-stale")
       return NativeShizukuTreeBody.encode(body) to null
@@ -137,12 +141,26 @@ internal object NativeShizukuTree {
     displayId: Int,
     deadlineMs: Long,
     cancel: Cancellation,
+    onRefusal: (String) -> Unit,
   ): NativeShizukuTreeBody.Body? {
     val started = SystemClock.elapsedRealtime()
     val deadline = minOf(deadlineMs, started + NativeShizukuTreeBody.TREE_BUDGET_MS)
-    val window = selectWindow(ui, displayId) ?: return null
+    // A missing map entry, filtered/ambiguous selection or unreadable root
+    // is NOT evidence that the display has zero accessibility windows.
+    val observed = ui.windowsOnAllDisplays[displayId]
+    if (displayId > 0 && observed != null && observed.isEmpty()) {
+      onRefusal("display-window-list-empty")
+      return null
+    }
+    val window = selectObservedWindow(observed, displayId) ?: run {
+      onRefusal("no-active-window")
+      return null
+    }
     val windowId = window.id
-    val root = window.root ?: return null
+    val root = window.root ?: run {
+      onRefusal("window-root-unavailable")
+      return null
+    }
     val nodes = ArrayList<NativeShizukuTreeBody.Node>(192)
     var stopReason: String? = null
 
@@ -177,7 +195,10 @@ internal object NativeShizukuTree {
       if (stopReason == null) stopReason = "tree-read-failed"
     }
     // 没有真实根就没有可发布的树（Rust 要求 path [] 在场）。
-    if (nodes.isEmpty()) return null
+    if (nodes.isEmpty()) {
+      if (stopReason == "time-budget") onRefusal("shizuku-tree-deadline")
+      return null
+    }
     return NativeShizukuTreeBody.Body(
       windowId = windowId,
       nodes = nodes,
@@ -189,7 +210,13 @@ internal object NativeShizukuTree {
 
   /** 只在该 displayId 的窗口里选：active 优先，其次 focused。 */
   private fun selectWindow(ui: UiAutomation, displayId: Int): AccessibilityWindowInfo? = try {
-    ui.windowsOnAllDisplays[displayId]?.filter { it.displayId == displayId }?.let { windows ->
+    selectObservedWindow(ui.windowsOnAllDisplays[displayId], displayId)
+  } catch (_: Throwable) {
+    null
+  }
+
+  private fun selectObservedWindow(observed: List<AccessibilityWindowInfo>?, displayId: Int): AccessibilityWindowInfo? =
+    observed?.filter { it.displayId == displayId }?.let { windows ->
       if (displayId == 0) windows.firstOrNull { it.isActive } ?: windows.firstOrNull { it.isFocused }
       else windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.let { apps ->
         apps.firstOrNull { it.isActive } ?: apps.firstOrNull { it.isFocused } ?: apps.singleOrNull()
@@ -208,9 +235,6 @@ internal object NativeShizukuTree {
           } else null
       }
     }
-  } catch (_: Throwable) {
-    null
-  }
 
   internal fun captureNode(node: AccessibilityNodeInfo, path: List<Int>): NativeShizukuTreeBody.Node {
     val rect = Rect()

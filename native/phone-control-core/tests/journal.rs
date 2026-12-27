@@ -225,3 +225,95 @@ fn bytes_reserved_for_in_flight_large_receipts_before_dispatch() {
     }
     assert!(calls.record_count() < 9);
 }
+
+// An upgrade can see an already full v2 journal. Use the old snapshot shape
+// directly; a new test fixture must not accidentally exercise only new writes.
+fn legacy_unknowns(n: usize) -> Vec<serde_json::Value> {
+    use dsh_phone_control_core::lifecycle::Fingerprint;
+    use serde_json::json;
+    (0..n).map(|i| json!({
+        "call_id":format!("old-{i}"), "fingerprint":Fingerprint::of(format!("request-{i}").as_bytes()).as_str(),
+        "phase":"unknown", "receipt":{"ok":false, "code":if i % 2 == 0 { "timeout" } else { "cancel-after-dispatch" },
+            "executed":"unknown", "screenId":null, "diagnostic":format!("original-{i}")}
+    })).collect()
+}
+
+#[test]
+fn full_legacy_unknown_journal_allows_only_unrelated_work_and_keeps_all_evidence() {
+    use dsh_phone_control_core::lifecycle::{codes, Admission, Lifecycle, Outcome, Phase};
+    use serde_json::json;
+    let dir = TempDir::new("512-pinned");
+    let records = legacy_unknowns(512);
+    let mut disk = FileJournal::open(dir.path(), 1024 * 1024).unwrap();
+    disk.store(&serde_json::to_vec(&json!({"version":2, "records":records})).unwrap()).unwrap();
+    let mut calls = Lifecycle::open(disk).unwrap();
+    assert_eq!(calls.record_count(), 512);
+    let Admission::Dispatch(p) = calls.begin("new", b"unrelated").unwrap() else { panic!() };
+    calls.mark_dispatched(&p).unwrap();
+    calls.settle("new", p.fingerprint(), Outcome::new("done", true)).unwrap();
+    drop(calls);
+    let mut calls = Lifecycle::open(FileJournal::open(dir.path(), 1024 * 1024).unwrap()).unwrap();
+    assert_eq!(calls.record_count(), 513);
+    assert!(matches!(calls.begin("new", b"unrelated"), Ok(Admission::Replay(_))));
+    for (i, record) in records.iter().enumerate() {
+        let id = format!("old-{i}");
+        let original = format!("request-{i}");
+        let stored = calls.snapshot(&id).unwrap();
+        assert_eq!(stored.phase, Phase::Unknown);
+        assert_eq!(stored.fingerprint.as_str(), record["fingerprint"].as_str().unwrap());
+        assert_eq!(serde_json::to_value(stored.receipt.unwrap()).unwrap(), record["receipt"]);
+        assert_eq!(calls.begin(&id, original.as_bytes()).unwrap_err().code(), codes::OPERATION_UNKNOWN);
+        assert_eq!(calls.begin("another-id", original.as_bytes()).unwrap_err().code(), codes::REQUEST_UNKNOWN);
+        assert_eq!(calls.begin(&id, b"other").unwrap_err().code(), codes::CALL_ID_CONFLICT);
+    }
+    drop(calls);
+    let mut core = dsh_phone_control_core::controller::Controller::open_file(dir.path(), 123).unwrap();
+    let capabilities: serde_json::Value = serde_json::from_str(
+        &core.exchange(r#"{"protocolVersion":1,"kind":"capabilities"}"#)).unwrap();
+    let ledger = &capabilities["ledger"];
+    assert_eq!(ledger["count"], 513);
+    assert_eq!(ledger["workingLimit"], 512);
+    assert_eq!(ledger["workingCount"], 1);
+    assert_eq!(ledger["byPhase"]["unknown"], 512);
+    assert_eq!(ledger["byteLimit"], 1024 * 1024);
+    assert!(!capabilities.to_string().contains("original-"));
+}
+
+#[test]
+fn pinned_records_cannot_borrow_settlement_bytes_or_escape_a_failed_commit() {
+    use dsh_phone_control_core::lifecycle::{codes, Admission, Lifecycle, Limits};
+    use serde_json::json;
+    let dir = TempDir::new("pinned-budget");
+    let records = legacy_unknowns(2);
+    let mut disk = FileJournal::open(dir.path(), 1024 * 1024).unwrap();
+    let seed = serde_json::to_vec(&json!({"version":2, "records":records})).unwrap();
+    disk.store(&seed).unwrap();
+    let mut low = Lifecycle::with_limits(disk, Limits::new(2).unwrap().with_journal_bytes(20_000).unwrap()).unwrap();
+    assert_eq!(low.begin("different", b"different").unwrap_err().code(), codes::CAPACITY_EXHAUSTED);
+    assert!(low.phase("different").is_none());
+    let mut disk = low.into_journal();
+    assert_eq!(disk.load().unwrap().unwrap(), seed);
+    let mut calls = Lifecycle::with_limits(disk, Limits::new(2).unwrap()).unwrap();
+    // An unsupported journal entry makes the write fail after accounting, before a permit can escape.
+    let blocker = dir.path().join("test-write-blocker");
+    fs::write(&blocker, b"test").unwrap();
+    assert!(calls.begin("different", b"different").is_err());
+    assert!(calls.phase("different").is_none());
+    fs::remove_file(blocker).unwrap();
+    let mut disk = calls.into_journal();
+    assert_eq!(disk.load().unwrap().unwrap(), seed);
+    let mut calls = Lifecycle::with_limits(disk, Limits::new(2).unwrap()).unwrap();
+    // All ordinary slots are occupied by active records. Raising the total limit alone would be unsafe here.
+    assert!(matches!(calls.begin("a", b"a"), Ok(Admission::Dispatch(_))));
+    assert!(matches!(calls.begin("b", b"b"), Ok(Admission::Dispatch(_))));
+    assert_eq!(calls.begin("c", b"c").unwrap_err().code(), codes::CAPACITY_EXHAUSTED);
+    // Simulate process death before settlement. Recovery adds two unknowns beside the originals.
+    drop(calls);
+    let disk = FileJournal::open(dir.path(), 1024 * 1024).unwrap();
+    let mut calls = Lifecycle::with_limits(disk, Limits::new(2).unwrap()).unwrap();
+    assert_eq!(calls.record_count(), 4);
+    assert_eq!(calls.begin("again", b"a").unwrap_err().code(), codes::REQUEST_UNKNOWN);
+    assert_eq!(calls.begin("again", b"request-0").unwrap_err().code(), codes::REQUEST_UNKNOWN);
+    assert_eq!(calls.receipt("old-1").unwrap().diagnostic(), Some("original-1"));
+    assert!(matches!(calls.begin("c", b"c"), Ok(Admission::Dispatch(_))));
+}

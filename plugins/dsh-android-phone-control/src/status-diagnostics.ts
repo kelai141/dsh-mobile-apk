@@ -38,7 +38,7 @@ export function statusDiagnostics(reply: NativeControlReply): Record<string, Jso
     if (typeof operation === 'string' && operations.includes(operation)) diagnostics.operation = operation
     if (number(admittedAtMs) && admittedAtMs > 0) diagnostics.admittedAtMs = admittedAtMs
   } else if (reply.ok === true && reply.code === 'capabilities') {
-    const { kind, observedAtMs, plannedBackends } = object(reply.availability)
+    const { kind, observedAtMs, plannedBackends, webViewHost } = object(reply.availability)
     if (kind === 'policy-snapshot') {
       const routes: Record<string, string[]> = {}
       for (const op of operations) {
@@ -47,16 +47,22 @@ export function statusDiagnostics(reply: NativeControlReply): Record<string, Jso
       }
       diagnostics.hint = '通道状态和候选路径为采样时的策略判断，不是实机探活。实际执行前会重新核验。'
       if (number(observedAtMs) && observedAtMs > 0) diagnostics.observedAtMs = observedAtMs
+      if (typeof webViewHost === 'string' &&
+        ['unknown', 'host-unavailable', 'background', 'document-unavailable', 'foreground-document'].includes(webViewHost)) {
+        diagnostics.webViewHost = webViewHost
+      }
       diagnostics.plannedBackends = routes
     }
   } else if (reply.ok === false && reply.code === 'capacity-exhausted') {
     diagnostics.hint = '账本容量或预留空间不足。等待在途请求结束，先核实未知操作的实际结果，不要清空记录重试。'
   } else return {}
 
-  const { count, limit, retireCompleted, byPhase, byOperation } = object(reply.ledger)
+  const { count, limit, retireCompleted, byPhase, byOperation, workingCount, workingLimit, byteLimit } = object(reply.ledger)
   if (number(count) && number(limit) && typeof retireCompleted === 'boolean') {
     const known = counts(byOperation, operations)
-    diagnostics.ledger = { count, limit, retireCompleted, byPhase: counts(byPhase, phases), byOperation: known,
+    diagnostics.ledger = { count, limit, retireCompleted,
+      ...(number(workingCount) && number(workingLimit) && number(byteLimit)
+        ? { workingCount, workingLimit, byteLimit } : {}), byPhase: counts(byPhase, phases), byOperation: known,
       other: Math.max(0, count - Object.values(known).reduce((sum, value) => sum + value, 0)) }
   }
   return Object.keys(diagnostics).length ? { diagnostics } : {}

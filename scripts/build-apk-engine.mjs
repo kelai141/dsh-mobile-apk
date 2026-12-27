@@ -3,6 +3,7 @@
 // The local PowerShell chain, portable Node chain, and release assembler keep
 // their own gates and snapshot preparation, then converge here for the exact
 // snapshot -> fingerprint -> Gradle -> artifact -> signature sequence.
+import './lib/apk-node-runtime.cjs'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, copyFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'

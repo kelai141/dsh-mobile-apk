@@ -16,6 +16,15 @@ import java.util.concurrent.CompletableFuture
  * 预算有界、只接真实屏 display 0、失败结果不当作树。
  */
 class NativeShizukuTreeTest {
+  @Test fun virtualReadFailureCannotBeTreatedAsACompletedWindowObservation() {
+    assertEquals("shizuku-tree-unavailable", NativeShizukuTreeBody.readRefusal(null, false, true))
+    assertEquals("shizuku-tree-deadline", NativeShizukuTreeBody.readRefusal(null, true, true))
+    assertEquals("shizuku-tree-deadline", NativeShizukuTreeBody.readRefusal("display-window-list-empty", true, true))
+    assertEquals("display-window-list-empty", NativeShizukuTreeBody.readRefusal("display-window-list-empty", false, true))
+    assertEquals("authorize-denied", NativeShizukuTreeBody.readRefusal("authorize-denied", true, true))
+    assertEquals("no-active-window", NativeShizukuTreeBody.readRefusal("no-active-window", true, false))
+  }
+
   private var now = 1_000L
   private val facts = NativeShizukuFacts(clock = { now })
 

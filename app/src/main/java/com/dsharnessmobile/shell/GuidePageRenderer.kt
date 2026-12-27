@@ -1197,6 +1197,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
     // a documented engine-origin load error requires a fresh navigation.
     if (activity.enginePageFailed) {
       activity.enginePageFailed = false
+      activity.legacyWebDocument.navigationRequested()
       activity.webView.reload()
     }
   }
@@ -1204,6 +1205,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
   /** 进入测试界面（引擎失败/未就绪回退）：状态 + 崩溃横幅 + engine.log 摘要。 */
   fun showGuide() {
     val becomingVisible = activity.guideView.visibility != View.VISIBLE
+    activity.legacyWebDocument.presented = false
     activity.webView.visibility = View.GONE
     activity.guideView.visibility = View.VISIBLE
     if (becomingVisible) animateGuideReveal()

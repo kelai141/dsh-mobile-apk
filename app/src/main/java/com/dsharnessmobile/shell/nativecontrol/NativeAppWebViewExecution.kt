@@ -21,6 +21,8 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
     // A snapshot can queue behind rendering. Leave time for settlement inside
     // the dispatcher's 15s default. Actions retain their original deadline.
     val snapshot = plan.optString("operation") == "webSnapshot"
+    // Bind when execute is requested, not when a delayed UI/visual callback eventually runs.
+    val requestedDocument = MainActivity.legacyWebDocumentTicket()
     val budget = if (snapshot) 12_000L else 5_000L
     val deadline = SystemClock.elapsedRealtime() + budget
     val main = Handler(Looper.getMainLooper())
@@ -33,7 +35,8 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
       if (web == null || (web.context as? MainActivity)?.pageUiActive != true) {
         result.complete(failure("webview-unavailable", "no")); return
       }
-      if (!MainActivity.webFrameCommitted || (expected != null && web !== expected)) {
+      if (requestedDocument == null || MainActivity.legacyWebDocumentTicket() !== requestedDocument ||
+        (expected != null && web !== expected)) {
         result.complete(failure("webview-document-unavailable", "no")); return
       }
       // Wait for the renderer without submitting a DOM operation. A busy
@@ -59,11 +62,11 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
         submitted = true
         web.evaluateJavascript(script) { raw ->
           if (result.isDone) return@evaluateJavascript
-          // A late callback must not disclose the previous Activity's DOM or refs.
-          if (plan.optString("operation") == "webSnapshot" &&
-            (web !== MainActivity.webViewRef || (web.context as? MainActivity)?.pageUiActive != true ||
-              !MainActivity.webFrameCommitted)) {
-            result.complete(failure("webview-document-unavailable", "yes")); return@evaluateJavascript
+          // Discard the old payload. A completed read can settle as failed, allowing a fresh
+          // observation. An action may have changed the page and must remain indeterminate.
+          if (web !== MainActivity.webViewRef || (web.context as? MainActivity)?.pageUiActive != true ||
+            MainActivity.legacyWebDocumentTicket() !== requestedDocument) {
+            result.complete(failure("webview-document-unavailable", if (snapshot) "yes" else "unknown")); return@evaluateJavascript
           }
           val value = runCatching {
             val decoded = if (raw.startsWith("\"")) JSONTokener(raw).nextValue() as? String else raw

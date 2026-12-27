@@ -10,6 +10,17 @@ import org.json.JSONObject
  * 本对象只依赖 org.json，便于在 JVM 单测里直接校验字节预算与字段形状。
  */
 internal object NativeShizukuTreeBody {
+  // Only completed observations can attest to an empty target. Deadline never
+  // turns a virtual-display observation into usable evidence after its budget.
+  fun readRefusal(observed: String?, expired: Boolean, virtual: Boolean): String =
+    when {
+      observed == "authorize-denied" -> observed
+      expired && virtual -> "shizuku-tree-deadline"
+      observed != null -> observed
+      expired -> "shizuku-tree-deadline"
+      else -> "shizuku-tree-unavailable"
+    }
+
   /**
    * 树体 UTF-8 上限 256 KiB，低于 AIDL 侧 512 KiB 的硬上限。
    *

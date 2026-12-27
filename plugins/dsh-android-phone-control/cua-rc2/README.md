@@ -165,3 +165,7 @@ The ignored release comparison measures only native frame processing;
 both encoders can reject noisy content under the 1 MiB budget. Do not
 count a rejected image as a successful latency or extrapolate host
 results to Android hardware.
+
+### Virtual window diagnostics
+
+On a managed Shizuku snapshot, `ANDROID_VIRTUAL_WINDOW_LIST_EMPTY` means Android returned an explicitly empty accessibility-window list for the selected virtual display. It does not establish that the display has no pixels. An absent display entry, unreadable root or ambiguous selection is not an empty-list observation. Refresh the selected target rather than replaying an action. To provide a new owned window, manually use Phone Control → Virtual Screen Settings → Open test page, then select `virtual-1` again. A missing screenshot capability is reported separately and does not establish a missing system recording permission. This recovery does not launch third-party applications.

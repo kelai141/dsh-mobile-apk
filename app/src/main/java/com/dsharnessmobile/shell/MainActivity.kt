@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
   /** 跨类 ::isInitialized 形式（EngineStartFlow 监控/冻结看门狗用；语义等价原 lambda 内检查）。 */
   internal val pageRecovery = ForegroundPageRecoveryPolicy()
+  internal val legacyWebDocument = LegacyWebDocumentPresence()
   private var pendingWebPresentation = false
   /**
    * 非前台期间收到插件装配失败契约行时挂起的前台呈现（CONTRACT §4），由 [onResume] 消费。
@@ -318,6 +319,22 @@ class MainActivity : ComponentActivity() {
      */
     @Volatile
     internal var webViewRef: WebView? = null
+    @Volatile private var legacyWebOwner: java.lang.ref.WeakReference<MainActivity>? = null
+
+    internal fun legacyWebDocumentTicket(): Any? {
+      val owner = legacyWebOwner?.get() ?: return null
+      val ticket = owner.legacyWebDocument.ticket(owner.pageRecovery.foreground,
+        owner.pageRecovery.rendererGone || owner.enginePageFailed)
+      return if (owner.webView === webViewRef) ticket else null
+    }
+
+    /** Socket threads only read published mirrors; never query WebView or wait for its UI thread. */
+    internal fun legacyWebDocumentState(): String {
+      val owner = legacyWebOwner?.get() ?: return "host-unavailable"
+      val state = owner.legacyWebDocument.state(owner.pageRecovery.foreground,
+        owner.pageRecovery.rendererGone || owner.enginePageFailed)
+      return if (owner.webView === webViewRef) state else "host-unavailable"
+    }
 
     /** Actual Chromium version parsed from the main WebView UA; empty means unknown. */
     @Volatile
@@ -500,6 +517,7 @@ class MainActivity : ComponentActivity() {
         } else loadConfirmedEnginePage(confirmed)
       } else if (engineDocument.needsRefresh(confirmed) && observedChildStillOwnsGeneration()) {
         // Never stamp a newer endpoint that was not the subject of this HTTP observation.
+        legacyWebDocument.navigationRequested()
         webView.reload()
         engineDocument.navigated(confirmed)
       }
@@ -577,6 +595,7 @@ class MainActivity : ComponentActivity() {
         if (ticket != null && (!pageRecovery.mayDispatch(ticket, generation) ||
           pendingCookie != pendingEngineCookie || reloadCurrent != EngineProbe.isEngineOrigin(webView.url.orEmpty()))) return
         if (ticket == null && pageRecovery.reloadPending) return
+        legacyWebDocument.navigationRequested()
         if (reloadCurrent) {
           // This is the existing explicit/error recovery cache policy, not a generation-only refresh.
           clearEngineWebViewCache("page-recovery-reload")
@@ -767,6 +786,7 @@ class MainActivity : ComponentActivity() {
       setBackgroundColor(MAIN_WEBVIEW_BACKGROUND)
     }
     webViewRef = webView
+    legacyWebOwner = java.lang.ref.WeakReference(this)
     root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     guideView = guideRenderer.buildGuideView()
     guideRenderer.management.restore(savedInstanceState?.getString("dsh.guide-page"))
@@ -1228,6 +1248,7 @@ class MainActivity : ComponentActivity() {
     // 退后台不继续解码视频（省电、避免后台播放）；回前台且仍在等引擎时续播。
     splashOverlay?.pause()
     pageRecovery.pause()
+    legacyWebDocument.invalidatePendingCalls()
     engineFlow.stopMonitoring() // Only Activity page probes/heartbeats; EngineService task watchdog remains running.
     // BrowserHost owns its independent background policy; do not pause global WebView timers.
     if (::browserHost.isInitialized) browserHost.onActivityPaused()
@@ -1345,8 +1366,23 @@ class MainActivity : ComponentActivity() {
 
   private var pendingBack: Any? = null
   private var backHistoryPending = false
+  private var legacyBackProof: LegacyBackProof? = null
+
+  private fun checkLegacyHistory(view: WebView, proof: LegacyBackProof) {
+    if (view !== webView || legacyBackProof !== proof || !legacyWebDocument.waitingFor(proof) ||
+      pageRecovery.rendererGone || enginePageFailed || view.copyBackForwardList().currentIndex != proof.expectedIndex ||
+      !isEngineSource(view.url ?: "")) return
+    view.evaluateJavascript(proof.observed()) { witnessed ->
+      if (view === webView && legacyBackProof === proof && !pageRecovery.rendererGone && !enginePageFailed &&
+        view.copyBackForwardList().currentIndex == proof.expectedIndex && isEngineSource(view.url ?: "")) {
+        legacyWebDocument.sameDocumentHistory(proof, witnessed == "true")
+        if (!legacyWebDocument.waitingFor(proof)) legacyBackProof = null
+      }
+    }
+  }
 
   private fun resetBackDocument() {
+    legacyBackProof = null
     pendingBack = null
     backHistoryPending = false
     backGateState.onPageStarted()
@@ -1405,7 +1441,10 @@ class MainActivity : ComponentActivity() {
         // Keep one in-flight press per document. Repeated key events during the same
         // renderer turn cannot close a second surface or dispatch two history steps.
         val request = beginBackRequest(view)
-        view.evaluateJavascript(BackGate.DISPATCH_SCRIPT) { result ->
+        val source = legacyWebDocumentTicket()
+        val index = view.copyBackForwardList().currentIndex - 1
+        val proof = if (source != null && index >= 0) LegacyBackProof(index) else null
+        view.evaluateJavascript(proof?.decide(BackGate.DISPATCH_SCRIPT) ?: BackGate.DISPATCH_SCRIPT) { result ->
           if (pendingBack !== request) return@evaluateJavascript
           pendingBack = null
           if (!pageUiActive || view !== webView || view.visibility != View.VISIBLE ||
@@ -1413,17 +1452,22 @@ class MainActivity : ComponentActivity() {
           ) return@evaluateJavascript
           val decision = BackGate.decide(view.canGoBack(), result, backGateState.pageStackAvailable)
           if (BuildConfig.DEBUG) Log.i(BackGate.TAG, "source=android pageResult=$result decision=${decision.name}")
-          applyBackDecision(view, decision)
+          applyBackDecision(view, decision, proof?.takeIf { source === legacyWebDocumentTicket() })
         }
       }
 
-      private fun applyBackDecision(view: WebView, decision: BackDecision) {
+      private fun applyBackDecision(view: WebView, decision: BackDecision, proof: LegacyBackProof? = null) {
         when (decision) {
           BackDecision.CONSUME -> Unit
           BackDecision.GO_BACK_HISTORY -> {
             backHistoryPending = true
             beginBackRequest(view)
+            legacyBackProof = proof
+            legacyWebDocument.historyRequested(proof)
             view.goBack()
+            // Some WebViews notify visited history before dispatching the DOM event. One later
+            // observation is safe; it never navigates or resends the original operation.
+            if (proof != null) view.postDelayed({ checkLegacyHistory(view, proof) }, 1500)
           }
           BackDecision.FINISH_ACTIVITY -> dispatchActivityBack()
         }
@@ -1607,6 +1651,7 @@ class MainActivity : ComponentActivity() {
           if (!request.isForMainFrame || view !== webView) return false
           if (engineDocument.isFragmentNavigation(view.url, url)) return false
           if (!engineDocument.matches(targetEngine, EngineEndpoint.confirmedGeneration)) return true
+          legacyWebDocument.navigationRequested()
           trustedTopFrameUrl = url
           view.loadUrl(url)
           engineDocument.navigated(targetEngine)
@@ -1713,12 +1758,15 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        if (view === webView) photoDocumentFinished = false
+        if (view === webView) {
+          legacyWebDocument.navigationStarted()
+          // #686：只有当前 WebView 的主线程回调可以更新桥面门禁的 URL 镜像。
+          trustedTopFrameUrl = url
+          photoDocumentFinished = false
+        }
         dirPickerController.onDocumentChanged()
         attachmentDownloads?.reset()
         clearWebViewHint()
-        // #686：主线程镜像顶层帧 URL（桥面门禁在 JavaBridge 线程只读这个字段）。
-        trustedTopFrameUrl = url
         if (isEngineSource(url)) enginePageFailed = false
         resetBackDocument()
         // 新文档＝还没有任何像素：露出请求若已发生，回到「透明等首帧」状态（#242）。
@@ -1734,6 +1782,8 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageCommitVisible(view: WebView, url: String?) {
         super.onPageCommitVisible(view, url)
+        if (view === webView) legacyWebDocument.committed(
+          url == trustedTopFrameUrl && isEngineSource(url ?: "") && !enginePageFailed)
         if (isEngineSource(url ?: "")) {
           webFrameCommitted = true
           onWebFrameCommitted()
@@ -1742,6 +1792,7 @@ class MainActivity : ComponentActivity() {
 
       override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
         super.doUpdateVisitedHistory(view, url, isReload)
+        if (view === webView) legacyBackProof?.let { checkLegacyHistory(view, it) }
         if (view === webView && backHistoryPending) {
           backHistoryPending = false
           pendingBack = null
@@ -2223,6 +2274,7 @@ class MainActivity : ComponentActivity() {
   internal fun revealWebView() {
     val wv = webView
     wv.visibility = View.VISIBLE
+    legacyWebDocument.presented = true
     if (webFrameCommitted) {
       webRevealPending = false
       wv.alpha = 1f

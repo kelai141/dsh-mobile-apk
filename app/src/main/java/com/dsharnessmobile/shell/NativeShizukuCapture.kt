@@ -7,8 +7,10 @@ import android.os.SharedMemory
 import android.os.Process
 import android.os.SystemClock
 import android.system.OsConstants
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Bounded raw-frame capture for a Rust-authorized request on one explicit display.
@@ -31,6 +33,33 @@ internal object NativeShizukuCapture {
   private const val DUMPSYS = "/system/bin/dumpsys"
   private const val TOKEN_OUTPUT_LIMIT = 64 * 1024
   private const val TOKEN_QUERY_BUDGET_MS = 2_000L
+
+  private val nextProbeLog = AtomicLong(0L)
+
+  // Constant stages only: never log the display token, dump, pixels or package.
+  fun reportVirtualProbeFailure(stage: String) {
+    val now = SystemClock.elapsedRealtime()
+    val next = nextProbeLog.get()
+    if (next <= now && nextProbeLog.compareAndSet(next, now + 30_000L)) {
+      Log.i("DshCuaCapture", "virtual capture probe: $stage")
+    }
+  }
+
+  fun probeManagedVirtual(displayId: Int, alias: String, deadlineMs: Long): Boolean {
+    if (displayId <= 0 || !isVirtualAlias(alias)) return false
+    val unsupported = when {
+      android.os.Build.VERSION.SDK_INT < 30 -> "api-below-30"
+      Process.myUid() != 2000 -> "shell-identity-unavailable"
+      !File("/system/bin/screencap").canExecute() -> "screencap-unavailable"
+      runCatching { SharedMemory::class.java.getMethod("getFdDup") }.isFailure -> "shared-memory-fd-unavailable"
+      else -> null
+    }
+    if (unsupported != null) {
+      reportVirtualProbeFailure(unsupported)
+      return false
+    }
+    return resolveToken(alias, deadlineMs, ::reportVirtualProbeFailure) != null
+  }
 
   fun available(): Boolean = android.os.Build.VERSION.SDK_INT >= 30 && Process.myUid() == 2000 &&
     java.io.File("/system/bin/screencap").canExecute() &&
@@ -112,33 +141,35 @@ internal object NativeShizukuCapture {
    * 并按行筛，不依赖 shell 通道那 8 KiB 的 inline 回传窗口。
    * 一次查询的整个预算（起进程 + 读完 + 解析）都受调用方 deadline 约束：为截图留出余量。
    */
-  internal fun resolveToken(alias: String, deadlineMs: Long): String? {
+  internal fun resolveToken(alias: String, deadlineMs: Long, onFailure: (String) -> Unit = {}): String? {
+    fun failed(stage: String): String? { onFailure(stage); return null }
     if (!isVirtualAlias(alias)) return null
     val remaining = deadlineMs - SystemClock.elapsedRealtime()
-    if (remaining <= 0L) return null
+    if (remaining <= 0L) return failed("token-query-no-budget")
     // 至少留一半预算给真正的 screencap：查 token 把期限吃光会导致必然的「图无效」。
     val budget = minOf(remaining / 2, TOKEN_QUERY_BUDGET_MS).coerceAtLeast(1L)
     val process = try {
       ProcessBuilder(DUMPSYS, "SurfaceFlinger").redirectErrorStream(true).start()
-    } catch (_: Exception) { return null }
+    } catch (_: Exception) { return failed("token-query-start-failed") }
     val dump = try {
       val outcome = ProcIo.readBoundedMillis(process, budget, TOKEN_OUTPUT_LIMIT)
-      if (!outcome.complete || outcome.truncated) return null
-      if (runCatching { process.exitValue() }.getOrDefault(-1) != 0) return null
+      if (outcome.truncated) return failed("token-query-output-limit")
+      if (!outcome.complete) return failed("token-query-incomplete")
+      if (runCatching { process.exitValue() }.getOrDefault(-1) != 0) return failed("token-query-process-failed")
       outcome.text
     } catch (_: Exception) {
-      return null
+      return failed("token-query-read-failed")
     } finally {
       runCatching { process.destroy() }
     }
-    return parseToken(dump, alias)
+    return parseToken(dump, alias, onFailure)
   }
 
   /**
    * 纯函数：在收窄的 dumpsys 输出里按 `name="DSH <alias>"` 找它前面那条
    * `Virtual Display <token>`。同名出现多次即有歧义，一律拒绝。
    */
-  internal fun parseToken(dump: String, alias: String): String? {
+  internal fun parseToken(dump: String, alias: String, onFailure: (String) -> Unit = {}): String? {
     if (alias.isEmpty()) return null
     var pending: String? = null
     var found: String? = null
@@ -156,9 +187,13 @@ internal object NativeShizukuCapture {
       // 配对已消费（无论是否 DSH 屏），避免把下一个 name= 错配到本 token。
       pending = null
       if (name != NAME_PREFIX + alias) continue
-      if (found != null && found != token) return null
+      if (found != null && found != token) {
+        onFailure("token-ambiguous")
+        return null
+      }
       found = token
     }
+    if (found == null) onFailure("token-not-observed")
     return found
   }
 

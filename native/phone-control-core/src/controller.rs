@@ -186,6 +186,7 @@ pub struct Controller<J: Journal> {
     exchanges: u64,
     elapsed_us: u64,
     device: Value,
+    web_view_host: WebViewHostState,
 }
 
 impl Controller<FileJournal> {
@@ -223,6 +224,7 @@ impl<J: Journal> Controller<J> {
             exchanges: 0,
             elapsed_us: 0,
             device: Value::Null,
+            web_view_host: WebViewHostState::Unknown,
         })
     }
 
@@ -544,6 +546,7 @@ impl<J: Journal> Controller<J> {
         policy.set_shizuku_facts(facts.shizuku.map(ShizukuFactsWire::into_policy).unwrap_or_default());
         policy.set_root_facts(facts.root.map(RootFactsWire::into_policy).unwrap_or_default());
         policy.set_termux_ready(facts.termux_ready.unwrap_or_default());
+        self.web_view_host = facts.web_view_host;
         self.device = facts.device.map(|device| json!({"manufacturer":device.manufacturer,"model":device.model,
             "sdk":device.sdk,"release":device.release})).unwrap_or(Value::Null);
         self.policy = policy;
@@ -598,12 +601,14 @@ impl<J: Journal> Controller<J> {
                     .collect();
                 if backends.is_empty() { return false; }
                 routes.insert(spec.name, backends);
-                true
+                // Keep policy routes for diagnosis. An unknown/missing foreground
+                // document is not a currently available target, even on legacy hosts.
+                spec.target_domain != TargetDomain::AppWebView || self.web_view_host == WebViewHostState::ForegroundDocument
             }).map(|spec| spec.name).collect();
             object.insert("operations".into(), json!(operations));
             object.insert("availability".into(), json!({
                 "kind":"policy-snapshot", "observedAtMs":self.policy.observed_at_ms(),
-                "plannedBackends":routes
+                "webViewHost": self.web_view_host, "plannedBackends":routes
             }));
             object.insert("ledger".into(), self.ledger_summary());
             object.insert("device".into(), self.device.clone());
@@ -648,9 +653,14 @@ impl<J: Journal> Controller<J> {
             let operation = self.admissions.get(id).map_or("unattributed", |(op, _)| *op);
             *operations.entry(operation).or_insert(0usize) += 1;
         }
+        let total = self.lifecycle.record_count();
+        let limits = self.lifecycle.limits();
+        let retiring = self.lifecycle.journal().supports_retirement();
+        let working = total - if retiring { phases.get("unknown").copied().unwrap_or(0) } else { 0 };
         json!({
-            "count":self.lifecycle.record_count(), "limit":self.lifecycle.limits().max_records(),
-            "retireCompleted":self.lifecycle.journal().supports_retirement(),
+            "count":total, "limit":limits.total_record_limit(),
+            "workingCount":working, "workingLimit":limits.max_records(), "byteLimit":limits.max_journal_bytes(),
+            "retireCompleted":retiring,
             "byPhase":phases, "byOperation":operations
         })
     }
@@ -1936,9 +1946,22 @@ fn server_uid_wire(value: ServerUid) -> Value {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WebViewHostState {
+    #[default]
+    Unknown,
+    HostUnavailable,
+    Background,
+    DocumentUnavailable,
+    ForegroundDocument,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Facts {
+    #[serde(default)]
+    web_view_host: WebViewHostState,
     #[serde(default)]
     scope: Option<String>,
     #[serde(default)]

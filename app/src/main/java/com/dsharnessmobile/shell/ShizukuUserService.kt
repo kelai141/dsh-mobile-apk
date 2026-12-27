@@ -496,8 +496,15 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     // for the next bounded metadata observation. A screenshot probe must not erase
     // a rooted tree by exhausting the whole reply budget.
     val captureDeadline = deadline - 120L
-    val capture = if (window and 2 != 0 && SystemClock.elapsedRealtime() < captureDeadline &&
-      NativeShizukuCapture.available(displayId, alias, captureDeadline)) 8 else 0
+    val capture = when {
+      window and 2 == 0 -> 0 // no tree capability; no screenshot probe performed
+      SystemClock.elapsedRealtime() >= captureDeadline -> {
+        NativeShizukuCapture.reportVirtualProbeFailure("probe-budget")
+        0
+      }
+      NativeShizukuCapture.probeManagedVirtual(displayId, alias, captureDeadline) -> 8
+      else -> 0
+    }
     return window or capture
   }
 
