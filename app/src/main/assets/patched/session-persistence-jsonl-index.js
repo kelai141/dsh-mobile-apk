@@ -6,15 +6,15 @@ import { basename, dirname, isAbsolute, join, parse, resolve, toNamespacedPath }
 import { performance } from "node:perf_hooks";
 import { scheduler } from "node:timers/promises";
 import { createHash, randomBytes } from "node:crypto";
+import { constants, createZstdCompress, createZstdDecompress, zstdCompress, zstdDecompress, zstdDecompressSync } from "node:zlib";
 import pLimit from "p-limit";
-import { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionFormatUnsupportedError, SessionHandleClosedError, SessionPersistence, SessionPersistenceCorruptionError, SessionPersistenceNotFoundError, SessionReadOnlyError, assertContiguous, assertStoredId, materializeAppendBatch, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents } from "@deepseek-ai/dsh-session-persistence";
+import { SESSION_FORK_INHERITED_COUNT_MISMATCH, SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionFormatUnsupportedError, SessionHandleClosedError, SessionPersistence, SessionPersistenceCorruptionError, SessionPersistenceNotFoundError, SessionReadOnlyError, assertContiguous, assertStoredId, checkForkSource, materializeAppendBatch, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents } from "@deepseek-ai/dsh-session-persistence";
 import { brandString } from "@deepseek-ai/dsh-brand";
-import { BlockAssembler, errorChain, expandAssistantStream } from "@deepseek-ai/dsh-llm";
+import { BlockAssembler, HarnessError, errorChain, expandAssistantStream } from "@deepseek-ai/dsh-llm";
 import { tryLockExclusive } from "@deepseek-ai/node-addon-system/flock";
 import { KNOWN_SESSION_EVENT_TYPES, SESSION_FORMAT_VERSION, SessionLogOffset } from "@deepseek-ai/dsh-session";
 import { SessionFormatError, SessionFormatUnsupportedMigrationError as SessionFormatUnsupportedMigrationError$1, parseSessionFormatLogFilename, sessionFormatLogFilename } from "@deepseek-ai/dsh-session-format";
 import { assertReleasedV4Relationships, assertV4RowAdmission, historicalChildCatalogSource } from "@deepseek-ai/dsh-session-format-v3-to-v4";
-import { constants, createZstdCompress, createZstdDecompress, zstdCompress, zstdDecompress, zstdDecompressSync } from "node:zlib";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { constants as constants$1 } from "node:buffer";
 import { fileURLToPath } from "node:url";
@@ -290,6 +290,8 @@ var JsonlBackendTracker = class {
 	/** `null` marks a claim whose handle is still being constructed. */
 	writers = /* @__PURE__ */ new Map();
 	pending = /* @__PURE__ */ new Map();
+	/** Held deletion reservations; teardown releases what a caller left behind. */
+	reservations = /* @__PURE__ */ new Map();
 	counter = 0;
 	/** @param name - backend label used in in-memory revision tokens and teardown errors. */
 	constructor(name) {
@@ -326,11 +328,27 @@ var JsonlBackendTracker = class {
 		this.writers.set(id, null);
 	}
 	/**
-	* Roll a failed write open back.
+	* Drop a write claim: roll a failed write open, unmaterialized creation, or deletion reservation back.
 	* @param id - the session whose claim is dropped.
 	*/
 	releaseClaim(id) {
 		this.writers.delete(id);
+		this.pending.delete(id);
+	}
+	/**
+	* Track a held deletion reservation so teardown can release it.
+	* @param reservation - the reservation the backend just constructed.
+	* @param id - the reserved session.
+	*/
+	adoptDeletion(reservation, id) {
+		this.reservations.set(id, reservation);
+	}
+	/**
+	* Forget a reservation that ended through `delete` or `release`.
+	* @param id - the reserved session.
+	*/
+	dropDeletion(id) {
+		this.reservations.delete(id);
 	}
 	/**
 	* The pending entry for a created-but-unmaterialized session, if any.
@@ -355,6 +373,29 @@ var JsonlBackendTracker = class {
 	*/
 	closeCompletion(id) {
 		return this.writers.get(id)?.closeCompletion;
+	}
+	/**
+	* Store everything an open writer of one Session has accepted: join its
+	* close when one has started, otherwise drain its routed live buffer and
+	* flush. Does nothing when this process holds no writer for the Session.
+	* @param id - Session whose stored log a fork is about to read.
+	* @returns settlement of the writer's drain; rejects when the drain or flush fails.
+	*/
+	async settleWriter(id) {
+		const writer = this.writers.get(id);
+		if (writer === null || writer === void 0) return;
+		const closing = writer.closeCompletion;
+		if (closing !== void 0) return closing;
+		await writer.drainLive();
+		try {
+			await writer.flush();
+		} catch (error) {
+			if (error instanceof SessionHandleClosedError) {
+				await writer.closeCompletion;
+				return;
+			}
+			throw error;
+		}
 	}
 	/**
 	* Iterate the pending sessions for listing.
@@ -417,18 +458,25 @@ var JsonlBackendTracker = class {
 	/**
 	* Install the backend's live session routing and teardown. Persistence
 	* enforces one active write handle per id, so the listeners route published
-	* sessions' events by id; the teardown effect closes every open handle —
-	* close drains the routed buffer — and aggregates failures. This provider
-	* owns no separate storage connection, so closing handles is the complete
+	* sessions' events by id; the teardown effect releases held deletion
+	* reservations, then closes every open handle — close drains the routed
+	* buffer — and aggregates failures. This provider owns no separate storage
+	* connection, so releasing reservations and closing handles is the complete
 	* teardown. The returned effect removes listeners before closing handles.
 	* @param ctx - the backend's resource-owning context.
 	* @returns the disposer to run after persistence consumers finish unloading.
 	*/
 	install(ctx) {
-		const { writers, openHandles, name } = this;
+		const { writers, openHandles, reservations, name } = this;
 		return ctx.effect(function* () {
 			yield async () => {
 				const errors = [];
+				for (const reservation of [...reservations.values()]) try {
+					await reservation.release();
+				} catch (error) {
+					errors.push(error);
+				}
+				reservations.clear();
 				for (const handle of [...openHandles]) try {
 					await handle.close();
 				} catch (error) {
@@ -473,6 +521,8 @@ var JsonlBackendTracker = class {
 *
 * @module dsh-session-persistence-jsonl/win32
 */
+/** Prefix of transient staging directories created by {@link ensureDurableDirectoryWin32}. */
+const DURABLE_MKDIR_STAGING_PREFIX = ".dsh-mkdir-";
 const MOVEFILE_WRITE_THROUGH = 8;
 const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 258;
@@ -619,7 +669,7 @@ async function ensureDurableDirectoryWin32(target) {
 	}
 }
 async function createLeafDirectoryWin32(parent, target) {
-	const staging = await mkdtemp(toNamespacedPath(join(parent, ".dsh-mkdir-")));
+	const staging = await mkdtemp(toNamespacedPath(join(parent, DURABLE_MKDIR_STAGING_PREFIX)));
 	try {
 		await publishNewFileWin32(staging, target);
 	} catch (error) {
@@ -634,32 +684,10 @@ async function createLeafDirectoryWin32(parent, target) {
 //#endregion
 //#region lib/types/lease.js
 /**
-* Cross-process write-ownership lock for one session's artifact directory,
-* held for the whole life of a write handle. The arbiter is the kernel:
-* POSIX takes a non-blocking `flock(2)` via native system support on `session.lock`
-* beside the log, and Windows holds a named kernel semaphore derived from
-* that path — never a file lock or handle, so readers, searches, and
-* directory removal proceed freely while the lock is held. Contention maps
-* to `SessionAlreadyOwnedError`; the kernel releases the lock when the
-* holder's descriptor or last object handle closes, including on any process
-* death, so a crashed holder never blocks a successor. A live but wedged
-* holder keeps the lock until its process exits: there is deliberately no
-* expiry that could expropriate a stalled writer whose resumed appends would
-* tear the log.
-* A POSIX lock names an inode, not a path, so after locking the holder
-* verifies the locked inode is still the file at the lock path and retries
-* otherwise: an unlinked-and-recreated lock file carries a fresh inode, and
-* a lock on the orphaned one proves nothing. Removing a live session's lock
-* file therefore forfeits exclusion on POSIX (nothing in the harness does
-* so); Windows has no lock file at all. Readers never touch the lock.
-* The lock is acquired at write-open of an existing artifact and, for a
-* created session, only right before its first materializing write — an
-* unmaterialized session has no filesystem footprint. Release never removes
-* the POSIX lock file: every acquired lock belongs to a materialized or
-* materializing session, and the surviving file keeps the stable inode later
-* lockers verify against. The browser worker stubs the native flock entry to
-* immediate success: it is single-process, so the in-process write claim
-* already excludes every writer.
+* Excludes competing Session writers without blocking readers. The kernel releases the lock on close or
+* process death. Never expire a stalled writer or unlink a live POSIX lock file. A new Session takes the
+* lock only when it first writes.
+* @see [Cross-process Session write lease](../../../../.agents/notes/implemented/feature/2026-08-31-cross-process-session-write-lease.md)
 * @module @deepseek-ai/dsh-session-persistence-jsonl/lease
 */
 /** Base name of the kernel lock file inside a session's directory. */
@@ -749,6 +777,104 @@ var SessionWriteLease = class SessionWriteLease {
 		}
 		/* v8 ignore stop */
 		await this.held.handle.close();
+	}
+};
+//#endregion
+//#region lib/types/deletion.js
+/**
+* Deletion reservations for JSONL session directories. A reservation holds
+* the in-process write claim and, for a stored session, the kernel write
+* lock. Deletion first renames the session directory to a sibling residue
+* name, which removes the session from every lookup in one step, then
+* releases the lock and claim and removes the residue recursively. A crash
+* after the rename leaves only residue, which the next listing of the
+* project directory removes.
+* @module @deepseek-ai/dsh-session-persistence-jsonl/deletion
+*/
+/**
+* Infix of a renamed session directory awaiting removal. `encodeSegment`
+* writes `~` only before four uppercase hexadecimal digits, so no encoded
+* session id contains this infix.
+*/
+const DELETION_RESIDUE_INFIX = "~deleting-";
+/**
+* Whether a directory entry name is deletion residue rather than a session directory.
+* @param name - one directory entry name inside a project directory.
+* @returns true for a renamed directory awaiting removal.
+*/
+function isDeletionResidue(name) {
+	return name.includes(DELETION_RESIDUE_INFIX);
+}
+/** {@link SessionDeletionReservation} over one JSONL session directory. */
+var JsonlSessionDeletionReservation = class {
+	owner;
+	id;
+	dir;
+	lease;
+	state = "held";
+	/** The in-flight deletion; `release` waits for it so the lock outlives the rename. */
+	deleting;
+	/**
+	* @param owner - backend bookkeeping updated when the reservation ends.
+	* @param id - the reserved session.
+	* @param dir - the session directory, absent when the session has no stored history.
+	* @param lease - the held kernel lock for `dir`.
+	*/
+	constructor(owner, id, dir, lease) {
+		this.owner = owner;
+		this.id = id;
+		this.dir = dir;
+		this.lease = lease;
+	}
+	/**
+	* Rename the session directory to residue, end the reservation, and remove the residue.
+	* @returns resolution after the rename and the reservation's release.
+	*/
+	delete() {
+		if (this.state !== "held") return Promise.reject(/* @__PURE__ */ new Error(`session "${this.id}": the deletion reservation is already ${this.state}`));
+		this.deleting ??= this.removeHistory();
+		return this.deleting;
+	}
+	async removeHistory() {
+		const dir = this.dir;
+		if (dir === void 0) {
+			this.state = "deleted";
+			await this.owner.endReservation(this.id, this.lease);
+			return;
+		}
+		const residue = `${dir}${DELETION_RESIDUE_INFIX}${randomBytes(6).toString("hex")}`;
+		await rename(dir, residue);
+		this.state = "deleted";
+		this.owner.forgetDeleted(this.id, dir);
+		await this.owner.endReservation(this.id, this.lease);
+		try {
+			await rm(residue, {
+				recursive: true,
+				force: true
+			});
+		} catch (error) {
+			this.owner.reportResidue(residue, error);
+		}
+	}
+	/**
+	* Release the reservation without touching the session directory. A
+	* deletion already in flight finishes first, so its lock covers the rename.
+	* @returns resolution once the claim and lock are released.
+	*/
+	async release() {
+		if (this.deleting !== void 0) try {
+			await this.deleting;
+		} catch (error) {}
+		if (this.state !== "held") return;
+		this.state = "released";
+		await this.owner.endReservation(this.id, this.lease);
+	}
+	/**
+	* Release the reservation; see {@link release}.
+	* @returns resolution once released.
+	*/
+	[Symbol.asyncDispose]() {
+		return this.release();
 	}
 };
 //#endregion
@@ -1495,14 +1621,6 @@ function scanZstdFrames(buffer, maxFrames = Number.POSITIVE_INFINITY) {
 */
 async function compressZstdFrame(input) {
 	return zstdCompressAsync(input, CHECKSUM_OPTIONS);
-}
-/**
-* Decompress one complete frame and validate its checksum.
-* @param input - one structurally complete Zstandard frame.
-* @returns the frame plaintext.
-*/
-async function decompressZstdFrame(input) {
-	return zstdDecompressAsync(input);
 }
 /**
 * Select the shared private decoder when the running Node 24/26 shape is
@@ -2607,32 +2725,48 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 	*/
 	coldLogMemo = /* @__PURE__ */ new Map();
 	/**
-	* Generation headers observed by the latest complete listing, keyed by
-	* source path and guarded by the stat-derived revision, so a listing reads
-	* only the first frame of logs whose file changed. Each complete listing
-	* replaces the map, which drops deleted paths.
-	*
-	* Reuse relies on this backend never rewriting a generation's header line
-	* in place: publication creates a new file, append grows it, and repair
-	* truncates its tail, so every content change moves the revision. The
-	* revision is file metadata, not a byte checksum. A reused entry also
-	* reuses the path-identity check its first read passed.
+	* Replace the header cache on complete listings only. A matching path and stat revision can reuse
+	* the identity check because generation headers are never rewritten in place. Metadata cannot detect
+	* arbitrary byte changes.
 	*/
 	listedHeaders = /* @__PURE__ */ new Map();
 	/** One joinable decode/migration operation per selected historical Session file revision. */
 	migrationPreparations = /* @__PURE__ */ new Map();
+	/** Bookkeeping that deletion reservations update when they end. */
+	deletionOwner = {
+		endReservation: async (id, lease) => {
+			try {
+				await lease?.release();
+			} finally {
+				this.tracker.releaseClaim(id);
+				this.tracker.dropDeletion(id);
+			}
+		},
+		forgetDeleted: (id, dir) => {
+			this.coldLogMemo.delete(id);
+			for (const path of this.listedHeaders.keys()) if (dirname(path) === dir) this.listedHeaders.delete(path);
+			this.notifyFlushed(id);
+		},
+		reportResidue: (path, error) => {
+			this.ctx.logger.warn(`${name}: deleted session residue "${path}" remains until a later listing removes it: ${String(error)}`);
+		}
+	};
 	/**
 	* @param ctx - context used for scoped diagnostics and filesystem reads.
 	* @param config - JSONL root, physical encoding, and listing concurrency.
 	* @param tracker - handle bookkeeping; omitted creates bookkeeping for legacy reads.
 	*/
 	constructor(ctx, config, tracker = new JsonlBackendTracker("session-persistence-jsonl")) {
-		super(ctx);
+		const root = resolve(config.root);
+		super(ctx, {
+			kind: "jsonl",
+			root
+		});
 		this.config = config;
 		this.tracker = tracker;
 		/* v8 ignore next 5 -- generated catalog and Session source share one build-time version owner. */
 		if (sessionFormatCatalog.currentVersion !== SESSION_FORMAT_VERSION) throw new Error(`session-persistence-jsonl: format catalog v${sessionFormatCatalog.currentVersion} does not match Session v${SESSION_FORMAT_VERSION}`);
-		this.root = resolve(config.root);
+		this.root = root;
 		this.compression = config.compression ?? DEFAULT_COMPRESSION;
 		this.listLimit = pLimit(config.listConcurrency ?? DEFAULT_LIST_CONCURRENCY);
 		this.generationFormat = {
@@ -2688,33 +2822,56 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 	/**
 	* Create a new stored session and take its write ownership. The session is
 	* visible to this process immediately; the physical artifact appears on the
-	* first append or flush. A fork source copies its complete history into
-	* the child artifact before creation resolves.
+	* first append or flush. With a fork source, the backend waits for an open
+	* writer of the parent to store its accepted events, reads the parent's
+	* first `endSeq` stored events, and writes them followed by the continuation
+	* into the child artifact before creation resolves.
 	* @param header - the immutable header to store; must be losslessly
 	*   JSON-serializable with a non-negative safe-integer `createdAt`.
 	* @param options - optional cancellation, inherited prefix length, and fork source.
 	* @returns the owned write handle.
+	* @throws {SessionPersistenceNotFoundError} when the fork parent does not exist.
+	* @throws {HarnessError} with `SESSION_FORK_PREFIX_NOT_PERSISTED` when the parent stores fewer than `endSeq` events,
+	*   and with `SESSION_FORK_INHERITED_COUNT_MISMATCH`, before the parent is read, when a seeded header's
+	*   inherited count differs from `endSeq`.
 	*/
 	async create(header, options) {
 		options?.signal?.throwIfAborted();
 		const snapshot = materializeCreateHeader(header);
-		const seed = options?.parentSource?.events;
+		const source = options?.parentSource;
 		toHeaderLine(snapshot, options?.inheritedEventCount);
+		if (source !== void 0) {
+			const mismatch = checkForkSource(snapshot.id, snapshot, options?.inheritedEventCount, source);
+			if (mismatch !== void 0) throw new HarnessError(mismatch, SESSION_FORK_INHERITED_COUNT_MISMATCH);
+		}
 		const inheritedEventCount = SessionLogOffset(options?.inheritedEventCount ?? 0);
 		await this.ensureRootEncoding();
 		options?.signal?.throwIfAborted();
 		if (this.tracker.hasPending(snapshot.id) || await this.findLog(snapshot.id, options?.signal) !== void 0) throw new SessionAlreadyExistsError(snapshot.id);
 		options?.signal?.throwIfAborted();
 		this.tracker.registerCreated(snapshot, inheritedEventCount);
+		if (options?.parentSource === void 0) return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, "write", {
+			cursor: 0,
+			materialized: false,
+			inheritedEventCount
+		}));
+		const forkSource = options.parentSource;
+		let prefix;
+		try {
+			prefix = await this.forkPrefix(forkSource.sessionId, forkSource.endSeq, options.signal);
+		} catch (error) {
+			this.tracker.releaseClaim(snapshot.id);
+			throw error;
+		}
 		const handle = this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, "write", {
 			cursor: 0,
 			materialized: false,
 			inheritedEventCount
 		}));
-		if (seed === void 0) return handle;
 		try {
-			if (seed.length === 0) await handle.flush(options);
-			else await handle.append(seed, options);
+			const history = [...prefix, ...forkSource.continuation];
+			if (history.length === 0) await handle.flush(options);
+			else await handle.append(history, options);
 			return handle;
 		} catch (error) {
 			try {
@@ -2724,6 +2881,19 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 			}
 			throw error;
 		}
+	}
+	/**
+	* Read the stored prefix a fork child inherits, after an open writer of the
+	* parent has stored its accepted events. Settling that writer materializes a
+	* parent created in this process, so the parent's stored log exists whenever
+	* the parent does.
+	*/
+	async forkPrefix(parentId, endSeq, signal) {
+		await this.tracker.settleWriter(parentId);
+		signal?.throwIfAborted();
+		const stored = (await this.requireStoredLog(parentId, signal)).events;
+		if (endSeq > stored.length) throw new HarnessError(`Parent Session "${parentId}" is not persisted through ${endSeq} events`, "SESSION_FORK_PREFIX_NOT_PERSISTED");
+		return stored.slice(0, endSeq);
 	}
 	/**
 	* Open an existing stored session for `read` or single-writer `write`.
@@ -2787,19 +2957,32 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 				primed: stored
 			}, lease));
 		} catch (error) {
-			/* v8 ignore next -- typed backends and fs reject with Error */
-			const failure = error instanceof Error ? error : new Error(String(error));
-			let releaseFailure;
-			try {
-				await lease?.release();
-			} catch (raw) {
-				/* v8 ignore next -- lock releases reject with Error */
-				releaseFailure = raw instanceof Error ? raw : new Error(String(raw));
-			}
-			this.tracker.releaseClaim(id);
-			if (releaseFailure !== void 0) throw new AggregateError([failure, releaseFailure], `session "${id}": write open failed and its lock release failed`);
-			throw failure;
+			throw await this.rollbackWriteClaim(id, lease, error, "write open");
 		}
+	}
+	/**
+	* Free a failed operation's in-process claim no matter how the kernel-lock
+	* release fares, keeping the original diagnostic: a release failure joins
+	* it instead of replacing it.
+	* @param id - the claimed session.
+	* @param lease - the kernel lock taken so far, if any.
+	* @param error - the operation's failure.
+	* @param operation - the failed operation, for the joined diagnostic.
+	* @returns the error to throw.
+	*/
+	async rollbackWriteClaim(id, lease, error, operation) {
+		/* v8 ignore next -- typed backends and fs reject with Error */
+		const failure = error instanceof Error ? error : new Error(String(error));
+		let releaseFailure;
+		try {
+			await lease?.release();
+		} catch (raw) {
+			/* v8 ignore next -- lock releases reject with Error */
+			releaseFailure = raw instanceof Error ? raw : new Error(String(raw));
+		}
+		this.tracker.releaseClaim(id);
+		if (releaseFailure !== void 0) return new AggregateError([failure, releaseFailure], `session "${id}": ${operation} failed and its lock release failed`);
+		return failure;
 	}
 	/**
 	* Flush every active write handle in one durability barrier; see the seam
@@ -2880,6 +3063,59 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 		});
 		signal?.throwIfAborted();
 		return snapshots;
+	}
+	/**
+	* Report the optional operations this backend supports.
+	* @returns `delete: true`.
+	*/
+	capabilities() {
+		return { delete: true };
+	}
+	/**
+	* Claim the session in this process and take its kernel write lock without
+	* waiting; a session with no stored directory takes only the claim.
+	* @param id - the session to reserve.
+	* @param options - optional cancellation.
+	* @returns the held reservation.
+	* @throws {SessionAlreadyOwnedError} when a writer or another reservation
+	*   holds the session in this process, or another process holds its lock.
+	* @throws {Error} when the selected log names a different session, which a
+	*   case-insensitive filesystem produces for an id the caller mistyped.
+	*/
+	async reserveDeletion(id, options) {
+		options?.signal?.throwIfAborted();
+		await this.ensureRootEncoding();
+		options?.signal?.throwIfAborted();
+		this.tracker.claimWrite(id);
+		let lease;
+		try {
+			const resolved = await this.findLog(id, options?.signal);
+			const dir = resolved === void 0 ? void 0 : dirname(resolved.currentPath);
+			if (dir !== void 0) lease = await this.acquireLease(id, void 0, dir);
+			const stored = resolved === void 0 ? void 0 : await this.readListedHeader(resolved, options?.signal);
+			if (stored !== void 0 && stored.header.id !== id) throw new Error(`session "${id}": deletion refused because the stored log names session "${stored.header.id}"`);
+			options?.signal?.throwIfAborted();
+			const reservation = new JsonlSessionDeletionReservation(this.deletionOwner, id, dir, lease);
+			this.tracker.adoptDeletion(reservation, id);
+			return reservation;
+		} catch (error) {
+			throw await this.rollbackWriteClaim(id, lease, error, "deletion reservation");
+		}
+	}
+	/**
+	* Remove one deletion residue directory. Residue is invisible to every
+	* lookup, so a failed removal is only logged and a later listing retries it.
+	* @param path - the residue directory.
+	*/
+	async removeResidue(path) {
+		try {
+			await rm(path, {
+				recursive: true,
+				force: true
+			});
+		} catch (error) {
+			this.deletionOwner.reportResidue(path, error);
+		}
 	}
 	/** Resolve and read one stored log, refusing loudly when the artifact is absent. */
 	async requireStoredLog(id, signal) {
@@ -3047,6 +3283,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 			revision: fileRevision(identity)
 		};
 		this.memoizeStoredLog(id, published);
+		this.notifyFlushed(id);
 		return published;
 	}
 	/** Translate generation-layer failures into the persistence seam's error vocabulary. */
@@ -3161,6 +3398,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 			await this.materialize(header, inheritedEventCount, events);
 			this.tracker.materialized(header.id);
 		}
+		this.notifyFlushed(header.id);
 	}
 	/**
 	* Materialize a header-only artifact for an explicitly durable empty session.
@@ -3172,6 +3410,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 		await this.ensureRootEncoding();
 		await this.materialize(header, inheritedEventCount, []);
 		this.tracker.materialized(header.id);
+		this.notifyFlushed(header.id);
 	}
 	/**
 	* Truncate a torn physical tail durably before this session's first new append.
@@ -3681,7 +3920,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 				try {
 					const first = scanZstdFrames(content, 1).frames[0];
 					if (first === void 0) continue;
-					const plaintext = await decompressZstdFrame(content.subarray(first.start, first.end));
+					const plaintext = zstdDecompressSync(content.subarray(first.start, first.end));
 					signal?.throwIfAborted();
 					assertZstdHeaderFrame(plaintext);
 					return plaintext.subarray(0, -1).toString("utf8");
@@ -3784,7 +4023,7 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 			signal?.throwIfAborted();
 			const entries = await readdir(this.root, { withFileTypes: true });
 			signal?.throwIfAborted();
-			return entries.filter((e) => e.isDirectory() && !/^\.trash-(?:\d{8}-\d{6}|\d{13})-delete$/.test(e.name)).map((e) => join(this.root, e.name));
+			return entries.filter((e) => e.isDirectory() && !e.name.startsWith(".dsh-mkdir-") && !/^\.trash-(?:\d{8}-\d{6}|\d{13})-delete$/.test(e.name)).map((e) => join(this.root, e.name));
 		} catch (error) {
 			if (isENOENT(error)) return [];
 			throw error;
@@ -3793,11 +4032,24 @@ var JsonlSessionPersistence = class extends SessionPersistence {
 	/** List session-owned directories and reject the obsolete flat-file layout. */
 	async listSessionDirs(project, signal) {
 		signal?.throwIfAborted();
-		const entries = await readdir(project, { withFileTypes: true });
+		let entries;
+		try {
+			entries = await readdir(project, { withFileTypes: true });
+		} catch (error) {
+			if (isENOENT(error)) return [];
+			throw error;
+		}
 		signal?.throwIfAborted();
 		const legacy = entries.find((entry) => entry.isFile() && (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zstd")));
 		if (legacy !== void 0) throw this.legacyLayout(join(project, legacy.name));
-		return entries.filter((entry) => entry.isDirectory()).map((entry) => join(project, entry.name));
+		const dirs = [];
+		for (const entry of entries) {
+			if (!entry.isDirectory()) continue;
+			const path = join(project, entry.name);
+			if (isDeletionResidue(entry.name)) await this.removeResidue(path);
+			else dirs.push(path);
+		}
+		return dirs;
 	}
 	/** Reject a root that already belongs to the other physical encoding. */
 	ensureRootEncoding() {
@@ -3919,11 +4171,15 @@ async function apply(ctx, config) {
 	let service;
 	ctx.effect(function* () {
 		const tracker = new JsonlBackendTracker(name);
+		let persistence;
+		yield () => {
+			persistence?.drainFlushed();
+		};
 		yield tracker.install(ctx);
 		service = ctx.plugin({
 			name: "session-persistence-jsonl-service",
 			apply(serviceCtx) {
-				new JsonlSessionPersistence(serviceCtx, config, tracker);
+				persistence = new JsonlSessionPersistence(serviceCtx, config, tracker);
 			}
 		});
 		yield service.dispose;
