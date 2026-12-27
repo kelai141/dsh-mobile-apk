@@ -1,3 +1,4 @@
+import { shellIdentity, checkReleaseSource } from './shell-identity.mjs'
 // Prepare the pinned production inputs in a new checkout. No APK or signing.
 import { candidateLock, candidateRepo, code95Identity, current, stageCandidatePeers } from './harness-candidate.mjs'
 import { candidateContract, checkBuildPin, checkOverlay, checkSourcePin } from './check-build-pin.mjs'
@@ -73,6 +74,7 @@ async function main() {
   const out = join(realpathSync(dirname(resolve(opt.out))), resolve(opt.out).split(sep).pop())
   assert(!existsSync(out) && !out.startsWith(root + sep), '--out must be a new directory outside the repository')
   checkBuildPin()
+  assert.notEqual(process.env.DSH_RC2_PREVIEW_2, 'true', 'retired preview-2 switch')
   assert.notEqual(process.env.DSH_RC2_CUA94, 'true', 'obsolete CUA94 switch')
   assert(Object.hasOwn(lock.nodeBases, opt.abi), 'invalid ABI')
   const source = git(root, 'rev-parse', 'HEAD')
@@ -83,7 +85,7 @@ async function main() {
   run(root, 'git', 'clone', '--no-hardlinks', '--no-checkout', root, out)
   run(out, 'git', '-c', 'core.autocrlf=false', 'checkout', '--detach', source)
   run(out, 'git', 'remote', 'remove', 'origin')
-  for (const file of ['harness-040rc1.json', 'harness-candidate.mjs', 'check-build-pin.mjs', 'check-cua95-dispatch.mjs']) {
+  for (const file of ['harness-040rc1.json', 'harness-candidate.mjs', 'check-build-pin.mjs', 'check-cua95-dispatch.mjs', 'shell-identity.mjs', 'shell-test-profiles.json']) {
     assert.equal(digest(join(scripts, 'source-build', file)), digest(join(import.meta.dirname, file)))
   }
   assert.equal(digest(join(scripts, 'source-build/prepare-harness-rc1.mjs')), digest(import.meta.filename))
@@ -131,20 +133,20 @@ async function main() {
   assert.deepEqual(errors[0].patchIds, ['atomic-stale-lock-F4'])
   const config = readFileSync(join(out, 'app/build.gradle.kts'), 'utf8')
   assert.equal(config.match(/^    minSdk = 28$/gm)?.length, 1)
-  const preview2 = process.env.DSH_RC2_PREVIEW_2 === 'true'
-  if (preview2) assert(['arm64', 'x86_64'].includes(opt.abi), 'invalid preview-2 target')
+  const preview3 = process.env.DSH_PREVIEW_3 === 'true'
+  if (preview3) checkReleaseSource(source)
   const cua91 = process.env.DSH_RC2_CUA91 === 'true'
-  if (cua91) assert(!preview2 && opt.abi === 'arm64' &&
+  if (cua91) assert(!preview3 && opt.abi === 'arm64' &&
     source === process.env.DSH_CUA91_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid official CUA91 target')
   const cua92 = process.env.DSH_RC2_CUA92 === 'true'
-  if (cua92) assert(!preview2 && !cua91 && opt.abi === 'arm64' &&
+  if (cua92) assert(!preview3 && !cua91 && opt.abi === 'arm64' &&
     source === process.env.DSH_CUA92_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid managed CUA92 target')
   const cua93 = process.env.DSH_RC2_CUA93 === 'true'
-  if (cua93) assert(!preview2 && !cua91 && !cua92 && opt.abi === 'arm64' &&
+  if (cua93) assert(!preview3 && !cua91 && !cua92 && opt.abi === 'arm64' &&
     source === process.env.DSH_CUA93_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid managed CUA93 target')
-  const identity = local ?? { versionCode: cua93 ? 93 : cua92 ? 92 : cua91 ? 91 : preview2 ? 90 : 87,
-    versionName: cua93 ? '0.15.0-preview-cua-test93' : cua92 ? '0.15.0-preview-cua-test92' : cua91 ? '0.15.0-preview-cua-test91' : preview2 ? '0.15.0-preview-2' : '0.15.0-preview-test2',
-  }
+  const suffix = cua93 ? '-cua-test93' : cua92 ? '-cua-test92' : cua91 ? '-cua-test91' : preview3 ? '' : '-test2'
+  const identity = local ?? shellIdentity(suffix, '', config)
+  if (preview3) assert.deepEqual(identity, shellIdentity(), 'release Gradle identity changed')
   const summary = { stage: 'inputs-only', ...identity, source, version, commit, overlay: digest(overlay),
     contract: digest(contractPath), lock: lock.lockSha256, bases: lock.nodeBases, assets: lock.assetsSha256[opt.abi], abi: opt.abi }
   write(join(out, '.deploy-tmp/rc1-inputs.json'), summary)

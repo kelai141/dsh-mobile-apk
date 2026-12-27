@@ -11,6 +11,7 @@ import sys
 import tarfile
 import zipfile
 
+from apk_native import check_native
 from harness_pin import CURRENT_VERSION, candidate_lock, framework_packages
 
 
@@ -55,17 +56,14 @@ def check_local_cua_source(abi, version, source, head, env):
             "invalid local managed CUA provenance or configuration")
 
 
-def check_manifest(text, preview2=False, cua91=False, cua92=False, cua93=False, local_cua=False):
-    require(sum((preview2, cua91, cua92, cua93, local_cua)) <= 1, "mixed candidate identity")
-    code, name = (90, "0.15.0-preview-2") if preview2 else (87, "0.15.0-preview-test2")
-    if cua92:
-        code, name = 92, "0.15.0-preview-cua-test92"
-    if cua93:
-        code, name = 93, "0.15.0-preview-cua-test93"
-    if cua91:
-        code, name = 91, "0.15.0-preview-cua-test91"
-    if local_cua:
-        code, name = 95, "0.15.0-preview-cua-local95"
+def check_manifest(text, preview3=False, cua91=False, cua92=False, cua93=False, local_cua=False):
+    require(sum((preview3, cua91, cua92, cua93, local_cua)) <= 1, "mixed candidate identity")
+    suffix = "-cua-local95" if local_cua else "-cua-test93" if cua93 else "-cua-test92" if cua92 else "-cua-test91" if cua91 else "-test2"
+    if preview3:
+        identity = json.loads(subprocess.check_output(["node", Path(__file__).with_name("shell-identity.mjs")]))
+    else:
+        identity = json.loads(Path(__file__).with_name("shell-test-profiles.json").read_bytes())[suffix]
+    code, name = identity["versionCode"], identity["versionName"]
     package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
     for field in ("name='com.dsharnessmobile.shell'", f"versionCode='{code}'", f"versionName='{name}'"):
         require(field in package.split(), "wrong APK identity: " + field)
@@ -281,34 +279,6 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
     return checked
 
 
-def check_native(archive, abi, pin):
-    jni, machine, loader = {
-        "arm64": ("arm64-v8a", 183, "bionilux-loader-aarch64.so"),
-        "x86_64": ("x86_64", 62, "bionilux-loader-x86_64.so"),
-    }[abi]
-    entries = archive.namelist()
-    libraries = {}
-    for name in ("libdsh_phone_control_core.so", "libdsh_linux_xz.so",
-                 "libdsh_rootfs_verify.so", "libbionilux-loader.so"):
-        path = f"lib/{jni}/{name}"
-        matches = [p for p in entries if p.startswith("lib/") and p.endswith("/" + name)]
-        require(matches == [path], "missing, duplicate or mixed ABI: " + path)
-        with archive.open(path) as stream:
-            header = stream.read(64)
-            require(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
-                    and int.from_bytes(header[18:20], "little") == machine, "wrong ELF: " + path)
-        with archive.open(path) as stream:
-            libraries[path] = file_digest(stream, "sha256").hexdigest()
-    require(libraries[f"lib/{jni}/libbionilux-loader.so"] == pin["sha256"][loader], "wrong loader digest")
-    manifest = "assets/linux-release.json"
-    require(entries.count(manifest) == 1, "missing or duplicate " + manifest)
-    with archive.open(manifest) as stream:
-        sha = file_digest(stream, "sha256").hexdigest()
-    require(sha == pin["sha256"]["linux-release.json"], "wrong Bionilux manifest")
-    return {"libraries": libraries, "bioniluxTag": pin["tag"], "bioniluxSource": pin["source"],
-            "manifestSha256": sha}
-
-
 def check_licenses(archive, root):
     # Compare against the generator output and source texts. The Gradle assets
     # directory can contain the same stale copy as the final APK.
@@ -342,12 +312,13 @@ def main():
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
     aapt = max((p for p in tools.glob("*/aapt2.exe" if os.name == "nt" else "*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
                key=lambda p: tuple(map(int, p.parent.name.split("."))))
-    preview2 = os.environ.get("DSH_RC2_PREVIEW_2") == "true"
-    if preview2:
+    require(os.environ.get("DSH_RC2_PREVIEW_2") != "true", "retired preview-2 switch")
+    preview3 = os.environ.get("DSH_PREVIEW_3") == "true"
+    if preview3:
         require(abi in ("arm64", "x86_64") and lock["version"] == CURRENT_VERSION
-                and os.environ.get("GITHUB_REF") in ("refs/heads/main", "refs/tags/v0.15.0-preview-2")
                 and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == ""
-                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid preview-2 target")
+                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid preview-3 target")
+        subprocess.run(["node", Path(__file__).with_name("shell-identity.mjs"), "--release", source], check=True)
     cua91 = os.environ.get("DSH_RC2_CUA91") == "true"
     if cua91:
         check_cua91_source(abi, lock["version"], source, os.environ)
@@ -371,7 +342,7 @@ def main():
     require(os.environ.get("DSH_RC2_CUA94") != "true", "obsolete CUA94 switch")
     managed = cua92 or cua93 or local_cua or hosted_cua
     identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True),
-                              preview2, cua91, cua92, cua93, local_cua or hosted_cua)
+                              preview3, cua91, cua92, cua93, local_cua or hosted_cua)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
     if managed:
         check_managed_manifest(subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True))

@@ -79,7 +79,7 @@ test('local managed CUA is opt-in and binds both ABIs to the isolated managed pr
   for (const file of [inputs, manifest]) mkdirSync(dirname(file), { recursive: true })
   const env = { DSH_RC2_CUA_LOCAL: 'true', DSH_CANDIDATE_VERSION: current.version }
   assert.equal(localCuaStage(dir, 'arm64', {}), false)
-  for (const key of ['GITHUB_ACTIONS', 'DSH_RC2_PREVIEW_2', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93', 'DSH_RC2_CUA94']) {
+  for (const key of ['GITHUB_ACTIONS', 'DSH_RC2_PREVIEW_2', 'DSH_PREVIEW_3', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93', 'DSH_RC2_CUA94']) {
     assert.throws(() => localCuaIdentity('arm64', current.version, { ...env, [key]: 'true' }), /invalid local/)
   }
   assert.throws(() => localCuaIdentity('arm64', rc1.version, env), /invalid local/)
@@ -141,7 +141,7 @@ test('CUA95 dispatch pins the upstream workflow, checkout, input, engine, ABI an
       { GITHUB_EVENT_NAME: 'pull_request' }, { GITHUB_REF: 'refs/tags/main' }, { GITHUB_WORKFLOW_REF: 'other' },
       { GITHUB_SHA: other }, { GITHUB_WORKFLOW_SHA: other }, { DSH_CUA95_EXPECTED_SHA: '' },
       { DSH_CUA95_EXPECTED_SHA: other }, { DSH_CUA95_ABI: abi === 'arm64' ? 'x86_64' : 'arm64' },
-      { DSH_RC2_CUA_LOCAL: 'true' }, { DSH_RC2_PREVIEW_2: 'true' }, { DSH_RC2_CUA91: 'true' },
+      { DSH_RC2_CUA_LOCAL: 'true' }, { DSH_RC2_PREVIEW_2: 'true' }, { DSH_PREVIEW_3: 'true' }, { DSH_RC2_CUA91: 'true' },
       { DSH_RC2_CUA92: 'true' }, { DSH_RC2_CUA93: 'true' }, { DSH_CUA93_EXPECTED_SHA: source },
       { DSH_RC2_CUA94: 'true' }, { DSH_CUA94_EXPECTED_SHA: source },
     ]) assert.throws(() => code95Identity(abi, current.version, source, { ...env, ...patch }), /CUA95/)

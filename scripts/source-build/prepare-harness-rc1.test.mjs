@@ -126,7 +126,7 @@ test('the isolated channel is main-only, disjoint from normal, preview and CUA a
   assert.match(workflow, /--branch "dsh-v\$DSH_CANDIDATE_VERSION"/)
   assert.match(workflow, /name: dsh-mobile-apk-\$\{\{ matrix.abi \}\}-preview-test2/)
   assert.match(workflow, /上传 APK 产物[^\n]+\n +if: \$\{\{ !inputs.harness_040rc1 \}\}/)
-  for (const key of ['DSH_RC2_PREVIEW_2', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93']) {
+  for (const key of ['DSH_PREVIEW_3', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93']) {
     const guard = workflow.split('\n').find(line => line.trimStart().startsWith(key + ':'))
     for (const criterion of ['inputs.harness_040rc1', '!inputs.node_candidate', '!inputs.source_audit']) assert(guard.includes(criterion))
   }

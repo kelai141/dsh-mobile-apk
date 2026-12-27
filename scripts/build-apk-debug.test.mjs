@@ -19,7 +19,10 @@ import {
   SUFFIX_LENGTH,
   artifactNameFor,
   assertSnapshotAbi,
+  boundRelease,
   bumpVersionCode,
+  debugVersionCode,
+  releasedVersionCode,
   composeVersionName,
   evaluateDebugBadging,
   formatGithubOutput,
@@ -257,4 +260,46 @@ test('MANIFEST 负控：不存在的资产、被截断的行、非十六进制�
   assert.equal(parseManifestEntry('sha256:whatever  snapshot/snapshot-arm64.tar.xz  1', 'snapshot-arm64.tar.xz'), null)
   // 大小字段缺失时 size=null（调用方据此跳过字节数断言，而不是与 undefined 比较后误判）。
   assert.equal(parseManifestEntry('1f41ead47d1854fd3a134964115dc7d0dbeb04365a1d888e102b839fc4d21eb8  snapshot/snapshot-arm64.tar.xz', 'snapshot-arm64.tar.xz').size, null)
+})
+
+test('安装号取已发包与当前公开版的较大值，历史发布覆盖必须绑定提交', () => {
+  const old = 'versionName = "0.15.0-preview"\nversionCode = providers.gradleProperty("versionCode").getOrElse("85").toInt()'
+  const tag = 'v0.15.0-preview-2'
+  const current = { versionName: '0.15.0-preview-3', versionCode: 96 }
+  const issued = releasedVersionCode(tag, 'bee1261d1f8b1f7c548dae913e4d39a917c60e5e', old, current)
+  assert.equal(issued, 90)
+  assert.equal(debugVersionCode(96, issued), 97)
+  assert.equal(debugVersionCode(96, 105), 106)
+  assert.equal(debugVersionCode(96, 90, '109'), 109)
+  assert.throws(() => releasedVersionCode(tag, '0'.repeat(40), old, current), /提交不符/)
+  assert.equal(releasedVersionCode('v0.15.0-preview-4', '1'.repeat(40), old, current), null)
+  assert.throws(() => debugVersionCode(96, null), /--version-code/)
+  assert.equal(debugVersionCode(96, null, '101'), 101)
+  assert.throws(() => debugVersionCode(96, MAX_VERSION_CODE), /越界/)
+  for (const value of ['90', '95', '96', '97.0', '097', '1e3', '-5']) {
+    assert.throws(() => debugVersionCode(96, issued, value))
+  }
+})
+
+test('快照和安装号共用唯一发布来源，参数冲突在查询前被拒绝', () => {
+  const tag = 'v0.15.0-preview-2'
+  const calls = []
+  const lookup = ({ explicit }) => {
+    calls.push(explicit)
+    return { tag: explicit || tag }
+  }
+  assert.equal(boundRelease(parseArgs(['--from-release']), lookup).tag, tag)
+  assert.deepEqual(calls, [''])
+  for (const args of [['--release-tag', tag, '--from-release'], ['--from-release', tag],
+    ['--from-release', tag, '--release-tag', tag]]) {
+    assert.equal(boundRelease(parseArgs(args), lookup).tag, tag)
+  }
+  assert.throws(() => boundRelease(parseArgs(['--from-release', tag, '--release-tag', 'v0.15.0-preview']), lookup),
+    /同一发布标签/)
+  assert.deepEqual(calls, ['', tag, tag, tag])
+  assert.throws(() => parseArgs(['--from-release', tag, '--from-release']), /参数重复/)
+  assert.throws(() => parseArgs(['--release-tag', tag, '--release-tag', 'v0.15.0-preview']), /参数重复/)
+  for (const invalid of ['--all', 'refs/tags/' + tag, 'v0.15.0-../old', 'v0.15.0-main\nx']) {
+    assert.throws(() => boundRelease({ releaseTag: invalid }), /无效发布标签/)
+  }
 })

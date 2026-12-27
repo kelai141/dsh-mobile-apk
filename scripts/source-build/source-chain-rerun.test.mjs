@@ -183,6 +183,27 @@ test('bad downloaded bytes are rejected before bootstrap extraction', linux, () 
   assert.ok((checked.stderr + checked.stdout).includes('SHA-256 mismatch'))
   assert.equal(existsSync(destination), false)
 }))
+function checkoutPinned(root, commit) {
+  const checkout = step('Checkout pinned DeepSeek Harness source')
+  const start = checkout.indexOf('test "$(realpath')
+  const end = checkout.indexOf('test "$(git -C .deploy-tmp/deepseek-harness describe')
+  assert.ok(start >= 0 && end > start)
+  const result = bash(checkout.slice(start, end), root, { COMMIT: commit })
+  assert.equal(result.status, 0, result.stderr)
+}
+
+test('first source checkout populates an empty index at the pinned commit', linux, () => fixture(root => {
+  const setup = bash('git init -q origin\ncd origin\n' +
+    'git config user.email fixture@example.invalid\ngit config user.name Fixture\n' +
+    'echo pinned > source.txt\ngit add .\ngit commit -qm pinned\ngit rev-parse HEAD\n' +
+    'echo latest > source.txt\ngit commit -qam latest\ncd ..\n' +
+    'git clone -q --no-checkout origin .deploy-tmp/deepseek-harness\n' +
+    'test -z "$(git -C .deploy-tmp/deepseek-harness ls-files)"', root)
+  assert.equal(setup.status, 0, setup.stderr)
+  checkoutPinned(root, setup.stdout.trim())
+  assert.equal(readFileSync(join(root, '.deploy-tmp/deepseek-harness/source.txt'), 'utf8'), 'pinned\n')
+}))
+
 test('source reset restores inputs but preserves ignored dependencies', linux, () => fixture(root => {
   const source = join(root, '.deploy-tmp/deepseek-harness')
   mkdirSync(source, { recursive: true })
@@ -192,10 +213,7 @@ test('source reset restores inputs but preserves ignored dependencies', linux, (
   writeFileSync(join(source, 'source.txt'), 'pinned'); git('add', '.'); git('commit', '-qm', 'fixture')
   writeFileSync(join(source, 'source.txt'), 'interrupted override'); writeFileSync(join(source, 'untracked.txt'), 'remove')
   mkdirSync(join(source, 'node_modules')); writeFileSync(join(source, 'node_modules/sentinel'), 'keep')
-  const checkout = step('Checkout pinned DeepSeek Harness source')
-  const reset = checkout.slice(checkout.indexOf('test "$(realpath'), checkout.indexOf('\ngit -C .deploy-tmp/deepseek-harness checkout --detach'))
-  const r = bash(reset, root)
-  assert.equal(r.status, 0, r.stderr)
+  checkoutPinned(root, git('rev-parse', 'HEAD').toString().trim())
   assert.equal(readFileSync(join(source, 'source.txt'), 'utf8'), 'pinned')
   assert.equal(existsSync(join(source, 'untracked.txt')), false)
   assert.equal(readFileSync(join(source, 'node_modules/sentinel'), 'utf8'), 'keep')

@@ -7,6 +7,7 @@ import re
 import tarfile
 import zipfile
 
+from apk_native import check_native
 from harness_pin import candidate_lock
 
 ANDROID = json.loads(Path(__file__).with_name("android-node-candidate.json").read_bytes())
@@ -65,8 +66,24 @@ def check_apk(path, abi, version):
         with apk.open(SNAPSHOT) as stream:
             if file_digest(stream, "sha256").hexdigest() != hard.get("fingerprint"):
                 raise ValueError("hard manifest snapshot fingerprint mismatch")
+        check_native(apk, abi, pin["bionilux"])
         with apk.open(SNAPSHOT) as stream:
             return check_snapshot(stream, abi, version)
+
+
+def check_staged_bionilux(abi, loader_dir, manifest_dir, pin):
+    jni, asset = {"arm64": ("arm64-v8a", "bionilux-loader-aarch64.so"),
+                  "x86_64": ("x86_64", "bionilux-loader-x86_64.so")}[abi]
+    loader = loader_dir / jni / "libbionilux-loader.so"
+    manifest = manifest_dir / "linux-release.json"
+    if list(loader_dir.rglob("libbionilux-loader.so")) != [loader] or list(manifest_dir.iterdir()) != [manifest]:
+        raise ValueError("missing or mixed Bionilux stage")
+    for path, name in [(loader, asset), (manifest, "linux-release.json")]:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"invalid staged asset: {name}")
+        with path.open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != pin["sha256"][name]:
+                raise ValueError(f"unreviewed staged asset: {name}")
 
 
 def main():
@@ -75,8 +92,15 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--snapshot", type=Path)
     group.add_argument("--apk", type=Path)
+    parser.add_argument("--loader-dir", type=Path)
+    parser.add_argument("--manifest-dir", type=Path)
     args = parser.parse_args()
-    version = candidate_lock(None)["version"]
+    pin = candidate_lock(None)
+    version = pin["version"]
+    if args.loader_dir or args.manifest_dir:
+        if not (args.snapshot and args.loader_dir and args.manifest_dir):
+            parser.error("Gradle input validation requires a snapshot, loader stage and manifest directory")
+        check_staged_bionilux(args.abi, args.loader_dir, args.manifest_dir, pin["bionilux"])
     if args.apk:
         packages = check_apk(args.apk, args.abi, version)
     else:

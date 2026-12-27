@@ -2,10 +2,8 @@
 #
 # 产物形态（由 scripts/build-apk-debug.mjs 保证，不是本文件拼出来的）：
 #   versionName = <当前树 gradle 的 versionName 基线>-<随机 8 位 ASCII 字母数字>-dev
-#                 例：0.15.0-preview-x7K2mQ9z-dev
-#   versionCode = 当前已发布 release 绑定的 versionCode + 1
-#                 （绑定值 = 该 release tag 那份 app/build.gradle.kts 的 versionCode 默认值；
-#                  v0.14.11 绑 70 ⇒ 调试包 71，故可覆盖安装已发布版）
+#   versionCode = 本树公开与已发布版本安装号的较大值加一，允许显式指定更高的安装号
+#   仅上传 Actions 产物，不修改任何 Release。
 #   Gradle 任务 = :app:assembleDebug（application-debuggable 是本产物的**期望值**）
 #
 # 为什么另起两条 workflow 而不是给 build-apk.yml 加个开关：
@@ -43,7 +41,7 @@ on:
         type: string
         default: ''
       version_code:
-        description: '指定 versionCode（留空 = release 绑定值 + 1）'
+        description: '指定更高的安装号，留空取公开与已发包安装号的较大值加一'
         type: string
         default: ''
       snapshot_source:
@@ -55,10 +53,6 @@ on:
         description: '用于绑定版本号的发布标签（留空取最新发布版）。仅显式选择 release 时从该标签读取快照'
         type: string
         default: ''
-      publish:
-        description: '构建成功后把 APK 附到该 Release（默认只上传 Actions 产物）'
-        type: boolean
-        default: false
 
 concurrency:
   # 同一 ABI 同时只跑一条：两条链都在写 out/ 与 .deploy-tmp/，并行会互相踩产物。
@@ -77,20 +71,12 @@ jobs:
     env:
       # build-apk.mjs / build-apk-debug.mjs 依赖本仓库顶层 scripts/plugins/vendor/base。
       DSH_APK_DIR: ${{ github.workspace }}
-    outputs:
-      version_name: ${{ steps.build.outputs.version_name }}
-      version_code: ${{ steps.build.outputs.version_code }}
-      release_tag: ${{ steps.build.outputs.release_tag }}
-      artifact_name: ${{ steps.build.outputs.artifact_name }}
-      apk_path: ${{ steps.build.outputs.apk_path }}
-      apk_sha256: ${{ steps.build.outputs.apk_sha256 }}
     steps:
       - name: 检出本仓库（不含 LFS 归档；底座下方按需拉取）
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # fetch-depth: 0 + tag：versionCode 的绑定值来自 release tag 那份 app/build.gradle.kts，
-          # 浅检出或没有 tag 都会让「绑定值」退化成猜测。
+          # 按历史标签核对实际发布提交与安装号。
           fetch-depth: 0
           lfs: false
       - name: 缓存底座归档（命中则跳过 LFS 拉取）
@@ -173,20 +159,12 @@ jobs:
           node scripts/source-build/check-build-pin.mjs --upstream "$UPSTREAM"
           node scripts/check-dead-tokens.mjs --require
 
-      - name: 下载并校验 Bionilux loader
-        shell: bash
+      - name: 验证版本绑定和快照导出规则
+        run: node --test scripts/build-apk-debug.test.mjs scripts/source-build/distribution.test.mjs scripts/source-build/emit-snapshot.test.mjs
+      - name: 准备锁定的 Bionilux 双 ABI loader 和清单
         env:
           GH_TOKEN: ${{ github.token }}
-          BIONILUX_TAG: v0.10.10
-          BIONILUX_LOADER_SHA256: c8438e4fde1934e61c88311633f00949ff645d5c04cdb8671fa3d78164d2f307
-        run: |
-          set -euo pipefail
-          loader_dir=$(mktemp -d "$RUNNER_TEMP/dsh-bionilux-loader.XXXXXX")
-          asset=bionilux-loader-x86_64.so
-          gh release download "$BIONILUX_TAG" --repo kelai141/dsh-bionilux --dir "$loader_dir" --pattern "$asset"
-          printf '%s  %s\n' "$BIONILUX_LOADER_SHA256" "$asset" | (cd "$loader_dir" && sha256sum --check --strict -)
-          node scripts/check-native-linux-loader.mjs --source "$loader_dir" --abi x86_64
-          echo "DSH_NATIVE_LINUX_LOADER_DIR=$loader_dir" >> "$GITHUB_ENV"
+        run: node scripts/source-build/prepare-bionilux.mjs --github-env
 
       - name: 生成本次构建的 Kotlin 单测结果
         shell: bash
@@ -241,11 +219,7 @@ jobs:
           set -euo pipefail
           args=(--abi "$ABI")
           if [[ "$INPUT_SNAPSHOT_SOURCE" == "release" ]]; then
-            if [[ -n "$INPUT_RELEASE_TAG" ]]; then
-              args+=(--from-release "$INPUT_RELEASE_TAG")
-            else
-              args+=(--from-release)
-            fi
+            args+=(--from-release)
           fi
           if [[ -n "$INPUT_RELEASE_TAG" ]]; then args+=(--release-tag "$INPUT_RELEASE_TAG"); fi
           if [[ -n "$INPUT_SUFFIX" ]]; then args+=(--suffix "$INPUT_SUFFIX"); fi
@@ -280,33 +254,3 @@ jobs:
             ${{ steps.build.outputs.report_path }}
           if-no-files-found: error
           retention-days: 30
-
-  publish:
-    needs: build
-    if: inputs.publish
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # 只有这一步需要写权限；build job 保持 contents: read。
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: debug-apk-x86_64-${{ needs.build.outputs.version_name }}
-          path: dist
-      - name: 附到 Release（调试包，不被应用内更新当成正式版）
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
-          FALLBACK_TAG: ${{ needs.build.outputs.release_tag }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          tag="${TAG:-${FALLBACK_TAG}}"
-          test -n "$tag" || { echo "::error::解析不到要附着的 Release 标签"; exit 1; }
-          ls -l dist
-          # 资产名形如 dsh-mobile-apk-v0.15.0-x7K2mQ9z-dev-x86_64.apk：多出 -<段>-dev 一段，
-          # UpdateChecker.assetNameCandidates 产出的 dsh-mobile-apk-v<tag>-<abi>.apk 不会命中它，
-          # 故应用内更新不会把调试包当正式版推给任何设备。
-          gh release upload "$tag" dist/*.apk --clobber --repo "$REPO"

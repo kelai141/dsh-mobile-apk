@@ -46,7 +46,7 @@ for path in "$work" "$bases" "$assets" "$loaders"; do
   [[ "$path/" != "$root/"* ]] || die "input cache inside source checkout: $path"
   [[ "$path/" != "$upstream/"* ]] || die "write path inside read-only Harness checkout: $path"
 done
-for flag in DSH_RC2_PREVIEW_2 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93 DSH_RC2_CUA94; do
+for flag in DSH_RC2_PREVIEW_2 DSH_PREVIEW_3 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93 DSH_RC2_CUA94; do
   [[ ${!flag:-} != true ]] || die "cannot mix local CUA with $flag"
 done
 
@@ -61,7 +61,7 @@ fi
 DSH_CANDIDATE_VERSION=$(node scripts/source-build/check-build-pin.mjs --version)
 export DSH_CANDIDATE_VERSION
 export DSH_CUA_EXPECTED_SCREEN=virtual-1 DSH_CUA_EXPECTED_TIMINGS=false
-export ORG_GRADLE_PROJECT_phoneControlCua=true ORG_GRADLE_PROJECT_versionCode=95
+export ORG_GRADLE_PROJECT_phoneControlCua=true
 : "${ANDROID_HOME:?set ANDROID_HOME to the Linux Android SDK}"
 node scripts/require-lfs-materialized.mjs base/base-dsh.tar.xz
 mkdir -p "$work"
@@ -109,35 +109,9 @@ if [[ ! -e "$loaders" ]]; then
     --pattern bionilux-loader-aarch64.so --pattern bionilux-loader-x86_64.so \
     --pattern SHA256SUMS --pattern BUILD_INFO.json --pattern linux-release.json
 fi
-export DSH_NATIVE_LINUX_LOADER_DIR="$loaders" DSH_LINUX_PINNED_MANIFEST_DIR="$run/manifest"
-node --input-type=module <<'NODE'
-import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { candidateLock } from './scripts/source-build/harness-candidate.mjs'
-const pin = candidateLock(process.env.DSH_CANDIDATE_VERSION).bionilux
-const dir = process.env.DSH_NATIVE_LINUX_LOADER_DIR
-const manifest = process.env.DSH_LINUX_PINNED_MANIFEST_DIR
-const read = name => readFileSync(join(dir, name))
-for (const [name, expected] of Object.entries(pin.sha256)) {
-  assert.equal(createHash('sha256').update(read(name)).digest('hex'), expected, 'wrong Bionilux asset: ' + name)
-  if (name.endsWith('.so')) {
-    const rows = read('SHA256SUMS').toString().split(/\r?\n/).map(line => line.trim().split(/\s+/))
-    assert.deepEqual(rows.filter(row => row[1] === name), [[expected, name]], 'wrong Bionilux checksum: ' + name)
-  }
-}
-const info = JSON.parse(read('BUILD_INFO.json'))
-assert.deepEqual([info.tag, info.source_sha, info.mode], [pin.tag, pin.source, 'release'])
-const release = JSON.parse(read('linux-release.json'))
-assert.equal(release.version, pin.tag.slice(1))
-assert.deepEqual([...new Set(release.runtimes.map(r => r.architecture))].sort(), ['arm64', 'x64'])
-mkdirSync(manifest)
-copyFileSync(join(dir, 'linux-release.json'), join(manifest, 'linux-release.json'))
-NODE
-for target in arm64 x86_64; do
-  node scripts/check-native-linux-loader.mjs --source "$loaders" --abi "$target"
-done
+export DSH_NATIVE_LINUX_LOADER_DIR="$loaders"
+DSH_LINUX_PINNED_MANIFEST_DIR=$(node scripts/source-build/prepare-bionilux.mjs --work "$run" | node -p 'JSON.parse(require("fs").readFileSync(0)).manifestDir')
+export DSH_LINUX_PINNED_MANIFEST_DIR
 
 # The isolated provider tests need the compiled parent. Stage production
 # separately in each fresh candidate tree, before compiling that parent.

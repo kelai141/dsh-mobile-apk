@@ -113,7 +113,7 @@ class CandidateIdentityTest(unittest.TestCase):
         self.assertEqual(manifest(text, local_cua=True), (95, "0.15.0-preview-cua-local95"))
         with self.assertRaises(ValueError):
             manifest(text)
-        for key in ["preview2", "cua91", "cua92", "cua93"]:
+        for key in ["preview3", "cua91", "cua92", "cua93"]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "mixed candidate"):
                 manifest(text, local_cua=True, **{key: True})
         for bad in [text.replace("95'", "94'"), text.replace("local95", "test93"), text.replace("'28'", "'26'"),
@@ -145,7 +145,7 @@ class CandidateIdentityTest(unittest.TestCase):
                 check(bad)
 
     def test_distinct_preview_versions(self):
-        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 90, "0.15.0-preview-2")]:
+        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 96, "0.15.0-preview-3")]:
             text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
                     f"versionName='{name}'\nminSdkVersion:'28'\n")
             self.assertEqual(verifier["check_manifest"](text, mode), (code, name))
@@ -153,10 +153,17 @@ class CandidateIdentityTest(unittest.TestCase):
                 verifier["check_manifest"](text, not mode)
 
 
+    def test_retired_or_double_suffix_is_never_a_release(self):
+        for code, name in [(90, "0.15.0-preview-2"), (96, "0.15.0-preview-3-3"), (95, "0.15.0-preview-cua-local95")]:
+            text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
+                    f"versionName='{name}'\nminSdkVersion:'28'\n")
+            with self.assertRaisesRegex(ValueError, "wrong APK identity"):
+                verifier["check_manifest"](text, preview3=True)
+
     def test_official_cua91_manifest_disjoint(self):
         text = "package: name='com.dsharnessmobile.shell' versionCode='91' versionName='0.15.0-preview-cua-test91'\nminSdkVersion:'28'\n"
         self.assertEqual(verifier["check_manifest"](text, cua91=True), (91, "0.15.0-preview-cua-test91"))
-        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua91": True}):
+        for kwargs in ({}, {"preview3": True}, {"preview3": True, "cua91": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 verifier["check_manifest"](text, **kwargs)
         for bad in (text.replace("'91'", "'87'"), text.replace("cua-test91", "2"), text.replace("'28'", "'26'")):
@@ -182,7 +189,7 @@ class CandidateIdentityTest(unittest.TestCase):
     def test_official_cua92_manifest_disjoint(self):
         text = "package: name='com.dsharnessmobile.shell' versionCode='92' versionName='0.15.0-preview-cua-test92'\nminSdkVersion:'28'\n"
         self.assertEqual(verifier["check_manifest"](text, cua92=True), (92, "0.15.0-preview-cua-test92"))
-        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua92": True}):
+        for kwargs in ({}, {"preview3": True}, {"preview3": True, "cua92": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 verifier["check_manifest"](text, **kwargs)
         for bad in (text.replace("'92'", "'87'"), text.replace("cua-test92", "2"), text.replace("'28'", "'26'")):
@@ -209,7 +216,7 @@ class CandidateIdentityTest(unittest.TestCase):
     def test_official_cua93_manifest_disjoint(self):
         text = "package: name='com.dsharnessmobile.shell' versionCode='93' versionName='0.15.0-preview-cua-test93'\nminSdkVersion:'28'\n"
         self.assertEqual(verifier["check_manifest"](text, cua93=True), (93, "0.15.0-preview-cua-test93"))
-        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua93": True}, {"cua92": True, "cua93": True}, {"cua91": True, "cua93": True}):
+        for kwargs in ({}, {"preview3": True}, {"preview3": True, "cua93": True}, {"cua92": True, "cua93": True}, {"cua91": True, "cua93": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 verifier["check_manifest"](text, **kwargs)
         for bad in (text.replace("'93'", "'87'"), text.replace("cua-test93", "2"), text.replace("'28'", "'26'")):

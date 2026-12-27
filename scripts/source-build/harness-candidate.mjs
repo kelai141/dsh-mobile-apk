@@ -9,7 +9,12 @@ export const rc0401 = read(join(import.meta.dirname, 'harness-040rc1.json'))
 export const current = rc0401
 export const candidates = [current]
 
-const code95 = { versionCode: 95, versionName: '0.15.0-preview-cua-local95' }
+// Engine-only source checks need no Android project or test package metadata.
+function code95() {
+  const profile = read(join(import.meta.dirname, 'shell-test-profiles.json'))['-cua-local95']
+  assert(profile?.versionCode === 95, 'missing managed CUA95 identity')
+  return profile
+}
 
 // The local switch is never a GitHub Actions opt-in.
 export function localCuaIdentity(abi, version, env = process.env) {
@@ -17,9 +22,9 @@ export function localCuaIdentity(abi, version, env = process.env) {
   assert(version === current.version && (env.DSH_CANDIDATE_VERSION ?? version) === version
     && ['arm64', 'x86_64'].includes(abi)
     && env.GITHUB_ACTIONS !== 'true' && env.DSH_RC2_CUA95 !== 'true'
-    && !['DSH_RC2_PREVIEW_2', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93', 'DSH_RC2_CUA94'].some(key => env[key] === 'true'),
+    && !['DSH_RC2_PREVIEW_2', 'DSH_PREVIEW_3', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93', 'DSH_RC2_CUA94'].some(key => env[key] === 'true'),
     'invalid local managed CUA target')
-  return { ...code95 }
+  return code95()
 }
 
 export function code95Identity(abi, version, source, env = process.env) {
@@ -27,7 +32,7 @@ export function code95Identity(abi, version, source, env = process.env) {
   checkCua95Dispatch(abi, source, env)
   assert.equal(version, current.version, 'CUA95 requires the current Harness pin')
   assert.equal(env.DSH_CANDIDATE_VERSION ?? version, version, 'mixed CUA95 candidate version')
-  return { ...code95 }
+  return code95()
 }
 
 export function localCuaStage(root, abi, env = process.env) {

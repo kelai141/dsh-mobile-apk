@@ -142,9 +142,9 @@ jobs:
           # A previous interrupted build may have modified tracked inputs before this checkout.
           # Reset only this dedicated source checkout; preserve ignored dependency caches.
           test "$(realpath .deploy-tmp/deepseek-harness)" = "$(realpath .)/.deploy-tmp/deepseek-harness"
-          git -C .deploy-tmp/deepseek-harness checkout -- .
+          # A fresh --no-checkout clone has no index. Populate or reset it from the pinned commit.
+          git -C .deploy-tmp/deepseek-harness checkout --detach --force "$COMMIT"
           git -C .deploy-tmp/deepseek-harness clean -fdq
-          git -C .deploy-tmp/deepseek-harness checkout --detach "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness rev-parse HEAD)" = "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness describe --tags --always)" = "dsh-v$TAG"
           node scripts/source-build/check-build-pin.mjs --upstream .deploy-tmp/deepseek-harness
@@ -751,6 +751,11 @@ jobs:
           # 结果目录 app/build/test-results/testDebugUnitTest 会被后续门禁就地读取并比对基线。
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+
+      - name: Verify pinned Bionilux release manifest and loaders
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/source-build/prepare-bionilux.mjs --github-env
 
       - name: Build ARM64 APK
         shell: bash

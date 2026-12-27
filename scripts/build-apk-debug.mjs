@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// build-apk-debug.mjs — 云端可复现的「调试包（dev）」编排：随机 8 位 ASCII 后缀 + versionCode 取当前
-// release 绑定值 +1 + debug 变体（application-debuggable 是**期望值**，不是缺陷）。
+// 调试包仅作 Actions 产物。版本名附加随机段，安装号要高于本树公开号和已发布版本。
 //
 // 为什么单独一条链（与 build-apk.mjs / build-apk-dev-fast.mjs 的分工）：
 //   · build-apk.mjs / build-apk-013.ps1 是**发布链**：assembleRelease + 产物形态门禁（禁 debuggable）
@@ -16,12 +15,8 @@
 //      例：0.15.0-x7K2mQ9z-dev。随机段用 crypto.randomInt，字符集 A-Za-z0-9（62 位，约 2.18e14 组合）；
 //      **刻意不用全可打印 ASCII**：产物名会进 URL、adb 命令、tar 成员名与 GHA artifact 名，
 //      空格/引号/glob 字符只会制造转义事故，换不来任何熵。
-//   ② versionCode = 该 release **绑定的** versionCode + 1（绑定值 = release tag 那份
-//      app/build.gradle.kts 的 versionCode 默认值）。v0.14.11 绑 70 ⇒ 调试包 71，可覆盖安装已发布版；
-//      而当前 main 的默认值（80）留给下一次发布，于是「调试包装得上已发布版、后续正式版又盖得住调试包」。
-//
-// 解析不到绑定值时**硬失败**，绝不回落到当前树的默认值：静默回落会让调试包的 versionCode 恰好等于
-// 下一个正式版，装机时表现为 INSTALL_FAILED_VERSION_DOWNGRADE 或反向覆盖，而构建日志全绿。
+//   ② 默认安装号 = max(公开版本号对应的安装号, 已确认发布安装号) + 1。
+//      老标签可能用过发布工作流覆盖值，无法确认时只接受显式的 --version-code。
 //
 // 快照 ABI 与 APK ABI 是硬不变量（AGENTS.md §6 雷点 1）：x86_64 快照装到 arm64 真机上 exec 直接
 // CANNOT LINK EXECUTABLE houdini64，而 `am start -W` 仍报 Status: ok。故本脚本对**快照字节**显式跑
@@ -40,6 +35,7 @@ import { createHash, randomInt } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { configureBionilux } from './source-build/prepare-bionilux.mjs'
 import { assembleApk } from './build-apk-engine.mjs'
 import { resolveVersionSuffix } from './resolve-version-suffix.mjs'
 // check-apk-form.mjs 的 main() 只在被直接执行时运行（尾部 process.argv[1] 判定），故可安全 import：
@@ -93,7 +89,7 @@ export function validateRandomPart(text) {
   return value
 }
 
-/** release 绑定的 versionCode + 1（见文件头 ②）。非法输入硬失败，不猜。 */
+/** 对已核实的安装号上界加一。非法输入和越界均拒绝。 */
 export function bumpVersionCode(base) {
   const text = String(base ?? '').trim()
   if (!/^[1-9][0-9]*$/.test(text)) {
@@ -118,21 +114,9 @@ export function artifactNameFor({ versionName, abi }) {
   return 'dsh-mobile-apk-v' + versionName + '-' + abi + '.apk'
 }
 
-/** 从 app/build.gradle.kts 文本解析 versionCode 默认值（只认 gradleProperty 形态，见文件头）。 */
-export function parseGradleDefaultVersionCode(text) {
-  const m = /providers\.gradleProperty\("versionCode"\)\.getOrElse\("([1-9][0-9]*)"\)/.exec(String(text ?? ''))
-  return m ? m[1] : null
-}
+export { parseGradleDefaultVersionCode, parseGradleBaseVersionName } from './source-build/shell-identity.mjs'
+import { parseGradleDefaultVersionCode, parseGradleBaseVersionName, shellIdentity } from './source-build/shell-identity.mjs'
 
-/** 从 app/build.gradle.kts 文本解析 versionName 基线（与 build-apk.mjs:43 同一正则口径）。 */
-export function parseGradleBaseVersionName(text) {
-  const m = /versionName\s*=\s*"([^"]+)"/.exec(String(text ?? ''))
-  if (!m) return null
-  const value = m[1]
-  return /^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(value) ? value : null
-}
-
-/** ABI 交叉断言（文件头「快照 ABI 与 APK ABI 是硬不变量」）。 */
 export function assertSnapshotAbi(abi, snapshotAbi) {
   if (!SUPPORTED_ABIS.includes(abi)) throw new UsageError('未知 ABI: ' + String(abi))
   const want = SNAPSHOT_ABI_NAME[abi]
@@ -268,8 +252,11 @@ export function parseArgs(argv) {
     if (value === undefined || String(value).startsWith('--')) throw new UsageError(name + ' 需要一个值')
     return value
   }
+  const unique = new Set()
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
+    if (unique.has(arg)) throw new UsageError('参数重复: ' + arg)
+    unique.add(arg)
     if (arg === '--abi') options.abi = take(i++, '--abi')
     else if (arg === '--snapshot') options.snapshot = take(i++, '--snapshot')
     else if (arg === '--from-release') {
@@ -290,31 +277,58 @@ export function parseArgs(argv) {
   return options
 }
 
-/** 解析 versionCode 的真源 tag：显式 > 已发布 release（gh）> 本地 tag（git，带来源标注）。 */
-export function resolveReleaseTag({ explicit = '', ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN } = {}) {
-  if (explicit) return { tag: explicit, source: 'explicit' }
-  // GH_TOKEN 只在真的有时才注入：注入空串会把 gh 自己的登录态压掉，于是「本地能用」的读取在 CI 之外恒失败。
-  const gh = capture('gh', ['release', 'view', '--json', 'tagName', '--jq', '.tagName'],
-    ghToken ? { env: { ...process.env, GH_TOKEN: ghToken } } : {})
-  if (gh.status === 0 && /^v?\d+\.\d+\.\d+/.test(gh.stdout)) return { tag: gh.stdout.split('\n')[0], source: 'gh-release' }
-  const tags = capture('git', ['tag', '--list', 'v*', '--sort=-v:refname'])
-  const first = tags.status === 0 ? (tags.stdout.split('\n')[0] || '').trim() : ''
-  if (first) return { tag: first, source: 'git-tag' }
-  throw new Error('解析不到 versionCode 的绑定来源：gh release view 失败（' + (gh.stderr || gh.status) + '），git tag 也没有 v* 标签。'
-    + '--release-tag 显式指定该 release 标签后重跑；不得回落到当前树的默认 versionCode')
+// A local Git tag alone does not establish which release was published.
+function checkedTag(tag) {
+  if (!/^v\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(tag) || tag.includes('..') || tag.endsWith('.')) {
+    throw new UsageError('无效发布标签: ' + tag)
+  }
+  return tag
 }
 
-/** 读某个 tag 的 app/build.gradle.kts（真源），返回 versionCode 默认值与 versionName 基线。 */
-export function readVersionFactsFromTag(tag) {
-  const rel = 'app/build.gradle.kts'
-  const shown = capture('git', ['show', tag + ':' + rel])
-  if (shown.status !== 0) throw new Error('读不到 ' + tag + ' 的 ' + rel + '（' + (shown.stderr || shown.status) + '）：tag 不存在或该 tag 没有这份文件')
-  const versionCode = parseGradleDefaultVersionCode(shown.stdout)
-  if (!versionCode) {
-    throw new Error(tag + ' 的 ' + rel + ' 里没有 providers.gradleProperty("versionCode").getOrElse("<n>") 形态的默认值；'
-      + '不得猜测绑定值——补上该形态，或用 --version-code 显式声明')
+export function resolveReleaseTag({ explicit = '', ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN } = {}) {
+  if (explicit) return { tag: checkedTag(explicit), source: 'explicit' }
+  const gh = capture('gh', ['release', 'view', '--json', 'tagName', '--jq', '.tagName'],
+    ghToken ? { env: { ...process.env, GH_TOKEN: ghToken } } : {})
+  if (gh.status !== 0) throw new Error('无法读取最新发布版，请用 --release-tag 指定已发布标签')
+  return { tag: checkedTag(gh.stdout), source: 'gh-release' }
+}
+
+export function boundRelease(options, lookup = resolveReleaseTag) {
+  if (options.releaseTag && options.fromRelease && options.releaseTag !== options.fromRelease) {
+    throw new UsageError('--from-release 与 --release-tag 必须指向同一发布标签')
   }
-  return { versionCode, baseVersionName: parseGradleBaseVersionName(shown.stdout) }
+  return lookup({ explicit: options.releaseTag || options.fromRelease || '' })
+}
+
+// v0.15.0-preview-2 shipped with an override in release.yml (Gradle default 85).
+// Bind the exception to the historical commit, never to a mutable name alone.
+export function releasedVersionCode(tag, commit, gradle, current = shellIdentity()) {
+  if (tag === 'v0.15.0-preview-2') {
+    if (commit !== 'bee1261d1f8b1f7c548dae913e4d39a917c60e5e') throw new Error('preview-2 发布提交不符')
+    return 90
+  }
+  if (tag === 'v0.15.0-preview' && commit === '5a0e3027ca0cb83d8ca3c95316f45a461fb49e56') return 85
+  if (tag === 'v' + current.versionName && parseGradleBaseVersionName(gradle) === current.versionName
+    && Number(parseGradleDefaultVersionCode(gradle)) === current.versionCode) return current.versionCode
+  return null
+}
+
+export function readVersionFactsFromTag(tag, current) {
+  const ref = 'refs/tags/' + checkedTag(tag) + '^{commit}'
+  const commit = capture('git', ['rev-parse', '--verify', ref])
+  if (commit.status !== 0) throw new Error('没有可核对的发布标签 ' + tag + '，请先获取标签')
+  const shown = capture('git', ['show', commit.stdout + ':app/build.gradle.kts'])
+  if (shown.status !== 0) throw new Error('读不到 ' + tag + ' 的 app/build.gradle.kts')
+  return { versionCode: releasedVersionCode(tag, commit.stdout, shown.stdout, current), commit: commit.stdout }
+}
+
+export function debugVersionCode(publicCode, releaseCode, explicit = '') {
+  if (!releaseCode && !explicit) throw new Error('无法确认发布安装号，请用 --version-code 显式指定调试安装号')
+  const floor = Math.max(publicCode, releaseCode ?? 0)
+  if (!explicit) return bumpVersionCode(floor)
+  const value = validateExplicitVersionCode(explicit)
+  if (value <= floor) throw new UsageError('--version-code 必须大于 ' + floor)
+  return value
 }
 
 /** 下载 release 附带的 snapshot 资产并校验 MANIFEST 里的 sha256。 */
@@ -345,30 +359,29 @@ function downloadReleaseSnapshot({ tag, abi, dir }) {
  * 解析快照来源。`download: false` 时只算落点、不取字节——dry-run 必须不写任何文件
  * （与 build-apk.mjs 的 --dry-run 同一纪律：它是验收的机器可读入口，不能有副作用）。
  */
-function resolveSnapshotSource(options, abi, { download = true } = {}) {
+function resolveSnapshotSource(options, abi, tag, { download = true } = {}) {
   if (options.fromRelease !== null && options.snapshot) {
     throw new UsageError('--snapshot 与 --from-release 互斥：一个构建只能有一个快照来源（错源 = 错 ABI/过期引擎）')
   }
   if (options.snapshot) {
     const path = resolve(options.snapshot)
     if (!existsSync(path)) throw new Error('快照不在场: ' + path + '（先跑 node scripts/build-snapshot-013.mjs ' + abi + '）')
-    return { path, origin: 'explicit', coverageGate: true }
+    return { path, origin: 'explicit', needsInjection: true }
   }
   if (options.fromRelease !== null) {
-    const tag = options.fromRelease || resolveReleaseTag({ explicit: options.releaseTag || '' }).tag
     const dir = join(ROOT, '.deploy-tmp', 'dev-snapshot', tag)
     if (!download) {
-      return { path: join(dir, 'snapshot-' + abi + '.tar.xz'), origin: 'release:' + tag, coverageGate: false, pending: true }
+      return { path: join(dir, 'snapshot-' + abi + '.tar.xz'), origin: 'release:' + tag, needsInjection: false, pending: true }
     }
     const downloaded = downloadReleaseSnapshot({ tag, abi, dir })
-    return { path: downloaded.path, origin: 'release:' + tag, coverageGate: false, digest: downloaded.digest }
+    return { path: downloaded.path, origin: 'release:' + tag, needsInjection: false, digest: downloaded.digest }
   }
   const path = join(ROOT, '.deploy-tmp', 'snapshot-013', abi, 'snapshot.tar.xz')
   if (!existsSync(path)) {
     throw new Error('默认快照不在场: ' + path + '\n先在本 commit 上构建快照：node scripts/build-snapshot-013.mjs ' + abi
-      + '\n或显式给 --snapshot <tar>，或用 --from-release 取已发布 release 的快照（会打印「不做覆盖对账」的理由）')
+      + '\n或显式给 --snapshot <tar>，或用 --from-release 取已发布 release 的快照')
   }
-  return { path, origin: 'tree', coverageGate: true }
+  return { path, origin: 'tree', needsInjection: true }
 }
 
 function dirtyTrackedFiles() {
@@ -418,20 +431,12 @@ function main(argv) {
   // ---- 1. 版本号两条事实 ----
   if (!existsSync(gradleFile)) throw new Error('版本真源缺失: ' + gradleFile)
   const treeGradle = readFileSync(gradleFile, 'utf8')
-  const baseVersionName = parseGradleBaseVersionName(treeGradle)
-  if (!baseVersionName) throw new Error('当前树的 ' + gradleFile + ' 里没有可用的 versionName 基线')
-
-  // versionCode 的绑定 tag：显式 --release-tag > --from-release 给的 tag > gh/git 解析到的已发布 release。
-  // 取 --from-release 的 tag 是刻意的：那时快照与被绑定的版本号来自**同一个** release，
-  // 「用 v0.14.10 的快照 + v0.14.11 的 versionCode」这种混搭没有任何可解释的语义。
-  const boundTag = options.releaseTag
-    || (typeof options.fromRelease === 'string' && options.fromRelease !== '' ? options.fromRelease : '')
-  const tagInfo = resolveReleaseTag({ explicit: boundTag })
-  const releaseFacts = readVersionFactsFromTag(tagInfo.tag)
+  const current = shellIdentity('', '', treeGradle)
+  const baseVersionName = current.versionName
+  const tagInfo = boundRelease(options)
+  const releaseFacts = readVersionFactsFromTag(tagInfo.tag, current)
   const releaseBoundVersionCode = releaseFacts.versionCode
-  const versionCode = options.versionCode
-    ? validateExplicitVersionCode(options.versionCode)
-    : bumpVersionCode(releaseBoundVersionCode)
+  const versionCode = debugVersionCode(current.versionCode, releaseBoundVersionCode, options.versionCode)
 
   const randomPart = options.suffix ? validateRandomPart(options.suffix) : randomSuffix()
   // 复用发布链的同一套命名规则（不是再造一份）：suffix 形如 -<8位>-dev，versionName = base + suffix。
@@ -445,21 +450,24 @@ function main(argv) {
   const apkPath = join(outDir, artifactName)
 
   log('versionName = ' + versionName + '（基线 ' + baseVersionName + '，随机段 ' + randomPart + '）')
-  log('versionCode = ' + versionCode + '（release ' + tagInfo.tag + ' 绑定 ' + releaseBoundVersionCode + ' + 1；来源 ' + tagInfo.source + '）')
+  const versionCodeDetail = versionCode + '（' + (options.versionCode ? '显式指定' : '取较大值加一')
+    + '，本树 ' + current.versionCode + '，release ' + tagInfo.tag + ' 绑定 ' + (releaseBoundVersionCode ?? '未知')
+    + '，来源 ' + tagInfo.source + '）'
+  log('versionCode = ' + versionCodeDetail)
   log('产物 = ' + apkPath)
 
   // ---- 2. 快照来源与 ABI ----
   // dry-run 先返：它只解析真源并打印（不下载 160 MB、不写任何文件），
   // 于是「版本号算得对不对」可以在任何机器上几秒钟看清。
   if (options.dryRun) {
-    const planned = resolveSnapshotSource(options, abi, { download: false })
+    const planned = resolveSnapshotSource(options, abi, tagInfo.tag, { download: false })
     log('快照（计划）= ' + planned.path + '（来源 ' + planned.origin + (planned.pending ? '，dry-run 不下载' : '') + '）')
     log('-PnativeControlAbis = ' + nativeControlAbiFor(abi) + '（由 --abi 派生）')
     console.log('DRY_RUN OK versionName=' + versionName + ' versionCode=' + versionCode + ' apk=' + apkPath
       + ' snapshot=' + planned.path + ' releaseTag=' + tagInfo.tag)
     return 0
   }
-  const snapshot = resolveSnapshotSource(options, abi)
+  const snapshot = resolveSnapshotSource(options, abi, tagInfo.tag)
   log('快照 = ' + snapshot.path + '（来源 ' + snapshot.origin + '）')
   // ABI 门禁：elf-check 读快照内 usr/bin/node 的 e_machine，与 --abi 交叉。
   //
@@ -477,14 +485,9 @@ function main(argv) {
 
   // ---- 3. 插件注入 + 快照覆盖对账（注入实现与发布链同一份，见文件头）----
   //
-  // **顺序硬约束**：注入在前、覆盖对账在后。
-  // check-snapshot-packages.mjs 比对的是 engine-overlay.json / plugin-dirs.json 里的包与插件目录
-  // 是否**真的在 tar 里**，而未注入的快照（build-snapshot-013.mjs 的产物）恰恰一个插件都没有 ——
-  // 先跑它必然恒红，且红的是「还没轮到注入」这个事实，不是快照有问题。已发布 release 的快照是
-  // 注入后的形态，但登记面在本 commit 又往前走了（实测 v0.14.11 快照缺 phone-control 目录），
-  // 于是那一档同样不该用本判据（见下面 else 分支）。
+  // 本树快照先注入，已发布快照已含插件。两种来源都要与当前登记表对账。
   let assembledSnapshot = snapshot.path
-  if (snapshot.coverageGate) {
+  if (snapshot.needsInjection) {
     // 输入快照是**未注入**的。注入与注入后门禁全部由发布链的 build-apk.mjs 负全责
     // （--emit-snapshot 在「注入后门禁全部通过」与 Gradle 之间把快照交出来），这里不重写一份：
     // 两份注入实现 = 两个插件树，而设备上只表现为某个插件行为不一致。
@@ -495,18 +498,14 @@ function main(argv) {
     run(process.execPath, [gate('build-apk.mjs'), '--abi', abi, '--snapshot', snapshot.path, '--emit-snapshot', assembledSnapshot])
     if (!existsSync(assembledSnapshot)) throw new Error('注入链没有交出快照: ' + assembledSnapshot)
     log('注入后快照 = ' + assembledSnapshot + '（sha256 ' + sha256File(assembledSnapshot) + '）')
-    log('门禁：快照包覆盖（overlay 引擎包 + 插件登记，作用于**注入后**的 tar）…')
-    run(process.execPath, [gate('check-snapshot-packages.mjs'), '--snapshot', assembledSnapshot])
   } else {
-    // 为什么不做覆盖对账：该门禁比对的是**当前树**的 engine-overlay.json / plugin-dirs.json 与该快照内容。
-    // 已发布 release 的快照必然早于 main 上的登记变化（实测 v0.14.11 快照缺
-    // @dsh-android/dsh-android-phone-control，而它在本 commit 已登记），此时判据只会产出永久假红。
-    // 这类快照的等价保障是「发布时的字节 + MANIFEST sha256 已核对 + ABI 已核对」，不是树内对账。
-    // 同理不再注入：release 资产已经是**注入后**的形态（发布链导出的是 out/ 里那份），
-    // 再注入一遍会把两轮装配叠在一起。
-    log('跳过注入与覆盖对账（快照来自 ' + snapshot.origin + '：已是发布链注入后的字节，'
-      + '等价保障 = MANIFEST sha256 已核对 + ABI 已核对）')
+    // A release artifact is already injected. Check package and Node bytes before packaging it.
+    log('核验已注入的发布快照与当前引擎锁')
+    run(process.platform === 'win32' ? 'python' : 'python3',
+      [gate('source-build/check-snapshot-pin.py'), '--abi', abi, '--snapshot', assembledSnapshot])
   }
+
+  run(process.execPath, [gate('check-snapshot-packages.mjs'), '--snapshot', assembledSnapshot])
 
   // ---- 4. 签名门禁自证 + 构建 ----
   run(process.execPath, [gate('check-apk-signatures.mjs'), '--self-test'])
@@ -515,7 +514,9 @@ function main(argv) {
   process.env.ORG_GRADLE_PROJECT_nativeControlAbis = nativeControlAbiFor(abi)
   log('-PnativeControlAbis = ' + process.env.ORG_GRADLE_PROJECT_nativeControlAbis + '（由 --abi 派生）')
   log('构建调试变体（:app:assembleDebug；application-debuggable 是本产物的期望值）…')
+  const { loaderDir: nativeLinuxLoaderDir } = configureBionilux()
   const built = assembleApk({
+    nativeLinuxLoaderDir,
     snapshot: assembledSnapshot,
     apkDir,
     outputDir: outDir,
@@ -535,6 +536,8 @@ function main(argv) {
     log,
   }, (cmd, argv2, opts) => spawnSync(cmd, argv2, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
 
+  run(process.platform === 'win32' ? 'python' : 'python3',
+    [gate('source-build/check-snapshot-pin.py'), '--abi', abi, '--apk', built])
   // ---- 4b. 内嵌快照真的能解压（与发布链同一道门禁，须紧跟 assemble）----
   //
   // 位置与 build-apk.mjs:537 同理：此刻 assets/snapshot.tar.xz **正是**被复制进 APK 的那份字节，
@@ -567,7 +570,8 @@ function main(argv) {
     abi,
     versionName,
     versionCode,
-    versionCodeSource: { releaseTag: tagInfo.tag, releaseBoundVersionCode, tagSource: tagInfo.source },
+    versionCodeSource: { releaseTag: tagInfo.tag, releaseBoundVersionCode, releaseCommit: releaseFacts.commit,
+      publicVersionCode: current.versionCode, explicit: Boolean(options.versionCode), tagSource: tagInfo.source },
     baseVersionName,
     randomPart,
     devMarker: DEV_MARKER,
@@ -582,7 +586,8 @@ function main(argv) {
     snapshot: {
       source: snapshot.path,
       origin: snapshot.origin,
-      coverageGate: snapshot.coverageGate,
+      coverageGate: true,
+      injected: snapshot.needsInjection,
       assembled: assembledSnapshot,
       assembledSha256: assembledSnapshot === snapshot.path ? (snapshot.digest || sha256File(assembledSnapshot)) : sha256File(assembledSnapshot),
     },
@@ -615,7 +620,7 @@ function main(argv) {
     const rows = [
       ['ABI', abi],
       ['versionName', versionName],
-      ['versionCode', String(versionCode) + '（release ' + tagInfo.tag + ' 绑定 ' + releaseBoundVersionCode + ' + 1）'],
+      ['versionCode', versionCodeDetail],
       ['包名', verdict.parsed.packageName],
       ['minSdk / targetSdk', String(verdict.parsed.minSdk) + ' / ' + String(verdict.parsed.targetSdk)],
       ['debuggable', 'true（调试包期望值）'],
@@ -634,7 +639,7 @@ function main(argv) {
 
 /** 显式 --version-code：与 +1 语义无关，但仍要同一套边界校验。 */
 function validateExplicitVersionCode(text) {
-  const value = Number(String(text).trim())
+  const value = /^[1-9][0-9]*$/.test(text) ? Number(text) : NaN
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_VERSION_CODE) {
     throw new UsageError('--version-code 必须是 1..' + MAX_VERSION_CODE + ' 的整数（实得 ' + JSON.stringify(text) + '）')
   }

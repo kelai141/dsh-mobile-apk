@@ -15,7 +15,7 @@ export function checkCua95Dispatch(abi, source, env = process.env) {
     && source === env.GITHUB_SHA && source === env.GITHUB_WORKFLOW_SHA,
   'CUA95 expected_sha must match the exact checkout, event and workflow commit')
   assert(['arm64', 'x86_64'].includes(abi) && abi === env.DSH_CUA95_ABI
-    && !['DSH_RC2_CUA_LOCAL', 'DSH_RC2_PREVIEW_2', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93', 'DSH_RC2_CUA94']
+    && !['DSH_RC2_CUA_LOCAL', 'DSH_RC2_PREVIEW_2', 'DSH_PREVIEW_3', 'DSH_RC2_CUA91', 'DSH_RC2_CUA92', 'DSH_RC2_CUA93', 'DSH_RC2_CUA94']
       .some(key => env[key] === 'true')
     && !['DSH_CUA91_EXPECTED_SHA', 'DSH_CUA92_EXPECTED_SHA', 'DSH_CUA93_EXPECTED_SHA', 'DSH_CUA94_EXPECTED_SHA'].some(key => env[key]),
   'invalid CUA95 ABI or mixed candidate')
