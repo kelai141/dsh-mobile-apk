@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Linux/WSL or the dedicated CUA95 dispatch. Build only committed shell HEAD.
+# Linux/WSL test packages, a local preview or the dedicated CUA95 dispatch. Build only committed shell HEAD.
 set -euo pipefail
 
 usage() {
   cat <<'USAGE'
 bash scripts/source-build/build-managed-cua-local.sh --work-dir PATH [--abi both|arm64|x86_64]
     [--upstream PATH] [--bases PATH] [--assets PATH] [--loaders PATH] [--publication-map FILE]
+    [--local-preview true --result-file /absolute/new-file]
+Local preview requires clean local HEAD and writes one absolute run/out path on success.
+Without that pair this builds the existing -cua-local95 test profile.
 The work directory must be outside the source checkout. Defaults under PATH:
 upstream/ (read-only Harness checkout), inputs/ (both staged Node bases),
 npm/ (verified tarballs), loaders/ (five pinned Bionilux files).
@@ -14,9 +17,16 @@ USAGE
 }
 die() { printf 'managed CUA: %s\n' "$*" >&2; exit 2; }
 work='' abi=both upstream='' bases='' assets='' loaders='' map=''
+local_preview=false result_file=''
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
+    --local-preview)
+      [[ "$local_preview" == false && ${2:-} == true ]] || die 'expected --local-preview true once'
+      local_preview=true ;;
+    --result-file)
+      [[ -z "$result_file" ]] || die 'duplicate --result-file'
+      result_file=${2:?missing result path} ;;
     --abi) abi=${2:?missing ABI} ;;
     --work-dir) work=$(realpath -m -- "${2:?missing work directory}") ;;
     --upstream) upstream=${2:?missing upstream} ;;
@@ -28,6 +38,21 @@ while (($#)); do
   esac
   shift 2
 done
+if [[ "$local_preview" == true ]]; then
+  [[ "$result_file" == /* && "$result_file" != */ && "$result_file" != *$'\n'* && "$result_file" != *$'\r'* ]] ||
+    die 'local preview requires an absolute --result-file'
+  [[ ! -e "$result_file" && ! -L "$result_file" ]] || die 'result file already exists'
+  [[ ${GITHUB_ACTIONS:-} != true && -z ${GITHUB_WORKFLOW_REF:-} && -z ${GITHUB_RUN_ID:-} && -z ${GITHUB_SHA:-} ]] ||
+    die 'local preview is unavailable in Actions'
+  for flag in "${!DSH_RC2_@}" DSH_PREVIEW_3 "${!DSH_CUA9@}" ORG_GRADLE_PROJECT_versionCode ORG_GRADLE_PROJECT_versionNameSuffix; do
+    [[ -z ${!flag:-} ]] || die "cannot mix local preview with $flag"
+  done
+  [[ ${DSH_LOCAL_PREVIEW_3-true} == true && ${DSH_CUA_EXPECTED_SCREEN-virtual-1} == virtual-1 &&
+     ${DSH_CUA_EXPECTED_TIMINGS-false} == false && ${ORG_GRADLE_PROJECT_phoneControlCua-true} == true ]] ||
+    die 'conflicting local preview configuration'
+else
+  [[ -z "$result_file" && ${DSH_LOCAL_PREVIEW_3:-} != true ]] || die 'use --local-preview true with --result-file'
+fi
 case "$abi" in
   both) targets=(x86_64 arm64) ;;
   arm64|x86_64) targets=("$abi") ;;
@@ -52,20 +77,36 @@ done
 
 cd "$root"
 source_sha=$(git rev-parse HEAD)
-if [[ ${GITHUB_ACTIONS:-} == true || ${DSH_RC2_CUA95:-} == true ]]; then
+suffix=-cua-local95
+run_prefix=managed-local95
+if [[ "$local_preview" == true ]]; then
+  changes=$(git --no-optional-locks status --porcelain=v1 --untracked-files=normal --ignore-submodules=none)
+  [[ -z "$changes" ]] || die 'local preview requires a clean committed source checkout'
+  result_parent=$(realpath -m -- "$(dirname -- "$result_file")")
+  [[ "$result_parent/" != "$upstream/"* ]] || die 'result file inside read-only Harness checkout'
+  suffix=''
+  run_prefix=managed-preview-3
+elif [[ ${GITHUB_ACTIONS:-} == true || ${DSH_RC2_CUA95:-} == true ]]; then
   node scripts/source-build/check-cua95-dispatch.mjs "$abi" "$source_sha"
   [[ -z "$map" && ! -e "$assets" && -d "$loaders" ]] || die 'expected fresh CUA95 inputs and pre-fetched loaders'
 else
   export DSH_RC2_CUA_LOCAL=true
 fi
-DSH_CANDIDATE_VERSION=$(node scripts/source-build/check-build-pin.mjs --version)
+pinned_version=$(node scripts/source-build/check-build-pin.mjs --version)
+if [[ "$local_preview" == true && ${DSH_CANDIDATE_VERSION-$pinned_version} != "$pinned_version" ]]; then
+  die 'conflicting preview engine version'
+fi
+DSH_CANDIDATE_VERSION=$pinned_version
 export DSH_CANDIDATE_VERSION
 export DSH_CUA_EXPECTED_SCREEN=virtual-1 DSH_CUA_EXPECTED_TIMINGS=false
 export ORG_GRADLE_PROJECT_phoneControlCua=true
 : "${ANDROID_HOME:?set ANDROID_HOME to the Linux Android SDK}"
 node scripts/require-lfs-materialized.mjs base/base-dsh.tar.xz
 mkdir -p "$work"
-run=$(mktemp -d "$work/managed-local95.XXXXXXXX")
+if [[ "$local_preview" == true ]]; then
+  [[ -d "$result_parent" && -w "$result_parent" ]] || die 'result parent must exist and be writable'
+fi
+run=$(mktemp -d "$work/$run_prefix.XXXXXXXX")
 echo "Managed CUA source $source_sha, work $run"
 
 # Use LF bytes from Git even when called from a Windows checkout under WSL.
@@ -86,6 +127,10 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
 rustc -V
 node --test scripts/source-build/prepare-harness-*.test.mjs
 python3 -B scripts/source-build/test_verify_rc1_apk.py
+if [[ "$local_preview" == true ]]; then
+  node --test scripts/source-build/local-preview.test.mjs scripts/source-build/preview-cua-stage.test.mjs
+  python3 -B scripts/source-build/test_local_preview.py
+fi
 if [[ ! -e "$upstream" ]]; then
   git clone --single-branch --depth=1 --branch "dsh-v$DSH_CANDIDATE_VERSION" \
     https://github.com/deepseek-ai/deepseek-harness.git "$upstream"
@@ -133,6 +178,7 @@ options=()
 if [[ -n "$map" ]]; then options+=(--publication-map "$map"); fi
 for target in "${targets[@]}"; do (
   export DSH_APK_DIR="$run/project-$target"
+  if [[ "$local_preview" == true ]]; then export DSH_LOCAL_PREVIEW_3=true; fi
   node scripts/source-build/prepare-harness-rc1.mjs --abi "$target" --out "$DSH_APK_DIR" \
     --upstream "$upstream" --bases "$bases" --assets "$assets" "${options[@]}"
   cd "$DSH_APK_DIR"
@@ -158,11 +204,11 @@ for target in "${targets[@]}"; do (
   node scripts/check-contract.mjs --require
   node scripts/source-build/check-koffi-candidate.cjs \
     --usr ".deploy-tmp/snapshot-013/$target/stage/root/usr" --abi "$target" --api 28 --cache .deploy-tmp/engine-overlay
-  node scripts/build-apk.mjs --abi "$target" --suffix -cua-local95
+  node scripts/build-apk.mjs --abi "$target" --suffix "$suffix"
   mapfile -d '' apks < <(find out -type f -name '*.apk' -print0)
   [[ ${#apks[@]} == 1 ]] || die 'expected one APK per build tree'
   apk=${apks[0]}
-  if [[ ${DSH_RC2_CUA95:-} == true ]]; then
+  if [[ "$local_preview" == true || ${DSH_RC2_CUA95:-} == true ]]; then
     node scripts/check-apk-signatures.mjs --apk "$apk" --keystore keystore/debug.keystore \
       --keystore-alias androiddebugkey --keystore-pass android
   fi
@@ -171,7 +217,14 @@ for target in "${targets[@]}"; do (
   python3 scripts/source-build/verify-rc1-apk.py "$apk" "$target" "$source_sha" "$run/out/$target"
   (cd "$run/out/$target" && sha256sum --check --strict SHA256SUMS)
 ); done
-if [[ ${DSH_RC2_CUA95:-} == true ]]; then
+if [[ "$local_preview" == true ]]; then
+  # Never truncate or follow an existing destination, including a racing symlink.
+  python3 - "$result_file" "$run/out" <<'PY'
+import sys
+with open(sys.argv[1], "x", encoding="utf-8") as result:
+    result.write(sys.argv[2] + "\n")
+PY
+elif [[ ${DSH_RC2_CUA95:-} == true ]]; then
   printf 'directory=%s\n' "$run/out/$abi" >> "$GITHUB_OUTPUT"
 fi
 printf 'Verified local managed CUA APKs and proofs in %s/out\n' "$run"

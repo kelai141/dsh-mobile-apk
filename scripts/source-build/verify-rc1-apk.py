@@ -28,7 +28,8 @@ def digest(path):
 
 
 def check_cua91_source(abi, version, source, env):
-    require(abi == "arm64" and version == CURRENT_VERSION and env.get("GITHUB_REF") == "refs/heads/main"
+    require(env.get("DSH_LOCAL_PREVIEW_3") != "true" and abi == "arm64" and version == CURRENT_VERSION
+            and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "push")
             and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA91_EXPECTED_SHA")
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
@@ -36,7 +37,8 @@ def check_cua91_source(abi, version, source, env):
 
 
 def check_cua92_source(abi, version, source, env):
-    require(abi == "arm64" and version == CURRENT_VERSION and env.get("GITHUB_REF") == "refs/heads/main"
+    require(env.get("DSH_LOCAL_PREVIEW_3") != "true" and abi == "arm64" and version == CURRENT_VERSION
+            and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "push")
             and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA92_EXPECTED_SHA")
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
@@ -44,7 +46,8 @@ def check_cua92_source(abi, version, source, env):
 
 
 def check_cua93_source(abi, version, source, env):
-    require(abi == "arm64" and version == CURRENT_VERSION and env.get("GITHUB_REF") == "refs/heads/main"
+    require(env.get("DSH_LOCAL_PREVIEW_3") != "true" and abi == "arm64" and version == CURRENT_VERSION
+            and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") == "push"
             and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA93_EXPECTED_SHA")
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
@@ -52,27 +55,46 @@ def check_cua93_source(abi, version, source, env):
 
 
 def check_local_cua_source(abi, version, source, head, env):
-    require(abi in ("arm64", "x86_64") and version == CURRENT_VERSION and env.get("GITHUB_ACTIONS") != "true"
+    require(env.get("DSH_LOCAL_PREVIEW_3") != "true" and env.get("DSH_PREVIEW_3") != "true"
+            and abi in ("arm64", "x86_64") and version == CURRENT_VERSION and env.get("GITHUB_ACTIONS") != "true"
             and re.fullmatch("[a-f0-9]{40}", source) and source == head
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
             "invalid local managed CUA provenance or configuration")
 
 
-def check_preview3_source(proof, env):
-    # Only fields emitted by prepare-harness-rc1. Test dispatch and device
-    # conclusions must never be carried over into a release APK proof.
-    require(set(proof) == {"stage", "versionName", "versionCode", "source", "version", "commit",
-                           "overlay", "contract", "lock", "bases", "assets", "abi"}
-            and proof["stage"] == "inputs-only", "unexpected preview-3 inputs")
+def check_preview3_inputs(proof, env, *, local):
+    # Local receipts cannot become release proofs, even with the same version and ABI.
+    fields = {"stage", "versionName", "versionCode", "source", "version", "commit",
+              "overlay", "contract", "lock", "bases", "assets", "abi"}
+    selector = "DSH_LOCAL_PREVIEW_3" if local else "DSH_PREVIEW_3"
+    if local:
+        fields.add("localPreview")
+    require(set(proof) == fields and proof["stage"] == "inputs-only"
+            and (not local or proof["localPreview"] is True), "unexpected preview-3 inputs")
     require(proof["abi"] in ("arm64", "x86_64") and proof["version"] == CURRENT_VERSION
             and proof["versionName"] == "0.15.0-preview-3"
             and type(proof["versionCode"]) is int and proof["versionCode"] == 95
-            and env.get("DSH_PREVIEW_3") == "true"
+            and env.get(selector) == "true"
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1"
             and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false"
             and env.get("ORG_GRADLE_PROJECT_phoneControlCua") == "true", "invalid preview-3 target")
     require(not any(key.startswith(("DSH_RC2_CUA", "DSH_RC2_PREVIEW")) and env[key] == "true" for key in env),
             "mixed preview-3 and test switches")
+
+
+def check_local_preview3_source(proof, head, env):
+    check_preview3_inputs(proof, env, local=True)
+    require(env.get("GITHUB_ACTIONS") != "true" and not env.get("DSH_PREVIEW_3")
+            and not any(env.get(key) for key in ("GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID", "GITHUB_SHA",
+                                                 "ORG_GRADLE_PROJECT_versionCode", "ORG_GRADLE_PROJECT_versionNameSuffix"))
+            and not any(re.match(r"DSH_(RC2_|CUA\d)", key) and env[key] for key in env)
+            and env.get("DSH_CANDIDATE_VERSION") == CURRENT_VERSION
+            and re.fullmatch("[a-f0-9]{40}", head) and proof["source"] == head, "invalid local preview-3 source")
+
+
+def check_preview3_source(proof, env):
+    require(env.get("DSH_LOCAL_PREVIEW_3") != "true", "mixed preview-3 sources")
+    check_preview3_inputs(proof, env, local=False)
     subprocess.run(["node", Path(__file__).with_name("shell-identity.mjs"), "--release", proof["source"]],
                    env=env, check=True)
 
@@ -483,7 +505,13 @@ def main():
     aapt = max((p for p in tools.glob("*/aapt2.exe" if os.name == "nt" else "*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
                key=lambda p: tuple(map(int, p.parent.name.split("."))))
     require(os.environ.get("DSH_RC2_PREVIEW_2") != "true", "retired preview-2 switch")
+    local_preview = os.environ.get("DSH_LOCAL_PREVIEW_3") == "true"
     preview3 = os.environ.get("DSH_PREVIEW_3") == "true"
+    require(local_preview == ("localPreview" in proof), "mismatched local preview receipt")
+    if local_preview:
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        check_local_preview3_source(proof, head, os.environ)
+        require(apk.name == f'dsh-mobile-apk-v{proof["versionName"]}-{abi}.apk', "wrong local preview APK name")
     if preview3:
         check_preview3_source(proof, os.environ)
     cua91 = os.environ.get("DSH_RC2_CUA91") == "true"
@@ -508,9 +536,9 @@ def main():
                              "workflow": os.environ["GITHUB_WORKFLOW_REF"], "runId": os.environ["GITHUB_RUN_ID"]}
     require(os.environ.get("DSH_RC2_CUA94") != "true", "obsolete CUA94 switch")
     # Compiled support is independent of user consent and device acceptance.
-    managed = preview3 or cua92 or cua93 or local_cua or hosted_cua
+    managed = preview3 or local_preview or cua92 or cua93 or local_cua or hosted_cua
     identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True),
-                              preview3, cua91, cua92, cua93, local_cua or hosted_cua)
+                              preview3 or local_preview, cua91, cua92, cua93, local_cua or hosted_cua)
     require(identity == (proof["versionCode"], proof["versionName"]), "wrong candidate version proof")
     if managed:
         check_managed_manifest(subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True))

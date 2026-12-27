@@ -1,4 +1,5 @@
 import { shellIdentity, checkReleaseSource } from './shell-identity.mjs'
+import { localPreviewIdentity } from './preview-cua-stage.mjs'
 // Prepare the pinned production inputs in a new checkout. No APK or signing.
 import { candidateLock, candidateRepo, code95Identity, current, stageCandidatePeers } from './harness-candidate.mjs'
 import { candidateContract, checkBuildPin, checkOverlay, checkSourcePin } from './check-build-pin.mjs'
@@ -78,14 +79,16 @@ async function main() {
   assert.notEqual(process.env.DSH_RC2_CUA94, 'true', 'obsolete CUA94 switch')
   assert(Object.hasOwn(lock.nodeBases, opt.abi), 'invalid ABI')
   const source = git(root, 'rev-parse', 'HEAD')
-  const local = code95Identity(opt.abi, version, source)
+  const localPreview = localPreviewIdentity(root, source, process.env, { clean: true })
+  const test95 = localPreview ? null : code95Identity(opt.abi, version, source)
   const upstream = join(out, upstreamRepo)
   const scripts = join(out, 'scripts')
   const node = (...args) => run(out, process.execPath, ...args)
   run(root, 'git', 'clone', '--no-hardlinks', '--no-checkout', root, out)
   run(out, 'git', '-c', 'core.autocrlf=false', 'checkout', '--detach', source)
   run(out, 'git', 'remote', 'remove', 'origin')
-  for (const file of ['harness-040rc1.json', 'harness-candidate.mjs', 'check-build-pin.mjs', 'check-cua95-dispatch.mjs', 'shell-identity.mjs', 'shell-test-profiles.json']) {
+  for (const file of ['harness-040rc1.json', 'harness-candidate.mjs', 'check-build-pin.mjs', 'check-cua95-dispatch.mjs',
+    'shell-identity.mjs', 'shell-test-profiles.json', 'preview-cua-stage.mjs']) {
     assert.equal(digest(join(scripts, 'source-build', file)), digest(join(import.meta.dirname, file)))
   }
   assert.equal(digest(join(scripts, 'source-build/prepare-harness-rc1.mjs')), digest(import.meta.filename))
@@ -144,11 +147,12 @@ async function main() {
   const cua93 = process.env.DSH_RC2_CUA93 === 'true'
   if (cua93) assert(!preview3 && !cua91 && !cua92 && opt.abi === 'arm64' &&
     source === process.env.DSH_CUA93_EXPECTED_SHA && source === process.env.GITHUB_SHA, 'invalid managed CUA93 target')
-  const suffix = cua93 ? '-cua-test93' : cua92 ? '-cua-test92' : cua91 ? '-cua-test91' : preview3 ? '' : '-test2'
-  const identity = local ?? shellIdentity(suffix, '', config)
-  if (preview3) assert.deepEqual(identity, shellIdentity(), 'release Gradle identity changed')
+  const suffix = cua93 ? '-cua-test93' : cua92 ? '-cua-test92' : cua91 ? '-cua-test91' : (preview3 || localPreview) ? '' : '-test2'
+  const identity = test95 ?? shellIdentity(suffix, '', config)
+  if (preview3 || localPreview) assert.deepEqual(identity, shellIdentity(), 'preview Gradle identity changed')
   const summary = { stage: 'inputs-only', ...identity, source, version, commit, overlay: digest(overlay),
     contract: digest(contractPath), lock: lock.lockSha256, bases: lock.nodeBases, assets: lock.assetsSha256[opt.abi], abi: opt.abi }
+  if (localPreview) summary.localPreview = true
   write(join(out, '.deploy-tmp/rc1-inputs.json'), summary)
   console.log(summary)
   console.log('Inputs only. Plugin builds, full contract, snapshot, APK provenance and device gates still required.')

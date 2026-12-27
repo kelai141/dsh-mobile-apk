@@ -30,7 +30,7 @@ import { installAndroidSessionFlock } from './source-build/install-android-sessi
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const ABI = process.argv[2] ?? 'arm64'
 if (!['arm64', 'x86_64'].includes(ABI)) { console.error('用法: node build-snapshot-013.mjs <arm64|x86_64>'); process.exit(1) }
-const previewCua = process.env.DSH_PREVIEW_3 === 'true' && (await import('./source-build/preview-cua-stage.mjs')).previewCuaStage(ROOT, ABI)
+const previewCua = (await import('./source-build/preview-cua-stage.mjs')).previewCuaStage(ROOT, ABI)
 const code95Cua = (process.env.DSH_RC2_CUA_LOCAL === 'true' || process.env.DSH_RC2_CUA95 === 'true') && (await import('./source-build/harness-candidate.mjs')).localCuaStage(ROOT, ABI)
 // ── 0. Windows 宿主自动转入 WSL 内执行（0.13.5 W5）────────────────────────
 // 依据（2026-09-10 实测）：同一 125 MB 基座解压在 ext4 是 3.5 s、在 9p(/mnt/d) 是 86.8 s
