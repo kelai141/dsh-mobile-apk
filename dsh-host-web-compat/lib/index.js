@@ -32,6 +32,16 @@ const URL_STATICS = `<script data-dsh-url-statics>(function(U){
 
 /** Polyfill snippet per missing API (idempotent: skipped when already present). */
 const POLYFILLS = [
+  // rc.1 Cordis reads an already-aborted signal after a fiber stops. Older
+  // controllers ignore the reason argument. Preserve it on this signal only.
+  `if(typeof AbortSignal!=='undefined'&&typeof AbortController==='function'&&typeof AbortSignal.abort==='undefined'){
+Object.defineProperty(AbortSignal,'abort',{configurable:true,writable:true,value:function abort(){
+var controller=new AbortController(),reason=arguments[0]
+controller.abort(reason)
+var signal=controller.signal
+if(!('reason' in signal))Object.defineProperty(signal,'reason',{configurable:true,value:reason===undefined?new DOMException('The operation was aborted.','AbortError'):reason})
+return signal
+}})}`,
   // Older WebViews have AbortSignal but lack this method. Preserve cancellation
   // and custom reasons when the WebView has a reason property.
   `if(typeof AbortSignal!=='undefined'&&typeof AbortSignal.prototype.throwIfAborted!=='function'){
