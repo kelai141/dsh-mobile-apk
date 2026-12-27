@@ -101,6 +101,40 @@ internal object SettingsVirtualLaunch {
     return 0 in ids && display in ids && !NativeShizukuMotion.reportsError(text)
   }
 
+  fun managed(context: Context, pkg: String, authorize: () -> Boolean): org.json.JSONObject {
+    fun result(code: String, executed: String = "no", ok: Boolean = false) = org.json.JSONObject()
+      .put("screenId", ScreenTargets.VIRTUAL).put("code", code).put("executed", executed).put("ok", ok)
+    val target = SettingsTarget.capture(context) ?: return result("stale-target")
+    val shell = target.shell ?: return result("shizuku-offline")
+    val choice = SettingsApp.choices(context, pkg).firstOrNull { it.pkg == pkg } ?: return result("launcher-unavailable")
+    val current = { target.current(context) }
+    if (!target.live(context) || !VdisplayController.beginSettingsLaunch(target.token, pkg))
+      return result("vd-launch-unavailable")
+    var uncertain = true
+    val outcome = try {
+      execute(choice, target.display, current) { request, allowed ->
+        ShizukuTransport.settingsCommand(context, shell, request, allowed,
+          beforeDispatch = { !request.launch || authorize() }) {
+          !request.launch || allowed() && choice in SettingsApp.choices(context, pkg)
+        }
+      }.also { uncertain = it.uncertain }
+    } finally {
+      VdisplayController.finishSettingsLaunch(target.token, pkg, uncertain)
+    }
+    if (outcome != Result.CONFIRMED || !current()) {
+      val dispatched = outcome !in listOf(Result.CHANGED, Result.OTHER_DISPLAY, Result.NO_TASK_DATA)
+      return result("vd-launch-" + outcome.name.lowercase(), if (dispatched) "unknown" else "no")
+    }
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+      if (current()) {
+        CuaVirtualSeed.closeOn(target.token)
+        CuaReviewPage.closeOn(target.token)
+        target.refresh(context)
+      }
+    }
+    return result("vd-launched", "yes", true)
+  }
+
   fun execute(app: SettingsApp, display: Int, current: () -> Boolean,
     run: (SettingsCommand, () -> Boolean) -> SettingsReply?): Result {
     if (display <= 0 || !current()) return Result.CHANGED

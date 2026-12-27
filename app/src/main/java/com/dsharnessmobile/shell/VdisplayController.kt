@@ -687,7 +687,9 @@ object VdisplayController {
       }
       "vdDestroy" -> destroy(appContext, JSONObject().put("target", alias), authorize)
       "vdLaunch" -> launchSettingsProbe(appContext, JSONObject(args.toString()).put("target", alias), authorize, backend)
-      "vdLaunchApp" -> launchApp(appContext, args.optString("pkg", ""), alias, authorize, backend)
+      "vdLaunchApp" -> if (BuildConfig.PHONE_CONTROL_CUA && alias == ScreenTargets.VIRTUAL && backend == "shizuku" && authorize != null)
+        SettingsVirtualLaunch.managed(appContext, args.getString("pkg"), authorize)
+      else launchApp(appContext, args.optString("pkg", ""), alias, authorize, backend)
       "vdInfo" -> if (authorize == null || authorize()) status(appContext) else nativeDenied()
       else -> JSONObject().put("ok", false).put("code", "platform-adapter-unavailable")
         .put("screenId", alias)
@@ -1464,12 +1466,11 @@ object VdisplayController {
 
 }
 
-/** 虚拟屏分辨率档位（0.5 / 0.75 / 1.0，默认 0.75；densityDpi 同比例缩放）与退后台浮窗开关。
- *  均由设置页「手机控制」写入。 */
+/** 虚拟屏分辨率档位（0.5 / 0.75 / 1.0，默认 0.75；densityDpi 同比例缩放）。
+ *  由设置页「手机控制」写入。 */
 internal object VdisplayPrefs {
   private const val PREFS = "dsh-vdisplay"
   private const val KEY_SCALE = "resolutionScale"
-  private const val KEY_FLOAT = "floatEnabled"
 
   fun scale(context: Context): Double {
     val stored = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -1480,15 +1481,6 @@ internal object VdisplayPrefs {
   fun setScale(context: Context, value: Double) {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .edit().putFloat(KEY_SCALE, value.coerceIn(0.4, 1.0).toFloat()).apply()
-  }
-
-  fun floatEnabled(context: Context): Boolean =
-    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .getBoolean(KEY_FLOAT, true)
-
-  fun setFloatEnabled(context: Context, enabled: Boolean) {
-    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .edit().putBoolean(KEY_FLOAT, enabled).apply()
   }
 }
 
@@ -1508,8 +1500,8 @@ internal fun managedVdisplayGuidance(
     "「仅真实屏幕」下模型无法创建虚拟屏。如需使用，请在「手机控制」选择「仅虚拟屏幕」。",
     "Real only prevents the model from creating a virtual screen. To use one, choose Virtual only in Phone control.")
   !state.connectorReady -> UiText.t(english,
-    "连接已授权的无障碍或 Shizuku 通道后，模型可按需请求创建虚拟屏。",
-    "Connect an authorized Accessibility or Shizuku channel so the model can request a virtual screen as needed.")
+    "请连接已授权的 Shizuku 后再使用虚拟屏。",
+    "Connect an authorized Shizuku service to use a virtual screen.")
   state.scope == ScreenScope.ALL -> UiText.t(english,
     "模型明确选择虚拟屏后，应用可在系统允许时按需创建。",
     "If Android allows it, the app can create a virtual screen when the model selects it.")

@@ -864,6 +864,20 @@ export function apply(ctx: ClientContext): void {
     // 0.14.7 实时跟手：手势源只上报展开度，屏幕位移由这个消费方落点。它自己管理内联
     // transform 的写入与清理，并在松手后交还给 CSS 过渡（见 sidebar-drag-preview.ts）。
     const preview = new SidebarDragPreview()
+    // Keep gesture decisions synchronous and batch visual writes per WebView frame.
+    let frameId: number | undefined
+    let pendingSide: 'left' | 'right' = 'left'
+    let distance = 0
+    const paint = (side: 'left' | 'right', value: number) => {
+      pendingSide = side
+      distance = value
+      if (frameId !== undefined) return
+      frameId = requestAnimationFrame(() => {
+        frameId = undefined
+        if (pendingSide === 'left') preview.previewLeft(distance)
+        else preview.previewRight(distance)
+      })
+    }
     const gestures = new MobileSidebarGestures({
       mobileForm: () => document.documentElement.hasAttribute('data-dsh-mobile-form'),
       leftOpen: () => {
@@ -897,15 +911,19 @@ export function apply(ctx: ClientContext): void {
         }
         const root = frame()
         if (root !== null && !root.hasAttribute('data-sidebar-collapsed')) ctx.layout.toggleSidebar()
-        ctx.layout.selectPanel(null)
+        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== null) ctx.layout.selectPanel(null)
       },
       openRight: () => { if (right !== undefined && !right.isExpanded()) right.toggleExpanded() },
       closeRight: () => { if (right?.isExpanded()) right.toggleExpanded() },
-      previewLeft: preview.previewLeft,
-      previewRight: preview.previewRight,
+      previewLeft: value => paint('left', value),
+      previewRight: value => paint('right', value),
       // 手势源保证顺序是「先提交开合状态、后调 endPreview」，所以这里只撤内联位移，
       // 不改状态：清空后 CSS transition 从手指停留的位置平滑收敛到刚提交的状态。
-      endPreview: preview.endPreview,
+      endPreview: () => {
+        if (frameId !== undefined) cancelAnimationFrame(frameId)
+        frameId = undefined
+        preview.endPreview()
+      },
       dialogs: () => dialogs.current(),
     })
     gestures.attach()

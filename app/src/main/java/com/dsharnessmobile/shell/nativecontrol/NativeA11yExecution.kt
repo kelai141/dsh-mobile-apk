@@ -13,19 +13,18 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
     val platform = NativeAccessibilityPlatform(service)
     val managed = BuildConfig.PHONE_CONTROL_CUA
     val tree = platform.windowContentSupported(displayId)
-    if (managed && !tree) return emptyList()
     return a11yOperations(
       managed = managed,
-      gestures = !managed && platform.pointGesturesSupported(displayId),
+      gestures = platform.pointGesturesSupported(displayId),
       screenshots = platform.screenshotsSupported(displayId),
-      global = !managed && platform.globalActionsSupported(displayId),
+      global = displayId == 0 && platform.globalActionsSupported(displayId),
       tree = tree,
-    )
+    ) + if (managed && displayId == 0) listOf("launchApp") else emptyList()
   }
 
   override fun implements(plan: JSONObject): Boolean =
     plan.optString("backend") == "a11y" && plan.optString("operation") in setOf(
-      "click", "longClick", "scroll", "swipe", "setText", "nodeText", "screenshot", "readRegion", "snapshot", "global",
+      "click", "longClick", "scroll", "swipe", "setText", "nodeText", "screenshot", "readRegion", "snapshot", "global", "launchApp",
     ) &&
       DeviceControlService.nativePlatformService() != null
 
@@ -51,6 +50,30 @@ internal class NativeA11yExecution : NativeControlDispatcher.Platform {
     authorize: () -> Boolean, service: android.accessibilityservice.AccessibilityService,
     target: NativeAccessibilityPlatform.RawTarget): CompletableFuture<JSONObject> {
     val platform = NativeAccessibilityPlatform(service)
+    if (plan.getString("operation") == "launchApp") {
+      val pkg = args.optString("pkg")
+      if (!BuildConfig.PHONE_CONTROL_CUA || target.displayId != 0 || target.screenId != "real" ||
+          !NativeShizukuMotion.validPackage(pkg)) return rejected("invalid-launch-target")
+      val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+        .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      val entry = service.packageManager.queryIntentActivities(intent, 0).firstOrNull {
+        it.activityInfo?.let { info -> info.exported && info.enabled && info.applicationInfo.enabled &&
+          info.packageName == pkg && info.permission.isNullOrEmpty() } == true
+      }?.activityInfo ?: return rejected("launcher-unavailable")
+      intent.setClassName(pkg, entry.name)
+      val options = android.app.ActivityOptions.makeBasic()
+      if (android.os.Build.VERSION.SDK_INT >= 26) options.launchDisplayId = 0
+      if (!authorize()) return rejected("cua-authorization-changed")
+      return try {
+        service.startActivity(intent, options.toBundle())
+        CompletableFuture.completedFuture(JSONObject().put("ok", true).put("code", "launch-requested")
+          .put("executed", "yes").put("screenId", target.screenId))
+      } catch (_: Exception) {
+        CompletableFuture.completedFuture(JSONObject().put("ok", false).put("code", "launch-unconfirmed")
+          .put("executed", "unknown").put("screenId", target.screenId))
+      }
+    }
     if (plan.getString("operation") == "snapshot") {
       return platform.snapshot(target, authorize).thenApply { outcome ->
         when (outcome) {

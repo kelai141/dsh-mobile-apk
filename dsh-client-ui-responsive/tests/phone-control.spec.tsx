@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// 「手机控制」设置分区：屏幕范围 / 虚拟屏档位 / 浮窗开关 / 强制销毁三连点（0.14.0）；
+// 「手机控制」设置分区：屏幕范围 / 虚拟屏档位 / 强制销毁三连点（0.14.0）；
 // Shizuku 引导重做（0.14.1 用户定例）：状态源 + 两入口 + 教程外链 + 无障碍受限设置解锁。
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act } from 'react'
@@ -80,7 +80,7 @@ function renderShizuku(bridge: Record<string, unknown>): Promise<HTMLElement> {
 }
 
 function renderVdisplay(bridge: Record<string, unknown>): Promise<HTMLElement> {
-  return renderView(bridge, '虚拟屏设置')
+  return renderView({ shizukuStatus: () => shizukuJson(), ...bridge }, '虚拟屏设置')
 }
 
 function renderA11y(bridge: Record<string, unknown>): Promise<HTMLElement> {
@@ -190,7 +190,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     shell = false
     await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(gate.getAttribute('aria-checked')).toBe('true')
-    expect(el.textContent).toContain('当前不加载 CUA')
+    expect(el.textContent).toContain('请启用无障碍或连接已授权的 Shizuku')
     expect(changeScope).not.toHaveBeenCalled()
     expect(grant).not.toHaveBeenCalled()
     await act(async () => { gate.click() })
@@ -210,8 +210,8 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     enabled = true; shell = false
     await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(el.textContent).not.toContain('未能确认开关状态')
-    expect(el.textContent).toContain('当前不加载 CUA')
-    scope = 'all'
+    expect(el.textContent).toContain('请启用无障碍或连接已授权的 Shizuku')
+    shell = true; scope = 'all'
     await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(el.textContent).toContain('当前范围不加载 CUA')
     // A subsequent transition back to the previous value must not resurrect the old error.
@@ -262,7 +262,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     document.documentElement.lang = copy.lang
     let state = 'active'
     const status = () => JSON.stringify({ managed: true, enabled: true, connectorReady: true, accessibility: true,
-      shell: false, supportsReal: true, scope: 'virtual-only' })
+      shell: true, supportsReal: true, scope: 'virtual-only' })
     const forceDestroyVdisplay = vi.fn(() => { state = 'ready'; return JSON.stringify({ ok: true }) })
     const el = await renderView({
       getPhoneControlStatus: status, setPhoneControlStatus: status, getScreenScope: () => 'virtual-only',
@@ -335,7 +335,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).not.toContain('会自动连接')
     expect(el.textContent).not.toContain('分别申请访问两种屏幕')
     expect(el.textContent).toContain(scope === 'virtual-only' ? 'CUA 不会加载' : '只能申请访问真实屏幕')
-    await enter(el, '虚拟屏设置')
+    expect(el.textContent).not.toContain('虚拟屏设置')
     expect(el.textContent).toContain('Android 10 及以下')
     expect(el.textContent).not.toContain('创建虚拟屏')
     expect(create).not.toHaveBeenCalled()
@@ -353,7 +353,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).toContain('不支持 CUA 截图')
     expect(el.textContent).toContain('只能申请访问真实屏幕')
     expect(el.textContent).not.toContain('分别选择并获准访问')
-    await enter(el, '虚拟屏设置')
+    expect(el.textContent).not.toContain('虚拟屏设置')
     expect(el.textContent).not.toContain('窗口与应用')
     expect(open).not.toHaveBeenCalled()
     expect(setScope).not.toHaveBeenCalled()
@@ -367,13 +367,13 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).toContain('Select Real only and enable Accessibility')
     expect(el.textContent).toContain('CUA stays unavailable')
     await enter(el,'Advanced and diagnostics')
-    expect(el.textContent).toContain('CUA virtual screens require Android 11 or later')
+    expect(el.textContent).not.toContain('虚拟屏状态')
   })
 
   it('双屏托管壳按实际范围提示单屏授权，切换后只在允许虚拟屏时提供创建入口', async () => {
     let scope: Scope = 'real-only'
     const status = () => JSON.stringify({managed:true, enabled:true, connectorReady:true, accessibility:true,
-      shell:false, supportsReal:true, scope})
+      shell:true, supportsReal:true, scope})
     const create = vi.fn(() => JSON.stringify({ok:true,state:'active'}))
     const setScope = vi.fn((value: string) => { scope = value as Scope; return scope })
     const el = await render({getPhoneControlStatus:status,setPhoneControlStatus:status,
@@ -400,8 +400,10 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const create = vi.fn()
     const el = await render({getPhoneControlStatus: state, setPhoneControlStatus: state, getScreenScope: () => 'virtual-only',
       vdisplayStatus: () => JSON.stringify({state: 'blocked'}), vdisplayCreate: create})
-    expect(el.textContent).toContain('可由应用尝试创建虚拟屏，实际能力取决于系统')
-    await enter(el, '虚拟屏设置')
+    expect(el.textContent).toContain('请选择「仅真实屏幕」')
+    expect(el.textContent).not.toContain('虚拟屏设置')
+    expect([...el.querySelectorAll('[role=radio]')].map(n=>n.textContent)).toEqual(['仅真实屏幕'])
+    expect(el.querySelector('[role=radio]')?.getAttribute('aria-checked')).toBe('false')
     expect(el.textContent).not.toContain('创建虚拟屏')
     expect(create).not.toHaveBeenCalled()
   })
@@ -416,7 +418,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const el = await render({
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson(),
@@ -440,7 +441,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const el = await render({
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson(),
@@ -455,7 +455,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const state: { scope: Scope } = { scope: 'virtual-only' }
     const setScreenScope = vi.fn((scope: Scope) => { state.scope = scope })
     const getScreenScope = vi.fn(() => state.scope)
-    const el = await render({ getScreenScope, setScreenScope })
+    const el = await render({ getScreenScope, setScreenScope, shizukuStatus: () => shizukuJson() })
     const segment = el.querySelector('[role="radiogroup"][aria-label="屏幕访问范围"]')!
     expect(segment).toBeTruthy()
     expect(segment.querySelector('[aria-checked="true"]')!.textContent).toBe('仅虚拟屏幕')
@@ -471,7 +471,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
    * issue #1629：桥缺席时**不得**用安全默认值冒充事实。
    *
    * 旧实现把 `virtual-only` / `0.75` / `true` 当成「读到的值」显示：桌面宿主或旧壳（没有
-   * getScreenScope/setScreenScope）上，页面把「仅虚拟屏幕/75%/浮窗开」当事实；用户改成
+   * getScreenScope/setScreenScope）上，页面把「仅虚拟屏幕/75%」当事实；用户改成
    * 「全部开放」后 setScope 静默 no-op，紧接着的 refreshScope 把值弹回且无回执。
    * 用户按一个假值做隐私决策。
    *
@@ -480,7 +480,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
   it('桥缺席时三面如实报不可读：置灰 + 说明行，且不得把占位值当事实写回壳侧', async () => {
     const el = await render({})
     const radios = [...el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
-    expect(radios).toHaveLength(3)
+    expect(radios).toHaveLength(1)
     expect(radios.every((item) => item.disabled), '屏幕范围不可读时必须置灰').toBe(true)
     expect(el.querySelector('[data-code="screen-scope-unreadable"]'), '必须有一行说明为什么不可读').toBeTruthy()
     expect(el.textContent).toContain('检测中')
@@ -489,9 +489,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const vdisplay = await renderVdisplay({})
     const scaleSelect = vdisplay.querySelector('select[aria-label="虚拟屏分辨率档位"]') as HTMLSelectElement
     expect(scaleSelect.disabled, '档位不可读时必须置灰').toBe(true)
-    expect(toggleOf(vdisplay, '虚拟屏浮窗（退后台自动显示）').disabled, '浮窗开关不可读时必须置灰').toBe(true)
     expect(vdisplay.querySelector('[data-code="vdisplay-scale-unreadable"]')).toBeTruthy()
-    expect(vdisplay.querySelector('[data-code="vdisplay-float-unreadable"]')).toBeTruthy()
     expect(vdisplay.textContent).toContain('状态不可读')
   })
 
@@ -499,12 +497,11 @@ describe('PhoneControlSection（手机控制设置页）', () => {
   it('桥在时三面可读可写（上一条不得靠永久置灰过关）', async () => {
     const state: { scope: Scope } = { scope: 'all' }
     const el = await render({
+      shizukuStatus: () => shizukuJson(),
       getScreenScope: () => state.scope,
       setScreenScope: (next: Scope) => { state.scope = next },
       getVdisplayScale: () => 1,
       setVdisplayScale: () => {},
-      getVdisplayFloatEnabled: () => false,
-      setVdisplayFloatEnabled: () => {},
     })
     const scope = el.querySelector('button[role="radio"][aria-checked="true"]') as HTMLButtonElement
     expect(scope.disabled).toBe(false)
@@ -512,10 +509,8 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.querySelector('[data-code="screen-scope-unreadable"]')).toBeNull()
     const vdisplay = await renderVdisplay({
       getVdisplayScale: () => 1,
-      getVdisplayFloatEnabled: () => false,
     })
     expect((vdisplay.querySelector('select[aria-label="虚拟屏分辨率档位"]') as HTMLSelectElement).disabled).toBe(false)
-    expect(toggleOf(vdisplay, '虚拟屏浮窗（退后台自动显示）').disabled).toBe(false)
   })
 
   it('虚拟屏档位：读壳值并写壳桥（0.5 / 0.75 / 1）', async () => {
@@ -533,26 +528,24 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect((el.querySelector('select[aria-label="虚拟屏分辨率档位"]') as HTMLSelectElement).value).toBe('1')
   })
 
-  it('虚拟屏浮窗：默认开，关闭写壳桥并回读', async () => {
-    let enabled = true
-    const getVdisplayFloatEnabled = vi.fn(() => enabled)
-    const setVdisplayFloatEnabled = vi.fn((next: boolean) => { enabled = next })
-    const el = await renderVdisplay({ getVdisplayFloatEnabled, setVdisplayFloatEnabled })
-    const toggle = toggleOf(el, '虚拟屏浮窗（退后台自动显示）')
-    expect(toggle.checked).toBe(true)
-    await act(async () => { toggle.click() })
-    expect(setVdisplayFloatEnabled).toHaveBeenCalledWith(false)
-    expect(toggleOf(el, '虚拟屏浮窗（退后台自动显示）').checked).toBe(false)
+  it('移除后台虚拟屏浮窗并保留分辨率与销毁控制', async () => {
+    const el = await renderVdisplay({})
+    expect(el.textContent).not.toContain('虚拟屏浮窗')
+    expect(el.textContent).toContain('强制销毁虚拟屏')
   })
 
-  // P5-6：与通知设置里的「悬浮球」去混淆——两处都叫「浮」，必须各说各是什么，
-  // 且其中一处要点名另一处，否则用户在两个设置页之间对不上号。
-  it('P5-6：浮窗命名必须点名「悬浮球」以示区分', async () => {
-    const el = await renderVdisplay({ getVdisplayFloatEnabled: () => true })
-    const text = el.textContent ?? ''
-    expect(text).toContain('虚拟屏浮窗')
-    expect(text, '必须点名通知设置里的「悬浮球」是另一个东西').toContain('悬浮球')
-    expect(text, '必须说清它显示的是什么').toContain('虚拟屏画面')
+  it('Shizuku 失联后离开虚拟屏设置，不代用户授权真实屏', async () => {
+    let shell = true
+    const state = () => JSON.stringify({managed:true, enabled:true, connectorReady:shell, accessibility:true,
+      shell, supportsReal:true, scope:'virtual-only'})
+    const setScreenScope = vi.fn()
+    const el = await renderVdisplay({getPhoneControlStatus:state, setPhoneControlStatus:state,
+      getScreenScope:()=>'virtual-only', setScreenScope})
+    shell = false
+    await act(async()=>{window.dispatchEvent(new Event('focus'))})
+    expect(el.textContent).not.toContain('虚拟屏设置')
+    expect(el.querySelectorAll('[role=radio]')).toHaveLength(1)
+    expect(setScreenScope).not.toHaveBeenCalled()
   })
 
   it('强制销毁：前两次点击只确认，第三次才调用壳桥', async () => {
@@ -912,7 +905,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const bridge = {
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson(),
@@ -935,7 +927,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const bridge = {
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson(),
@@ -959,7 +950,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const bridge = {
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson(),
@@ -983,7 +973,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const bridge = {
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson({
@@ -1000,7 +989,6 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     const bridge = {
       getScreenScope: () => 'virtual-only',
       getVdisplayScale: () => 0.75,
-      getVdisplayFloatEnabled: () => true,
       shizukuStatus: () => shizukuJson(),
       a11yStatus: () => JSON.stringify({ enabled: true }),
       rootGrantState: () => rootGrantJson({
@@ -1958,7 +1946,6 @@ describe('手机控制页即时语言与首屏收敛', () => {
   const readyBridge = () => ({
     getScreenScope: () => 'virtual-only',
     getVdisplayScale: () => 0.75,
-    getVdisplayFloatEnabled: () => true,
     shizukuStatus: () => shizukuJson(),
     a11yStatus: () => JSON.stringify({ enabled: true }),
     rootGrantState: () => rootGrantJson(),
@@ -2064,7 +2051,6 @@ describe('整行可点（用户实报 C：右侧状态与箭头那块点不动�
   const liveBridge = () => ({
     getScreenScope: () => 'virtual-only',
     getVdisplayScale: () => 0.75,
-    getVdisplayFloatEnabled: () => true,
     shizukuStatus: () => shizukuJson(),
     a11yStatus: () => JSON.stringify({ enabled: true }),
     rootGrantState: () => rootGrantJson(),
@@ -2109,7 +2095,6 @@ describe('下级页向下级层登记（手机控制 -> 无障碍 / Shizuku / �
   const liveBridge = () => ({
     getScreenScope: () => 'virtual-only',
     getVdisplayScale: () => 0.75,
-    getVdisplayFloatEnabled: () => true,
     shizukuStatus: () => shizukuJson(),
     a11yStatus: () => JSON.stringify({ enabled: true }),
     rootGrantState: () => rootGrantJson(),

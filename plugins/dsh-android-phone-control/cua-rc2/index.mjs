@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { ComputerUseRegistry } from '@deepseek-ai/dsh-computer-use'
 import { Config, CuaConfig, apply as activate, installCua } from '@deepseek-ai/dsh-cua'
 import { createPhoneControlBridge } from '../lib/native-bridge.js'
-import { channel, startup } from './virtual.mjs'
+import { channel, startup, managedStartup } from './virtual.mjs'
 
 export const name = 'dsh-android-cua-virtual'
 export const inject = ['agents', 'tools', 'systemPrompt', 'sessions', 'sandboxPolicy']
@@ -36,7 +36,7 @@ export function installRegistry(ctx) {
 // runtime still owns app selection/consent and Auto review still wraps its
 // normal ToolStep. Only read-only external mutations need its existing
 // one-shot user approval; that decision cannot widen the session itself.
-const mutation = operation => operation === 'click' || operation === 'setText'
+const mutation = operation => ['click','longClick','setText','global','keyEvent','swipe','scroll','launchApp','vdLaunchApp'].includes(operation)
 export function createManagedCuaPermissions(ctx) {
   const revisions = new WeakMap(), inflight = new WeakMap()
   const changed = session => {
@@ -92,8 +92,10 @@ export function createManagedCuaPermissions(ctx) {
         try {
           outcome = await approval.request({
             agent, toolName: 'cua', callId: exec.callId,
-            reason: operation === 'click'
-              ? `允许在已授权的 Android ${screen} 上单次点击节点吗？会话仍为只读。Allow this one node click? The session remains read-only.`
+            reason: operation !== 'setText' && operation !== 'click'
+              ? '允许在已授权的 Android ' + screen + ' 上执行一次 ' + operation + '？Allow this one action?'
+              : operation === 'click'
+              ? `允许在已授权的 Android ${screen} 上单次点击吗？会话仍为只读。Allow this one click? The session remains read-only.`
               : `允许在已授权的 Android ${screen} 上单次编辑文本吗？会话仍为只读。Allow this one text edit? The session remains read-only.`,
             signal: AbortSignal.any([signal, nativeSignal]),
           })
@@ -188,7 +190,7 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
   })
   installCua(ctx, CuaConfig({ agentPreset: false, blockSystemInput: true, offerSkill: false }), {
     helperPath: 'android:private-native-control',
-    capabilities: startup,
+    capabilities: lifecycle ? managedStartup : startup,
     getGuidance: mode => (lifecycle
       ? 'Android phone control. Call getCapabilities first. ' +
         (mode === 'raw' ? 'Check android.scope and android.screens. ' : 'Confirm which screen the user enabled in Phone Control. ') +
@@ -202,8 +204,8 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
         ? 'When screenRecording is true, call screenshot with appHandle and windowId.'
         : 'When screenRecording is true, call getScreenshot() on that window.') +
       (lifecycle && mode === 'raw' ? ' Check android capabilities for tree reading, node click, text entry and screenshot support.' : '') +
-      (lifecycle ? ' An authorized local virtual display is prepared only when needed. Read-only sessions need a one-time official approval for each external node edit.' : '') +
-      ' No coordinate input.',
+      (lifecycle ? ' An authorized local virtual display is prepared only when needed. Read-only sessions need a one-time official approval for each external action.' : '') +
+      (lifecycle ? ' For a launcher app use getApp("real:com.example.app") or getApp("virtual-1:com.example.app"), which automatically invokes launchApp after authorization. Do not launch again. A bare package is accepted in single-screen scope. Selection grants screen-wide access, not app isolation. Never launch on another screen. On an empty virtual display explicitly select a package on that same virtual screen. Use pressKey home, back or recents on the real screen. Use screenshot then click at image pixels, holdMs=600 for a long press, scroll with signed deltaLinesX/Y, or drag fromX/fromY toX/toY for an Android swipe. Normalized positions are 0..999. If the tree is incomplete prefer screenshot actions. Do not replay an uncertain action.' : ' No coordinate input.'),
     createChannel: () => channel(screenId, bridge, () => {
       const call = active.getStore()
       if (!enabled() || !call?.open || call.agent.session !== call.session ||

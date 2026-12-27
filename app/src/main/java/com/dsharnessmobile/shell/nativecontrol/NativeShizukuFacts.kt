@@ -270,11 +270,11 @@ internal class NativeShizukuFacts(
     if (!open(token) || !shellReady(now) || managedReal?.let { token.takenAtMs < it.atMs } == true) return null
     val readable = managedReal?.let { fresh(it.atMs, now) && it.value and 2 != 0 } == true
     val passive = cuaPassiveDisplayBits(bits)
-    val next = if (passive and 2 != 0) passive else 0
+    val next = passive
     managedReal = Timed(next, token.takenAtMs)
     // Withdraw the lease immediately. A successful recheck between two status
     // reads must never make references from the old window usable again.
-    pendingRealLoss = if (readable && next == 0) RealLoss(token, ++cuaFactEpoch) else null
+    pendingRealLoss = if (readable && next and 2 == 0) RealLoss(token, ++cuaFactEpoch) else null
     pendingRealLoss
   }
 
@@ -304,8 +304,8 @@ internal class NativeShizukuFacts(
     if (!shellReady(now)) return false
     managedReal?.let {
       // The real adapter uses connection feature 32 for a verified node path
-      // and 8 for capture. Neither permits point input or focused-editor text.
-      val required = when (bit) { 32 -> 4; 8 -> 8; else -> return false }
+      // and 8 for capture. Point input requires its own bit.
+      val required = when (bit) { 32 -> 4; 8 -> 8; 16 -> 16; 64 -> 32; else -> return false }
       return fresh(it.atMs, now) && it.value and required != 0
     }
     return featureBits?.let { fresh(it.atMs, now) && it.value and bit != 0 } == true
@@ -424,7 +424,10 @@ internal class NativeShizukuFacts(
   /** 真实屏（display 0）当前可派的 op；每条都来自各自实测的位，互不推导。 */
   private fun realOps(now: Long): List<String> = buildList {
     managedReal?.let {
-      if (shellReady(now) && fresh(it.atMs, now)) addAll(displayOps(it.value))
+      if (shellReady(now) && fresh(it.atMs, now)) {
+        addAll(displayOps(it.value))
+        if (it.value and 32 != 0) add("launchApp")
+      }
       return@buildList
     }
     if (readyForRealTap(now)) add("click")
@@ -469,13 +472,13 @@ internal class NativeShizukuFacts(
     for ((id, capability) in measuredDisplays(now)) {
       if (id <= 0) continue
       // 一块屏测过就如实出现，哪怕这一轮四位全零：全零是「测过、但都不支持」，不是 unknown。
-      out[id] = displayOps(capability.bits)
+      out[id] = displayOps(capability.bits) + if (capability.bits and 32 != 0) listOf("vdLaunchApp") else emptyList()
     }
     return out
   }
 
   private fun readyForRealTap(now: Long): Boolean =
-    managedReal == null && listOf(installed, running, granted, bound, functionalReady, realTap).all { tri(it, now) == "yes" } &&
+    if (managedReal != null) readyFeature(16, now) else listOf(installed, running, granted, bound, functionalReady, realTap).all { tri(it, now) == "yes" } &&
       serverUid?.let { it.value == 2000 && fresh(it.atMs, now) } == true
 
   private fun readyForRealText(now: Long): Boolean =
@@ -648,7 +651,7 @@ internal class NativeShizukuFacts(
      * 顺序把同一类动作聚在一起：坐标手势 → 键事件 → 文本 → 树 → 图像 → 全局/启动。
      */
     private val KNOWN_OPERATIONS = listOf("click", "longClick", "scroll", "swipe", "keyEvent",
-      "setText", "nodeText", "global", "snapshot", "screenshot", "readRegion", "launchApp")
+      "setText", "nodeText", "global", "snapshot", "screenshot", "readRegion", "launchApp", "vdLaunchApp")
 
     /**
      * 事实有效期：与既有功能探测缓存同口径（30s）。过期不是 no，而是 unknown——

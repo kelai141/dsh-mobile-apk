@@ -2,7 +2,7 @@
  * 「手机控制」设置分区（0.14.0 用户定例：把手机控制单独开一个设置页）。
  *
  * 内容：Shizuku 特权通道（状态 + 下载/打开入口 + 视频教程）/ 开放屏幕范围 / 虚拟屏分辨率档位 /
- * 虚拟屏浮窗（退后台自动显示）/ 无障碍入口（含 Android 13+ 受限设置解锁）/ 强制销毁（连点三次确认）。
+ * 无障碍入口（含 Android 13+ 受限设置解锁）/ 强制销毁（连点三次确认）。
  *
  * 数据面纪律：全部经 window.androidBridge 只读回读 + 写后回读；桥不可用/抛错一律**如实报不可读**，
  * 不用安全默认值冒充事实（0.14.1 UI 审查：桥缺席时页面显示「未开启 / 0.75 / 仅虚拟屏幕」这些
@@ -491,13 +491,7 @@ export function settleUnlockCall(raw: string | undefined): { ok: boolean; text: 
 /**
  * 桥面读值 + **是否真的读到了**（issue #1629）。
  *
- * 文件头（:7-9）明写「桥不可用/抛错一律如实报不可读，不用安全默认值冒充事实」，而本页三个
- * 读面（屏幕范围 / 虚拟屏档位 / 浮窗开关）此前正是被点名的那三个值：`virtual-only` / `0.75` /
- * `true`。桌面宿主或旧壳（没有 `getScreenScope`/`setScreenScope`）时，页面把「仅虚拟屏幕/75%/
- * 浮窗开」当**事实**显示；用户改成「全部开放」后 `setScope` 静默 no-op，紧接着的 `refreshScope()`
- * 把值弹回且无回执——用户按一个假值做隐私决策。
- *
- * 现在三面与 vdisplay/a11y/shizuku/root 同构：`readable:false` 时控件置灰 + 一行「状态不可读」，
+ * 屏幕范围和分辨率读回失败时置灰，避免展示未经确认的状态。
  * 兜底值只作为**展示占位**存在，不冒充读到的状态；写后回读保留（readable 时值仍来自真源）。
  */
 interface ShellRead<T> {
@@ -510,7 +504,6 @@ interface ShellRead<T> {
 /** 不可读时的展示占位（**不是事实**；配 data-code 的「状态不可读」一行共同出现）。 */
 const SCOPE_UNREADABLE: ScreenScope = 'virtual-only'
 const SCALE_UNREADABLE = 0.75
-const FLOAT_UNREADABLE = true
 
 interface CuaSettings {
   enabled: boolean
@@ -523,7 +516,7 @@ interface CuaSettings {
   realAccessibilityOnly?: boolean
 }
 function canPrepareVirtual(state: CuaSettings | null, scope: ShellRead<ScreenScope>): boolean {
-  return !!state?.enabled && !state.realAccessibilityOnly && state.connectorReady && scope.readable &&
+  return !!state?.enabled && state.shell && !state.realAccessibilityOnly && state.connectorReady && scope.readable &&
     (state.scoped === undefined ? scope.value === 'virtual-only' : scope.value === state.scoped && scope.value !== 'real-only')
 }
 function readCuaSettings(): CuaSettings | null {
@@ -579,16 +572,6 @@ export function readScale(): ShellRead<number> {
     /* bridge absent or threw: report unreadable, do not claim a tier */
   }
   return { readable: false, value: SCALE_UNREADABLE }
-}
-
-export function readFloat(): ShellRead<boolean> {
-  try {
-    const value = window.androidBridge?.getVdisplayFloatEnabled?.()
-    if (typeof value === 'boolean') return { readable: true, value }
-  } catch {
-    /* bridge absent or threw: report unreadable, do not claim the window is on */
-  }
-  return { readable: false, value: FLOAT_UNREADABLE }
 }
 
 /**
@@ -902,7 +885,6 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   useEffect(() => { setCreateMessage(null) }, [virtualActive, vdisplay.displayId])
   const [shizuku, refreshShizuku] = useShellState(readShizuku, phoneStateOptions)
   const [scaleRead, refreshScale] = useShellState(readScale, phoneStateOptions)
-  const [floatRead, refreshFloat] = useShellState(readFloat, phoneStateOptions)
   const [a11y, refreshA11y] = useShellState(readA11y, phoneStateOptions)
   const [rootGrant, refreshRootGrant] = useShellState(readRootGrant, phoneStateOptions)
   const [rootAccess, refreshRootAccess] = useShellState(readRootAccess, phoneStateOptions)
@@ -918,6 +900,18 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
   const [a11yMsg, setA11yMsg] = useState<string | null>(null)
   const [a11yOk, setA11yOk] = useState<boolean | null>(null)
   const [view, setView] = useState<PhoneControlView>('home')
+  // A saved scope is never consent to move a virtual-only session to the phone.
+  const shizukuReady = shizuku.readable && shizuku.installed && shizuku.running && shizuku.granted &&
+    shizuku.bound && (shizuku.readyState === 'ready' || shizuku.readyState === undefined)
+  const showVirtual = !cua?.realAccessibilityOnly && (cua?.enabled ? cua.shell : shizukuReady)
+  const needsRealConsent = !showVirtual && scopeRead.readable && scopeRead.value === 'virtual-only'
+  const visibleScope = showVirtual ? scopeRead.value : 'real-only'
+  const realOnlyHint = needsRealConsent
+    ? tr('Shizuku 未连接。请选择「仅真实屏幕」并开启无障碍，当前不会访问真实屏幕。', 'Shizuku is disconnected. Select Real only and enable Accessibility. Real screen access remains off.')
+    : tr('仅支持真实屏幕。会话需获准访问真实屏幕，授权覆盖该屏所有可见应用。', 'Only the real screen is available. Session consent covers all visible apps on that screen.')
+  useEffect(() => {
+    if (!showVirtual && view === 'vdisplay') setView('home')
+  }, [showVirtual, view])
   /**
    * 原生控制审计的按需快照（null = 还没展开过）。
    *
@@ -994,10 +988,6 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     refreshScale()
   }, [refreshScale])
 
-  const setFloat = useCallback((enable: boolean) => {
-    try { window.androidBridge?.setVdisplayFloatEnabled?.(enable) } catch { /* readback keeps the truth */ }
-    refreshFloat()
-  }, [refreshFloat])
 
   const openA11y = useCallback(() => {
     try { window.androidBridge?.openA11ySettings?.() } catch { /* bridge absent on desktop */ }
@@ -1446,10 +1436,10 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     return watchPhoneControlPanel(panel, {
       fast: () => { refreshCua(); refreshVdisplay(); refreshShizuku(); refreshRootGrant(); refreshRootAccess() },
       accessibility: refreshA11y,
-      onReturn: () => { refreshScope(); refreshScale(); refreshFloat() },
+      onReturn: () => { refreshScope(); refreshScale() },
     })
   }, [view, refreshCua, refreshVdisplay, refreshShizuku, refreshRootGrant, refreshRootAccess,
-    refreshA11y, refreshScope, refreshScale, refreshFloat])
+    refreshA11y, refreshScope, refreshScale])
   useLayoutEffect(() => {
     const node = sublayer.current
     if (node === null) return
@@ -1483,6 +1473,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       tr('开启后，会话通过 CUA 使用已授权的通道。', 'Turn on to let sessions use authorized channels through CUA.'))
     : !scopeRead.readable || (cua.scoped && cua.scoped !== scopeRead.value)
       ? tr('正在核对屏幕访问范围，请稍后再试。', 'Checking screen access. Try again in a moment.')
+    : !showVirtual && !cua.realAccessibilityOnly ? (cua.accessibility ? realOnlyHint : tr('请启用无障碍或连接已授权的 Shizuku。', 'Enable Accessibility or connect an authorized Shizuku service.'))
     : !cua.scoped && scopeRead.value !== 'virtual-only'
       ? tr('当前范围不加载 CUA。要使用手机控制，请选择「仅虚拟屏幕」。', 'CUA is not loaded for this scope. Select Virtual only to use phone control.')
     : cua.realAccessibilityOnly
@@ -1494,8 +1485,6 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       ? tr('通道已连接。会话需获准访问真实屏幕，才能读取或操作该屏。', 'Channel connected. The session must have consent to read or control the real screen.')
     : cua.scoped === 'all'
       ? tr('通道已连接。会话需分别选择并获准访问真实屏幕和虚拟屏幕。', 'Channel connected. The session must select and obtain consent for each screen separately.')
-    : vdisplay.state !== 'active' && cua.accessibility && !cua.shell && vdisplay.state !== 'ready'
-      ? tr('仅无障碍已连接；可由应用尝试创建虚拟屏，实际能力取决于系统。未自动申请权限。', 'Accessibility is connected. The app may create a virtual screen if Android allows it. No permissions were requested.')
     : vdisplay.state !== 'active' ? (vdisplay.state === 'ready'
       ? tr('通道已就绪。首次使用 CUA 时会自动准备虚拟屏。', 'Channel ready. CUA prepares a virtual screen on first use.')
       : tr('已允许 CUA，虚拟屏尚未就绪。请查看「虚拟屏设置」。', 'CUA is allowed. Check Virtual screen settings to prepare a screen.'))
@@ -1619,7 +1608,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
           </div>
         </>
       ) : null}
-      {view === 'vdisplay' ? (
+      {view === 'vdisplay' && showVirtual ? (
         <>
           {cua?.realAccessibilityOnly ? <p className="dsh-dev-hint">{realAccessibilityHint}</p> : null}
           {canPrepareVirtual(cua, scopeRead) ? (
@@ -1662,27 +1651,6 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               ))}
             </select>
           </label>
-          <div className="dsh-gs-row">
-            <div className="dsh-gs-text">
-              <div className="dsh-gs-title">{tr('虚拟屏浮窗（退后台自动显示）', 'Virtual screen window (shown in the background)')}</div>
-              <div className="dsh-gs-desc">
-                {tr('只读浮窗：退后台时显示虚拟屏画面，前台只在侧栏可见。不是通知设置里的「悬浮球」（那个是任务面板入口）。', 'Read-only window: it shows the virtual screen in the background and only in the sidebar in front. It is not the floating ball in Notifications.')}
-              </div>
-              {floatRead.readable ? null : (
-                <div className="dsh-dev-hint" data-code="vdisplay-float-unreadable">
-                  {tr('状态不可读：本页拿不到浮窗开关，当前值不是事实，也不能在这里改。', 'State unreadable: this page cannot read the window switch, so the value is not a fact and cannot be changed here.')}
-                </div>
-              )}
-            </div>
-            <div className="dsh-gs-control">
-              <Switch
-                checked={floatRead.value}
-                disabled={!floatRead.readable}
-                onChange={(next) => setFloat(next)}
-                label={tr('虚拟屏浮窗（退后台自动显示）', 'Virtual screen window')}
-              />
-            </div>
-          </div>
           <div className="dsh-pc-detail">
             <p className="dsh-pc-detail-title">{tr('强制销毁虚拟屏', 'Force destroy virtual screens')}</p>
             <p className="dsh-dev-hint">{tr('销毁全部虚拟屏与其上的任务（无视会话归属）；需连续点击三次确认，点错可取消。', 'Destroys every virtual screen and its tasks, regardless of owner. Tap three times to confirm; you can cancel.')}</p>
@@ -1715,9 +1683,9 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
             <p className="dsh-pc-detail-title">{tr('屏幕范围详情', 'Screen access detail')}</p>
             <div className="dsh-screen-control-detail">
               <strong>{tr('开放屏幕范围', 'Screen access')}</strong>
-              <span>{scopeLabel(scopeRead.value)}</span>
+              <span>{needsRealConsent ? tr('未授权', 'Not authorized') : scopeLabel(visibleScope)}</span>
             </div>
-            <p className="dsh-dev-hint">{cua?.realAccessibilityOnly ? realAccessibilityHint : cua?.scoped ? tr(
+            <p className="dsh-dev-hint">{cua?.realAccessibilityOnly ? realAccessibilityHint : !showVirtual ? realOnlyHint : cua?.scoped ? tr(
               'CUA 按屏幕分别请求会话授权，范围包括该屏所有可见应用。切换范围会使原有操作目标失效。关闭手机控制会保留范围和系统授权。',
               'CUA requests session consent separately for each screen, including all visible apps on that screen. Changing scope invalidates existing targets. Turning off phone control preserves your scope and system grants.',
             ) : cua ? tr(
@@ -1735,13 +1703,13 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
           </div>
           <div className="dsh-pc-detail">
             <p className="dsh-pc-detail-title">{tr('诊断', 'Diagnostics')}</p>
+            {showVirtual && <>
             <div className="dsh-screen-control-detail">
               <strong>{tr('虚拟屏状态', 'Virtual screen status')}</strong>
               <span data-code={vdisplay.code}>{vdisplayStateLabel(vdisplay.state)}</span>
             </div>
-            <p className="dsh-dev-hint">{cua?.realAccessibilityOnly
-              ? tr('CUA 虚拟屏需要 Android 11 或更高版本。', 'CUA virtual screens require Android 11 or later.')
-              : vdisplay.guidance}</p>
+            <p className="dsh-dev-hint">{vdisplay.guidance}</p>
+            </>}
             <div className="dsh-screen-control-detail">
               <strong>{tr('Shizuku 特权通道', 'Shizuku privileged channel')}</strong>
               <span>{shizukuStateLabel(shizuku)}</span>
@@ -1786,20 +1754,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
             </div>
             {renderReceipt(shizukuMsg, shizukuOk)}
           </div>
-          <div className="dsh-gs-row">
-            <div className="dsh-gs-text">
-              <div className="dsh-gs-title">{tr('虚拟屏浮窗（退后台自动显示）', 'Virtual screen window (shown in the background)')}</div>
-              <div className="dsh-gs-desc">{tr('只读浮窗；关闭后前台仍可在侧栏查看。', 'Read-only window; when off, the sidebar still shows it in front.')}</div>
-            </div>
-            <div className="dsh-gs-control">
-              <Switch
-                checked={floatRead.value}
-                disabled={!floatRead.readable}
-                onChange={(next) => setFloat(next)}
-                label={tr('虚拟屏浮窗（退后台自动显示）', 'Virtual screen window')}
-              />
-            </div>
-          </div>
+          {showVirtual && (
           <div className="dsh-pc-detail">
             <p className="dsh-pc-detail-title">{tr('强制销毁虚拟屏', 'Force destroy virtual screens')}</p>
             <p className="dsh-dev-hint">{tr('销毁全部虚拟屏与其上的任务（无视会话归属）；需连续点击三次确认，点错可取消。', 'Destroys every virtual screen and its tasks, regardless of owner. Tap three times to confirm; you can cancel.')}</p>
@@ -1824,6 +1779,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               >{forceMsg.text}</p>
             )}
           </div>
+          )}
         </>
       ) : null}
       {view === 'root' ? (
@@ -1963,16 +1919,16 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
         <div className="dsh-pc-screen-head">
           <strong id="dsh-phone-control-title" className="dsh-gs-title">{tr('屏幕访问范围', 'Screen access')}</strong>
           <span className="dsh-pc-state" {...(scopeRead.readable ? {} : { 'data-unreadable': 'true', 'data-code': 'screen-scope-unreadable' })}>
-            {scopeRead.readable ? scopeLabel(scopeRead.value) : tr('检测中', 'Checking')}
+            {scopeRead.readable ? needsRealConsent ? tr('未授权', 'Not authorized') : scopeLabel(visibleScope) : tr('检测中', 'Checking')}
           </span>
         </div>
         <div className="dsh-pc-segment" role="radiogroup" aria-label={tr('屏幕访问范围', 'Screen access')}>
-          {SCOPES.map((option) => (
+          {SCOPES.filter(option => showVirtual || option === 'real-only').map((option) => (
             <button
               key={option}
               type="button"
               role="radio"
-              aria-checked={scopeRead.value === option}
+              aria-checked={scopeRead.readable && !needsRealConsent && visibleScope === option}
               disabled={!scopeRead.readable}
               onClick={() => setScope(option)}
             >
@@ -1982,7 +1938,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
         </div>
         <p className="dsh-pc-scope-line" data-code={scopeRead.readable ? undefined : 'screen-scope-unreadable'}>
           {scopeRead.readable
-            ? (cua?.realAccessibilityOnly ? realAccessibilityScope : cua?.scoped
+            ? (cua?.realAccessibilityOnly ? realAccessibilityScope : !showVirtual ? realOnlyHint : cua?.scoped
               ? (scopeRead.value === 'virtual-only'
                 ? tr('会话只能申请访问虚拟屏幕，无法读取或操作真实屏幕。', 'Sessions can request access only to virtual screens. The real screen is unavailable.')
                 : scopeRead.value === 'real-only'
@@ -2011,14 +1967,14 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
         () => setView('shizuku'),
         { dataCode: shizuku.readable ? undefined : 'shizuku-status-unreadable', unreadable: !shizuku.readable },
       )}
-      {row(
+      {showVirtual && row(
         tr('虚拟屏设置', 'Virtual screen settings'),
-        tr('分辨率档位、只读浮窗与强制销毁。', 'Scale, read-only window and force destroy.')
+        tr('分辨率档位、窗口与应用、强制销毁。', 'Scale, windows and apps, and force destroy.')
           + ' ' + tr('当前状态：', 'Status: ') + vdisplayStateLabel(vdisplay.state)
           + (scaleRead.readable ? ' · ' + (scaleRead.value === 1 ? tr('原生', 'Native') : Math.round(scaleRead.value * 100) + '%') : ''),
         !scaleRead.readable ? tr('档位不可读', 'Scale unreadable') : undefined,
         () => setView('vdisplay'),
-        { unreadable: !scaleRead.readable || !floatRead.readable || !vdisplayIsReadable(vdisplay) },
+        { unreadable: !scaleRead.readable || !vdisplayIsReadable(vdisplay) },
       )}
       {row(
         tr('高级设置与诊断', 'Advanced and diagnostics'),

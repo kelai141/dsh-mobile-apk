@@ -1089,6 +1089,10 @@ impl PolicyState {
                         "launchApp only targets the real display; use vdLaunchApp for virtual displays",
                     ));
                 }
+                // The managed accessibility service can open a public launcher on display 0.
+                if spec.name == "launchApp" && self.a11y_verdict(spec, target) == Tri::Yes {
+                    return Ok(Backend::A11y);
+                }
                 match self.select_shizuku(spec, target) {
                     Ok(backend) => Ok(backend),
                     Err(_) if self.root_only_available() => Ok(Backend::Root),

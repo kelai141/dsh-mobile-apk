@@ -50,8 +50,7 @@ internal object PhoneControlCua {
   /** Final live consent at public DisplayManager entry; a cached privilege is not a grant. */
   fun admitsPrepare(c: Context, expected: String): Boolean {
     if (!status(c).admits(expected, ScreenTargets.VIRTUAL)) return false
-    val a11y = systemAccessibilityEnabled(c) == true && DeviceControlService.connected()
-    return a11y || ShizukuTransport.cuaAlreadyAuthorizedShell(c)
+    return ShizukuTransport.cuaAlreadyAuthorizedShell(c) && status(c).admits(expected, ScreenTargets.VIRTUAL)
   }
 
   fun prepareVirtual(c: Context, expected: String, starter: String? = null, autoStarter: Boolean = true, cancelled: () -> Boolean): JSONObject {
@@ -230,14 +229,17 @@ internal object CuaVirtualSeed {
           setPadding(24,24,24,24)
           textSize = 24f
         }
+        panel.setCancelable(false)
         panel.setTitle(TITLE)
         panel.setOnDismissListener { VdisplayController.dismissedCuaStarter(claim) }
         val box = android.widget.LinearLayout(panel.context).apply {
           orientation = android.widget.LinearLayout.VERTICAL
           addView(label)
-          addView(android.widget.Button(context).apply {
-            text = UiText.t(app, "关闭起始页", "Close starter")
-            setOnClickListener { panel.dismiss() }
+          addView(android.widget.TextView(context).apply {
+            setPadding(24, 12, 24, 24)
+            text = UiText.t(app,
+              "请用 getApp(“virtual-1:包名”) 授权并启动应用。也可以在手机控制的虚拟屏设置中选择应用。",
+              "Select getApp(“virtual-1:package.name”) to authorize and launch, or choose an app in Phone control → Virtual screen settings.")
           })
         }
         panel.setContentView(box)

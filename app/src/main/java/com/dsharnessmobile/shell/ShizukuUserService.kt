@@ -484,7 +484,12 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     return NativeShizukuTree.virtualWindowPresent(displayId, minOf(deadlineMs, now + 2_000L))
   }
 
-  /** Managed read-only handshake only: actual rooted node window and exact SurfaceFlinger token. */
+  private fun cuaMotionBits(): Int {
+    val supported = com.dsharnessmobile.shell.nativecontrol.NativeShizukuMotion.advertisedOps()
+    return (if ("swipe" in supported) 16 else 0) or (if ("launchApp" in supported) 32 else 0)
+  }
+
+  /** Metadata only. No input or app launch during capability discovery. */
   override fun cuaVirtualCapabilities(displayId: Int, alias: String, deadlineMs: Long): Int {
     if (!nativeInputCallerAllowed() || displayId <= 0 || alias != "virtual-1") return 0
     val now = SystemClock.elapsedRealtime()
@@ -492,12 +497,8 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     val deadline = minOf(deadlineMs, now + 4_000L)
     // No capture, editor query, text or coordinate gesture probe here.
     val window = NativeShizukuTree.virtualWindowCapabilities(displayId, minOf(deadline, now + 2_000L))
-    // No reader yet: a SF token cannot make a CUA app tree valid. Save that budget
-    // for the next bounded metadata observation. A screenshot probe must not erase
-    // a rooted tree by exhausting the whole reply budget.
     val captureDeadline = deadline - 120L
     val capture = when {
-      window and 2 == 0 -> 0 // no tree capability; no screenshot probe performed
       SystemClock.elapsedRealtime() >= captureDeadline -> {
         NativeShizukuCapture.reportVirtualProbeFailure("probe-budget")
         0
@@ -505,7 +506,7 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
       NativeShizukuCapture.probeManagedVirtual(displayId, alias, captureDeadline) -> 8
       else -> 0
     }
-    return window or capture
+    return window or capture or cuaMotionBits()
   }
 
   override fun cuaRealCapabilities(deadlineMs: Long): Int {
@@ -514,8 +515,8 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     val deadline = minOf(deadlineMs, now + 2_000L)
     if (now >= deadline) return 0
     val window = NativeShizukuTree.realWindowCapabilities(deadline)
-    if (window and 2 == 0 || SystemClock.elapsedRealtime() >= deadline) return 0
-    return window or if (NativeShizukuCapture.available(0, "real", deadline)) 8 else 0
+    val capture = SystemClock.elapsedRealtime() < deadline && NativeShizukuCapture.available(0, "real", deadline)
+    return window or cuaMotionBits() or (if (capture) 8 else 0)
   }
 
   override fun nativeDisplayCapabilities(displayId: Int, alias: String): Int {

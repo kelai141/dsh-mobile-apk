@@ -11,13 +11,14 @@ internal class CuaPlatform(apiLevel: Int) {
 
   // Never widen virtual-only into real. "All" keeps its stored preference,
   // while discovery and native dispatch see only the usable subset.
-  fun effectiveScope(scope: ScreenScope): ScreenScope =
-    if (realAccessibilityOnly && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope
+  fun effectiveScope(scope: ScreenScope, shell: Boolean): ScreenScope =
+    if ((realAccessibilityOnly || !shell) && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope
 
   fun status(enabled: Boolean, revision: String, scope: ScreenScope, accessibility: Boolean, shell: Boolean): CuaRuntimeStatus {
-    val effective = effectiveScope(scope)
-    val ready = if (realAccessibilityOnly) accessibility && effective.allows(ScreenTargets.REAL) else accessibility || shell
-    return CuaRuntimeStatus(enabled, ready, revision, effective, realAccessibilityOnly)
+    val effective = effectiveScope(scope, shell)
+    val realOnly = realAccessibilityOnly || !shell
+    val ready = !realOnly || accessibility && effective.allows(ScreenTargets.REAL)
+    return CuaRuntimeStatus(enabled, ready, revision, effective, realOnly)
   }
 }
 
@@ -73,34 +74,31 @@ internal fun refreshBoundCua(
 internal fun cuaCanBegin(allowed: Boolean, systemGranted: Boolean, bound: Boolean, pending: Boolean, retryDue: Boolean) =
   allowed && systemGranted && !bound && !pending && retryDue
 
-/** A managed CUA target binds all package operations to one verified tree reader. */
+/** Report each measured control independently. A missing tree cannot rule out a screenshot. */
 internal fun a11yOperations(managed: Boolean, gestures: Boolean, screenshots: Boolean,
-  global: Boolean, tree: Boolean): List<String> = buildList {
-  if (!managed && gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
-  // No valid A11y tree = shell may own the entire bound target. A free-standing A11y
-  // screenshot would win Rust's A11yPreferred selection and violate the shell reader.
-  if (screenshots && (!managed || tree)) addAll(listOf("screenshot", "readRegion"))
-  if (global && !managed) add("global")
+  global: Boolean, tree: Boolean): List<String> = buildSet {
+  if (gestures) addAll(listOf("click", "longClick", "scroll", "swipe"))
+  if (screenshots) addAll(listOf("screenshot", "readRegion"))
+  if (global) add("global")
   if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
-}
+}.toList()
 
-/** The managed adapter needs a tree, and nodeText is its evidence for node operations.
- * Do not pass legacy coordinates, focused text or display-management operations through. */
 internal fun managedReaderOperations(measured: List<String>): List<String> {
-  if ("snapshot" !in measured) return emptyList()
-  return measured.filter { operation ->
+  val nodes = "snapshot" in measured && "nodeText" in measured
+  return measured.distinct().filter { operation ->
     when (operation) {
-      "snapshot", "screenshot", "nodeText" -> true
-      "click", "setText" -> "nodeText" in measured
+      "snapshot", "screenshot", "swipe", "global", "keyEvent", "launchApp", "vdLaunchApp" -> true
+      "click", "longClick", "scroll" -> nodes || "swipe" in measured
+      "nodeText", "setText" -> nodes
       else -> false
     }
   }
 }
 
-/** Managed heartbeat cannot advertise editor/coordinate input. Node actions need the same rooted tree. */
+/** 16 is display-targeted input, 32 is launcher availability. Never infer node actions from these. */
 internal fun cuaPassiveDisplayBits(raw: Int): Int {
   if (raw < 0) return 0
-  val allowed = raw and (2 or 4 or 8)
+  val allowed = raw and (2 or 4 or 8 or 16 or 32)
   return if (allowed and 2 == 0) allowed and 4.inv() else allowed
 }
 

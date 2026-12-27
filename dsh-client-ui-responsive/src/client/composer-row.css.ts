@@ -29,6 +29,19 @@ html[data-dsh-device-form^="phone-"] [data-composer-card] [data-slot="conversati
 html[data-dsh-device-form^="phone-"] [data-composer-card] [data-slot="conversation.input.model"] button[aria-haspopup="menu"] {
   max-width: 152px;
 }
+/* Keep the entire 44px button tappable. Paint only the central 32px disc. */
+html[data-dsh-device-form^="phone-"] [data-composer-card] > [class$="_row"] button[class$="_add"] {
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  border: 6px solid transparent;
+  padding: 0;
+  background-clip: padding-box;
+}
+html[data-dsh-device-form^="phone-"] [data-composer-card] > [class$="_row"] button[class$="_add"] svg {
+  width: 18px;
+  height: 18px;
+}
 @media (max-width: 400px) {
   html[data-dsh-device-form^="phone-"] [data-composer-card] [data-slot="conversation.input.model"] button[aria-haspopup="menu"] {
     max-width: 104px;

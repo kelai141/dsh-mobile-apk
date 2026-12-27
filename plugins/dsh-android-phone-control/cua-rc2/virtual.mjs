@@ -10,6 +10,18 @@ export const startup = {
   keyboard: [], browser: false, coordinateSpace: 'screenshot-pixels',
   methods: ['getCapabilities', 'getApp', 'listWindows', 'getState', 'screenshot', 'invoke', 'setValue'],
 }
+export const managedStartup = {
+  ...startup, keyboard: ['app','window'],
+  methods: [...startup.methods, 'launchApp', 'pressKey', 'click', 'scroll', 'drag'],
+}
+const packageSelector = /^(?:(real|virtual-1):)?([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)$/
+const snapshotHelp = '界面快照不可用。请使用截图点击或其他方式。请先核实目标屏截图能力，不要重复执行操作。 / UI snapshot unavailable. Check screenshot support, then use screenshot-based clicks or another method. Do not replay actions.'
+// RC1 CuaCoordinates.parameters already checks the screenshot and converts both
+// pixel and thousandth coordinates into fractional logical window positions.
+function position(value, logical) {
+  requireFact(Number.isFinite(value) && value >= 0 && value < logical, 'ANDROID_INVALID_POINT')
+  return Math.floor(value)
+}
 class Refusal extends Error {}
 class CaptureUnavailable extends Refusal {
   constructor(screenId, reader) {
@@ -44,7 +56,7 @@ function captureRefusal(code, reader) {
   return 'ANDROID_REFUSED'
 }
 const virtualMenu = '手机控制 → 虚拟屏设置 → 窗口与应用 / Phone control → Virtual screen settings → Windows and apps'
-const restoreGuidance = '请用户在原生菜单恢复起始页或选择应用，刷新能力后重新选择 virtual-1。 / Ask the user to manually restore the starter or choose an app in the native menu, then refresh capabilities and reselect virtual-1. ' + virtualMenu
+const restoreGuidance = '用 getApp("virtual-1:包名") 授权并启动应用。也可在原生菜单恢复起始页。 / Select the package on virtual-1 to launch once, or restore the starter in ' + virtualMenu
 const captureGuidance = '所选通道尚未核实该屏截图能力，不能据此判定缺少录屏授权。本次未截图。 / The selected reader has not verified capture on this display. This does not prove missing recording consent. No capture was attempted.'
 function captureHelp(screenId, reader) {
   if (screenId !== 'virtual-1') return captureGuidance
@@ -129,7 +141,6 @@ function target(facts, screenId, onAllocation) {
     shell?.serverUid?.kind === 'shell2000'
   if (screenId === 'virtual-1' && !facts.operations.includes('snapshot') &&
       !(a11y?.enabled === 'yes' && a11y.online === 'yes') && !shellReady) throw new Refusal('ANDROID_READER_UNAVAILABLE')
-  requireFact(facts.operations.includes('snapshot'), 'ANDROID_TREE_UNAVAILABLE')
   // The exact display's measured operations, not global connection flags or
   // operation unions from another display, decide its actual native adapter.
   const measured = (ch, op) => ch?.displaySupport?.state === 'known' &&
@@ -148,16 +159,24 @@ function target(facts, screenId, onAllocation) {
     (a11y?.supportedOps?.state === 'known' && Array.isArray(a11y.supportedOps.ops) &&
       !a11y.supportedOps.ops.includes('snapshot'))
   const shellTree = a11yNo && shellReady && measured(shell, 'snapshot')
-  requireFact(accessibility || shellTree, 'ANDROID_READER_UNAVAILABLE')
+  const backend = op => {
+    if (a11y?.enabled === 'yes' && a11y.online === 'yes' && measured(a11y, op)) return 'a11y'
+    return shellReady && measured(shell, op) ? 'shizuku' : null
+  }
+  const capture = backend('screenshot')
+  const launch = backend(screenId === 'real' ? 'launchApp' : 'vdLaunchApp')
+  const treeRead = accessibility || shellTree
+  requireFact(treeRead || capture || launch, 'ANDROID_TREE_UNAVAILABLE')
   // Managed shell facts publish exact-allocation node (bit4) and capture
   // (bit8) probes, never infer node support from coordinates/focused text.
   // A native execute binds this chosen reader as well as both revisions.
   const shellNode = shellTree && measured(shell, 'nodeText')
   return { epoch: facts.epoch, revision: facts.revision, scope: facts.scope, generation, displayId, width, height, rotation,
-    reader: accessibility ? 'a11y' : 'shizuku',
+    reader: accessibility ? 'a11y' : shellTree ? 'shizuku' : capture || launch,
+    treeRead, capture, launch, motion: backend('swipe'), keys: backend(screenId === 'real' ? 'global' : 'keyEvent'),
     invoke: accessibility ? measured(a11y, 'click') : shellNode && measured(shell, 'click'),
     setValue: accessibility ? measured(a11y, 'setText') : shellNode && measured(shell, 'setText'),
-    recording: accessibility ? measured(a11y, 'screenshot') : shellTree && measured(shell, 'screenshot') }
+    recording: !!capture }
 }
 
 // One managed allocation request per live session at a time; a lost receipt
@@ -246,8 +265,8 @@ function screenshot(result, current, screenId, windowId, bounds) {
 }
 
 function sessionDispatcher(defaultScreen, bridge, owner) {
-  let handle, lease, snapshot, nodes, selected, ready = false, policyIdentity
-  const invalidate = () => { ready = false; handle = lease = snapshot = nodes = selected = policyIdentity = undefined }
+  let handle, lease, snapshot, nodes, selected, pkg, ready = false, policyIdentity
+  const invalidate = () => { ready = false; handle = lease = snapshot = nodes = selected = pkg = policyIdentity = undefined }
   const readTarget = async (call, signal, request) => {
     const { session, permission } = call
     try {
@@ -265,7 +284,10 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
           // calls retain their exact selector, including after a scope change.
           if (request.method === 'getCapabilities' && !selected && !resuming)
             request.screenId = screens[0]
-          if (request.method === 'getApp') requireFact(screens.includes(request.screenId), 'APP_ACCESS_DENIED')
+          if (request.method === 'getApp') {
+            if (request.pkg && !request.screenId && screens.length === 1) request.screenId = screens[0]
+            requireFact(screens.includes(request.screenId), 'APP_ACCESS_DENIED')
+          }
         }
         return target(facts, request.screenId, (verified, displayId) => {
           const generation = verified.screens.find(row => row?.screenId === request.screenId).generation
@@ -332,14 +354,19 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
   }
   return async ({ method, params }, call, signal) => {
     const { session, trace, permission } = call
-    requireFact(startup.methods.includes(method))
+    requireFact((permission ? managedStartup : startup).methods.includes(method))
     // A stale handle is never a request to inspect the default virtual screen.
     if (permission && method !== 'getApp' && method !== 'getCapabilities') {
       requireFact(ready && selected, 'HANDSHAKE_REQUIRED')
       requireFact(params.appHandle === handle, 'STALE_TARGET')
     }
     const request = { method, screenId: permission && method === 'getApp' ? params.selector : selected ?? defaultScreen }
-    if (permission && method === 'getApp') requireFact(request.screenId === 'real' || request.screenId === 'virtual-1', 'APP_ACCESS_DENIED')
+    if (permission && method === 'getApp' && !['real','virtual-1'].includes(request.screenId)) {
+      const match = typeof params.selector === 'string' && params.selector.length <= 270 && packageSelector.exec(params.selector)
+      requireFact(match && match[2].length <= 255, 'APP_ACCESS_DENIED')
+      request.screenId = match[1]
+      request.pkg = match[2]
+    }
     const capabilityStart = performance.now()
     let current
     try { current = await readTarget(call, signal, request) }
@@ -372,7 +399,9 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       ready = current.reader
       policyIdentity = permission?.identity
       return { permissions: { accessibility: current.reader === 'a11y', screenRecording: current.recording }, sessionLocked: null,
-        ...(permission ? {android:{screenId, scope, screens:managedScreens(scope), reader:current.reader, treeRead:true, nodeClick:current.invoke,
+        ...(permission ? {android:{screenId, scope, screens:managedScreens(scope), reader:current.reader, treeRead:current.treeRead, nodeClick:current.invoke,
+          ...(current.treeRead ? {} : {snapshotGuidance:snapshotHelp}), coordinateInput:!!current.motion,
+          launchApp:!!current.launch, navigationKeys:current.keys ? screenId === 'real' ? ['home','back','recents'] : ['back'] : [],
           nodeText:current.setValue, screenRecording:current.recording, ...(current.recording ? {} : {screenshotGuidance:captureHelp(screenId, current.reader)}), sessionMode:permission.mode,
           actionApprovalRequired:permission.mode === 'read-only'}} : {}) }
     }
@@ -386,21 +415,24 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
     const name = screenId === 'real' ? 'Android 真实屏幕（所有可见应用） / real screen (all visible apps)'
       : 'Android virtual display ' + screenId + ' (all visible apps)'
     if (method === 'getApp') {
-      requireFact(params.selector === screenId, 'APP_ACCESS_DENIED')
+      requireFact(request.pkg || params.selector === screenId, 'APP_ACCESS_DENIED')
+      pkg = request.pkg
       selected = screenId
       lease = identity
       handle = randomUUID()
       snapshot = nodes = undefined
-      return { appHandle: handle, name, running: true, authorization: {
+      const title = pkg ? '启动 / Launch ' + pkg + ' · ' + name : name
+      return { appHandle: handle, name: title, running: !pkg, authorization: {
         id: createHash('sha256').update((screenId === 'real' ? 'android-real:' : 'android-virtual:') +
-          JSON.stringify([screenId, current])).digest('hex'), name, persistable: false,
+          JSON.stringify([screenId, current, pkg])).digest('hex'), name: title, persistable: false,
       } }
     }
     requireFact(lease === identity && params.appHandle === handle, 'STALE_TARGET')
     const windows = [{ windowId: handle, appName: name, title: screenId, onCurrentSpace: null,
       isOnScreen: true, bounds: { x: 0, y: 0, width: current.width, height: current.height } }]
     if (method === 'listWindows') return windows
-    requireFact(params.windowId === handle, 'STALE_TARGET')
+    requireFact(params.windowId === handle ||
+      params.windowId === undefined && (method === 'pressKey' || method === 'launchApp'), 'STALE_TARGET')
     const execute = async (op, args) => {
       signal.throwIfAborted()
       requireFact(owner().session === session, 'SESSION_CHANGED')
@@ -415,11 +447,24 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
           catch { return false }
         },
       } : {}), invalidateOnPreflightLoss: invalidate, ...(op === 'click' && trace ? { trace } : {}) }
+      if (permission) {
+        if (op === 'vdLaunchApp' || op === 'launchApp') expected.reader = current.launch
+        else if (op === 'global' || op === 'keyEvent') expected.reader = current.keys
+        else if (op === 'screenshot') expected.reader = current.capture
+        else if (!args.ref && ['click','longClick','scroll','swipe'].includes(op)) expected.reader = current.motion
+        requireFact(expected.reader, 'ANDROID_UNSUPPORTED_INPUT')
+      }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'screenshot' && result.executed === 'yes' && !result.replayed && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
+      if (permission && screenId === 'real' && op === 'snapshot' && result.screenId === 'real' &&
+          result.ok === false && result.executed === 'no' && !result.replayed) {
+        const code = snapshotRefusal(result.code)
+        if (code === 'STALE_TARGET' || code === 'ANDROID_SESSION_PERMISSION_DENIED') invalidate()
+        throw new Refusal(code === 'ANDROID_REFUSED' || code === 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY' ? 'ANDROID_TREE_UNAVAILABLE' : code)
+      }
       if (permission && screenId === 'virtual-1' && (op === 'snapshot' || op === 'screenshot') &&
           result.screenId === screenId && result.ok === false && result.executed === 'no' && !result.replayed) {
-        const code = op === 'snapshot' ? snapshotRefusal(result.code) : captureRefusal(result.code, current.reader)
+        const code = op === 'snapshot' ? snapshotRefusal(result.code) : captureRefusal(result.code, current.capture)
         if (code === 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY' ||
             op === 'screenshot' && !['ANDROID_REFUSED', 'STALE_TARGET', 'ANDROID_SESSION_PERMISSION_DENIED'].includes(code)) {
           // A refusal carries only the alias. Check the allocation once, without
@@ -456,18 +501,66 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       const after = await readTarget(call, signal, { ...request, captured: current })
       signal.throwIfAborted()
       requireFact(owner().session === session && lease === JSON.stringify([screenId, after, permission?.identity]), 'STALE_TARGET')
-      return screenshot(result, current, screenId, handle, windows[0].bounds)
+      const frame = screenshot(result, current, screenId, handle, windows[0].bounds)
+      return frame
+    }
+    if (permission && ['launchApp', 'pressKey', 'click', 'drag', 'scroll'].includes(method)) {
+      requireFact(!params.modifiers?.length && (!params.mouseButton || params.mouseButton === 'left') &&
+        (params.clickCount ?? 1) === 1, 'ANDROID_UNSUPPORTED_INPUT')
+      const point = (x, y) => [position(x, current.width), position(y, current.height)]
+      let op, args
+      if (method === 'launchApp') {
+        requireFact(pkg, 'ANDROID_PACKAGE_REQUIRED')
+        op = screenId === 'real' ? 'launchApp' : 'vdLaunchApp'
+        args = {pkg}
+      } else if (method === 'pressKey') {
+        const key = String(params.key).toLowerCase()
+        const action = ['recent','app_switch','appswitch'].includes(key) ? 'recents' : key
+        requireFact(action === 'back' || screenId === 'real' && ['home','recents'].includes(action), 'ANDROID_UNSUPPORTED_INPUT')
+        op = screenId === 'real' ? 'global' : 'keyEvent'
+        args = op === 'global' ? {action} : {key:action}
+      } else if (method === 'click') {
+        requireFact(params.holdMs == null || Number.isFinite(params.holdMs) && params.holdMs >= 0 && params.holdMs <= 2000, 'ANDROID_UNSUPPORTED_INPUT')
+        op = params.holdMs > 0 ? 'longClick' : 'click'
+        if (params.elementId !== undefined) {
+          requireFact(snapshot && params.snapshotId === snapshot && nodes?.get(params.elementId)?.invoke, 'STALE_SNAPSHOT')
+          args = {ref:params.elementId}
+        } else {
+          const [x,y] = point(params.x,params.y)
+          args = {x,y}
+        }
+      } else if (method === 'drag') {
+        const [x1,y1] = point(params.fromX,params.fromY)
+        const [x2,y2] = point(params.toX,params.toY)
+        requireFact(x1 !== x2 || y1 !== y2, 'ANDROID_INVALID_POINT')
+        op = 'swipe'
+        args = {x1,y1,x2,y2,durationMs:300}
+      } else {
+        const [x,y] = point(params.x,params.y)
+        const {deltaLinesX:dx,deltaLinesY:dy} = params
+        requireFact(Number.isFinite(dx) && Number.isFinite(dy) && (!!dx !== !!dy), 'ANDROID_UNSUPPORTED_INPUT')
+        op = 'scroll'
+        args = {x,y,direction:dy ? (dy>0?'up':'down') : (dx>0?'left':'right'),
+          fraction:Math.min(1,Math.max(0.1,Math.abs(dx || dy)/10))}
+      }
+      snapshot = nodes = undefined
+      await execute(op, args)
+      // RC1 getApp calls launchApp once after access.select for a stopped app.
+      // That reply must satisfy AppResult and preserve the authorized handle.
+      if (method === 'launchApp') return {appHandle:handle,name:pkg + ' · ' + name,bundleId:pkg,running:true,dispatched:true}
+      return {dispatched:true}
     }
     if (method === 'getState') {
       snapshot = nodes = undefined
       requireFact(!params.includeMenus && !params.showDiff && !params.details &&
         params.maxElements === 2000 && params.maxDepth === 25)
+      requireFact(!permission || current.treeRead, 'ANDROID_TREE_UNAVAILABLE')
       const { tree } = await execute('snapshot', {})
       requireFact(tree?.screenId === screenId && tree.epoch === current.epoch &&
         tree.generation === current.generation && tree.displayId === current.displayId &&
         tree.logicalWidth === current.width && tree.logicalHeight === current.height &&
         token(tree.snapshotId) && tree.complete === true && Array.isArray(tree.nodes) &&
-        tree.nodes.length === tree.nodeCount && tree.nodes.length <= params.maxElements, 'STALE_SNAPSHOT')
+        tree.nodes.length === tree.nodeCount && tree.nodes.length <= params.maxElements, 'ANDROID_TREE_UNAVAILABLE')
       const visible = tree.nodes.filter(n => (n.visible ?? tree.nodeDefaults?.visible) === true &&
         (n.enabled ?? tree.nodeDefaults?.enabled) === true && !n.invalidated)
       const refs = new Map()
@@ -537,15 +630,20 @@ export function channel(screenId, bridge, owner) {
         HANDSHAKE_REQUIRED: '当前没有有效的选屏句柄。请刷新能力并明确重新选择原目标屏。 / No active handle. Refresh capabilities and explicitly reselect the intended screen.',
         OUTCOME_UNKNOWN: '操作结果未知。请核对目标屏，勿重放。 / Outcome unknown. Check the target display without replaying the operation.',
         ANDROID_VIRTUAL_WINDOW_LIST_EMPTY: '本次系统返回空窗口列表。 / Android reported zero accessibility windows on this virtual display. ' + restoreGuidance,
-        ANDROID_TREE_TIMEOUT: '读树超时，无法确认窗口状态。 / Tree read timed out. Refresh channel status. No empty window list was confirmed.',
-        ANDROID_TREE_UNCONFIRMED: '未收到可核实的读树结果。 / No verified tree reply. Check channel health. Do not replay actions.',
+        ANDROID_TREE_TIMEOUT: snapshotHelp + ' 读树超时，无法确认窗口状态。 / Tree read timed out. Refresh channel status. No empty window list was confirmed.',
+        ANDROID_TREE_UNCONFIRMED: snapshotHelp + '未收到可核实的读树结果。 / No verified tree reply. Check channel health. Do not replay actions.',
         ANDROID_VIRTUAL_FRAME_UNAVAILABLE: 'Shizuku 未返回目标屏图像。请检查显示标识和通道。 / No Shizuku frame was returned. Check capture prerequisites in ' + virtualMenu,
         ANDROID_SECURE_WINDOW: '系统禁止截取受保护窗口。 / Android blocked capture of a secure window. Do not bypass this restriction.',
         ANDROID_CAPTURE_THROTTLED: '系统限制了截图频率。 / Android rate-limited capture. Do not retry automatically.',
         ANDROID_CAPTURE_ACCESS_UNAVAILABLE: '请核实无障碍服务的截图权限。 / Check Accessibility screenshot access for this display.',
+        STALE_SNAPSHOT: snapshotHelp,
+        ANDROID_INVALID_POINT: '坐标超出截图范围。 / Point outside the screenshot.',
+        ANDROID_SCREENSHOT_REQUIRED: '请先截取当前屏幕再按像素点击。 / Take a fresh screenshot before using pixel coordinates.',
+        ANDROID_PACKAGE_REQUIRED: '请先用屏幕和包名选择应用。 / Select getApp("real:com.example.app") or getApp("virtual-1:com.example.app") first.',
+        ANDROID_UNSUPPORTED_INPUT: '目标屏不支持此按键或手势。 / This key or gesture is unsupported on the selected display.',
         STALE_TARGET: '目标或绑定已变化，请重新选屏，勿重放操作。 / The selected target or its binding changed. Refresh capabilities and select the same intended screen again; do not replay actions.',
-        ANDROID_TREE_UNAVAILABLE: '未核实可读窗口，请检查目标屏和通道。 / No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
-        ANDROID_READER_UNAVAILABLE: '读取通道未就绪，请核实连接状态。 / Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',
+        ANDROID_TREE_UNAVAILABLE: snapshotHelp + ' 未核实可读窗口，请检查目标屏和通道。 / No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
+        ANDROID_READER_UNAVAILABLE: snapshotHelp + ' 读取通道未就绪，请核实连接状态。 / Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',
         ANDROID_BRIDGE_UNAVAILABLE: '未能读取最新能力，请检查原生连接。 / The Android private native bridge did not return current capabilities.',
         ANDROID_ACTION_APPROVAL_DENIED: 'The read-only session requires official approval for this one external node edit. No action was dispatched; do not repeat automatically.',
       })[error instanceof Refusal ? error.message : 'OUTCOME_UNKNOWN'] ??
