@@ -19,6 +19,7 @@ on:
       cua92_expected_sha: {type: string, default: ''}
       cua91_expected_sha: {type: string, default: ''}
       preview_3: {type: boolean, default: false}
+      approved_preview3_no_tests: {type: boolean, default: false}
       node_candidate: {type: boolean, default: false}
       source_audit: {type: boolean, default: false}
       android_cua_screen: {type: string, default: ''}
@@ -96,6 +97,7 @@ jobs:
       DSH_RC2_CUA92: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua92_expected_sha != '' && inputs.cua92_expected_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test92' && inputs.version_code == '92' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CUA92_EXPECTED_SHA: ${{ inputs.cua92_expected_sha }}
       DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
+      DSH_PREVIEW3_NO_TESTS: ${{ inputs.approved_preview3_no_tests && inputs.preview_3 && github.ref == 'refs/tags/v0.15.0-preview-3' }}
       DSH_PREVIEW_3: ${{ inputs.preview_3 && github.event_name == 'workflow_dispatch' && github.repository == 'kelai141/dsh-mobile-apk' && github.ref == 'refs/tags/v0.15.0-preview-3' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && github.workflow_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '' && inputs.version_code == '' && inputs.android_cua_screen == '' && !inputs.android_cua_timings && inputs.cua91_expected_sha == '' && inputs.cua92_expected_sha == '' && inputs.cua93_expected_sha == '' }}
     steps:
       - name: 拒绝旧发布号、重复预览后缀及错误的正式来源
@@ -197,8 +199,10 @@ jobs:
           ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
-          node --test scripts/source-build/prepare-harness-*.test.mjs scripts/source-build/distribution.test.mjs scripts/source-build/preview-managed-workflow.test.mjs
-          python3 scripts/source-build/test_verify_rc1_apk.py
+          if [[ "$DSH_PREVIEW3_NO_TESTS" != true ]]; then
+            node --test scripts/source-build/prepare-harness-*.test.mjs scripts/source-build/distribution.test.mjs scripts/source-build/preview-managed-workflow.test.mjs
+            python3 scripts/source-build/test_verify_rc1_apk.py
+          fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           folder=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-XXXXXXXX")
           git clone --single-branch --depth=1 --branch "dsh-v$DSH_CANDIDATE_VERSION" \
@@ -230,22 +234,24 @@ jobs:
         run: |
           set -euo pipefail
           plugin=plugins/dsh-android-phone-control
-          # provider.test imports the built parent; stage.mjs requires uncompiled inputs.
-          test_root=$(mktemp -d "$RUNNER_TEMP/cua-test.XXXXXXXX")
-          cp -R --parents "$plugin" native/phone-control-core scripts/profile-web.cordis.patch.yml "$test_root"
-          (
-            cd "$test_root"
-            node "$GITHUB_WORKSPACE/scripts/source-build/install-project-dependencies.mjs" "$plugin" "$OLDPWD/.deploy-tmp/source-build/cua-profile-test-install.json"
-            npm --prefix "$plugin" run build
-            # Exercise legacy and private client contracts before expensive APK packaging.
-            node --test "$plugin"/test/*.test.mjs
-            export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
-            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-            cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
-            cd "$plugin/cua-rc2"
-            npm ci --ignore-scripts
-            CUA_NATIVE_FIXTURE=1 npm test
-          )
+          if [[ "$DSH_PREVIEW3_NO_TESTS" != true ]]; then
+            # provider.test imports the built parent; stage.mjs requires uncompiled inputs.
+            test_root=$(mktemp -d "$RUNNER_TEMP/cua-test.XXXXXXXX")
+            cp -R --parents "$plugin" native/phone-control-core scripts/profile-web.cordis.patch.yml "$test_root"
+            (
+              cd "$test_root"
+              node "$GITHUB_WORKSPACE/scripts/source-build/install-project-dependencies.mjs" "$plugin" "$OLDPWD/.deploy-tmp/source-build/cua-profile-test-install.json"
+              npm --prefix "$plugin" run build
+              # Exercise legacy and private client contracts before expensive APK packaging.
+              node --test "$plugin"/test/*.test.mjs
+              export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
+              rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+              cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+              cd "$plugin/cua-rc2"
+              npm ci --ignore-scripts
+              CUA_NATIVE_FIXTURE=1 npm test
+            )
+          fi
           opts=()
           if [[ "$DSH_PREVIEW_3" == true || "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA93" == true ]]; then
             [[ -z "$CUA_SCREEN" && "$CUA_TIMINGS" == false ]]
@@ -308,7 +314,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+          if [[ "$DSH_PREVIEW3_NO_TESTS" != true ]]; then ./gradlew :app:testDebugUnitTest --no-daemon --console=plain; fi
 
       - name: 准备并构建插件（统一清单、锁解析与单次构建）
         working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}

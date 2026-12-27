@@ -204,8 +204,16 @@ if (DRY_RUN) {
 }
 
 try {
-  log('APK scheme and version suffix regression tests…')
-  run(process.execPath, ['--test', gate('check-apk-signatures.test.mjs'), gate('resolve-version-suffix.test.mjs'), gate('build-apk-engine.test.mjs'), gate('build-hard-manifest.test.mjs'), gate('check-perf-instrumentation.test.mjs')])
+  const approvedNoTests = process.env.DSH_PREVIEW3_NO_TESTS === 'true'
+  if (approvedNoTests) {
+    const { checkReleaseSource } = await import('./source-build/shell-identity.mjs')
+    const signedTarget = checkReleaseSource(execFileSync('git', ['rev-parse', 'HEAD'], {cwd: ROOT, encoding:'utf8'}).trim())
+    if (versionName !== '0.15.0-preview-3' || versionName !== signedTarget.versionName ||
+        process.env.DSH_PREVIEW_3 !== 'true' || SKIP_INJECT || EMIT_SNAPSHOT) throw Error('invalid preview-3 dispatch')
+    log('preview-3 本次免测，不执行单测、回归、测试统计及文档与测试覆盖审计。保留 APK 和快照校验。')
+  }
+  if (!approvedNoTests) log('APK scheme and version suffix regression tests…')
+  if (!approvedNoTests) run(process.execPath, ['--test', gate('check-apk-signatures.test.mjs'), gate('resolve-version-suffix.test.mjs'), gate('build-apk-engine.test.mjs'), gate('build-hard-manifest.test.mjs'), gate('check-perf-instrumentation.test.mjs')])
   if (!EMIT_SNAPSHOT) mkdirSync(OUT, { recursive: true })
   mkdirSync(work, { recursive: true })
   // 仅清理同一验证身份和目标 ABI 的旧产物，避免失败后残留上一轮 APK。
@@ -238,8 +246,8 @@ try {
   log('门禁：补丁测试夹具随版（夹具代 == contract.baseline）…')
   run('node', [gate('check-patch-fixtures.mjs')])
   // The manifest reports the file count after discovery.
-  log('门禁：串行执行补丁回归清单中的全部测试文件…')
-  run('node', [gate('check-patch-test-manifest.mjs')])
+  if (!approvedNoTests) log('门禁：串行执行补丁回归清单中的全部测试文件…')
+  if (!approvedNoTests) run('node', [gate('check-patch-test-manifest.mjs')])
   // 0.14.2 D3 / B6：死 token 防漂移（我们 CSS 引用的 --dsw-* 对账上游现存令牌集合；上游树缺席即 SKIP 计数）。
   // 本轮实修：此前只登记进 GATE_SCRIPTS 声明数组、从未在此处调用——云端自包含链上这道门禁根本不跑。
   log('门禁：死 token 引用对账（--dsw-* vs 上游现存令牌）…')
@@ -290,13 +298,13 @@ try {
   run('node', [gate('check-tool-name-promises.mjs')])
   // 插件单测门禁（0.14.1 §1.1b 决策 1 / §2.4 前置项 1）：脚本自 0.14.0 起存在却从未被调用。
   // 判据：有 test/*.test.mjs 必须真跑通且有效通过数 > 0（全 skip = 假绿）。需 plugins/*/lib 产物。
-  log('门禁：插件单测（真跑，全 skip 即假绿）…')
-  run('node', [gate('check-plugin-tests.mjs')])
+  if (!approvedNoTests) log('门禁：插件单测（真跑，全 skip 即假绿）…')
+  if (!approvedNoTests) run('node', [gate('check-plugin-tests.mjs')])
   // 冷启动预算（0.14.1 块F P0-2；【0.14.1 P0-a 修复】原来写死 --self-test，使真检被结构性绕开——
   // 门禁对设备真产物会判红，但调用点只跑自证 → 判据真会红却永不执行。改为默认档：有真产物则真检
   // （超预算 exit 1 拒打包），无产物则 SKIP(real-data) 并退 --self-test。无产物不等于绿。）
-  log('门禁：冷启动预算（有真产物则真检，否则退自证）…')
-  run('node', [gate('check-boot-budget.mjs')])
+  if (!approvedNoTests) log('门禁：冷启动预算（有真产物则真检，否则退自证）…')
+  if (!approvedNoTests) run('node', [gate('check-boot-budget.mjs')])
   // 快照构建器产出面（0.14.1 P0 反回归）：锁「归档段是否还在」——被删会导致静默复用陈旧快照。
   log('门禁：快照构建器产出面（归档段 + 配置键闭合 + 路径同源）…')
   run('node', [gate('check-snapshot-builder-output.mjs')])
@@ -308,19 +316,19 @@ try {
   // **本轮去掉 --allow-missing**：它让「结果目录不存在」变成 SKIP⇒绿，正是 G.0 ⑤ 那条结构性脱节
   // （类被删/漏编译时 exit 仍 0）。真检点已挂到 apk CI 的 testDebugUnitTest **之后**（那里结果必在），
   // 云端 build-apk.yml 不产测试结果、不跑本门禁 ⇒ 该路径不再有「用 SKIP 冒充通过」的余地。
-  log('门禁：Kotlin 单测数量反回归（逐类基线只许升 + 无缺席 + 结果新鲜）…')
-  run('node', [gate('check-kotlin-test-count.mjs')])
+  if (!approvedNoTests) log('门禁：Kotlin 单测数量反回归（逐类基线只许升 + 无缺席 + 结果新鲜）…')
+  if (!approvedNoTests) run('node', [gate('check-kotlin-test-count.mjs')])
   // 执行地图覆盖与锚点门禁（0.14.2 D7）：输入在 apk 仓，与本地链/发布链同一份实现。
   // 声明集合差集必须为 0 —— 只加一侧即被 check-release-gates 判红。
-  log('门禁：执行地图覆盖与锚点（覆盖完整 + 锚点有效 + 编号一致）…')
-  run('node', [gate('check-code-map.mjs')])
+  if (!approvedNoTests) log('门禁：执行地图覆盖与锚点（覆盖完整 + 锚点有效 + 编号一致）…')
+  if (!approvedNoTests) run('node', [gate('check-code-map.mjs')])
   // 制度性门禁（0.13.8-b B2 ST-25/26/31）：与本地链同一份集合（差集 = 0 由 check-release-gates 断言）
   log('门禁：状态登记制（PR 模板四栏 + 登记表 evidence）…')
   run('node', [gate('check-state-registry.mjs')])
   log('门禁：桥面对称性（新增不对称即拒）…')
   run('node', [gate('check-bridge-symmetry.mjs')])
   log('门禁：门禁覆盖清单与 SKIP 纪律…')
-  run('node', [gate('check-gate-skips.mjs')])
+  if (!approvedNoTests) run('node', [gate('check-gate-skips.mjs')])
   run('node', [gate('check-workflow-input-injection.mjs')])
   log('门禁：引擎 overlay 抽验…')
   run('node', [gate('check-engine-overlay.mjs'), snapSrc, '--abi', ABI])

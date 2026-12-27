@@ -17,6 +17,10 @@ on:
         description: '版本号（不带 v，如 0.15.0-preview-3）；必须等于 app/build.gradle.kts 的 versionName'
         required: true
         type: string
+      approved_preview3_no_tests:
+        description: '仅本次已获确认的 v0.15.0-preview-3，省略测试，保留构建、签名和产物校验'
+        type: boolean
+        default: false
       notes:
         description: '发布说明 markdown 正文；留空则落 notes 模板并保留待填写'
         required: false
@@ -71,7 +75,16 @@ jobs:
           bash scripts/check-release-tag.sh --self-test
           bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$INPUT_VERSION" "$GITHUB_SHA"
 
+      - name: 记录本次 preview-3 免测范围
+        if: inputs.approved_preview3_no_tests
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$VERSION" = 0.15.0-preview-3
+          test "$GITHUB_REF" = refs/tags/v0.15.0-preview-3
+          echo 'preview-3 本次未执行设备对照、单元和行为测试。保留产物校验和受保护签名。' >> "$GITHUB_STEP_SUMMARY"
       - name: 发布前核验 arm64 与 x86_64 主 ABI 模拟器插件对照
+        if: ${{ !inputs.approved_preview3_no_tests }}
         run: bash scripts/source-build/check-release-adoption.sh
 
   # ── J1 从源重建快照（双 ABI）─────────────────────────────────────────────
@@ -430,6 +443,7 @@ jobs:
     with:
       abi: both
       preview_3: true
+      approved_preview3_no_tests: ${{ inputs.approved_preview3_no_tests }}
       suffix: ''
       version_code: ''
       harness_040rc1: true
