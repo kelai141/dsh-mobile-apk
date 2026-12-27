@@ -311,6 +311,13 @@ html[data-dsh-mobile-form] [data-plugin='dev-phone-control'] .dsh-pc-subhead > s
   background: transparent;
 }
 
+[data-plugin='dev-phone-control'] .dsh-pc-state[data-failure],
+[data-plugin='dev-phone-control'] .dsh-pc-state[data-code='crashed'],
+[data-plugin='dev-phone-control'] .dsh-pc-state[data-code='restricted'] {
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}
+
 @media (max-width: 380px) {
   [data-plugin='dev-phone-control'] .dsh-pc-side {
     max-width: 52%;

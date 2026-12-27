@@ -31,6 +31,7 @@ internal class NativePlatformFacts(
       PhoneControlCua.platform.effectiveScope(ScreenScope.ALL).wire else selected
     val screenScope = ScreenScope.fromWire(scopeWire)
     val screenAccess = !managed || PhoneControlCua.enabled(context)
+    val systemAccess = systemAccessibilityEnabled(context)
     val manager = context.getSystemService(DisplayManager::class.java)
     val screens = JSONObject()
     val displaySupport = JSONObject()
@@ -54,8 +55,11 @@ internal class NativePlatformFacts(
       screens.put(alias, screen)
       // Geometry is used by the Rust policy. Do not even probe an accessibility
       // root outside the user's current scope or while managed control is off.
-      val available = if (!managed || screenAccess && screenScope.allows(alias))
-        execution.supportedOperations(displayId) else emptyList()
+      val available = when {
+        !managed -> execution.supportedOperations(displayId)
+        !screenAccess || systemAccess != true || !screenScope.allows(alias) -> emptyList()
+        else -> managedReaderOperations(execution.supportedOperations(displayId))
+      }
       operations.addAll(available)
       displaySupport.put(displayId.toString(), available.isNotEmpty())
       displayOperations.put(displayId.toString(), JSONArray(available))
@@ -69,7 +73,7 @@ internal class NativePlatformFacts(
     for ((alias, display, allocationId) in allocations) {
       publishDisplay(alias, display, allocationId)
     }
-    val enabled = when (systemAccessibilityEnabled(context)) {
+    val enabled = when (systemAccess) {
       true -> "yes"
       false -> "no"
       null -> "unknown"
@@ -119,7 +123,9 @@ internal class NativePlatformFacts(
         shizukuFacts.put("supportedOps", JSONObject().put("state", "unknown"))
       }
     }
-    if (shizukuFacts.optString("functionalReady") == "yes" && shizukuFacts.optString("granted") == "yes" &&
+    // Managed CUA cannot dispatch legacy display lifecycle operations. A bound shell
+    // alone must not advertise them as model capabilities in the managed profile.
+    if (!managed && shizukuFacts.optString("functionalReady") == "yes" && shizukuFacts.optString("granted") == "yes" &&
       shizukuFacts.optJSONObject("serverUid")?.optString("kind") == "shell2000") {
       val supported = shizukuFacts.optJSONObject("supportedOps")?.optJSONArray("ops") ?: JSONArray()
       for (operation in listOf("vdCreate", "vdDestroy", "vdInfo", "vdLaunch", "vdLaunchApp")) supported.put(operation)

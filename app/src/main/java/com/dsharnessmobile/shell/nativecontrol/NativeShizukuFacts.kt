@@ -361,6 +361,17 @@ internal class NativeShizukuFacts(
       }
     }
 
+  /** Settings only. Age is measured from observation, never from this read. */
+  internal data class VirtualObservation(val bits: Int, val ageMs: Long)
+  fun virtualObservation(displayId: Int, allocationId: Long): VirtualObservation? = synchronized(lock) {
+    val now = clock()
+    val sample = displayBits ?: return@synchronized null
+    val entry = sample.value[displayId] ?: return@synchronized null
+    if (!shellReady(now) || !fresh(sample.atMs, now) || displayId <= 0 || entry.alias != "virtual-1" ||
+      entry.allocationId != allocationId) return@synchronized null
+    VirtualObservation(entry.bits, now - sample.atMs)
+  }
+
   /** 当前连接已实测的屏与它们的 op（诊断/探针用；不刷新 TTL）。 */
   fun measuredDisplayOperations(): Map<Int, List<String>> = synchronized(lock) {
     displayOpsAt(clock())
@@ -528,17 +539,20 @@ internal class NativeShizukuFacts(
 
   internal fun snapshotAt(now: Long, allocations: Map<Int, Pair<String, Long>>? = null): JSONObject = synchronized(lock) {
     val measured = measuredDisplays(now)
-    val perDisplay = displayOpsAt(now).filterKeys { id ->
+    val observed = displayOpsAt(now).filterKeys { id ->
       // A legacy diagnostics sample may expose focused text or coordinates.
       // It cannot establish the managed display-0 tree, node or image evidence.
       when {
         allocations == null -> true
+        !shellReady(now) -> false
         id == 0 -> managedReal != null
         else -> measured[id]?.let { observation ->
           observation.allocationId != null && allocations[id] == (observation.alias to observation.allocationId)
         } == true
       }
     }
+    val perDisplay = if (allocations == null) observed
+      else observed.mapValues { managedReaderOperations(it.value) }.filterValues { it.isNotEmpty() }
     // supportedOps 是各屏可派 op 的并集（Rust 只在缺 displayOperations 时才回落到它）。
     // 列表顺序固定，便于判据与诊断对齐；内容只来自各屏实测，不补默认项。
     val union = JSONArray()

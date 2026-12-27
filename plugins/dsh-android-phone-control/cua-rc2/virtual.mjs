@@ -11,6 +11,12 @@ export const startup = {
   methods: ['getCapabilities', 'getApp', 'listWindows', 'getState', 'screenshot', 'invoke', 'setValue'],
 }
 class Refusal extends Error {}
+class CaptureUnavailable extends Refusal {
+  constructor(screenId, reader) {
+    super('SCREENSHOT_UNAVAILABLE')
+    this.guidance = captureHelp(screenId, reader)
+  }
+}
 function requireFact(value, code = 'UNSUPPORTED') {
   if (!value) throw new Refusal(code)
 }
@@ -19,12 +25,34 @@ function requireFact(value, code = 'UNSUPPORTED') {
 function snapshotRefusal(code) {
   if (code === 'display-window-list-empty') return 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY'
   if (['no-active-window', 'no-window-on-display', 'window-root-unavailable'].includes(code)) return 'ANDROID_TREE_UNAVAILABLE'
-  if (code === 'shizuku-tree-unavailable') return 'ANDROID_READER_UNAVAILABLE'
+  if (['shizuku-tree-unavailable', 'windows-api-failed', 'a11y-offline'].includes(code)) return 'ANDROID_READER_UNAVAILABLE'
+  if (code === 'shizuku-tree-deadline') return 'ANDROID_TREE_TIMEOUT'
+  if (code === 'shizuku-tree-unconfirmed') return 'ANDROID_TREE_UNCONFIRMED'
   if (['screen-not-ready', 'stale-target', 'shizuku-tree-stale', 'shizuku-tree-target-unregistered'].includes(code)) return 'STALE_TARGET'
   if (['session-permission-denied', 'session-permission-revoked'].includes(code)) return 'ANDROID_SESSION_PERMISSION_DENIED'
   return 'ANDROID_REFUSED'
 }
-const captureGuidance = 'The selected reader has not verified screenshot support on this display. Tree access is independent; this does not prove a missing recording permission. No capture was attempted.'
+function captureRefusal(code, reader) {
+  if (['session-permission-denied', 'session-permission-revoked'].includes(code)) return 'ANDROID_SESSION_PERMISSION_DENIED'
+  if (['invalid-display', 'shizuku-frame-target-unregistered', 'stale-target'].includes(code)) return 'STALE_TARGET'
+  if (reader === 'shizuku' && code === 'shizuku-frame-unavailable') return 'ANDROID_VIRTUAL_FRAME_UNAVAILABLE'
+  if (reader === 'a11y') {
+    if (code === 'secure-window') return 'ANDROID_SECURE_WINDOW'
+    if (code === 'capture-throttled') return 'ANDROID_CAPTURE_THROTTLED'
+    if (['capture-unavailable', 'screenshot-unavailable'].includes(code)) return 'ANDROID_CAPTURE_ACCESS_UNAVAILABLE'
+  }
+  return 'ANDROID_REFUSED'
+}
+const virtualMenu = '手机控制 → 虚拟屏设置 → 窗口与应用 / Phone control → Virtual screen settings → Windows and apps'
+const restoreGuidance = '请用户在原生菜单恢复起始页或选择应用，刷新能力后重新选择 virtual-1。 / Ask the user to manually restore the starter or choose an app in the native menu, then refresh capabilities and reselect virtual-1. ' + virtualMenu
+const captureGuidance = '所选通道尚未核实该屏截图能力，不能据此判定缺少录屏授权。本次未截图。 / The selected reader has not verified capture on this display. This does not prove missing recording consent. No capture was attempted.'
+function captureHelp(screenId, reader) {
+  if (screenId !== 'virtual-1') return captureGuidance
+  const step = reader === 'shizuku'
+    ? '检查 Shizuku shell 的截图工具和唯一显示标识。 / Check shell screencap support and a unique SurfaceFlinger token.'
+    : '检查无障碍服务的截图能力。 / Check Accessibility screenshot support.'
+  return captureGuidance + ' ' + step + ' ' + virtualMenu + ' → 检查读树与截图 / Check tree and screenshots'
+}
 const token = value => typeof value === 'string' && /^\d{1,20}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn
 const positive = value => Number.isSafeInteger(value) && value > 0
 
@@ -95,8 +123,13 @@ function target(facts, screenId, onAllocation) {
   // An observed exact, valid allocation resolves a lost *preparation* receipt,
   // independently of whether any connector has a readable window on it.
   if (screenId === 'virtual-1') onAllocation?.(facts, displayId)
-  requireFact(facts.operations.includes('snapshot'), 'ANDROID_TREE_UNAVAILABLE')
   const a11y = facts.channels?.a11y
+  const shell = facts.channels?.shizuku
+  const shellReady = ['installed', 'running', 'granted', 'bound', 'functionalReady'].every(key => shell?.[key] === 'yes') &&
+    shell?.serverUid?.kind === 'shell2000'
+  if (screenId === 'virtual-1' && !facts.operations.includes('snapshot') &&
+      !(a11y?.enabled === 'yes' && a11y.online === 'yes') && !shellReady) throw new Refusal('ANDROID_READER_UNAVAILABLE')
+  requireFact(facts.operations.includes('snapshot'), 'ANDROID_TREE_UNAVAILABLE')
   // The exact display's measured operations, not global connection flags or
   // operation unions from another display, decide its actual native adapter.
   const measured = (ch, op) => ch?.displaySupport?.state === 'known' &&
@@ -105,7 +138,6 @@ function target(facts, screenId, onAllocation) {
     Array.isArray(ch.displayOperations?.[displayId]) && ch.displayOperations[displayId].includes(op) &&
     facts.operations.includes(op)
   const accessibility = a11y?.enabled === 'yes' && a11y.online === 'yes' && measured(a11y, 'snapshot')
-  const shell = facts.channels?.shizuku
   // Match the existing Rust A11yPreferred decision: an explicitly unsupported
   // reader on this display may yield to measured Shizuku, but unknown facts
   // must never silently fall back to another backend or display.
@@ -115,9 +147,7 @@ function target(facts, screenId, onAllocation) {
       !a11y.displayOperations[displayId].includes('snapshot')) ||
     (a11y?.supportedOps?.state === 'known' && Array.isArray(a11y.supportedOps.ops) &&
       !a11y.supportedOps.ops.includes('snapshot'))
-  const shellTree = a11yNo &&
-    ['installed', 'running', 'granted', 'bound', 'functionalReady'].every(key => shell?.[key] === 'yes') &&
-    shell?.serverUid?.kind === 'shell2000' && measured(shell, 'snapshot')
+  const shellTree = a11yNo && shellReady && measured(shell, 'snapshot')
   requireFact(accessibility || shellTree, 'ANDROID_READER_UNAVAILABLE')
   // Managed shell facts publish exact-allocation node (bit4) and capture
   // (bit8) probes, never infer node support from coordinates/focused text.
@@ -240,6 +270,11 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
         return target(facts, request.screenId, (verified, displayId) => {
           const generation = verified.screens.find(row => row?.screenId === request.screenId).generation
           const allocation = JSON.stringify([verified.epoch, generation, displayId])
+          // The post-capture sample may describe a replacement with no reader.
+          // Reject the new allocation before inspecting its channel properties.
+          const expected = request.captured
+          requireFact(!expected || expected.epoch === verified.epoch && expected.generation === generation &&
+            expected.displayId === displayId, 'STALE_TARGET')
           requireFact(!resuming || resuming === allocation, 'STALE_TARGET')
           uncertain.delete(session)
           pendingStarter = starterToken(verified.cuaStarterPending, displayId)
@@ -324,7 +359,9 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
               ? 'No readable window was verified on the real screen. Check the selected Android screen and connector.'
               : error.message === 'ANDROID_VIRTUAL_SCREEN_MISSING'
                 ? 'Select getApp("virtual-1") to prepare the virtual display, or getApp("real") only if the real screen is intended.'
-                : 'No readable window was verified on virtual-1; this does not prove the display is empty. Check the connector or manually open Phone Control > Virtual Screen Settings > Open test page, then select virtual-1 again.'}}
+                : error.message === 'ANDROID_READER_UNAVAILABLE'
+                  ? '未核实此屏的读取通道。检查无障碍绑定或已授权的 Shizuku shell，刷新状态。 / No verified reader. Check Accessibility binding or the authorized Shizuku shell, then refresh. This does not establish an empty screen.'
+                  : '无法确认 virtual-1 是否为空。 / No readable window was verified on virtual-1. ' + restoreGuidance}}
       }
       throw error
     }
@@ -336,7 +373,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       policyIdentity = permission?.identity
       return { permissions: { accessibility: current.reader === 'a11y', screenRecording: current.recording }, sessionLocked: null,
         ...(permission ? {android:{screenId, scope, screens:managedScreens(scope), reader:current.reader, treeRead:true, nodeClick:current.invoke,
-          nodeText:current.setValue, screenRecording:current.recording, ...(current.recording ? {} : {screenshotGuidance:captureGuidance}), sessionMode:permission.mode,
+          nodeText:current.setValue, screenRecording:current.recording, ...(current.recording ? {} : {screenshotGuidance:captureHelp(screenId, current.reader)}), sessionMode:permission.mode,
           actionApprovalRequired:permission.mode === 'read-only'}} : {}) }
     }
     // Managed direct select is its own verified handshake; official CUA still
@@ -379,11 +416,12 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
         },
       } : {}), invalidateOnPreflightLoss: invalidate, ...(op === 'click' && trace ? { trace } : {}) }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
-      if (op === 'screenshot' && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
-      if (permission && screenId === 'virtual-1' && op === 'snapshot' && result.screenId === screenId &&
-          result.ok === false && result.executed === 'no' && !result.replayed) {
-        const code = snapshotRefusal(result.code)
-        if (code === 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY') {
+      if (op === 'screenshot' && result.executed === 'yes' && !result.replayed && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
+      if (permission && screenId === 'virtual-1' && (op === 'snapshot' || op === 'screenshot') &&
+          result.screenId === screenId && result.ok === false && result.executed === 'no' && !result.replayed) {
+        const code = op === 'snapshot' ? snapshotRefusal(result.code) : captureRefusal(result.code, current.reader)
+        if (code === 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY' ||
+            op === 'screenshot' && !['ANDROID_REFUSED', 'STALE_TARGET', 'ANDROID_SESSION_PERMISSION_DENIED'].includes(code)) {
           // A refusal carries only the alias. Check the allocation once, without
           // preparing a screen or requiring a reader after its last window closed.
           signal.throwIfAborted()
@@ -401,6 +439,10 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
             throw new Refusal('STALE_TARGET')
           }
         }
+        // A closed window cannot regain its old handle if the user supplies a new
+        // one between two samples of the same display allocation.
+        if (['ANDROID_VIRTUAL_WINDOW_LIST_EMPTY', 'STALE_TARGET', 'ANDROID_SESSION_PERMISSION_DENIED'].includes(code) &&
+            handle === params.appHandle && lease === identity) invalidate()
         throw new Refusal(code)
       }
       requireFact(result.ok === true && result.executed === 'yes' && result.screenId === screenId,
@@ -408,10 +450,10 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       return result
     }
     if (method === 'screenshot') {
-      requireFact(current.recording, 'SCREENSHOT_UNAVAILABLE')
+      if (!current.recording) throw new CaptureUnavailable(screenId, current.reader)
       const result = await execute('screenshot', { format: 'png' })
       signal.throwIfAborted()
-      const after = await readTarget(call, signal, request)
+      const after = await readTarget(call, signal, { ...request, captured: current })
       signal.throwIfAborted()
       requireFact(owner().session === session && lease === JSON.stringify([screenId, after, permission?.identity]), 'STALE_TARGET')
       return screenshot(result, current, screenId, handle, windows[0].bounds)
@@ -453,7 +495,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
   }
 }
 
-// RC2 emits one JSONL frame per write. No subprocess or shared transport.
+// The official provider emits one JSONL frame per write. No subprocess or shared transport.
 export function channel(screenId, bridge, owner) {
   const { agent, session } = owner()
   const dispatch = sessionDispatcher(screenId, bridge, owner)
@@ -481,20 +523,30 @@ export function channel(screenId, bridge, owner) {
     }).then(result => reply({ result }), error => reply({ error: {
       code: error instanceof Refusal ? error.message : 'OUTCOME_UNKNOWN',
       message: ({
-        ANDROID_SESSION_PERMISSION_DENIED: 'The live DSH session or its permission changed or is unavailable. Check the current session permission mode.',
-        ANDROID_SCOPE_UNAVAILABLE: 'This screen is outside the current Android phone-control scope. Check the selected scope and obtain a fresh handle. Never switch screens automatically.',
+        ANDROID_SESSION_PERMISSION_DENIED: '会话授权已变化或不可用，请核实当前权限。 / The live DSH session or its permission changed or is unavailable. Check the current session permission mode.',
+        ANDROID_SCOPE_UNAVAILABLE: '当前范围不含所选屏幕，请检查授权。 / This screen is outside the current Android phone-control scope. Check the selected scope and obtain a fresh handle. Never switch screens automatically.',
         ANDROID_REAL_SCREEN_MISSING: 'The real Android screen is unavailable. No virtual screen was used.',
         ANDROID_VIRTUAL_SCREEN_MISSING: 'The authorized virtual-1 display has not been allocated or has disappeared.',
         ANDROID_VIRTUAL_PREPARATION_UNKNOWN: 'Virtual-screen preparation was not confirmed. Refresh the actual status in Phone Control > Virtual Display Settings. If the existing virtual-1 is empty, the user can manually open its test page. Do not retry the unknown allocation or replay any action.',
         ANDROID_VIRTUAL_PREPARATION_REFUSED: 'Android refused to prepare the virtual screen. Verify phone control and an authorized connector.',
         ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE: 'Android did not permit the starter window on this owned virtual display. Check the virtual-screen settings; there is no real-screen fallback.',
         ANDROID_VIRTUAL_STARTER_NOT_SHOWN: 'The virtual display may exist but the starter window was not shown. Check the virtual-screen settings; only a newly verified pending allocation can resume.',
-        SCREENSHOT_UNAVAILABLE: captureGuidance,
-        ANDROID_VIRTUAL_WINDOW_LIST_EMPTY: 'Android reported zero accessibility windows on this virtual display. To provide a window on the same virtual-1, manually open Phone Control > Virtual Screen Settings > Open test page, then get a fresh handle. No app was opened automatically.',
-        STALE_TARGET: 'The selected target or its binding changed. Refresh capabilities and select the same intended screen again; do not replay actions.',
-        ANDROID_TREE_UNAVAILABLE: 'No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
-        ANDROID_READER_UNAVAILABLE: 'Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',
-        ANDROID_BRIDGE_UNAVAILABLE: 'The Android private native bridge did not return current capabilities.',
+        SCREENSHOT_UNAVAILABLE: error instanceof CaptureUnavailable ? error.guidance : captureGuidance,
+        ANDROID_IMAGE_INVALID: '截图数据或目标校验未通过，已丢弃。请核对目标屏和句柄。 / Image or target verification failed. Frame discarded. Check the display and handle.',
+        ANDROID_IMAGE_TOO_LARGE: '截图超过传输限制。请检查目标屏分辨率，勿自动重试。 / Capture exceeds the transfer limit. Check display resolution. Do not retry automatically.',
+        HANDSHAKE_REQUIRED: '当前没有有效的选屏句柄。请刷新能力并明确重新选择原目标屏。 / No active handle. Refresh capabilities and explicitly reselect the intended screen.',
+        OUTCOME_UNKNOWN: '操作结果未知。请核对目标屏，勿重放。 / Outcome unknown. Check the target display without replaying the operation.',
+        ANDROID_VIRTUAL_WINDOW_LIST_EMPTY: '本次系统返回空窗口列表。 / Android reported zero accessibility windows on this virtual display. ' + restoreGuidance,
+        ANDROID_TREE_TIMEOUT: '读树超时，无法确认窗口状态。 / Tree read timed out. Refresh channel status. No empty window list was confirmed.',
+        ANDROID_TREE_UNCONFIRMED: '未收到可核实的读树结果。 / No verified tree reply. Check channel health. Do not replay actions.',
+        ANDROID_VIRTUAL_FRAME_UNAVAILABLE: 'Shizuku 未返回目标屏图像。请检查显示标识和通道。 / No Shizuku frame was returned. Check capture prerequisites in ' + virtualMenu,
+        ANDROID_SECURE_WINDOW: '系统禁止截取受保护窗口。 / Android blocked capture of a secure window. Do not bypass this restriction.',
+        ANDROID_CAPTURE_THROTTLED: '系统限制了截图频率。 / Android rate-limited capture. Do not retry automatically.',
+        ANDROID_CAPTURE_ACCESS_UNAVAILABLE: '请核实无障碍服务的截图权限。 / Check Accessibility screenshot access for this display.',
+        STALE_TARGET: '目标或绑定已变化，请重新选屏，勿重放操作。 / The selected target or its binding changed. Refresh capabilities and select the same intended screen again; do not replay actions.',
+        ANDROID_TREE_UNAVAILABLE: '未核实可读窗口，请检查目标屏和通道。 / No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
+        ANDROID_READER_UNAVAILABLE: '读取通道未就绪，请核实连接状态。 / Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',
+        ANDROID_BRIDGE_UNAVAILABLE: '未能读取最新能力，请检查原生连接。 / The Android private native bridge did not return current capabilities.',
         ANDROID_ACTION_APPROVAL_DENIED: 'The read-only session requires official approval for this one external node edit. No action was dispatched; do not repeat automatically.',
       })[error instanceof Refusal ? error.message : 'OUTCOME_UNKNOWN'] ??
         'The authorized Android target, handle or operation is unavailable. Refresh state; never replay actions.',
