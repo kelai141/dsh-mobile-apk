@@ -1618,3 +1618,36 @@ fn app_web_refs_belong_to_the_dom_and_do_not_require_an_android_tree() {
         "operation":"webAction","callId":"bad-ref","args":{"action":"click","ref":"r1"}}));
     assert_eq!(wrong["code"], "invalid-web-action");
 }
+
+#[test]
+fn discarded_web_read_allows_a_fresh_observation_but_a_lost_action_stays_unknown() {
+    for (op, args, executed, expected) in [
+        ("webSnapshot", json!({}), "no", "prepared"),
+        ("webSnapshot", json!({}), "yes", "prepared"),
+        ("webAction", json!({"action":"click", "ref":"wabc123_1"}), "unknown", "operation-unknown"),
+    ] {
+        let mut core = controller();
+        let publish = |state: &str| {
+            let mut input = facts("all", 0, "no");
+            input["facts"]["webViewHost"] = json!(state);
+            input
+        };
+        let request = |id: &str| json!({"protocolVersion":1,"kind":"prepare","epoch":"900",
+            "callId":id,"operation":op,"args":args});
+        assert_eq!(call(&mut core, publish("foreground-document"))["ok"], true);
+        assert_eq!(call(&mut core, request("first"))["code"], "prepared");
+        for kind in ["commit", "validateDispatch"] {
+            let reply = call(&mut core, json!({"protocolVersion":1, "kind":kind, "callId":"first"}));
+            assert_eq!(reply["dispatch"], "permitted", "{reply}");
+        }
+        assert_eq!(call(&mut core, publish("background"))["ok"], true);
+        let receipt = call(&mut core, json!({"protocolVersion":1,"kind":"settle","callId":"first",
+            "receipt":{"ok":false,"code":"webview-document-unavailable","executed":executed,"screenId":null}}));
+        assert_eq!(receipt["code"], "webview-document-unavailable", "{receipt}");
+        assert_eq!(receipt["ok"], false);
+        assert!(receipt.get("data").is_none());
+        assert_eq!(call(&mut core, publish("foreground-document"))["ok"], true);
+        let next = call(&mut core, request("second"));
+        assert_eq!(next["code"], expected, "{next}");
+    }
+}

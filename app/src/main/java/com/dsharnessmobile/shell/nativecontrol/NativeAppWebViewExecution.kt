@@ -62,11 +62,11 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
         submitted = true
         web.evaluateJavascript(script) { raw ->
           if (result.isDone) return@evaluateJavascript
-          // The same WebView and URL can now belong to a different document. Never hand an
-          // old result to the replacement. JS was submitted; no safe retry or success inference.
+          // Discard the old payload. A completed read can settle as failed, allowing a fresh
+          // observation. An action may have changed the page and must remain indeterminate.
           if (web !== MainActivity.webViewRef || (web.context as? MainActivity)?.pageUiActive != true ||
             MainActivity.legacyWebDocumentTicket() !== requestedDocument) {
-            result.complete(failure("webview-document-unavailable", "unknown")); return@evaluateJavascript
+            result.complete(failure("webview-document-unavailable", if (snapshot) "yes" else "unknown")); return@evaluateJavascript
           }
           val value = runCatching {
             val decoded = if (raw.startsWith("\"")) JSONTokener(raw).nextValue() as? String else raw

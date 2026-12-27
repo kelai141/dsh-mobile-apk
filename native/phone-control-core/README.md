@@ -485,3 +485,5 @@ cargo +stable-x86_64-pc-windows-gnu test --offline --manifest-path native/phone-
 只有当前 Activity 正在前台展示已提交的引擎文档，`operations` 才列出
 `webSnapshot` / `webAction`。旧宿主省略该事实时为 `unknown`，仍能看到候选路由。
 这不会改变访问范围、安卓屏幕能力或 shell；操作派发前仍要重新检查，不会为探活执行 JS。
+
+文档已切换时丢弃旧页面结果。尚未提交的读取记为 `executed=no`，已有回调的快照读取以 `ok=false, executed=yes` 结算，允许在新文档前台重新观察。已提交但未能确认的页面动作保持 `unknown`，继续阻止相同请求重放。

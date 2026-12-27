@@ -44,10 +44,10 @@ test('shared DOM calls compare their original ticket before visual submission an
   const gate = source.indexOf('if (!authorize())', visual)
   const submitted = source.indexOf('web.evaluateJavascript(script)', gate)
   const delivery = source.indexOf(guard, submitted)
-  const unknown = source.indexOf('failure("webview-document-unavailable", "unknown")', delivery)
-  const receipt = source.indexOf('JSONObject(decoded)', unknown)
+  const lost = source.indexOf('failure("webview-document-unavailable", if (snapshot) "yes" else "unknown")', delivery)
+  const receipt = source.indexOf('JSONObject(decoded)', lost)
   assert.ok(first >= 0 && first < beforePaint && beforePaint < visual && visual < gate &&
-    gate < submitted && submitted < delivery && delivery < unknown && unknown < receipt)
+    gate < submitted && submitted < delivery && delivery < lost && lost < receipt)
   assert.match(source.slice(visual, gate), /onComplete\(requestId: Long\) = dispatch\(web\)/)
 })
 
