@@ -80,6 +80,30 @@ fn capability_snapshot_distinguishes_fallback_from_an_online_accessibility_servi
 }
 
 #[test]
+fn shared_web_operations_require_an_observed_foreground_document_not_merely_a_plan() {
+    let mut core = controller();
+    let mut input = facts("virtual-only", 0, "no");
+    input["facts"]["shizuku"] = json!({"installed":"yes","running":"yes","granted":"yes",
+        "bound":"yes","functionalReady":"yes","serverUid":{"kind":"shell2000"},
+        "supportedOps":{"state":"known","ops":["shExec"]}});
+    let mut revision = None;
+    for state in [None, Some("foreground-document"), Some("background"),
+            Some("document-unavailable"), Some("host-unavailable"), Some("foreground-document")] {
+        if let Some(s) = state { input["facts"]["webViewHost"] = json!(s); }
+        assert_eq!(call(&mut core, input.clone())["ok"], true);
+        let caps = call(&mut core, json!({"protocolVersion":1, "kind":"capabilities"}));
+        assert_eq!(caps["availability"]["webViewHost"], state.unwrap_or("unknown"));
+        let ops = caps["operations"].as_array().unwrap();
+        for op in ["webSnapshot", "webAction"] {
+            assert_eq!(ops.contains(&json!(op)), state == Some("foreground-document"));
+            assert_eq!(caps["availability"]["plannedBackends"][op], json!(["webViewHost"]));
+        }
+        assert!(ops.contains(&json!("shExec")));
+        assert_eq!(revision.get_or_insert(caps["revision"].clone()), &caps["revision"]);
+    }
+}
+
+#[test]
 fn capacity_error_reports_only_phase_and_operation_totals() {
     let mut core = controller();
     publish_default(&mut core);

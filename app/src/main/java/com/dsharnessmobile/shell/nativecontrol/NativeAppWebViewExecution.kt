@@ -33,7 +33,7 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
       if (web == null || (web.context as? MainActivity)?.pageUiActive != true) {
         result.complete(failure("webview-unavailable", "no")); return
       }
-      if (!MainActivity.webFrameCommitted || (expected != null && web !== expected)) {
+      if (MainActivity.legacyWebDocumentState() != "foreground-document" || (expected != null && web !== expected)) {
         result.complete(failure("webview-document-unavailable", "no")); return
       }
       // Wait for the renderer without submitting a DOM operation. A busy
@@ -62,7 +62,7 @@ internal object NativeAppWebViewExecution : NativeControlDispatcher.Platform {
           // A late callback must not disclose the previous Activity's DOM or refs.
           if (plan.optString("operation") == "webSnapshot" &&
             (web !== MainActivity.webViewRef || (web.context as? MainActivity)?.pageUiActive != true ||
-              !MainActivity.webFrameCommitted)) {
+              MainActivity.legacyWebDocumentState() != "foreground-document")) {
             result.complete(failure("webview-document-unavailable", "yes")); return@evaluateJavascript
           }
           val value = runCatching {

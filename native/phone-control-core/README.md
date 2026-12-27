@@ -477,3 +477,11 @@ cargo +stable-x86_64-pc-windows-gnu test --offline --manifest-path native/phone-
 不合法的回执保留 `invalid-receipt` 和 `executed: unknown`。原生 detail 使用固定的
 `receipt-*` 原因码；工具层的 reason 和 detail 分别给出原因码和本地解释，不转发
 原始解析错误、页面内容或平台 diagnostic。不要将未知结果视为未执行。
+
+### 共享 WebView：候选路由与当前可用性
+
+`capabilities.availability.plannedBackends` 是策略候选，不是调用许可。
+`availability.webViewHost` 只发布前台文档的离散状态，不包含 URL 或页面内容。
+只有当前 Activity 正在前台展示已提交的引擎文档，`operations` 才列出
+`webSnapshot` / `webAction`。旧宿主省略该事实时为 `unknown`，仍能看到候选路由。
+这不会改变访问范围、安卓屏幕能力或 shell；操作派发前仍要重新检查，不会为探活执行 JS。

@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
   /** 跨类 ::isInitialized 形式（EngineStartFlow 监控/冻结看门狗用；语义等价原 lambda 内检查）。 */
   internal val pageRecovery = ForegroundPageRecoveryPolicy()
+  internal val legacyWebDocument = LegacyWebDocumentPresence()
   private var pendingWebPresentation = false
   /**
    * 非前台期间收到插件装配失败契约行时挂起的前台呈现（CONTRACT §4），由 [onResume] 消费。
@@ -318,6 +319,15 @@ class MainActivity : ComponentActivity() {
      */
     @Volatile
     internal var webViewRef: WebView? = null
+    @Volatile private var legacyWebOwner: java.lang.ref.WeakReference<MainActivity>? = null
+
+    /** Socket threads only read published mirrors; never query WebView or wait for its UI thread. */
+    internal fun legacyWebDocumentState(): String {
+      val owner = legacyWebOwner?.get() ?: return "host-unavailable"
+      val state = owner.legacyWebDocument.state(owner.pageRecovery.foreground,
+        owner.pageRecovery.rendererGone || owner.enginePageFailed)
+      return if (owner.webView === webViewRef) state else "host-unavailable"
+    }
 
     /** Actual Chromium version parsed from the main WebView UA; empty means unknown. */
     @Volatile
@@ -767,6 +777,7 @@ class MainActivity : ComponentActivity() {
       setBackgroundColor(MAIN_WEBVIEW_BACKGROUND)
     }
     webViewRef = webView
+    legacyWebOwner = java.lang.ref.WeakReference(this)
     root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     guideView = guideRenderer.buildGuideView()
     guideRenderer.management.restore(savedInstanceState?.getString("dsh.guide-page"))
@@ -1607,6 +1618,7 @@ class MainActivity : ComponentActivity() {
           if (!request.isForMainFrame || view !== webView) return false
           if (engineDocument.isFragmentNavigation(view.url, url)) return false
           if (!engineDocument.matches(targetEngine, EngineEndpoint.confirmedGeneration)) return true
+          legacyWebDocument.committed = false
           trustedTopFrameUrl = url
           view.loadUrl(url)
           engineDocument.navigated(targetEngine)
@@ -1713,7 +1725,10 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
-        if (view === webView) photoDocumentFinished = false
+        if (view === webView) {
+          legacyWebDocument.committed = false
+          photoDocumentFinished = false
+        }
         dirPickerController.onDocumentChanged()
         attachmentDownloads?.reset()
         clearWebViewHint()
@@ -1734,6 +1749,8 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageCommitVisible(view: WebView, url: String?) {
         super.onPageCommitVisible(view, url)
+        if (view === webView) legacyWebDocument.committed =
+          url == trustedTopFrameUrl && isEngineSource(url ?: "") && !enginePageFailed
         if (isEngineSource(url ?: "")) {
           webFrameCommitted = true
           onWebFrameCommitted()
@@ -2223,6 +2240,7 @@ class MainActivity : ComponentActivity() {
   internal fun revealWebView() {
     val wv = webView
     wv.visibility = View.VISIBLE
+    legacyWebDocument.presented = true
     if (webFrameCommitted) {
       webRevealPending = false
       wv.alpha = 1f

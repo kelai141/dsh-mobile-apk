@@ -11,6 +11,7 @@ import com.dsharnessmobile.shell.VdisplayController
 import com.dsharnessmobile.shell.RootGrant
 import com.dsharnessmobile.shell.PhoneControlCua
 import com.dsharnessmobile.shell.ScreenScope
+import com.dsharnessmobile.shell.MainActivity
 import com.dsharnessmobile.shell.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -125,6 +126,7 @@ internal class NativePlatformFacts(
       shizukuFacts.put("supportedOps", JSONObject().put("state", "known").put("ops", supported))
     }
     return JSONObject().put("scope", scopeWire).put("observedAtMs", System.currentTimeMillis())
+      .put("webViewHost", MainActivity.legacyWebDocumentState())
       .put("screens", screens)
       .put("a11y", JSONObject().put("enabled", enabled).put("online", online)
         .put("supportedOps", JSONObject().put("state", "known").put("ops", JSONArray(operations.toList())))

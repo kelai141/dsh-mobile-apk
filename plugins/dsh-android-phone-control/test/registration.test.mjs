@@ -88,10 +88,11 @@ test('status shows candidate routes and counts without attaching native diagnost
   const ledger = { count: 3, limit: 512, retireCompleted: true, byPhase: { unknown: 1, prepared: 2 },
     byOperation: { shExec: 2, private: 1 }, command: 'private' }
   h.bridge.nativeControlCapabilities = async () => ({ ok: true, code: 'capabilities', ledger,
-    availability: { kind: 'policy-snapshot', observedAtMs: 123,
+    availability: { kind: 'policy-snapshot', observedAtMs: 123, webViewHost: 'background',
       plannedBackends: { snapshot: ['shizuku', 'private'], private: ['shizuku'] } } })
   const { diagnostics } = await h.execute('android_privilege_status', {})
   assert.deepEqual(diagnostics.plannedBackends, { snapshot: ['shizuku'] })
+  assert.equal(diagnostics.webViewHost, 'background')
   assert.equal(diagnostics.ledger.byOperation.shExec, 2)
   assert.equal(diagnostics.ledger.other, 1)
   assert.ok(!JSON.stringify(diagnostics).includes('private'))
