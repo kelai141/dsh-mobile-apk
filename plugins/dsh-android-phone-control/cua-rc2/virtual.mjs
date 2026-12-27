@@ -69,7 +69,7 @@ function managedScreens(scope) {
   }
 }
 
-function target(facts, screenId, onAllocation) {
+function targetScreen(facts, screenId) {
   if (facts.ok !== true) {
     requireFact(!['session-permission-denied', 'session-permission-revoked'].includes(facts.code),
       'ANDROID_SESSION_PERMISSION_DENIED')
@@ -87,6 +87,11 @@ function target(facts, screenId, onAllocation) {
     !facts.screens.some(row => row !== rows[0] && row?.displayId === displayId) &&
     positive(width) && positive(height) && token(generation) &&
     Number.isInteger(rotation) && rotation >= 0 && rotation <= 3, 'ANDROID_TARGET_UNAVAILABLE')
+  return rows[0]
+}
+
+function target(facts, screenId, onAllocation) {
+  const { displayId, width, height, generation, rotation } = targetScreen(facts, screenId)
   // An observed exact, valid allocation resolves a lost *preparation* receipt,
   // independently of whether any connector has a readable window on it.
   if (screenId === 'virtual-1') onAllocation?.(facts, displayId)
@@ -375,9 +380,31 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       } : {}), invalidateOnPreflightLoss: invalidate, ...(op === 'click' && trace ? { trace } : {}) }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'screenshot' && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
+      if (permission && screenId === 'virtual-1' && op === 'snapshot' && result.screenId === screenId &&
+          result.ok === false && result.executed === 'no' && !result.replayed) {
+        const code = snapshotRefusal(result.code)
+        if (code === 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY') {
+          // A refusal carries only the alias. Check the allocation once, without
+          // preparing a screen or requiring a reader after its last window closed.
+          signal.throwIfAborted()
+          try {
+            const facts = await bridge.nativeControlCapabilities(session, signal, permission.permit)
+            signal.throwIfAborted()
+            const row = targetScreen(facts, screenId)
+            requireFact(owner().session === session && handle === params.appHandle && lease === identity &&
+              facts.scope === scope && facts.epoch === current.epoch && row.generation === current.generation &&
+              row.displayId === current.displayId, 'STALE_TARGET')
+          } catch (error) {
+            if (!signal.aborted && handle === params.appHandle) invalidate()
+            if (signal.aborted || error instanceof Refusal && ['ANDROID_SESSION_PERMISSION_DENIED',
+              'ANDROID_BRIDGE_UNAVAILABLE', 'ANDROID_SCOPE_UNAVAILABLE'].includes(error.message)) throw error
+            throw new Refusal('STALE_TARGET')
+          }
+        }
+        throw new Refusal(code)
+      }
       requireFact(result.ok === true && result.executed === 'yes' && result.screenId === screenId,
-        result.executed === 'no' ? (permission && screenId === 'virtual-1' && op === 'snapshot' && result.screenId === screenId && result.ok === false && !result.replayed
-          ? snapshotRefusal(result.code) : 'ANDROID_REFUSED') : 'OUTCOME_UNKNOWN')
+        result.executed === 'no' ? 'ANDROID_REFUSED' : 'OUTCOME_UNKNOWN')
       return result
     }
     if (method === 'screenshot') {
