@@ -14,6 +14,17 @@ class Refusal extends Error {}
 function requireFact(value, code = 'UNSUPPORTED') {
   if (!value) throw new Refusal(code)
 }
+// Only static, recognized receipt codes may cross the model boundary. Never
+// infer an empty screen from no-active-window, an absent capability or timeout.
+function snapshotRefusal(code, screenId) {
+  if (code === 'display-window-list-empty' && screenId === 'virtual-1') return 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY'
+  if (['no-active-window', 'no-window-on-display', 'window-root-unavailable'].includes(code)) return 'ANDROID_TREE_UNAVAILABLE'
+  if (code === 'shizuku-tree-unavailable') return 'ANDROID_READER_UNAVAILABLE'
+  if (['screen-not-ready', 'stale-target', 'shizuku-tree-stale', 'shizuku-tree-target-unregistered'].includes(code)) return 'STALE_TARGET'
+  if (['session-permission-denied', 'session-permission-revoked'].includes(code)) return 'ANDROID_SESSION_PERMISSION_DENIED'
+  return 'ANDROID_REFUSED'
+}
+const captureGuidance = 'The selected reader has not verified screenshot support on this display. Tree access is independent; this does not prove a missing recording permission. No capture was attempted.'
 const token = value => typeof value === 'string' && /^\d{1,20}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn
 const positive = value => Number.isSafeInteger(value) && value > 0
 
@@ -308,7 +319,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
               ? 'No readable window was verified on the real screen. Check the selected Android screen and connector.'
               : error.message === 'ANDROID_VIRTUAL_SCREEN_MISSING'
                 ? 'Select getApp("virtual-1") to prepare the virtual display, or getApp("real") only if the real screen is intended.'
-                : 'No verified readable window on virtual-1 yet. Refresh getCapabilities once if the display is still initializing; otherwise check the connector state and open the virtual-display test page or another authorized app manually.'}}
+                : 'No readable window was verified on virtual-1; this does not prove the display is empty. Check the connector or manually open Phone Control > Virtual Screen Settings > Open test page, then select virtual-1 again.'}}
       }
       throw error
     }
@@ -320,7 +331,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       policyIdentity = permission?.identity
       return { permissions: { accessibility: current.reader === 'a11y', screenRecording: current.recording }, sessionLocked: null,
         ...(permission ? {android:{screenId, scope, screens:managedScreens(scope), reader:current.reader, treeRead:true, nodeClick:current.invoke,
-          nodeText:current.setValue, screenRecording:current.recording, sessionMode:permission.mode,
+          nodeText:current.setValue, screenRecording:current.recording, ...(current.recording ? {} : {screenshotGuidance:captureGuidance}), sessionMode:permission.mode,
           actionApprovalRequired:permission.mode === 'read-only'}} : {}) }
     }
     // Managed direct select is its own verified handshake; official CUA still
@@ -365,7 +376,8 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'screenshot' && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
       requireFact(result.ok === true && result.executed === 'yes' && result.screenId === screenId,
-        result.executed === 'no' ? 'ANDROID_REFUSED' : 'OUTCOME_UNKNOWN')
+        result.executed === 'no' ? (permission && screenId === 'virtual-1' && op === 'snapshot' && result.ok === false && !result.replayed
+          ? snapshotRefusal(result.code, result.screenId === screenId ? screenId : null) : 'ANDROID_REFUSED') : 'OUTCOME_UNKNOWN')
       return result
     }
     if (method === 'screenshot') {
@@ -450,6 +462,9 @@ export function channel(screenId, bridge, owner) {
         ANDROID_VIRTUAL_PREPARATION_REFUSED: 'Android refused to prepare the virtual screen. Verify phone control and an authorized connector.',
         ANDROID_VIRTUAL_PRESENTATION_UNAVAILABLE: 'Android did not permit the starter window on this owned virtual display. Check the virtual-screen settings; there is no real-screen fallback.',
         ANDROID_VIRTUAL_STARTER_NOT_SHOWN: 'The virtual display may exist but the starter window was not shown. Check the virtual-screen settings; only a newly verified pending allocation can resume.',
+        SCREENSHOT_UNAVAILABLE: captureGuidance,
+        ANDROID_VIRTUAL_WINDOW_LIST_EMPTY: 'Android reported zero accessibility windows on this virtual display. To provide a window on the same virtual-1, manually open Phone Control > Virtual Screen Settings > Open test page, then get a fresh handle. No app was opened automatically.',
+        STALE_TARGET: 'The selected target or its binding changed. Refresh capabilities and select the same intended screen again; do not replay actions.',
         ANDROID_TREE_UNAVAILABLE: 'No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
         ANDROID_READER_UNAVAILABLE: 'Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',
         ANDROID_BRIDGE_UNAVAILABLE: 'The Android private native bridge did not return current capabilities.',
