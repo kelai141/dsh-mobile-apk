@@ -195,7 +195,8 @@ function upstreamIdentity() {
   if (!existsSync(pkgPath)) return null
   const describe = gitInUpstream(['describe', '--tags'])
   const commit = gitInUpstream(['rev-parse', 'HEAD'])
-  return { rootVersion: JSON.parse(readFileSync(pkgPath, 'utf8')).version, describe, commit }
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  return { rootVersion: pkg.version, packageManager: pkg.packageManager, enginesNode: pkg.engines?.node, describe, commit }
 }
 
 console.log('== 0. 上游树身份（上游面判据读的是哪一棵树；G-9） ==')
@@ -211,6 +212,9 @@ if (up === undefined) {
         + '：§1/§3/§4b 正在拿一棵别的版本的树当基线判（追版时先切树再改 baseline，两步必须同时发生）')
     } else ok('上游树根包 version == baseline（' + id.rootVersion + '）')
     if (up.rootVersion !== contract.baseline) fail('contract.upstream.rootVersion=' + up.rootVersion + ' ≠ contract.baseline=' + contract.baseline + '（登记表内部自相矛盾）')
+    for (const field of ['packageManager', 'enginesNode']) {
+      if (!id[field] || id[field] !== up[field]) fail('上游工具链不符: ' + field + ' 期望 ' + up[field] + ' 实得 ' + id[field])
+    }
     if (id.commit === null || id.describe === null) {
       skip('git 不可读（不是 checkout 或 git 不在 PATH）—— 无法核对上游树 commit/describe')
     } else {
@@ -541,49 +545,85 @@ const uncovered = pluginManifest.dirs.filter(d => !insertedRepos.has(d))
 if (uncovered.length > 0) fail('注入集未登记进 contract.inserted（版本钉无覆盖面）: ' + uncovered.join(', '))
 else ok('注入集 ' + pluginManifest.dirs.length + ' 个包全部登记在 contract.inserted')
 
-// Build and host requirements can name the same package with different ranges.
-// An exception covers only one field and its full specifier.
-function pinDeviations(pkg, pins) {
-  const normalize = spec => String(spec).replace(/^[\^~]/, '')
-  const deviations = []
-  for (const field of ['peerDependencies', 'devDependencies']) {
-    for (const [dep, spec] of Object.entries(pkg[field] ?? {})) {
-      let expected
-      if (dep === '@deepseek-ai/cordis') expected = pins.cordis
-      else if (dep === '@deepseek-ai/schemastery') expected = pins.schemastery
-      else if (dep.startsWith('@deepseek-ai/dsh-')) expected = pins.baseline
-      else continue
+// Package ranges can silently select a later release or a different prerelease.
+// The Android host, its CUA provider and all development installs use exact pins.
+function expectedPin(dep, pins) {
+  if (dep === '@deepseek-ai/cordis') return pins.cordis
+  if (dep === '@deepseek-ai/schemastery') return pins.schemastery
+  if (/^@deepseek-ai\/dsh(?:-|$)/.test(dep)) return pins.baseline
+}
 
-      if (normalize(spec) !== normalize(expected)) deviations.push(field + ':' + dep + '@' + spec)
+function pinDeviations(pkg, pins) {
+  const deviations = []
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies', 'overrides']) {
+    for (const [dep, spec] of Object.entries(pkg[field] ?? {})) {
+      const expected = expectedPin(dep, pins)
+      if (expected && spec !== expected) deviations.push(field + ':' + dep + '@' + spec)
     }
   }
   return deviations.sort()
 }
+
+function lockDeviations(pkg, lock, pins) {
+  const deviations = []
+  const rootPackage = lock.packages?.['']
+  if (!rootPackage) return ['缺少 packages[""]']
+  for (const field of ['name', 'version', 'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'devDependencies']) {
+    if (!isDeepStrictEqual(rootPackage[field] ?? {}, pkg[field] ?? {})) deviations.push('根包 ' + field + ' 与 package.json 不符')
+  }
+  for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) {
+    if (expectedPin(name, pins) && !lock.packages['node_modules/' + name]) deviations.push('缺少直接依赖 ' + name)
+  }
+  for (const [path, record] of Object.entries(lock.packages)) {
+    if (path.startsWith('../')) {
+      for (const drift of pinDeviations(record, pins)) deviations.push(path + ' ' + drift)
+      continue
+    }
+    const name = path.split('node_modules/').at(-1)
+    const expected = expectedPin(name, pins) ?? expectedPin(record.name, pins)
+    if (expected && (record.version !== expected || (record.name && record.name !== name))) {
+      deviations.push(path + ' 期望 ' + expected + ' 实得 ' + (record.name ?? name) + '@' + record.version)
+    }
+  }
+  return deviations
+}
+
 // 未对齐的显式声明（scripts/contract-pin-gaps.json）：§8.4 要求先对齐基线再扩门禁，
 // 声明期内在场 = 红-able；对齐后条目变 stale 也会红，必须删除。
 const gapsPath = join(root, 'scripts', 'contract-pin-gaps.json')
 const pinGaps = existsSync(gapsPath) ? (JSON.parse(readFileSync(gapsPath, 'utf8')).gaps ?? []) : []
-for (const ins of contract.inserted) {
-  if (!existsSync(join(root, ins.repo, 'package.json'))) continue // 仓库缺失已在第 2 节报过
-  const pkg = JSON.parse(readFileSync(join(root, ins.repo, 'package.json'), 'utf8'))
+const pinRepos = new Set([...contract.inserted.map(i => i.repo), ...pluginManifest.externals, 'plugins/dsh-android-phone-control/cua-rc2'])
+for (const repo of pinRepos) {
+  const manifest = join(root, repo, 'package.json')
+  if (!existsSync(manifest)) { fail('缺少依赖清单: ' + repo); continue }
+  const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
+  if (!pluginManifest.externals.includes(repo)) {
+    const lockPath = join(root, repo, 'package-lock.json')
+    if (!existsSync(lockPath)) fail('缺少依赖锁: ' + repo)
+    else {
+      const problems = lockDeviations(pkg, JSON.parse(readFileSync(lockPath, 'utf8')), contract)
+      if (problems.length) fail(repo + ': 依赖锁漂移: ' + problems.join(', '))
+    }
+  }
   const actual = pinDeviations(pkg, contract)
-  const gap = pinGaps.find(g => g.repo === ins.repo)
+  const gap = pinGaps.find(g => g.repo === repo)
   if (gap === undefined) {
     if (actual.length > 0) {
-      fail(ins.repo + ': 版本钉偏离且未声明: ' + actual.join(', ')
+      fail(repo + ': 版本钉偏离且未声明: ' + actual.join(', ')
         + '（基线 ' + contract.baseline + ' / cordis ' + contract.cordis + ' / schemastery ' + contract.schemastery + '）')
-    } else ok(ins.repo + ': 版本钉 == 基线/cordis/schemastery')
+    } else ok(repo + ': 版本钉 == 基线/cordis/schemastery')
     continue
   }
-  if (!gap.reason || !String(gap.reason).trim()) { fail(ins.repo + ': contract-pin-gaps 条目缺 reason'); continue }
+  if (!gap.reason || !String(gap.reason).trim()) { fail(repo + ': contract-pin-gaps 条目缺 reason'); continue }
   const accepted = [...new Set(gap.accepted ?? [])].sort()
   const undeclared = actual.filter(d => !accepted.includes(d))
   const stale = accepted.filter(d => !actual.includes(d))
   if (undeclared.length > 0 || stale.length > 0) {
-    fail(ins.repo + ': 声明与事实不符（未声明偏离: [' + undeclared.join(', ') + ']；已对齐却仍声明: [' + stale.join(', ') + ']）')
-  } else ok(ins.repo + ': 版本钉偏离已显式声明（' + accepted.length + ' 项，基线 ' + contract.baseline + '）')
+    fail(repo + ': 声明与事实不符（未声明偏离: [' + undeclared.join(', ') + ']；已对齐却仍声明: [' + stale.join(', ') + ']）')
+  } else ok(repo + ': 版本钉偏离已显式声明（' + accepted.length + ' 项，基线 ' + contract.baseline + '）')
 }
 for (const g of pinGaps) {
+  if (g.runtimePeers !== undefined) fail('禁止在装配期改写运行时 peer: ' + g.repo)
   if (!contract.inserted.some(i => i.repo === g.repo)) {
     fail('contract-pin-gaps 声明了未登记进 contract.inserted 的仓库: ' + g.repo)
   }
@@ -593,7 +633,7 @@ ok('版本钉检查完成')
 /**
  * §7 运行期兼容门禁（0.14.2 追版 N-1；AGENTS 铁律的「发版闸门」前置）。
  *
- * 上游从 0.1.7 起在 boot 期按 `package.json.peerDependencies` 判插件兼容性，不满足就**把整行置
+ * 上游 boot 期先检查 engines.dsh，缺省时检查 peerDependencies，不满足就**把整行置
  * disabled 并只在 stderr 打一行**（`packages/boot/app-boot/src/plugin-compatibility.ts:61-88`
  * + `compatibility-preflight.ts`）：进程照起、页面照开，只有我们的 shell 执行栅栏与响应式客户端
  * UI 双双缺席。本门禁把**同一个算法**在构建前跑一遍——判据必须与运行时逐字同构，否则门禁绿而设备丢插件。
@@ -601,7 +641,7 @@ ok('版本钉检查完成')
  * 运行时版本取自安装闭包（`engine-overlay.json` 的 `@deepseek-ai/dsh-app-boot`），**不是**
  * contract.baseline：设备上跑的是 overlay 说的那个版本，两者一旦不同步，说谎的是登记表 ⇒ 判红。
  */
-console.log('== 7. 运行期兼容门禁（复刻上游 boot 期 peer 判定；不匹配即静默禁用） ==')
+console.log('== 7. 运行期兼容门禁（复刻上游 boot 期 engines.dsh / peer 判定；不匹配即静默禁用） ==')
 
 /** 解析与运行时同一个 semver：优先仓内/快照/全局引擎自带的副本（判据必须与设备侧同构）。 */
 function resolveSemver() {
@@ -630,6 +670,31 @@ function resolveSemver() {
   return null
 }
 
+// null means the plugin declared no DSH compatibility requirement.
+function unmetRequirements(pkg, runtime, satisfies) {
+  const valid = range => range.trim() !== '' && satisfies(runtime, range, { includePrerelease: true })
+  const fields = name => {
+    if (!Object.hasOwn(pkg, name)) return {}
+    const value = pkg[name]
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error(name + ' 必须是对象')
+    return value
+  }
+  const engines = fields('engines')
+  if (Object.hasOwn(engines, 'dsh')) {
+    if (typeof engines.dsh !== 'string') throw Error('engines.dsh 必须是字符串')
+    return valid(engines.dsh) ? {} : { 'engines.dsh': engines.dsh }
+  }
+  let unmet = null
+  for (const [name, range] of Object.entries(fields('peerDependencies'))) {
+    if (typeof range !== 'string') throw Error('peerDependencies[' + name + '] 必须是字符串')
+    if (!/^@deepseek-ai\/dsh(?:-|$)/.test(name)) continue
+    unmet ??= {}
+    const requirement = ['workspace:^', 'workspace:~', 'workspace:*'].includes(range) ? runtime : range
+    if (!valid(requirement)) unmet[name] = range
+  }
+  return unmet
+}
+
 const overlayPath = join(root, 'scripts', 'snapshot-config', 'engine-overlay.json')
 const runtimeOverrideIdx = argv.indexOf('--runtime')
 const runtimeOverride = runtimeOverrideIdx >= 0 ? String(argv[runtimeOverrideIdx + 1] ?? '') : null
@@ -646,6 +711,23 @@ if (!existsSync(overlayPath) || !existsSync(PROFILE_PATCH_PATH) || semverImpl ==
 } else {
   const overlay = JSON.parse(readFileSync(overlayPath, 'utf8'))
   const runtimePinned = overlay.packages['@deepseek-ai/dsh-app-boot']
+  if (overlay.rootPackage?.name !== '@deepseek-ai/dsh' || overlay.rootPackage.version !== contract.baseline) {
+    fail('引擎根包与契约不符')
+  }
+  for (const table of [overlay.packages, overlay.pins, overlay.vendorTop, ...Object.values(overlay.nested ?? {})]) {
+    for (const [name, version] of Object.entries(table ?? {})) {
+      const expected = expectedPin(name, contract)
+      if (expected && version !== expected) fail('引擎清单混版: ' + name + '@' + version + ' 期望 ' + expected)
+    }
+  }
+  if (existsSync(join(upstreamDir, 'package.json'))) {
+    for (const dir of ['cordis', 'schemastery', 'cosmokit', 'group', 'hmr', 'include', 'loader', 'timer']) {
+      const file = join(upstreamDir, 'vendor', dir, 'package.json')
+      if (!existsSync(file)) { fail('上游框架清单缺失: ' + rel(file)); continue }
+      const { name, version } = JSON.parse(readFileSync(file, 'utf8'))
+      if ((overlay.packages[name] ?? overlay.vendorTop?.[name]) !== version) fail('上游框架版本不符: ' + name + '@' + version)
+    }
+  }
   const runtime = runtimeOverride ?? runtimePinned
   if (runtime === undefined) fail('engine-overlay.json 里没有 @deepseek-ai/dsh-app-boot 钉 —— 运行时版本无从确定')
   else {
@@ -703,37 +785,22 @@ if (!existsSync(overlayPath) || !existsSync(PROFILE_PATCH_PATH) || semverImpl ==
         const repo = nameToRepo.get(row.name)
         if (repo === undefined) continue // 上面已按幽灵判红
         const pkg = JSON.parse(readFileSync(join(root, repo, 'package.json'), 'utf8'))
-        // Match runtime_peers.py. Section 6 above still checks the unchanged
-        // source manifest. Validate the exact projected peers with semver below.
-        const gap = pinGaps.find(g => g.repo === repo)
-        const peers = pkg.peerDependencies
-        for (const [name, { from, to }] of Object.entries(gap?.runtimePeers ?? {})) {
-          if (!name.startsWith('@deepseek-ai/dsh-') || peers?.[name] !== from || from === to ||
-              !gap.accepted.includes('peerDependencies:' + name + '@' + from) ||
-              to !== '0.2.2-rc.3 || ' + runtimePinned) {
-            fail('运行期 peer 变更未精确登记: ' + repo + ' ' + name)
-            continue
-          }
-          peers[name] = to
+        // app-boot gives engines.dsh precedence. Only peers translate workspace: ranges.
+        let bad
+        try {
+          bad = unmetRequirements(pkg, runtime, semverImpl.satisfies)
+        } catch (e) {
+          fail('insert ' + row.id + ' 兼容性声明无效: ' + e.message)
+          continue
         }
-        if (peers === undefined || Object.keys(peers).length === 0
-          || !Object.keys(peers).some(n => n === '@deepseek-ai/dsh' || n.startsWith('@deepseek-ai/dsh-'))) {
-          /* 上游算法在这里是 fail-open（plugin-compatibility.ts:68「无 peerDependencies 键即放行」）
-           * ⇒ 门禁反过来要求显式判定：不声明 peer 的行走的是「上游不管」而不是「验过兼容」。 */
+        if (bad === null) {
           const adjud = noPeerAdjudicated.get(row.id)
-          if (adjud === undefined) fail('insert ' + row.id + '（' + row.name + '）没有任何 @deepseek-ai/dsh* peer —— 上游按 fail-open 放行，但那是"没判"不是"兼容"：请在 contract.runtimeCompat.noPeerRows 登记判定与理由')
+          if (adjud === undefined || adjud.pkg !== row.name) fail('insert ' + row.id + '（' + row.name + '）没有任何 @deepseek-ai/dsh* peer 或 engines.dsh，缺少兼容性判定')
           else if (!adjud.why || !String(adjud.why).trim()) fail('noPeerRows[' + row.id + '] 缺 why')
           else { judged += 1; ok('insert ' + row.id + ': 无 dsh peer，已显式判定（' + adjud.why + '）') }
           continue
         }
-        const bad = {}
-        for (const [name, range] of Object.entries(peers)) {
-          if (name !== '@deepseek-ai/dsh' && !name.startsWith('@deepseek-ai/dsh-')) continue
-          if (typeof range !== 'string') { fail('insert ' + row.id + ' 的 peerDependencies[' + name + '] 不是字符串（上游会 throw，整个清单读不出）'); continue }
-          const requirement = ['workspace:^', 'workspace:~', 'workspace:*'].includes(range) ? runtime : range
-          if (requirement.trim() === '' || !semverImpl.satisfies(runtime, requirement, { includePrerelease: true })) bad[name] = range
-        }
-        if (Object.keys(bad).length === 0) { judged += 1; ok('insert ' + row.id + '（' + pkg.name + '@' + pkg.version + '）peer 全部满足运行时 ' + runtime); continue }
+        if (Object.keys(bad).length === 0) { judged += 1; ok('insert ' + row.id + '（' + pkg.name + '@' + pkg.version + '）满足运行时 ' + runtime); continue }
         const key = pkg.name + '@' + pkg.version
         const grant = exemptions.find(e => e.key === key && e.runtime === runtime)
         if (grant !== undefined && grant.why) {
@@ -743,9 +810,9 @@ if (!existsSync(overlayPath) || !existsSync(PROFILE_PATCH_PATH) || semverImpl ==
           continue
         }
         rejected += 1
-        fail('insert ' + row.id + '（' + key + '）在运行时 ' + runtime + ' 会被**静默禁用**：不满足的 peer = '
+        fail('insert ' + row.id + '（' + key + '）在运行时 ' + runtime + ' 会被**静默禁用**：不满足的版本声明 = '
           + JSON.stringify(bad) + ' —— 症状是设备上功能面消失而进程照常起（stderr 只有一行 disabling profile plugin row）。'
-          + '处置：把这些 peer 抬到 ' + runtime + '（不是留兼容性豁免），或按上游 `dsh plugin allow-version` 显式登记进 contract.runtimeCompat.exemptions 并说明为什么本版必须留。')
+          + '处置：复核 engines.dsh 或 peerDependencies 与运行时 ' + runtime + ' 的兼容性。')
       }
       console.log('  INFO  运行期兼容判定：' + judged + ' 条过、' + rejected + ' 条会被禁用（insert 共 ' + mounts.inserts.length + ' 条），semver 语义 = includePrerelease:true')
     }
@@ -781,6 +848,8 @@ function parseCordisRows(text, label) {
     const kv = /^\s*([A-Za-z_][\w-]*):\s*(.*)$/.exec(raw)
     if (kv === null) continue
     if (kv[1] === 'name' && cur.name === null) cur.name = kv[2].trim().replace(/^['"]|['"]$/g, '')
+    else if (kv[1] === 'group' && ind === cur.indent + 2) cur.group = kv[2].trim() === 'true'
+    else if (kv[1] === 'androidCuaProfile') cur.androidCuaProfile = kv[2].trim()
     else if (kv[1] === 'disabled') cur.disabled = /^true\b/.test(kv[2].trim())
   }
   const unnamed = rows.filter(r => r.inInsert && r.name === null)
@@ -819,6 +888,28 @@ function scanUpstreamRows() {
   return out
 }
 
+// web-app 单独注册桌面 CUA 层。始终核对该层，只允许 Android 配置覆盖其两条顶层行。
+// 子 provider 属于 cua-runtime.config，不计入基础层的 upstreamRows。
+function webAppCuaTargets(pkg, patch, version) {
+  const patches = pkg.dsh?.bundle?.patch
+  if (pkg.name !== '@deepseek-ai/dsh-web-app' || pkg.version !== version ||
+      !Array.isArray(patches) || patches.filter(p => p === './cua.patch.yml').length !== 1) {
+    throw Error('web-app 未按当前基线注册唯一的 ./cua.patch.yml')
+  }
+  const rows = parseCordisRows(patch, 'web-app/cua.patch.yml')
+  const targets = new Map([['ui-cua', '@deepseek-ai/dsh-cua'], ['cua-runtime', '@deepseek-ai/dsh-cua/runtime-group']])
+  const top = Math.min(...rows.map(r => r.indent))
+  for (const [id, name] of targets) {
+    const matches = rows.filter(r => r.id === id)
+    const row = matches[0]
+    if (matches.length !== 1 || !row.inInsert || row.indent !== top || row.name !== name ||
+        Boolean(row.group) !== (id === 'cua-runtime')) {
+      throw Error('web-app/cua.patch.yml 顶层行漂移或重复: ' + id + ' → ' + name)
+    }
+  }
+  return targets
+}
+
 const CAPTURE_ROWS = argv.includes('--capture-rows')
 const rowReasonIdx = argv.indexOf('--accept-row-diff')
 const rowReason = rowReasonIdx >= 0 ? String(argv[rowReasonIdx + 1] ?? '') : ''
@@ -838,26 +929,34 @@ console.log('== 8. 上游行面不变量（G-4：我们禁用的行必须还在�
        * 我们禁用一条上游已改名/已删除的行 = 这行 YAML 变成无害的空指向，而上游那条真行**照常挂载**
        * —— 0.14.1 的 client-hmr 与 rc.1 的 hmr/dsh-hmr 换名就是这个形态。 */
       const ourDisabled = ourRows.filter(r => !r.inInsert && r.disabled)
-      // RC2 ships the desktop CUA rows in a separate, conditionally loaded patch.
-      // Count them only as valid override targets for the explicit Android
-      // candidate; do not change the standard row inventory or waive missing IDs.
       const extraTargets = new Set()
-      if (contract.baseline === '0.3.0-rc.2' &&
-          /^ *androidCuaProfile: (?:virtual|managed)-rc2$/m.test(readFileSync(PROFILE_PATCH_PATH, 'utf8'))) {
-        const patch = join(root, contract.upstreamRepo, 'packages/bundle/web-app/cua.patch.yml')
-        try {
-          for (const row of parseCordisRows(readFileSync(patch, 'utf8'), 'upstream RC2 CUA bundle')) {
-            if (['ui-cua', 'cua-runtime'].includes(row.id)) extraTargets.add(row.id)
+      try {
+        const web = join(upstreamDir, 'packages/bundle/web-app')
+        const targets = webAppCuaTargets(JSON.parse(readFileSync(join(web, 'package.json'), 'utf8')),
+          readFileSync(join(web, 'cua.patch.yml'), 'utf8'), contract.baseline)
+        const profiles = ourRows.filter(r => r.androidCuaProfile !== undefined)
+        if (profiles.length) {
+          const [host] = profiles
+          // managed-rc2 / virtual-rc2 是手机控制插件的配置值，与引擎版本独立。
+          if (profiles.length !== 1 || !host.inInsert || host.disabled || host.id !== 'android-phone-control' ||
+              host.name !== '@dsh-android/dsh-android-phone-control' || !/^(?:virtual|managed)-rc2$/.test(host.androidCuaProfile)) {
+            fail('Android CUA 配置未绑定有效的手机控制插件')
+          } else {
+            for (const id of targets.keys()) {
+              const overrides = ourRows.filter(r => !r.inInsert && r.id === id)
+              if (overrides.length !== 1 || !overrides[0].disabled) fail('Android CUA 必须且只能禁用一次桌面行 ' + id)
+              else extraTargets.add(id)
+            }
           }
-          if (extraTargets.size !== 2) fail('Android CUA override targets missing in the pinned RC2 patch')
-        } catch (e) { fail(String(e.message ?? e)) }
-      }
+        }
+        ok('web-app 独立 CUA 层注册与顶层行匹配（' + [...targets.keys()].join(', ') + '）')
+      } catch (e) { fail(String(e.message ?? e)) }
       const ghost = ourDisabled.filter(r => !upRows.has(r.id) && !extraTargets.has(r.id))
-      if (ourDisabled.length === 0) fail('profile patch 解析出 0 条 disabled 顶层行——与现网形态不符（0.14.2-fx-2 起实测为 6 条：agent-default-model 改走同 id config 覆盖后由 7 减为 6），判红不放行')
+      if (ourDisabled.length === 0) fail('profile patch 解析出 0 条 disabled 顶层行，拒绝按空集继续判')
       else if (ghost.length > 0) {
         fail('profile patch 禁用了上游不存在的行（禁用即空指向，上游那条真行照常挂载）: '
           + ghost.map(r => r.id).join(', ') + ' —— 上游改名/删除时必然出现；请核对新行 id 后改 profile，别删了这条 YAML 当没事发生')
-      } else ok('profile patch 的 ' + ourDisabled.length + ' 条 disabled 目标全部在上游存在（base+web-app 共 ' + upRows.size + ' 个行 id）')
+      } else ok('profile patch 的 ' + ourDisabled.length + ' 条 disabled 目标全部在上游存在（base+web-app 共 ' + upRows.size + ' 个行 id，独立 CUA 覆盖 ' + extraTargets.size + ' 个）')
       const alreadyUp = ourDisabled.filter(r => upRows.has(r.id) && upRows.get(r.id).upstreamDisabled)
       if (alreadyUp.length > 0) {
         console.log('  NOTE  其中 ' + alreadyUp.length + ' 条上游自己就带 disabled: true（我们的禁用是二次声明，无害但冗余）: '
@@ -874,7 +973,7 @@ console.log('== 8. 上游行面不变量（G-4：我们禁用的行必须还在�
           old,
           added: fresh.filter(f => !old.has(f.key)),
           removed: [...old.keys()].filter(k => !upRows.has(k)),
-          drifted: fresh.filter(f => old.has(f.key) && (old.get(f.key).name !== f.name || old.get(f.key).bundle !== f.bundle)),
+          drifted: fresh.filter(f => old.has(f.key) && (old.get(f.key).name !== f.name || old.get(f.key).bundle !== f.bundle || old.get(f.key).upstreamDisabled !== f.upstreamDisabled)),
         }
       }
       if (recorded === undefined && !CAPTURE_ROWS) {
@@ -911,7 +1010,7 @@ console.log('== 8. 上游行面不变量（G-4：我们禁用的行必须还在�
               + ' —— 每条都要判「挂载还是禁用」；默认不判 = 上游往移动设备上塞了一个我们没审过的面（G-2 的 mcp-resources 就是这个形态）')
           }
           if (c.removed.length > 0) fail('上游删除了已登记的行: ' + c.removed.join(', ') + '（我们若仍引用它即空指向）')
-          if (c.drifted.length > 0) fail('上游行的包名/bundle 归属漂移: ' + c.drifted.map(e => e.key + ' 登记=' + c.old.get(e.key).name + '@' + c.old.get(e.key).bundle + ' 现=' + e.name + '@' + e.bundle).join('; '))
+          if (c.drifted.length > 0) fail('上游行的包名、bundle 或禁用状态漂移: ' + c.drifted.map(e => e.key + ' 登记=' + c.old.get(e.key).name + '@' + c.old.get(e.key).bundle + ' disabled=' + c.old.get(e.key).upstreamDisabled + ' 现=' + e.name + '@' + e.bundle + ' disabled=' + e.upstreamDisabled).join('; '))
           if (c.added.length + c.removed.length + c.drifted.length === 0) {
             ok('上游行全集 == 登记（' + recorded.total + ' 条，树 ' + treeStamp + '）')
           }
@@ -996,10 +1095,13 @@ function runContractSelfTest() {
   const scratch = mkdtempSync(join(tmpdir(), 'contract-selftest-'))
   const dropSlot = (c) => { c.clientSlots.upstreamUniverse.entries = c.clientSlots.upstreamUniverse.entries.filter(e => e.slot !== 'shell.overlay') }
   const fakeSlot = (c) => { c.clientSlots.upstreamUniverse.entries.push({ slot: 'zzz.selftest.not.upstream', kind: 'list', scope: 'root', file: 'nowhere' }) }
+  const cuaProfile = (t, mode) => t.replace("name: '@dsh-android/dsh-android-phone-control'",
+    "$&\n      config:\n        androidCuaProfile: " + mode) + '\n- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n'
   const cases = [
     { label: '对照组：现状登记表必须全绿', expect: null },
+    { label: '§0 工具链判红：包管理器漂移', mutate: c => { c.upstream.packageManager = 'pnpm@0.0.0' }, expect: /上游工具链不符: packageManager/ },
     { label: '§0 树身份判红：登记的 commit 不是树上的 commit', mutate: c => { c.upstream.commit = 'aa00000000000000000000000000000000000000' }, expect: /≠ 登记 commit/ },
-    { label: '§4b 声明面判红：把某槽登记的 kind 改成单值', mutate: c => { c.clientSlots.declarations[0].kind = 'single' }, expect: /声明漂移/ },
+    { label: '§4b 声明面判红：改动既有槽位的 kind', mutate: c => { c.clientSlots.declarations[0].kind = c.clientSlots.declarations[0].kind === 'single' ? 'list' : 'single' }, expect: /声明漂移/ },
     /* ── issue #1021：空集恒真（判据整段被条件包住，空输入时静默消失）────────────────
      * 旧实现在 declarations 为空时**整段不执行**，门禁照打 CONTRACT PASS 且 SKIP 计数变小。
      * 这两条负控要证明的是「清空之后仍然判红」，且理由点的是 §4b 的声明面本身。 */
@@ -1020,11 +1122,17 @@ function runContractSelfTest() {
     { label: '§4c 反向判红：登记集多一条（上游已无 = 静默落空）', mutate: fakeSlot, expect: /上游删除了已登记的槽/ },
     { label: '§4c 反向判红：登记的 kind 与上游声明不一致', mutate: c => { c.clientSlots.upstreamUniverse.entries.find(e => e.slot === 'settings.section').kind = 'chain' }, expect: /kind\/scope 漂移/ },
     { label: '§4c 树身份判红：登记集来自另一棵树', mutate: c => { c.clientSlots.upstreamUniverse.capturedFrom = 'dsh-v0.0.0-selftest' }, expect: /槽位全集登记自 dsh-v0\.0\.0-selftest/ },
+    { label: '§8 Android CUA 两个桌面目标', profile: t => cuaProfile(t, 'managed-rc2'), expect: null },
+    { label: '§8 Android CUA 缺少 runtime 覆盖', profile: t => cuaProfile(t, 'virtual-rc2').split('\n- id: cua-runtime')[0], expect: /必须且只能禁用一次桌面行 cua-runtime/ },
+    { label: '§8 普通配置不得借用 CUA 目标', profile: t => t + '\n- id: ui-cua\n  disabled: true\n', expect: /禁用了上游不存在的行/ },
     { label: '§8 行面判红：禁用了一条上游不存在的行（改名/删除形态）', profile: t => t.replace('- id: client-hmr', '- id: client-hmr-upstream-renamed'), expect: /禁用了上游不存在的行/ },
+    { label: '§8 行面判红：禁用状态漂移', mutate: c => { const row = c.upstreamRows.entries[0]; row.upstreamDisabled = !row.upstreamDisabled }, expect: /禁用状态漂移/ },
     { label: '§8 行面判红：上游行登记集多一条', mutate: c => { c.upstreamRows.entries.push({ key: 'zzz-selftest-row', name: '@dsh-android/nope', upstreamDisabled: false, bundle: 'base' }) }, expect: /上游删除了已登记的行/ },
     { label: '§8 行面判红：上游行登记集漏一条', mutate: c => { c.upstreamRows.entries = c.upstreamRows.entries.filter(e => e.key !== 'timer') }, expect: /上游新增未判定的行/ },
     { label: '§7 幽灵插行判红：profile 挂了一个仓库里不存在的包', profile: t => t.replace("'@dsh-android/dsh-host-web-compat'", "'@dsh-android/dsh-nope'"), expect: /profile patch 挂了仓库里不存在的包/ },
-    { label: '§7 fail-open 判红：抹掉无 peer 行的显式判定', mutate: c => { c.runtimeCompat.noPeerRows = [] }, expect: /没有任何 @deepseek-ai\/dsh\* peer/ },
+    { label: '§7 fail-open 判红：将无 DSH 声明的动态包插入 profile',
+      profile: t => t + "\n- insert:\n    - id: no-peer-control\n      name: '@dsh-android/linux-bootstrap'\n",
+      expect: /no-peer-control.*没有任何 @deepseek-ai\/dsh\* peer/ },
     /* 反证要钉在「未来的运行时」上没有意义（抬版后它就变成现状）；这里装一个任何 peer
      * 都不可能满足的版本，判据必须逐行判红——这才与追版进度无关。 */
     { label: '§7 静默禁用判红：运行时装成不可满足的 0.0.1-rc.1（每行 peer 都必须被拒）', extra: ['--runtime', '0.0.1-rc.1'], expect: /会被\*\*静默禁用\*\*/ },
@@ -1123,7 +1231,8 @@ function runContractSelfTest() {
   const peerGap = 'peerDependencies:' + dep + '@' + range
   const devGap = 'devDependencies:' + dep + '@' + range
   const pinCases = [
-    { label: 'matching floors', peer: '^' + pin, dev: '~' + pin, expected: [] },
+    { label: 'matching exact versions', peer: pin, dev: pin, expected: [] },
+    { label: 'floating floors', peer: '^' + pin, dev: '~' + pin, expected: ['devDependencies:' + dep + '@~' + pin, 'peerDependencies:' + dep + '@^' + pin] },
     { label: 'peer drift', peer: range, dev: pin, expected: [peerGap] },
     { label: 'development drift', peer: pin, dev: range, expected: [devGap] },
     { label: 'identical drift in both fields', peer: range, dev: range, expected: [devGap, peerGap] },
@@ -1136,7 +1245,43 @@ function runContractSelfTest() {
     console.log((hit ? 'PASS  ' : 'FAIL  ') + '§6 ' + label + (hit ? '' : ' -> ' + JSON.stringify(actual)))
     if (!hit) bad += 1
   }
-  const total = cases.length + pinCases.length
+  const pkg = { name: 'fixture', version: '1.0.0', devDependencies: { [dep]: pin } }
+  const lock = { packages: { '': pkg, ['node_modules/' + dep]: { version: pin } } }
+  const peers = { '@deepseek-ai/dsh': pin }
+  const exact = (version, requirement, options) => version === requirement && options.includePrerelease
+  const checks = [
+    ['开发锁与根包一致', () => !lockDeviations(pkg, lock, pristineContract).length],
+    ['缺失直接依赖', () => lockDeviations(pkg, { packages: { '': pkg } }, pristineContract).length === 1],
+    ['嵌套锁混入正式版', () => {
+      const mixed = structuredClone(lock)
+      mixed.packages['node_modules/x/node_modules/' + dep] = { version: '0.4.0' }
+      return lockDeviations(pkg, mixed, pristineContract).length === 1
+    }],
+    ['根 peer 也必须精确', () => pinDeviations({ peerDependencies: { '@deepseek-ai/dsh': '^' + pin } }, pristineContract).length === 1],
+    ['engines.dsh 优先拒绝', () => unmetRequirements({ engines: { dsh: 'workspace:*' }, peerDependencies: peers }, pin, exact)['engines.dsh'] === 'workspace:*'],
+    ['engines.dsh 优先通过', () => isDeepStrictEqual(unmetRequirements({ engines: { dsh: pin }, peerDependencies: { [dep]: '0.0.0' } }, pin, exact), {})],
+    ['peer workspace 指向运行时', () => isDeepStrictEqual(unmetRequirements({ peerDependencies: { [dep]: 'workspace:*' } }, pin, exact), {})],
+  ]
+  for (const [label, check] of checks) {
+    const hit = check()
+    console.log((hit ? 'PASS  ' : 'FAIL  ') + '§6–7 ' + label)
+    if (!hit) bad += 1
+  }
+  const web = { name: '@deepseek-ai/dsh-web-app', version: pin, dsh: { bundle: { patch: ['./cua.patch.yml'] } } }
+  const cua = '- insert:\n    - id: ui-cua\n      name: "@deepseek-ai/dsh-cua"\n    - id: cua-runtime\n      name: "@deepseek-ai/dsh-cua/runtime-group"\n      group: true\n'
+  const cuaCases = [
+    ['缺少独立补丁登记', { ...web, dsh: {} }, cua],
+    ['目标包名漂移', web, cua.replace('/runtime-group', '/unknown')],
+    ['runtime 组丢失', web, cua.replace('group: true', 'group: false')],
+    ['重复桌面行', web, cua + cua],
+  ]
+  for (const [label, manifest, patch] of cuaCases) {
+    let hit = false
+    try { webAppCuaTargets(manifest, patch, pin) } catch (e) { hit = /^web-app/.test(e.message) }
+    console.log((hit ? 'PASS  ' : 'FAIL  ') + '§8 CUA ' + label)
+    if (!hit) bad += 1
+  }
+  const total = cases.length + pinCases.length + checks.length + cuaCases.length
   console.log(bad === 0
     ? '\nCONTRACT SELFTEST PASS（判红自证 ' + (total - inertCount) + ' 例全中'
       + (inertCount > 0 ? '；另 ' + inertCount + ' 例本布局未执行，未计自证' : '') + '）'
