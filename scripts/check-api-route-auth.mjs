@@ -588,7 +588,7 @@ function upstreamVerdictIssues(row, context) {
     const disabledRowIds = existsSync(profilePatchPath) ? profileDisabledRowIds(readFileSync(profilePatchPath, 'utf8')) : null
     if (disabledRowIds === null) skip('上游路由面 not-mounted 的禁用行依据未执行: scripts/profile-web.cordis.patch.yml 不在场')
 
-    if (upstreamRepo.startsWith('.deploy-tmp/harness-030rc')) {
+    if (upstreamRepo.startsWith('.deploy-tmp/harness-')) {
       const { candidateRepo, candidates } = await import('./source-build/harness-candidate.mjs')
       const pin = candidates.find(candidate => candidateRepo(candidate.version) === upstreamRepo)
       if (!pin) throw new Error('Unsupported candidate checkout: ' + upstreamRepo)

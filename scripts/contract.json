@@ -165,6 +165,7 @@
       "conversation.hero.workspace.directoryFlow",
       "sidebar.workspaces.directoryFlow",
       "workspace.picker.directoryFlow",
+      "workspace.dialogs.directoryFlow",
       "sidebar.right.pane.tab.title",
       "sidebar.right.tab.menu.item",
       "sidebar.right.tab.document.actions",
@@ -198,6 +199,13 @@
         "kind": "single",
         "scope": "root",
         "why": "The workspace picker needs its own outlet to adopt a selected directory."
+      },
+      {
+        "slot": "workspace.dialogs.directoryFlow",
+        "file": "packages/client/ui-workspace/src/client/contract/slots.ts",
+        "kind": "single",
+        "scope": "root",
+        "why": "Workspace dialogs need a native directory outlet for adding environment resources."
       },
       {
         "slot": "shell.overlay",
