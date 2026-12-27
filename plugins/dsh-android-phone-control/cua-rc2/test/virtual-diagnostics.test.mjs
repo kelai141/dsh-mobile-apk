@@ -47,7 +47,10 @@ test('virtual-window diagnostics preserve target, uncertainty and explicit recov
     ['shizuku-tree-stale','no','STALE_TARGET'],
     ['display-window-list-empty','unknown','OUTCOME_UNKNOWN'],
     ['private arbitrary detail','no','ANDROID_REFUSED'],
-    ['display-window-list-empty','no','ANDROID_REFUSED','real'],
+    ...['display-window-list-empty','no-active-window','window-root-unavailable','shizuku-tree-unavailable',
+      'session-permission-revoked','shizuku-tree-stale'].flatMap(code =>
+      ['real', null].map(screenId => [code,'no','ANDROID_REFUSED',screenId])),
+    ['display-window-list-empty','unknown','OUTCOME_UNKNOWN','real'],
   ]
   for (const [code, executed, expected, screenId = 'virtual-1'] of cases) {
     reply={ok:false,code,executed,screenId}

@@ -16,8 +16,8 @@ function requireFact(value, code = 'UNSUPPORTED') {
 }
 // Only static, recognized receipt codes may cross the model boundary. Never
 // infer an empty screen from no-active-window, an absent capability or timeout.
-function snapshotRefusal(code, screenId) {
-  if (code === 'display-window-list-empty' && screenId === 'virtual-1') return 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY'
+function snapshotRefusal(code) {
+  if (code === 'display-window-list-empty') return 'ANDROID_VIRTUAL_WINDOW_LIST_EMPTY'
   if (['no-active-window', 'no-window-on-display', 'window-root-unavailable'].includes(code)) return 'ANDROID_TREE_UNAVAILABLE'
   if (code === 'shizuku-tree-unavailable') return 'ANDROID_READER_UNAVAILABLE'
   if (['screen-not-ready', 'stale-target', 'shizuku-tree-stale', 'shizuku-tree-target-unregistered'].includes(code)) return 'STALE_TARGET'
@@ -376,8 +376,8 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'screenshot' && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
       requireFact(result.ok === true && result.executed === 'yes' && result.screenId === screenId,
-        result.executed === 'no' ? (permission && screenId === 'virtual-1' && op === 'snapshot' && result.ok === false && !result.replayed
-          ? snapshotRefusal(result.code, result.screenId === screenId ? screenId : null) : 'ANDROID_REFUSED') : 'OUTCOME_UNKNOWN')
+        result.executed === 'no' ? (permission && screenId === 'virtual-1' && op === 'snapshot' && result.screenId === screenId && result.ok === false && !result.replayed
+          ? snapshotRefusal(result.code) : 'ANDROID_REFUSED') : 'OUTCOME_UNKNOWN')
       return result
     }
     if (method === 'screenshot') {
