@@ -417,6 +417,16 @@
       "name": "@deepseek-ai/dsh-tool-subagent-report",
       "lastSeenVersion": "0.1.1-rc.2",
       "reason": "旧基座残留。上游 0.4.0-rc.1 的运行时依赖、装配行和 Android 插件产物均不再引用该包。"
+    },
+    {
+      "name": "@deepseek-ai/dsh-agent-presets",
+      "lastSeenVersion": "0.1.1-rc.2",
+      "reason": "双 ABI 旧基座残留。旧 agent-presets 依赖 invariants，当前预设由 agent-preset 和 web-app 提供，两者均不依赖旧包。"
+    },
+    {
+      "name": "@deepseek-ai/dsh-invariants",
+      "lastSeenVersion": "0.1.1-rc.2",
+      "reason": "双 ABI 旧基座残留。旧 agent-presets 依赖 invariants，当前预设由 agent-preset 和 web-app 提供，两者均不依赖旧包。"
     }
   ],
   "platformDeadPackages": [

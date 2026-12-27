@@ -498,7 +498,7 @@
     "chokidar": "5.0.0",
     "compressible": "2.0.18",
     "compression": "1.8.2",
-    "debug": "2.6.9",
+    "debug": "4.4.3",
     "decompress-response": "10.0.0",
     "destroy": "1.2.0",
     "execa": "10.2.1",
@@ -603,7 +603,14 @@
     "@emnapi/runtime": "1.11.3",
     "tslib": "2.8.1",
     "koffi": "3.2.1",
-    "unicode-case-folding": "2.1.0"
+    "unicode-case-folding": "2.1.0",
+    "zustand": "4.5.7",
+    "immer": "10.2.0",
+    "use-sync-external-store": "1.6.0",
+    "open": "11.0.4",
+    "powershell-utils": "0.2.1",
+    "picomatch": "4.0.7",
+    "@modelcontextprotocol/sdk": "1.31.0"
   },
   "vendorTopNote": "Pinned for dsh-v0.4.0-rc.1. Koffi 3.1.1 has no Android bindings. Use 3.2.1 with the matching binary for each ABI.",
   "nested": {
@@ -652,6 +659,45 @@
     "https-proxy-agent": {
       "debug": "4.4.3",
       "ms": "2.1.3"
+    },
+    "@deepseek-ai/cordis-plugin-hmr": {
+      "chokidar": "4.0.3",
+      "readdirp": "4.1.2"
+    },
+    "@deepseek-ai/dsh-subagent-claude-code": {
+      "@anthropic-ai/sdk": "0.93.0"
+    },
+    "@deepseek-ai/dsh-subagent-acp": {
+      "@agentclientprotocol/sdk": "1.4.0"
+    },
+    "@deepseek-ai/dsh-experimental-subagent-oar": {
+      "@agentclientprotocol/sdk": "1.4.0"
+    },
+    "npm-run-path": {
+      "path-key": "4.0.0"
+    },
+    "@aws-sdk/credential-provider-http": {
+      "@smithy/node-http-handler": "4.12.1"
+    },
+    "@aws-sdk/nested-clients": {
+      "@smithy/node-http-handler": "4.12.1"
+    },
+    "gaxios": {
+      "https-proxy-agent": "7.0.6",
+      "agent-base": "7.1.4"
+    },
+    "proxy-addr": {
+      "ipaddr.js": "1.9.1"
+    },
+    "@deepseek-ai/dsh-host-product-telemetry-otel": {
+      "@opentelemetry/api-logs": "0.222.0",
+      "@opentelemetry/core": "2.11.0",
+      "@opentelemetry/otlp-exporter-base": "0.222.0",
+      "@opentelemetry/otlp-transformer": "0.222.0",
+      "@opentelemetry/resources": "2.11.0",
+      "@opentelemetry/sdk-logs": "0.222.0",
+      "@opentelemetry/sdk-metrics": "2.11.0",
+      "@opentelemetry/sdk-trace": "2.11.0"
     }
   },
   "keepUnpublished": [
