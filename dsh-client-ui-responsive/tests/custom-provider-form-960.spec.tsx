@@ -11,16 +11,14 @@
 //
 // 被测对象是**上游原始字节**（补丁夹具，与快照引擎树逐字节同源）施加本仓补丁后的产物。
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { loadBundle } from './published-client.ts'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @vitest-environment jsdom
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
-import * as ReactDOM from 'react-dom'
-import * as jsx from 'react/jsx-runtime'
-import * as legacyPrimitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import * as store from '@deepseek-ai/dsh-client-store'
 import { patchCustomFirstModelRow } from '../../scripts/patches/data/custom-first-model-row-960.mjs'
 import { patchModelCatalogSectionLabels } from '../../scripts/patches/data/model-catalog-section-labels-960.mjs'
@@ -33,53 +31,10 @@ const UPSTREAM = join(REPO, 'scripts', 'patches', 'tests', 'fixtures',
 
 // 当前合同的原始产物必须在场，不能靠跳过整个表单回归放行。
 const upstream = readFileSync(UPSTREAM, 'utf8')
-const rc4 = BASELINE === '0.4.0-rc.1'
-const validatesOnSubmit = rc4 || ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'].includes(BASELINE)
+if (BASELINE !== '0.4.0-rc.1') throw new Error('Unexpected settings-models fixture ' + BASELINE)
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 afterAll(() => vi.unstubAllGlobals())
-
-// 0.4 控件根入口是 Host 插件，浏览器控件由 /client 的分块工厂提供。
-// 使用测试树中同版的发布包，未知依赖和缺失 chunk 均须失败。
-const resolve = createRequire(import.meta.url).resolve
-function loadBundle(source: string, deps: Record<string, unknown> = {}): any {
-  const modules = new Map<string, unknown>(Object.entries({
-    react: React,
-    'react/jsx-runtime': jsx,
-    'react-dom': ReactDOM,
-    '@deepseek-ai/dsh-client-store': store,
-    ...deps,
-  }))
-  const req = (id: string) => {
-    if (!modules.has(id)) throw new Error('未注册的客户端依赖：' + id)
-    return modules.get(id)
-  }
-  let entry: any
-  const load = (mod: any) => {
-    if (mod.chunk) modules.set('./' + mod.chunk, mod.factory(req))
-    else entry = mod
-  }
-  const previous = Object.getOwnPropertyDescriptor(window, '__ModuleLoader__')
-  Object.defineProperty(window, '__ModuleLoader__', { value: { load }, configurable: true })
-  try {
-    new Function('window', 'require', source)(window, req)
-    return entry.factory(req)
-  } finally {
-    if (previous) Object.defineProperty(window, '__ModuleLoader__', previous)
-    else Reflect.deleteProperty(window, '__ModuleLoader__')
-  }
-}
-
-function publishedPrimitives() {
-  for (const dependency of ['@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-store']) {
-    const { version } = JSON.parse(readFileSync(resolve(dependency + '/package.json'), 'utf8'))
-    if (version !== BASELINE) throw new Error(`${dependency} 必须与表单夹具版本一致，预期 ${BASELINE}，实际 ${version}`)
-  }
-  return loadBundle(readFileSync(resolve('@deepseek-ai/dsh-client-ui-primitives/client'), 'utf8'))
-}
-const primitives = rc4
-  ? publishedPrimitives()
-  : { ...legacyPrimitives, IconDragDotsFillRegular: legacyPrimitives.IconDragHandleOutlineRegular }
 
 /** 设置 schema 替身：只回答卡片真正问的那几件事。 */
 const schema = {
@@ -243,17 +198,15 @@ async function measure(source: string, flow: 'manual' | 'adopt' | 'search' = 'ma
     await click(button(document, 'fetchAdopt'))
     expect(panel.textContent).not.toContain('fetchEmpty')
   }
-  // 0.3 默认显示摘要。只点开已经存在的行，绝不点「添加模型」补行。
-  if (validatesOnSubmit) {
-    for (const toggle of panel.querySelectorAll<HTMLButtonElement>('button[aria-label^="modelAdvanced "][aria-expanded="false"]')) {
-      await click(toggle)
-    }
+  // 只展开已经存在的行，不能通过「添加模型」补行。
+  for (const toggle of panel.querySelectorAll<HTMLButtonElement>('button[aria-label^="modelAdvanced "][aria-expanded="false"]')) {
+    await click(toggle)
   }
   const modelIds = [...panel.querySelectorAll<HTMLInputElement>('input[aria-label^="modelId "]')]
     .filter(el => !el.disabled && !el.closest('[hidden], [aria-hidden="true"]')).map(el => el.value)
   const createButton = button(panel, 'create')
   const createEnabled = !createButton.disabled
-  // 0.2 提前禁用无效提交，0.3 点击后才报告缺失项。先读行，再点击，以免创建成功后表单被移除。
+  // 点击提交后才报告缺失项。先读行，再点击，以免创建成功后表单被移除。
   if (createEnabled) await click(createButton)
   if (flow === 'search') {
     expect(writeSettings).toHaveBeenCalledTimes(1)
@@ -326,7 +279,7 @@ describe('issue #960 自定义 provider 表单', () => {
 
     const fixed = await measure(patched())
     expect(fixed.modelIds).toEqual([''])
-    expect(fixed.createEnabled).toBe(validatesOnSubmit)
+    expect(fixed.createEnabled).toBe(true)
     expect(fixed.createdModels).toBeUndefined()
     expect(fixed.hints.join(' ')).toContain('modelIdRequired')
     expect(hintMatchesRows(fixed)).toBe(true)
@@ -365,7 +318,7 @@ describe('issue #960 自定义 provider 表单', () => {
     expect(negative).not.toBe(patched())
     const broken = await measure(negative, 'adopt')
     expect(broken.modelIds).toEqual(['', 'endpoint-model'])
-    expect(broken.createEnabled).toBe(validatesOnSubmit)
+    expect(broken.createEnabled).toBe(true)
     expect(broken.hints.join(' ')).toContain('modelIdRequired')
     expect(broken.createdModels).toBeUndefined()
   })
