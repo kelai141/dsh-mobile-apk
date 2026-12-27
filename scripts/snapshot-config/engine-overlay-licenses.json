@@ -74,7 +74,7 @@
     "signal-exit": "ISC",
     "standardwebhooks": "MIT",
     "strip-final-newline": "MIT",
-    "type-fest": "MIT",
+    "type-fest": "(MIT OR CC0-1.0)",
     "typebox": "MIT",
     "undici": "MIT",
     "unicorn-magic": "MIT",

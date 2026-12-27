@@ -31,8 +31,11 @@ function inventory(contract, version) {
     throw Error('上游提交、标签或版本与 contract.json 不符')
   }
   // Read committed blobs, not an old extraction or an ignored workspace package.
-  const paths = git('ls-tree', '-r', '--name-only', 'HEAD', '--', 'package.json', 'packages')
-    .split('\n').filter(p => p === 'package.json' || (/^packages\/.+\/package\.json$/.test(p) &&
+  // Product apps supply runtime dependencies too, but are not entries in the
+  // packages/ publication map shared with source-build.
+  const products = new Map([['apps/cli/package.json', '@deepseek-ai/dsh'], ['apps/web/package.json', '@deepseek-ai/dsh-web-frontend']])
+  const paths = git('ls-tree', '-r', '--name-only', 'HEAD', '--', 'package.json', 'packages', ...products.keys())
+    .split('\n').filter(p => p === 'package.json' || products.has(p) || (/^packages\/.+\/package\.json$/.test(p) &&
       !/\/(tests|node_modules)\//.test(p)))
   const blobs = execFileSync('git', ['cat-file', '--batch'], {
     cwd, input: paths.map(p => 'HEAD:' + p + '\n').join(''), maxBuffer: 16 * 1024 * 1024,
@@ -50,12 +53,18 @@ function inventory(contract, version) {
       if (pkg.version !== version) throw Error('上游根包版本不符')
       continue
     }
-    if (!pkg.name?.startsWith('@deepseek-ai/')) continue
-    if (pkg.version !== version || names.has(pkg.name)) throw Error('上游包版本不符或包名重复：' + pkg.name)
-    if (pkg.name === helper && !pkg.private) throw Error('SSH helper 不再私有，需复核')
-    names.add(pkg.name)
+    if (products.has(path)) {
+      if (pkg.name !== products.get(path) || pkg.version !== version || pkg.private) throw Error('上游产品包身份不符：' + path)
+      products.delete(path)
+    } else {
+      if (!pkg.name?.startsWith('@deepseek-ai/')) continue
+      if (pkg.version !== version || names.has(pkg.name)) throw Error('上游包版本不符或包名重复：' + pkg.name)
+      if (pkg.name === helper && !pkg.private) throw Error('SSH helper 不再私有，需复核')
+      names.add(pkg.name)
+    }
     for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies })) refs.add(name)
   }
+  if (products.size) throw Error('缺少上游产品包：' + [...products.keys()].join(', '))
   if (refs.has(helper)) throw Error('SSH helper 已被运行时引用，需复核')
   const candidates = [...names].filter(name => name !== helper && !excluded.has(name)).sort()
   if (!candidates.length) throw Error('没有可登记的上游包')
@@ -138,20 +147,24 @@ async function main() {
   const packages = { ...original.packages }
   const keep = new Set(original.keepUnpublished)
   const firstParty = new Set([...candidates, '@deepseek-ai/dsh-web-frontend'])
+  for (const entry of keep) {
+    const name = entry.split(' ')[0]
+    if (!/^@deepseek-ai\/dsh(?:-|$)/.test(name)) continue
+    if (!firstParty.has(name)) {
+      if (refs.has(name)) throw Error('上游仍引用旧基座包，需复核：' + name)
+      throw Error('旧 DSH 包已不在上游，核对引用后移入 slim.engineStalePackages：' + name)
+    }
+    // A previous release cannot be used to satisfy a missing candidate.
+    keep.delete(entry)
+  }
   for (const name of Object.keys(packages)) {
     if (!name.startsWith('@deepseek-ai/dsh-') || firstParty.has(name)) continue
     if (refs.has(name)) throw Error('上游仍引用已移出的包，需复核：' + name)
     delete packages[name]
   }
-  for (const name of candidates) {
-    if (versions[name + '@' + engine]) {
-      packages[name] = engine
-      for (const entry of keep) if (entry.startsWith(name + ' (')) keep.delete(entry)
-    } else {
-      delete packages[name]
-      keep.add(name + ' (' + engine + ')')
-    }
-  }
+  const missing = candidates.filter(name => !versions[name + '@' + engine])
+  if (missing.length) throw Error('目标版本未发布，禁止沿用基座 DSH 包：' + missing.map(name => name + '@' + engine).join(', '))
+  for (const name of candidates) packages[name] = engine
   packages['@deepseek-ai/dsh-web-frontend'] = engine
   for (const name of ['cordis', 'schemastery']) {
     if (!contract[name]) throw Error('缺少合同钉版：' + name)

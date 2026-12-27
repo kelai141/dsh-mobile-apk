@@ -13,17 +13,19 @@ const script = 'scripts/gen-engine-overlay.mjs'
 const manifest = 'scripts/snapshot-config/engine-overlay.json'
 const cache = '.deploy-tmp/engine-overlay-versions.json'
 
-function fixture(t, extra = {}) {
+function fixture(t, extra = {}, cli = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'apk-engine-overlay-'))
   t.after(() => rmSync(cwd, { force: true, recursive: true }))
   const save = (path, json) => writeFileSync(join(cwd, path), JSON.stringify(json))
   const read = () => readFileSync(join(cwd, manifest), 'utf8')
   const upstream = join(cwd, 'upstream')
-  for (const dir of ['scripts/snapshot-config', '.deploy-tmp', 'upstream/packages/ui/example', 'upstream/packages/helper']) {
+  for (const dir of ['scripts/snapshot-config', '.deploy-tmp', 'upstream/packages/ui/example', 'upstream/packages/helper', 'upstream/apps/cli', 'upstream/apps/web']) {
     mkdirSync(join(cwd, dir), { recursive: true })
   }
   cpSync(new URL('./gen-engine-overlay.mjs', import.meta.url), join(cwd, script))
   save('upstream/package.json', { version: engine })
+  save('upstream/apps/cli/package.json', { name: '@deepseek-ai/dsh', version: engine, ...cli })
+  save('upstream/apps/web/package.json', { name: '@deepseek-ai/dsh-web-frontend', version: engine })
   save('upstream/packages/ui/example/package.json', { name: pkg, version: engine, ...extra })
   save('upstream/packages/helper/package.json', { name: helper, version: engine, private: true })
   const git = (...args) => execFileSync('git', args, { cwd: upstream, encoding: 'utf8' }).trim()
@@ -81,8 +83,9 @@ test('missing offline evidence never turns into an unpublished package or a netw
   assert.equal(read(), original)
   save(cache, { [pkg + '@' + engine]: false })
   const result = run(engine, '--write')
-  assert.equal(result.status, 0, result.stderr)
-  assert.ok(JSON.parse(read()).keepUnpublished.includes(pkg + ' (' + engine + ')'))
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /目标版本未发布/)
+  assert.equal(read(), original)
 })
 
 test('rejects an unpinned target or a mismatched upstream commit before writing', t => {
@@ -155,9 +158,36 @@ for (const [name, mirrors, replies, expected] of [
       assert.notEqual(result.status, 0)
       assert.match(result.stderr, /无法核实 npm 发布信息/)
       assert.equal(read(), original)
+    } else if (expected === false) {
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /目标版本未发布/)
+      assert.equal(read(), original)
+      assert.equal(JSON.parse(readFileSync(join(cwd, cache)))[pkg + '@' + engine], false)
     } else {
       assert.equal(result.status, 0, result.stderr)
-      assert.equal(JSON.parse(read()).packages[pkg], expected ? engine : undefined)
+      assert.equal(JSON.parse(read()).packages[pkg], engine)
     }
   })
 }
+
+test('old DSH keep entries require explicit review, including CLI-only references', t => {
+  for (const referenced of [false, true]) {
+    const { save, before, run, read } = fixture(t, {}, referenced ? { dependencies: { [orphan]: '1.0.0' } } : {})
+    before.keepUnpublished.push(orphan + ' (1.0.0)')
+    save(manifest, before)
+    const original = read()
+    const result = run(engine, '--write')
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, referenced ? /上游仍引用旧基座包/ : /slim\.engineStalePackages/)
+    assert.equal(read(), original)
+  }
+})
+
+test('a different CLI version cannot be hidden by a matching workspace root', t => {
+  const { run, read } = fixture(t, {}, { version: '1.2.3' })
+  const original = read()
+  const result = run(engine, '--write')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /上游产品包身份不符/)
+  assert.equal(read(), original)
+})
