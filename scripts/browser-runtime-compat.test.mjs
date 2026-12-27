@@ -32,6 +32,39 @@ test('chat retains hidden ancestors, first match, list.item and native query sem
   assert.equal(lower('lib/index.js', src), src)
 })
 
+test('rc.1 inline HoverCard checks focus-visible support without masking native failures', () => {
+  const src = readFileSync(new URL(
+    './patches/tests/fixtures/dsh-client-ui-primitives-0.4.0-rc.1/lib/client.js', import.meta.url,
+  ), 'utf8')
+  const out = lower(bundle, src)
+  const focus = (text, supports, matches, disabled = false) => {
+    const start = text.indexOf('onFocus:inline?event=>')
+    const end = text.indexOf(',onBlur:inline?', start)
+    assert.ok(start > 0 && end > start)
+    const calls = []
+    const handler = runInNewContext('({' + text.slice(start, end) + '}).onFocus', {
+      inline: true, disabled, CSS: supports && { supports },
+      cancelClose: () => calls.push('cancel'), setPhase: phase => calls.push(phase),
+    })
+    handler({ target: { matches } })
+    return calls
+  }
+  const unsupported = () => { throw new SyntaxError('unsupported selector') }
+  assert.throws(() => focus(src, () => false, unsupported), SyntaxError)
+  assert.deepEqual(focus(out, undefined, unsupported), [])
+  assert.deepEqual(focus(out, () => false, unsupported), [])
+  const supports = query => query === 'selector(:focus-visible)'
+  assert.deepEqual(focus(out, supports, selector => selector === ':focus-visible'), ['cancel', 'open'])
+  assert.deepEqual(focus(out, supports, () => false), [])
+  assert.deepEqual(focus(out, supports, unsupported, true), [])
+  assert.throws(() => focus(out, supports, unsupported), SyntaxError)
+  assert.equal(lower(bundle, out), out)
+  assert.equal(lower('lib/index.js', src), src)
+  const other = src.replaceAll('dsh-client-ui-primitives', 'dsh-client-ui-other')
+  assert.equal(lower(bundle, other), other)
+  assert.throws(() => lower(bundle, src.replace('event.target.matches', 'node.matches')), /HoverCard/)
+})
+
 test('fullscreen right sidebar keeps native transitions, with no wait on legacy WebView', () => {
   const src = '"@deepseek-ai/dsh-client-ui-sidebar-right"; panelRef.current.getAnimations({subtree:true}).filter(a=>a.active)'
   const call = (source, current) => runInNewContext(source, { panelRef: { current } })

@@ -219,11 +219,15 @@ export function setSidebarSwipeEnabled(side: SidebarGestureSide, enabled: boolea
   }
 }
 
+function hasTextSelection(): boolean {
+  const selection = window.getSelection()
+  return selection !== null && !selection.isCollapsed
+}
+
 function editableOrInteractive(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return true
   if (target.closest(INTERACTIVE) !== null) return true
-  const selection = window.getSelection()
-  return selection !== null && !selection.isCollapsed
+  return hasTextSelection()
 }
 
 function horizontalScroller(target: EventTarget | null): boolean {
@@ -452,7 +456,7 @@ export class MobileSidebarGestures {
     // 若只记"已确认横向"之后的样本，短甩会因为采样太少而算不出速度。
     start.samples.push({ x: touch.clientX, t: event.timeStamp })
     if (start.samples.length > 2) start.samples.shift()
-    if (window.getSelection() !== null && !window.getSelection()!.isCollapsed) {
+    if (hasTextSelection()) {
       this.abandon()
       this.start = null
       return
@@ -532,8 +536,9 @@ export class MobileSidebarGestures {
     const dx = touch.clientX - start.x
     const dy = touch.clientY - start.y
     const action = start.action
-    if (action === null) {
-      // 没确认过动作 = 没提前提交过任何状态；仍要撤掉可能存在的预览。
+    // A selection can appear after the last move. Roll the preview back
+    // before settling the swipe or suppressing the next quote-button click.
+    if (action === null || hasTextSelection()) {
       this.abandon()
       return
     }
