@@ -477,7 +477,13 @@ jobs:
             apk="$dir/dsh-mobile-apk-v$ver-$abi.apk"
             hash=$(sha256sum "$apk" | cut -d' ' -f1)
             jq -e --slurpfile pin "$pin" --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg abi "$abi" --arg ver "$ver" --argjson code "$code" \
-              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == $code and .versionName == $ver and .version == $pin[0].version and .commit == $pin[0].commit and .lock == $pin[0].lockSha256 and .assets == $pin[0].assetsSha256[$abi] and .minSdk == 28 and .native.bioniluxTag == $pin[0].bionilux.tag and .native.bioniluxSource == $pin[0].bionilux.source and .native.manifestSha256 == $pin[0].bionilux.sha256["linux-release.json"] and (has("dispatch") | not) and (has("managedAndroidFlag") | not)' "$dir/rc1-proof.json" >/dev/null
+              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == $code and .versionName == $ver
+               and .version == $pin[0].version and .commit == $pin[0].commit and .lock == $pin[0].lockSha256
+               and .assets == $pin[0].assetsSha256[$abi] and .minSdk == 28 and .native.bioniluxTag == $pin[0].bionilux.tag
+               and .native.bioniluxSource == $pin[0].bionilux.source and .native.manifestSha256 == $pin[0].bionilux.sha256["linux-release.json"]
+               and (has("dispatch") | not) and .stage == "apk-not-device-tested" and .managedAndroidFlag == true
+               and .engine.androidCua.mode == "managed-rc2" and .engine.androidCua.screenId == "virtual-1"
+               and .engine.androidCua.traceTimings == false' "$dir/rc1-proof.json" >/dev/null
             cp "$dir/rc1-proof.json" "$out/provenance/pre-sign-$abi.json"
             cp "$dir/plugin-lock-resolution-$abi.json" "$out/provenance/"
             python3 scripts/source-build/check-snapshot-pin.py --abi "$abi" --apk "$apk"
@@ -486,6 +492,44 @@ jobs:
             test -s "$out/snapshot/snapshot-$abi.tar.xz"
             unzip -p "$apk" assets/linux-release.json | cmp - "$out/provenance/bionilux-linux-release.json"
           done
+          # 只读复验已绑定 SHA 的 APK 及刚从中提取的快照。重新计算 web、headless 的编译文件摘要。
+          python3 - "$out" "$ver" <<'PY'
+          import json, os, re, runpy, subprocess, sys, tarfile
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts/source-build")
+          verifier = runpy.run_path("scripts/source-build/verify-rc1-apk.py")
+          require = verifier["require"]
+          out, version = Path(sys.argv[1]), sys.argv[2]
+          tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
+          aapt = max((p for p in tools.glob("*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
+                     key=lambda p: tuple(map(int, p.parent.name.split("."))))
+
+          def check_snapshot(abi, proof, tar):
+              replay = proof["engineAssetReplay"]
+              expected = {path: row["replayed"] for path, row in replay.items()}
+              require(all(row["stage"] == row["embedded"] == row["replayed"] for row in replay.values()),
+                      f"{abi}: inconsistent engine replay")
+              loop = replay[verifier["LOOP"]]
+              require(loop["upstream"] != loop["patched"], f"{abi}: missing managed capture patch")
+              compiled = proof["engine"]["androidCua"]["compiled"]
+              engine = verifier["check_engine"](tar, abi, proof["version"], expected, cua_screen="virtual-1",
+                                                cua_timings=False, managed=True, compiled=compiled)
+              require(engine == proof["engine"], f"{abi}: embedded engine or managed CUA proof mismatch")
+              return engine["androidCua"], loop
+
+          def check_preview(abi):
+              proof = json.loads((out / f"provenance/pre-sign-{abi}.json").read_bytes())
+              apk = out / f"apk/dsh-mobile-apk-v{version}-{abi}.apk"
+              badging = subprocess.check_output([aapt, "dump", "badging", apk], text=True)
+              verifier["check_manifest"](badging, preview3=True)
+              tree = subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+              verifier["check_managed_manifest"](tree)
+              with tarfile.open(out / f"snapshot/snapshot-{abi}.tar.xz", "r|xz") as tar:
+                  return check_snapshot(abi, proof, tar)
+
+          require(check_preview("arm64") == check_preview("x86_64"), "managed CUA differs between ABIs")
+          PY
           jq -n --arg commit "$GITHUB_SHA" --arg tag "v$ver" '{commit:$commit,tag:$tag}' > "$out/provenance/apk-source.json"
       - uses: actions/upload-artifact@v4
         with:

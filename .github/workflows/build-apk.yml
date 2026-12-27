@@ -96,7 +96,7 @@ jobs:
       DSH_RC2_CUA92: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua92_expected_sha != '' && inputs.cua92_expected_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test92' && inputs.version_code == '92' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CUA92_EXPECTED_SHA: ${{ inputs.cua92_expected_sha }}
       DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
-      DSH_PREVIEW_3: ${{ inputs.preview_3 && github.event_name == 'workflow_dispatch' && github.repository == 'kelai141/dsh-mobile-apk' && github.ref == 'refs/tags/v0.15.0-preview-3' && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '' && inputs.version_code == '' && inputs.android_cua_screen == '' && !inputs.android_cua_timings && inputs.cua91_expected_sha == '' && inputs.cua92_expected_sha == '' && inputs.cua93_expected_sha == '' }}
+      DSH_PREVIEW_3: ${{ inputs.preview_3 && github.event_name == 'workflow_dispatch' && github.repository == 'kelai141/dsh-mobile-apk' && github.ref == 'refs/tags/v0.15.0-preview-3' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && github.workflow_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '' && inputs.version_code == '' && inputs.android_cua_screen == '' && !inputs.android_cua_timings && inputs.cua91_expected_sha == '' && inputs.cua92_expected_sha == '' && inputs.cua93_expected_sha == '' }}
     steps:
       - name: 拒绝旧发布号、重复预览后缀及错误的正式来源
         if: ${{ inputs.suffix == '-2' || inputs.suffix == '-3' || inputs.version_code == '90' || github.ref == 'refs/tags/v0.15.0-preview-2' || ((inputs.preview_3 || github.ref == 'refs/tags/v0.15.0-preview-3') && env.DSH_PREVIEW_3 != 'true') }}
@@ -197,7 +197,7 @@ jobs:
           ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
-          node --test scripts/source-build/prepare-harness-*.test.mjs scripts/source-build/distribution.test.mjs
+          node --test scripts/source-build/prepare-harness-*.test.mjs scripts/source-build/distribution.test.mjs scripts/source-build/preview-managed-workflow.test.mjs
           python3 scripts/source-build/test_verify_rc1_apk.py
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           folder=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-XXXXXXXX")
@@ -220,8 +220,8 @@ jobs:
           node scripts/check-dead-tokens.mjs --require
           echo "tree=$PWD" >> "$GITHUB_OUTPUT"
           echo "DSH_APK_DIR=$PWD" >> "$GITHUB_ENV"
-      - name: 装配显式指定的 0.4 RC1 虚拟屏 CUA 测试配置
-        if: ${{ inputs.harness_040rc1 && (inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') }}
+      - name: 为正式 preview-3 或专用测试入口装配 0.4 RC1 CUA
+        if: ${{ inputs.harness_040rc1 && (env.DSH_PREVIEW_3 == 'true' || inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -247,11 +247,21 @@ jobs:
             CUA_NATIVE_FIXTURE=1 npm test
           )
           opts=()
-          [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
-          if [[ "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA93" == true ]]; then
+          if [[ "$DSH_PREVIEW_3" == true || "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA93" == true ]]; then
+            [[ -z "$CUA_SCREEN" && "$CUA_TIMINGS" == false ]]
             opts+=(--managed)
             CUA_SCREEN=virtual-1
-            printf 'ORG_GRADLE_PROJECT_phoneControlCua=true\n' >> "$GITHUB_ENV"
+            # 正式身份已在准备输入前验证。只在装配后为同一 ABI 的后续步骤启用托管编译。
+            {
+              if [[ "$DSH_PREVIEW_3" == true ]]; then
+                echo 'DSH_PREVIEW_3=true'
+                echo 'DSH_CUA_EXPECTED_SCREEN=virtual-1'
+                echo 'DSH_CUA_EXPECTED_TIMINGS=false'
+              fi
+              echo 'ORG_GRADLE_PROJECT_phoneControlCua=true'
+            } >> "$GITHUB_ENV"
+          elif [[ "$CUA_TIMINGS" == true ]]; then
+            opts+=(--trace-timings)
           fi
           node "$GITHUB_WORKSPACE/$plugin/cua-rc2/stage.mjs" --out "$PWD" --screen "$CUA_SCREEN" "${opts[@]}"
       - name: 检出合同钉定的上游源码供打包门禁核对
@@ -424,7 +434,7 @@ jobs:
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
-          DSH_CUA_EXPECTED_SCREEN: ${{ (env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') && 'virtual-1' || inputs.android_cua_screen }}
+          DSH_CUA_EXPECTED_SCREEN: ${{ (env.DSH_PREVIEW_3 == 'true' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') && 'virtual-1' || inputs.android_cua_screen }}
           DSH_CUA_EXPECTED_TIMINGS: ${{ inputs.android_cua_timings }}
         shell: bash
         run: |
