@@ -9,7 +9,7 @@ import { versionedFixture } from './lib/fixture.mjs'
 const completions = 'dist/api/openai-completions.js'
 const packageName = '@earendil-works/pi-ai'
 
-// Import with an independent overlay so both pins run on every build.
+// Import with an independent overlay so historical pins still run on every build.
 async function planner(t, pin) {
   const scripts = mkdtempSync(join(tmpdir(), 'pi-streaming-'))
   t.after(() => rmSync(scripts, { recursive: true, force: true }))
@@ -24,7 +24,7 @@ async function planner(t, pin) {
   }
   const patch = 'upstream/pi-ai-' + pin + '.patch'
   const path = join(patches, patch)
-  if (pin === '1.3.0' || pin === '1.9.0') copyFileSync(new URL('../' + patch, import.meta.url), path)
+  if (['1.3.0', '1.9.0', '1.11.0'].includes(pin)) copyFileSync(new URL('../' + patch, import.meta.url), path)
   const module = await import(pathToFileURL(join(patches, 'pi-upstream-streaming-020.mjs')).href)
   return { plan: module.planPiStreaming, path, files: module.PI_STREAMING_FILES }
 }
@@ -39,6 +39,22 @@ test('the current streaming patch stays idempotent on the captured pi-ai package
   assert.ok(applied.every(item => item.before !== item.after))
   const staged = new Map(applied.map(item => [item.file, item.after]))
   assert.ok(plan('', file => staged.get(file) ?? read(file)).every(item => item.before === item.after))
+})
+
+test('the six captured PI providers keep incremental argument parsing and completion events', () => {
+  const providers = {
+    'anthropic-messages': 'open.block.arguments = open.arguments.append(event.delta.partial_json);',
+    'bedrock-converse-stream': 'block.arguments = open.arguments.append(delta.toolUse.input || "");',
+    'mistral-conversations': 'output.content[open.contentIndex].arguments = open.arguments.append(argsDelta);',
+    'openai-completions': 'block.arguments = input.arguments.append(delta);',
+    'openai-responses-shared': 'slot.block.arguments = slot.input.arguments.append(event.delta);',
+    'pi-messages': 'partial.content[event.contentIndex].arguments = args.append(event.delta);',
+  }
+  for (const [name, append] of Object.entries(providers)) {
+    const bytes = readFileSync(versionedFixture('pi-ai', 'dist', 'api', name + '.js'), 'utf8')
+    assert.equal(bytes.split(append).length, 2, name + ': expected one incremental argument parser')
+    for (const event of ['toolcall_delta', 'toolcall_end']) assert.ok(bytes.includes('"' + event + '"'), name + ': ' + event)
+  }
 })
 
 // Reconstruct the three disjoint input contexts without vendoring the full provider.

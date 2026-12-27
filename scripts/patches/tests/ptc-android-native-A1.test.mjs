@@ -42,8 +42,7 @@ function choose(executable, options = {}) {
     process: { platform: options.platform ?? 'android', execPath: options.execPath ?? '/system/bin/linker64', env: options.env ?? native },
   }))
 }
-// 上游 index 里有两条 spawn 路径（一次执行 + 持久 PTC）。A1 只替换「一次执行」的 launch 段；
-// 0.2.2-rc.1 起两条路径的第三实参都是 this.controller.signal，故按整行精确锚点取段，避免整段误取。
+// 临时与持久执行共用 ProgramWorker 的启动路径。
 const PER_CALL_LAUNCH = /^[\t ]*const executable = await this\.ctx\.subprocess\.resolveExecutable\(this\.config\.launch\.executable, void 0, this\.controller\.signal\);[\s\S]*?^[\t ]*this\.handle = handle;$/m
 function perCallLaunch() {
   const matches = [...index.matchAll(new RegExp(PER_CALL_LAUNCH.source, PER_CALL_LAUNCH.flags + 'g'))]
@@ -209,7 +208,23 @@ test('published child retains only native OS values while the model-facing proce
   for (const key of ANDROID_ENV_NAMES) assert.equal(osEnv[key], native[key])
   for (const key of ['DEEPSEEK_API_KEY', 'DSH_PICK_TOKEN', 'NODE_OPTIONS']) assert.equal(Object.hasOwn(osEnv, key), false)
 })
-test('both reviewed spawn paths keep the resolved-policy confinement gate in the same shape', () => {
+test('source copy uses the published worker, the same policy and the same child cleanup', () => {
+  const plan = planPatch(fileURLToPath(fixture), true)
+  const outputs = new Map(plan.map(row => [row.name, row.after]))
+  const worker = outputs.get('src/worker.ts')
+  assertPolicyGate(worker)
+  assert.match(worker, /import \{ isAbsolute \} from 'node:path'/)
+  assert.throws(() => patchRuntimeIndex(worker.replace("import { isAbsolute } from 'node:path'", ''), true), /isAbsolute binding/)
+  assert.throws(() => patchRuntimeIndex(read('src/worker.ts').replace('if (this.closed) return\n', 'if (this.closed) return this.cleanup()\n'), true), /launch block/)
+  assert.ok(worker.includes('...bootstrapArgs(this.ctx.fs, this.config.launch, this.config.maxMessageBytes)'))
+  assertChildClearing(outputs.get('src/process.ts'), true)
+  assert.equal(outputs.get('src/process.ts'), read('src/process.ts'))
+  assert.equal(outputs.get('src/environment.ts'), patchEnvironment(read('src/environment.ts'), true))
+  assert.ok(planPatch('', true, name => outputs.get(name) ?? read(name)).every(row => row.before === row.after))
+  assert.throws(() => patchRuntimeIndex(worker.replace("policy.mode === 'danger-full-access'", "policy.mode === 'workspace-write'"), true), /confinement gate/)
+})
+
+test('the shared worker keeps the resolved-policy confinement gate', () => {
   const gate = /confined = policy\.mode === "danger-full-access" \? void 0 : await this\.ctx\.sandbox\.confine\(argv,/g
   // 0.2.2-rc.1 上游把「一次执行」与「持久 PTC」两条 launch 路径合并成一条：
   // 产物里只剩 1 处 this.ctx.sandbox.confine( 与 1 处 reviewed gate。判据随之从 2 改 1，
@@ -219,6 +234,10 @@ test('both reviewed spawn paths keep the resolved-policy confinement gate in the
   assertPolicyGate(index)
 })
 test('anchor, marker, heap placement, and sandbox-policy drift are rejected', () => {
+  assert.throws(() => patchRuntimeIndex(rawIndex.replace('var ProgramWorker = class', 'var Other = class')), /module helper insertion/)
+  assert.throws(() => patchRuntimeIndex(rawIndex.replace('dirname, isAbsolute, resolve', 'dirname, resolve')), /isAbsolute binding/)
+  assert.throws(() => patchRuntimeIndex(index.replace('dirname, isAbsolute, resolve', 'dirname, resolve')), /isAbsolute binding/)
+  assert.throws(() => patchRuntimeIndex(rawIndex.replace('void 0, this.controller.signal);', 'void 0, other.signal);')), /launch block/)
   assert.throws(() => patchEnvironment(rawIndex.replace('"TMP"', '"TMPDIR"')))
   assert.throws(() => patchEnvironment(environment.replace('"LD_PRELOAD"', '"EVIL_PRELOAD"')))
   assert.throws(() => patchRuntimeIndex(rawIndex.replaceAll('policy.mode === "danger-full-access"', 'policy.mode === "workspace-write"')), /resolved-policy confinement gate/)

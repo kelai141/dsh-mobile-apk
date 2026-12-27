@@ -10,25 +10,87 @@ const patched = patch.apply(source)
 const rect = (top, height, left=20, width=180) => ({top,left,width,height,bottom:top+height,right:left+width})
 // Execute the official placement callback, supplying the DOM rectangles normally
 // measured by WebView. Text selection, admission, input actions are not replaced.
-function place(bundle, {bridge=true, quote=true, point=null, line=rect(188,20), bottom=700, viewport=null, selection=line}={}) {
+function place(bundle, {bridge=true, quote=true, point=null, backward=false, lines, line=rect(188,20), bottom=700, viewport=null, selection=line}={}) {
   const start = bundle.indexOf('const root=rootRef.current;const surface=surfaceRef.current;const current=target.current;')
   const end = bundle.indexOf('surface.style.visibility=`visible`', start)
   assert.ok(start>0 && end>start)
   const geom = bundle.slice(bundle.indexOf('function rectBounds('), bundle.indexOf('function sameRange('))
+  const clipping = bundle.slice(bundle.indexOf('function clipToInnerScrollers('), bundle.indexOf('function useTextInteraction('))
+  const sources = bundle.slice(bundle.indexOf('function selectionSources('), bundle.indexOf('function readSingleSourceSelection('))
+  const slicing = bundle.slice(bundle.indexOf('function sliceRangeToSource('), bundle.indexOf('function selectedProseSlice('))
   const view = {visualViewport:viewport,...(bridge ? {androidBridge:{}} : {})}
   const rootRef = {current:{ownerDocument:{defaultView:view},getBoundingClientRect:()=>rect(0,800,0,400),offsetWidth:400,offsetHeight:800,clientTop:0,clientLeft:0,scrollLeft:0,scrollTop:0}}
   const style = {}
   const surfaceRef = {current:{style,querySelector:sel=>quote&&sel==='[data-selection-action-bar]'?{}:null,getBoundingClientRect:()=>rect(0,36,0,62)}}
-  const target = {current:{point,source:{getBoundingClientRect:()=>line,scrollTop:0,scrollLeft:0},selection:{range:{getClientRects:()=>[line],getBoundingClientRect:()=>selection}}}}
-  runInNewContext(geom+';(()=>{'+bundle.slice(start,end)+'surface.style.visibility=`visible`;})()', {rootRef,surfaceRef,target,available:()=>true,visibleBounds:()=>({left:0,right:400,top:30,bottom})})
+  const nodes = (lines ?? [line]).map(box=>({
+    nodeType:1, getBoundingClientRect:()=>box, scrollTop:0, scrollLeft:0,
+    contains(node) { return node===this },
+    ownerDocument:{createRange:()=>({
+      selectNodeContents(node){ this.startContainer=this.endContainer=node },
+      setStart(node){ this.startContainer=node }, setEnd(node){ this.endContainer=node },
+      getClientRects:()=>[box],
+    })},
+  }))
+  const source = nodes[0]
+  const range = {startContainer:source,endContainer:nodes.at(-1),getClientRects:()=>[line],getBoundingClientRect:()=>selection}
+  const target = {current:{point,backward,source,selection:point ? null : {source,sources:nodes,range}}}
+  runInNewContext(geom+clipping+sources+slicing+';(()=>{'+bundle.slice(start,end)+'surface.style.visibility=`visible`;})()', {
+    rootRef,surfaceRef,target,domVersion:{current:0},readMarkdown:()=>null,Node:{ELEMENT_NODE:1},
+    available:()=>true,visibleBounds:()=>({left:0,right:400,top:30,bottom}),
+  })
   return style
 }
 test('only Android quote selections leave clearance around the selection; no other gesture moves',()=>{
-  assert.equal(place(source).top,'144px')
+  assert.equal(place(source).top,'216px')
+  assert.equal(place(source,{backward:true}).top,'144px')
+  assert.equal(place(patched,{backward:true}).top,'280px')
   assert.equal(place(patched).top,'280px')
   assert.equal(place(patched,{line:rect(650,20)}).top,'542px')
-  for(const opts of [{bridge:false},{quote:false},{point:{x:2,y:4}}]) assert.deepEqual(place(patched,opts),place(source,opts))
+  for(const opts of [{bridge:false},{quote:false},{point:{x:2,y:4}}]) {
+    for (const backward of [false,true]) assert.deepEqual(place(patched,{...opts,backward}),place(source,{...opts,backward}))
+  }
 })
+test('cross-block selection keeps the official endpoint and clears the whole selected range',()=>{
+  const lines = [rect(110,20,40,110), rect(220,26,170,112)]
+  for (const backward of [false,true]) {
+    const opts = {backward,lines,selection:rect(110,136)}
+    const positioned = place(patched,opts)
+    assert.equal(positioned.left,backward ? '9px' : '251px')
+    assert.equal(positioned.top,'318px')
+    assert.equal(positioned.left,place(source,opts).left)
+  }
+})
+
+test('the published quote action owns the selector and inserts only an admitted selection',()=>{
+  const quotes = readFileSync(versionedFixture('dsh-message-quotes','lib','client.js'),'utf8')
+  const start = quotes.indexOf('var QuoteSelection_module_css_default=')
+  const end = quotes.indexOf('function QuotedUserText(',start)
+  assert.ok(start>0 && end>start)
+  const jsx = (type,props)=>({type,props})
+  const render = runInNewContext(quotes.slice(start,end)+';QuoteSelectionAction',{
+    react:{useMemo:fn=>fn(),useEffect:fn=>fn()}, react_jsx_runtime:{jsx,jsxs:jsx},
+  })
+  const calls=[]
+  const props={
+    useSession:fn=>fn({removed:false,subagent:null}),readText:()=> 'selected passage',
+    clearSelection:()=>calls.push('clear'),dismiss:()=>calls.push('dismiss'),
+    inputActions:{insertQuote:text=>{calls.push(text);return true}},
+    renderSlot:()=>null, t:key=>key,
+  }
+  const bar=render(props)
+  assert.ok(Object.hasOwn(bar.props,'data-selection-action-bar'))
+  assert.ok(patched.includes('surface.querySelector("[data-selection-action-bar]")'))
+  const button=bar.props.children[0]
+  button.props.onPointerDown({preventDefault:()=>calls.push('preserve')})
+  button.props.onClick()
+  assert.deepEqual(calls,['preserve','selected passage','clear','dismiss'])
+  calls.length=0
+  render({...props,inputActions:{insertQuote:()=>false}}).props.children[0].props.onClick()
+  assert.deepEqual(calls,[])
+  assert.equal(render({...props,useSession:fn=>fn({removed:true})}),null)
+  assert.deepEqual(calls,['dismiss'])
+})
+
 test('multiline selection and clipped visual viewport use the actual visible edge',()=>{
   assert.equal(place(patched,{line:rect(120,20),selection:rect(120,570)}).top,'656px')
   assert.equal(place(patched,{line:rect(120,20),selection:rect(120,780)}).top,'656px')
@@ -70,7 +132,7 @@ test('the snapshot gate rejects the old quote fallback on a cached chat bundle',
 test('the full quote predicate survives the Chrome 83 snapshot transform',()=>{
   const {patches}=JSON.parse(readFileSync(new URL('../registry.json',import.meta.url),'utf8'))
   const {requiredMarkers}=patches.find(item=>item.id==='android-quote-placement')
-  // Captured from the staged RC2 chat client after check-browser-syntax-floor --degrade.
+  // This predicate must remain byte-stable under check-browser-syntax-floor --degrade.
   const emitted='const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;'
   assert.ok(requiredMarkers.includes(emitted))
   assert.ok(patched.includes(emitted))

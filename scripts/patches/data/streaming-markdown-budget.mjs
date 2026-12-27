@@ -8,14 +8,14 @@ const guards = [
   'parser=new IncrementalMarkdownParser(parseGfm);',
   'this.openFence=this.openFenceState(text,base,tail,this.cached.frozen);',
   'const{frozen,tail,generation}=this.parser.update(text);',
-  'streamRef.current=null;return renderSettled(text,labels,fileMentions,pathImages,omitHtml)',
+  'streamRef.current=null;return renderSettled(text,labels,fileMentions,pathImages,omitHtml,textInteractionSource)',
   'streamRef.current=new StreamingRenderer(labels,omitHtml);',
   'const MarkdownText=(0,react.memo)(function MarkdownText(',
 ]
 const entry = 'render(text){if(text===this.lastText)return this.lastRendered;'
 const done = 'this.lastText=text;this.lastRendered=children;return this.lastRendered'
 const label = 'const streamLabelsRef=(0,react.useRef)(labels);'
-const end = 'return streamRef.current.render(text)},[text,streaming,labels,fileMentions,pathImages,omitHtml]);'
+const end = 'return streamRef.current.render(text)},[text,streaming,labels,fileMentions,pathImages,omitHtml,textInteractionSource]);'
 const edits = [
   // The newest input can differ from the parsed text. Update it even on a
   // rollback to the rendered version so the next append starts there.
@@ -28,7 +28,7 @@ const edits = [
   [label, 'const[frame,advance]=(0,react.useReducer)(n=>n+1,0);'],
   ['streamLabelsRef.current!==labels', 'streamRef.current.labels!==labels'],
   ['streamLabelsRef.current=labels}', '}'],
-  [end, 'return streamRef.current.render(text)},[text,streaming,labels,fileMentions,pathImages,omitHtml,frame]);' +
+  [end, 'return streamRef.current.render(text)},[text,streaming,labels,fileMentions,pathImages,omitHtml,textInteractionSource,frame]);' +
     'const due=streaming&&streamRef.current.lastText!==text?streamRef.current.nextFrame:0;' +
     // One fixed deadline per rendered tail, never a debounce reset by new input.
     // The callback advances the current props, so it cannot replay queued text.

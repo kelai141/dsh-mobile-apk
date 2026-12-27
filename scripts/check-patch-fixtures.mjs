@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { resolveEnginePatchTarget } from './patches/resolve-engine-patch-target.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = dirname(HERE)
@@ -291,10 +292,33 @@ function audit(fixturesDir, testsDir, baseline, sourceCommit = null, registry = 
   for (const patch of [...(registry?.patches ?? []), ...(registry?.retired ?? [])]) {
     if ((patch.scope ?? 'vendor') !== 'engine') continue
     let targets = [patch.target, ...(patch.additionalTargets ?? [])]
+    if (patch.targetDiscovery) {
+      const recorded = manifest.capture?.discoveredTargets?.[patch.id]
+      const entries = []
+      for (const [dir, meta] of Object.entries(declared)) {
+        if (meta.source !== 'engine-tgz' || meta.engine !== baseline) continue
+        for (const inner of meta.files ?? []) {
+          const target = meta.targets?.[inner]
+          if (typeof target !== 'string' || !target.startsWith(patch.targetDiscovery.directory + '/') || !target.endsWith('.js')) continue
+          if (typeof inner !== 'string' || inner.startsWith('/') || inner.includes('\\') || inner.split('/').some(part => part === '..' || part === '.')) continue
+          const path = join(fixturesDir, dir, inner)
+          if (existsSync(path)) entries.push([target, readFileSync(path, 'utf8')])
+        }
+      }
+      try {
+        const resolved = resolveEnginePatchTarget(patch, entries)
+        if (!Array.isArray(recorded) || recorded.length !== 1 || recorded[0] !== resolved
+          || !Object.values(declared).some(meta => meta.source === 'engine-tgz' && meta.engine === baseline
+            && meta.patchIds?.includes(patch.id) && Object.values(meta.targets ?? {}).includes(resolved))) {
+          out.push('动态补丁目标与真实夹具不符: ' + patch.id)
+        }
+        targets = [resolved, ...(patch.additionalTargets ?? [])]
+      } catch (error) { out.push(error.message) }
+    }
     if (patch.id === 'terminal-inspector-android-D1') {
       const discovered = manifest.capture?.discoveredTargets?.[patch.id]
       const prefix = 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/'
-      if (!Array.isArray(discovered) || discovered.length !== 1 || !discovered[0].startsWith(prefix)
+      if (!Array.isArray(discovered) || discovered.length !== 1 || typeof discovered[0] !== 'string' || !discovered[0].startsWith(prefix)
         || !/^lib\/runner-launch-[^/]+\.js$/.test(discovered[0].slice(prefix.length))) {
         out.push('D1 缺精确真实构建 chunk 发现记录'); continue
       }
@@ -311,6 +335,16 @@ function audit(fixturesDir, testsDir, baseline, sourceCommit = null, registry = 
       const captured = Object.values(declared).filter(meta => ['engine-tgz', 'runtime-capture'].includes(meta.source) && meta.engine === baseline
         && Object.entries(meta.targets ?? {}).some(([inner, capturedTarget]) => capturedTarget === target && meta.files?.includes(inner)))
       if (captured.length !== 1) out.push('登记补丁目标必须恰有一份当前真夹具: ' + patch.id + ' ' + target)
+    }
+  }
+  for (const companion of registry?.fixtureCompanions ?? []) {
+    const owners = Object.values(declared).filter(meta => meta.source === 'engine-tgz' && meta.engine === baseline
+      && meta.package?.startsWith(companion.package + '@'))
+    for (const file of companion.files ?? ['lib/index.js', 'package.json']) {
+      if (owners.length !== 1 || !owners[0].files?.includes(file)
+        || !companion.patchIds?.length || !companion.patchIds.every(id => owners[0].patchIds?.includes(id))) {
+        out.push('缺少当前代补丁伴随夹具: ' + companion.package + '/' + file)
+      }
     }
   }
   // C 禁写死
@@ -385,6 +419,22 @@ if (SELF_TEST) {
       const res = mk('case' + i, c.run)
       if (c.want) check(`反例 ${i} 被抓住（${c.label}）`, res.length > 0, res.join(' | ') || '没有判红，门禁失效')
     }
+    const missingCompanion = mk('case-companion', () => {}, {
+      fixtureCompanions: [{ package: 'dsh-demo', files: ['lib/extra.js'], patchIds: ['demo'] }],
+    })
+    check('缺少伴随文件时拒绝只含主文件的夹具', missingCompanion.some(m => m.includes('伴随夹具: dsh-demo/lib/extra.js')))
+    const dynamic = { id: 'demo', scope: 'engine', target: 'lib/index.js',
+      targetDiscovery: { directory: 'lib', filenamePrefix: 'index', contains: ['// fixture'] } }
+    const wrongOwner = mk('case-owner', ({ fx }) => {
+      const path = join(fx, 'manifest.json')
+      const m = JSON.parse(readFileSync(path, 'utf8'))
+      const meta = m.fixtures['dsh-demo-0.9.9-rc.1']
+      meta.targets = { 'lib/index.js': 'lib/index.js' }
+      meta.patchIds = ['demo']
+      m.capture = { discoveredTargets: { demo: ['lib/other.js'] } }
+      writeFileSync(path, JSON.stringify(m))
+    }, { patches: [dynamic] })
+    check('动态入口必须与真实夹具中的唯一命中项一致', wrongOwner.some(m => m.includes('动态补丁目标与真实夹具不符: demo')))
     const clean = mk('clean', () => {})
     check('对照组：合规树不判红', clean.length === 0, clean.join(' | '))
 

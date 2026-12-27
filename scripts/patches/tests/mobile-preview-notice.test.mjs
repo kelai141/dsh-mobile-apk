@@ -50,6 +50,9 @@ test('rejects missing, duplicate, changed and partially patched translations', (
   for (const drift of [
     original.replace('"welcomeBody":', '"renamedBody":'),
     original.replace('Aviso previo', 'Vorschauhinweis'),
+    original.replace('DeepSeek Harness is still', 'DeepSeek Harness 0.2 is still'),
+    original.replace('DeepSeek Harness is still', 'DeepSeek Harness 1.0 is still'),
+    original.replace('DeepSeek Harness is still', 'DeepSeek Harness for Android is still'),
     original.replace('新的桌面端', '更新后的桌面端'),
     patched.replace('DeepSeek Harness para Android', 'DeepSeek Harness 0.2'),
     patched.replace('advanced developer features in settings', 'desktop features'),

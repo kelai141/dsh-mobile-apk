@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { planReasoning, REASONING_FILES, patchReasoningAdapter } from '../data/reasoning-envelope-1304.mjs'
 import { planPiStreaming } from '../pi-upstream-streaming-020.mjs'
-import { CIPHER, CIPHER_MARKER, DISPLAY, reasoningMock, tool, assertReplay } from './lib/reasoning-mock.mjs'
+import { CIPHER, CIPHER_MARKER, DISPLAY, SIG, reasoningMock, tool, assertReplay } from './lib/reasoning-mock.mjs'
 
 const root = process.env.DSH_REASONING_RUNTIME
 assert.ok(root, 'DSH_REASONING_RUNTIME must name an isolated installed pi-ai directory')
@@ -94,6 +94,33 @@ for (const [provider, api, wire] of [
     console.log(JSON.stringify({ provider, api, simulated: true, fields: [...server.inventory].filter(field => /reasoning|thinking|signature|encrypted|data:/.test(field)).sort() }))
   } finally { await server.close() }
 })
+
+// A standalone run applies only the official PI and reasoning patches. A prepared
+// engine also includes G2, which handles gateway continuations missing both keys.
+for (const unindexed of prepared ? [false, true] : [false]) {
+  test('Gemini signature and split tool arguments survive replay' + (unindexed ? ' without index/id (G2)' : ''), async () => {
+    const server = await reasoningMock(assert, { wire: 'gemini', unindexed })
+    try {
+      const { models, model, options } = modelsFor('google', 'openai-completions', server)
+      const context = { messages: [{ role: 'user', content: 'Inspect the workspace.', timestamp: 1 }], tools: [tool] }
+      const first = await models.completeSimple(model, context, options)
+      assert.equal(first.stopReason, 'toolUse', first.errorMessage)
+      const calls = first.content.filter(block => block.type === 'toolCall')
+      assert.equal(calls.length, 1)
+      const [call] = calls
+      assert.equal(call.thoughtSignature, SIG)
+      assert.deepEqual(call.arguments, { path: 'README.md' })
+      const recovered = restore(persist(first), assert.fail)
+      const result = { role: 'toolResult', toolCallId: call.id, toolName: call.name,
+        content: [{ type: 'text', text: 'README.md exists.' }], isError: false, timestamp: 2 }
+      const second = await models.completeSimple(model, { ...context, messages: [...context.messages, recovered, result] }, options)
+      assert.deepEqual(server.failures, [])
+      assert.equal(second.stopReason, 'stop', second.errorMessage)
+      assert.equal(server.requests.length, 2)
+      assertReplay(server.requests[1], 'gemini', assert)
+    } finally { await server.close() }
+  })
+}
 
 test('Grok: encrypted reasoning only in terminal response, with no summary', async () => {
   const server = await reasoningMock(assert, { wire: 'responses', terminalOnly: true })
@@ -254,16 +281,22 @@ test('Responses summary is display-only; Copilot unsupported opaque chat fields 
   }
 })
 
+// Keep thinking longer than two complete idle windows. Give the local HTTP
+// handshake headroom under load and require actual provider activity in both runs.
+const idleMs = 400
+const thinkingDelayMs = 2 * idleMs + 100
+
 test('long thinking with empty summary: actual provider activity rearms idle timeout; no pulse still times out', async () => {
   for (const pulse of [true, false]) {
-    const server = await reasoningMock(assert, { wire: 'responses', thinkingDelayMs: 160 })
+    const server = await reasoningMock(assert, { wire: 'responses', thinkingDelayMs })
     const caller = new AbortController()
-    const watchdog = idleWatchdog(caller.signal, 80, 'LLM_STREAM_IDLE_TIMEOUT')
+    let providerEvents = 0
+    const watchdog = idleWatchdog(caller.signal, idleMs, 'LLM_STREAM_IDLE_TIMEOUT')
     try {
       const { models, model, options } = modelsFor('xai', 'openai-responses', server)
       const iterator = models.streamSimple(model, { messages: [], tools: [tool] }, {
         ...options, signal: watchdog.signal,
-        onProviderStreamEvent: () => { if (pulse) watchdog.pulse() },
+        onProviderStreamEvent: () => { providerEvents++; if (pulse) watchdog.pulse() },
       })[Symbol.asyncIterator]()
       const consume = async () => {
         let done
@@ -276,6 +309,7 @@ test('long thinking with empty summary: actual provider activity rearms idle tim
       }
       if (pulse) await consume()
       else await assert.rejects(consume(), /LLM_STREAM_IDLE_TIMEOUT/)
+      assert.ok(providerEvents > 2, 'timeout control must observe streaming events beyond the initial response')
     } finally {
       caller.abort(); watchdog[Symbol.dispose](); await server.close()
     }
@@ -286,14 +320,14 @@ for (const [provider, api, wire] of [
   ['openai-codex', 'openai-codex-responses', 'responses'], ['xai', 'openai-responses', 'responses'],
   ['anthropic', 'anthropic-messages', 'messages'], ['github-copilot', 'openai-completions', 'chat'],
 ]) test(`${provider}: full Harness adapter, real BlockAssembler, JSON history, and empty-summary replay`, async () => {
-  const server = await reasoningMock(assert, { wire, thinkingDelayMs: wire === 'responses' ? 160 : 0 })
+  const server = await reasoningMock(assert, { wire, thinkingDelayMs: wire === 'responses' ? thinkingDelayMs : 0 })
   try {
     const { model, models, options } = modelsFor(provider, api, server)
     const diagnostics = []
     const adapter = new PiAiAdapter({ resolveApiKey: async () => options.apiKey,
       onReplayDegrade: value => diagnostics.push(value) })
     const snapshot = { models, profiles: new Map([[provider, { modelErrors: new Map(), piProvider: models.getProvider(provider),
-      transport: 'sse', streamIdleTimeoutMs: 80 }]]) }
+      transport: 'sse', streamIdleTimeoutMs: idleMs }]]) }
     const request = { provider, model: model.id, messages: [{ role: 'user', content: [{ type: 'text', text: 'Inspect the workspace and report.' }] }], tools: [tool] }
     const collect = async request => {
       const assembler = new BlockAssembler()

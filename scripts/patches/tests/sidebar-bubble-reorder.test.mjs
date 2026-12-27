@@ -46,7 +46,10 @@ test('B1 patches one current artifact, parses, remains idempotent and rejects da
   assert.equal(patchSidebarReorder(patched), patched)
   new Script(patched)
   // 紧凑形态里 focus 方法体不带空格：改坏那一处调用，锚点必须彻底失配（0 处）。
-  assert.throws(() => patchSidebarReorder(source.replaceAll('actions.focusTab(sessionId,tabId)}', 'actions.changedFocus(sessionId,tabId)}')), /expected one/)
+  const focus = 'actions.focusTab(sessionId,tabId,options?.reveal===true)}'
+  assert.ok(patched.includes(focus))
+  assert.throws(() => patchSidebarReorder(source.replace(focus, 'actions.changedFocus(sessionId,tabId)}')), /expected one/)
+  assert.throws(() => patchSidebarReorder(source + source), /expected one/)
   assert.throws(() => patchSidebarReorder(patched.replace('store.actions.placeTab(sessionId, tabId, pane.id, index);', 'store.actions.placeTab(sessionId, tabId, pane.id, 0);')), /incompatible existing/)
   assert.equal(patched.split(SIDEBAR_REORDER_MARKER).length - 1, 1)
 })
@@ -122,7 +125,8 @@ test('B1 runs through the registered engine runner and rejects unknown bytes wit
     assert.equal(run('--check').status, 0)
     assert.equal(run('--apply').status, 0)
     assert.equal(readFileSync(target, 'utf8'), patched)
-    const damaged = source.replaceAll('actions.focusTab(sessionId,tabId)}', 'actions.unknown(sessionId,tabId)}')
+    const damaged = source.replace('actions.focusTab(sessionId,tabId,options?.reveal===true)}', 'actions.unknown(sessionId,tabId)}')
+    assert.notEqual(damaged, source)
     writeFileSync(target, damaged); result = run('--apply')
     assert.notEqual(result.status, 0, 'unknown input must fail the actual runner')
     assert.equal(readFileSync(target, 'utf8'), damaged, 'failed patch cannot write a partial method')

@@ -1,8 +1,8 @@
 import { replaceOnce } from '../lib/replace-once.mjs'
 
 const marker = 'dsh-mobile session delete staging'
-const projects = 'return entries.filter((e) => e.isDirectory()).map((e) => join(this.root, e.name));'
-const activeProjects = String.raw`return entries.filter((e) => e.isDirectory() && !/^\.trash-(?:\d{8}-\d{6}|\d{13})-delete$/.test(e.name)).map((e) => join(this.root, e.name));`
+const projects = 'return entries.filter((e) => e.isDirectory() && !e.name.startsWith(".dsh-mkdir-")).map((e) => join(this.root, e.name));'
+const activeProjects = String.raw`return entries.filter((e) => e.isDirectory() && !e.name.startsWith(".dsh-mkdir-") && !/^\.trash-(?:\d{8}-\d{6}|\d{13})-delete$/.test(e.name)).map((e) => join(this.root, e.name));`
 
 // Session ids can contain dots. A suffix alone cannot distinguish a renamed
 // directory from a valid id. Check the decoded owner and its original path.

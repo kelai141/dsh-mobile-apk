@@ -2,7 +2,7 @@
 // their surface outside Android's native floating toolbar/selection handles.
 const marker = 'dsh-mobile Android quote placement'
 const bounds = 'const visible=visibleBounds(root,current.source,view);'
-const preferredY = 'const preferredY=current.point===null&&above>=visible.top?above:below;'
+const preferredY = 'const preferredY=current.point===null&&above>=visible.top&&(current.backward||below+size.height>visible.bottom)?above:below;'
 const mount = 'view.addEventListener(`resize`,schedulePlacement);'
 const unmount = 'view.removeEventListener(`resize`,schedulePlacement);'
 const guard = 'view.androidBridge!==void 0&&current.point===null&&surface.querySelector("[data-selection-action-bar]")!==null'

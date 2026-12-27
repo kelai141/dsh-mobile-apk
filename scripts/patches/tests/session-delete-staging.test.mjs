@@ -46,9 +46,9 @@ async function createRoot(t) {
   return root
 }
 
-test('root scan excludes only timestamped delete bins and leaves their files intact', async t => {
+test('root scan excludes timestamped delete bins and upstream mkdir staging directories and leaves their files intact', async t => {
   const root = await createRoot(t)
-  const bins = ['.trash-20261120-164353-delete', '.trash-1734211000000-delete']
+  const bins = ['.trash-20261120-164353-delete', '.trash-1734211000000-delete', '.dsh-mkdir-012345']
   const visible = ['--project--', '_no-cwd', '.trash-notes-delete', '.trash-20261120-164353-restore']
   for (const name of [...bins, ...visible]) {
     await mkdir(join(root, name))

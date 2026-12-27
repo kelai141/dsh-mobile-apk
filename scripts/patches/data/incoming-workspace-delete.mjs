@@ -9,7 +9,7 @@ const menuMarker = 'dsh-mobile incoming workspace menu'
 // while retaining the fixed suffix. New registrations use the resolved path,
 // which need not have that suffix when the incoming directory is itself a link.
 const changes = [
-  ['function workspaceView(workspace) {', `/* ${hostMarker} */
+  ['function workspaceView(workspace, environments) {', `/* ${hostMarker} */
 import { realpathSync as dshMobileRealpathSync } from "node:fs";
 function dshMobileIsIncomingWorkspace(path) {
 	const protectedPath = process.env.DSH_MOBILE_INCOMING_WORKSPACE;
@@ -29,15 +29,19 @@ function dshMobileIsIncomingWorkspace(path) {
 		return false;
 	}
 }
-function workspaceView(workspace) {`],
+function dshMobileWorkspacePath(path) {
+	return dshMobileIsIncomingWorkspace(path) ? { path, dshMobileKeepWorkspace: true } : { path };
+}
+function workspaceView(workspace, environments) {`],
   ...['workspace', 'record'].map(name => {
-    const path = 'path: ' + name + '.path,'
-    return [path, path + '\n		...(dshMobileIsIncomingWorkspace(' + name + '.path) ? { dshMobileKeepWorkspace: true } : {}),']
+    const path = 'environments.mainDirectory(' + name + '.defaultEnvironmentId)'
+    return ['path: ' + path + ',', '...dshMobileWorkspacePath(' + path + '),']
   }),
   // At the actual serialized user command, so old clients and stale/open dialogs
   // cannot unregister the row. Do not wrap registry.delete: it also repairs old
   // noncanonical records during incoming-workspace registration.
-  ['if (!await this.ctx.workspaceRegistry.delete(', `if (dshMobileIsIncomingWorkspace(this.requireWorkspace(request.workspaceId).path)) {
+  ['if (!await this.ctx.workspaceRegistry.delete(', `const workspace = this.requireWorkspace(request.workspaceId);
+			if (dshMobileIsIncomingWorkspace(this.ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId))) {
 				throw new RemoteError("gateway/bad-request", "临时工作区不可删除 / The temporary workspace cannot be removed.", {});
 			}
 			if (!await this.ctx.workspaceRegistry.delete(`],

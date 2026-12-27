@@ -75,6 +75,7 @@ function toolCallSignatureGuard() {
   let decoder
   switch (PINNED_PI_AI) {
     case '1.3.0': decoder = 'parseLegacyEncryptedReasoningDetail'; break
+    case '1.11.0':
     case '1.9.0': decoder = 'decodeLegacyToolCallReasoningDetail'; break
     default: throw new Error(`pi-toolcall-G2: unsupported pi-ai@${PINNED_PI_AI}`)
   }
@@ -275,7 +276,7 @@ const IMPLS = {
   'chat-navigation-reuse': chatNavigationReuse,
   'history-page-budget': historyPageBudget,
   'draft-persistence': {
-    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js',
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js',
     scope: 'engine',
     check: hasDraftPersistence,
     apply: patchDraftPersistence,
@@ -3657,7 +3658,7 @@ const IMPLS = {
   //   故把 'android' 归入既有 Linux 分支是语义等价，不新增实现。
   // - 只归类，不放松任何判据：真·不支持的平台仍然照旧 throw。
   'terminal-inspector-android-D1': {
-    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-B2zsQ1Dz.js',
+    file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-2f_K_dxk.js',
     scope: 'engine',
     check: (s) => s.includes('dsh-mobile android is linux (D1)'),
     apply: (s) => {
