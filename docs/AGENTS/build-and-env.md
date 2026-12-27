@@ -103,7 +103,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 **将来若需要快照专用产物，走这两条，不要再新建第三条。**
 **LFS 底座按需拉取**：`build-apk.yml` 与 `release.yml` 的快照 job 使用 `lfs: false`，缓存未命中时只拉当前 ABI 的 `base-usr` 和共用 `base-dsh`；缓存键取当前 pointer 文件哈希。Release 的 APK job 消费上游 job 的 snapshot artifact，不拉底座。`require-lfs-materialized.mjs` 拒绝用 pointer 文本冒充归档。
 旧版文档把 `lfs: true` 说成 `git lfs fetch --all` 并据历史对象估算下载量，此结论已于 2026-10-07 撤回：checkout v4 实际执行 `git lfs fetch origin <ref>`，普通 Git 的 `fetch-depth: 0` 不证明历史 LFS 全量下载。依据：[官方 command manager](https://github.com/actions/checkout/blob/v4/src/git-command-manager.ts#L352-L357)、[官方调用点](https://github.com/actions/checkout/blob/v4/src/git-source-provider.ts#L186-L193)。当前优化减少无用 ABI 与重复 job 的下载；实际流量收益应以 runner 日志核实。
-**云端构建（0.13.0 起，宿主=本仓库，自包含）**：`.github/workflows/build-apk.yml`（`workflow_dispatch` 手动，matrix arm64/x86_64）托管整套构建链并只操作本仓库——快照从源重建（`base/` 底座归档为输入，Git LFS）、按统一清单准备并构建插件、注入/门禁/gradle 全部云端完成，仅 `upload-artifact` 供本地下载 debug，不出 Release；**不依赖协调库**（私库，GITHUB_TOKEN 无法签出）。`build-apk.mjs` 以 `DSH_APK_DIR=$GITHUB_WORKSPACE` 指向本仓库（gradle 在此）。本地仍在协调库根跑 `pwsh scripts\build-apk-013.ps1`（`scripts/` 前缀）。
+**云端构建（0.13.0 起，宿主=本仓库，自包含）**：`.github/workflows/build-apk.yml`（`workflow_dispatch` 手动，matrix arm64/x86_64）托管整套构建链并只操作本仓库——快照从源重建（`base/` 底座归档为输入，Git LFS）、按统一清单准备并构建插件、注入/门禁/gradle 全部云端完成，仅 `upload-artifact` 供本地下载 debug，不出 Release；**不依赖协调库**（私库，GITHUB_TOKEN 无法签出）。`build-apk.mjs` 以 `DSH_APK_DIR=$GITHUB_WORKSPACE` 指向本仓库（gradle 在此）。本地从壳仓根目录执行 `pwsh scripts\build-apk-013.ps1`（`scripts/` 前缀）。
 
 **CI 权限与正式发布**：构建/PR workflow 的 `GITHUB_TOKEN` 明确只读，checkout 禁止持久化凭据；`release.yml` 的快照构建、APK 构建、测试和签名核验均在只读 job 完成并上传 `release-v<version>` artifact。独立 `publish` job 只下载同一 artifact 并创建 draft Release / 上传资产，写权限仅授予该 job。发布阶段不重新构建或重签资产。来源构建 workflow 的源码 Node 测试仍使用 `node --test scripts/source-build/*.test.mjs`，新增测试自动进入该测试集；本仓 PR static 不再运行来源链回归。
 
@@ -111,7 +111,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 
 **APK 根目录传递约定**：云端 workflow 与本地来源链都显式传 `DSH_APK_DIR`；`check-runtime-assets.mjs` 必须优先使用该绝对根目录，默认根为本仓。`--require` 仍严格要求该根下 `app/src/main/assets/patched`、快照和 registry 在场；缺件不得 SKIP 或自动生成。 `build-apk-013.ps1` 同样保留前置布局自检测得到的 `$apkDir`，不得在版本解析后重新硬编码 `Root\dsh-mobile-apk`。 发布链临时文件也不得假设 `$env:TEMP` 在所有 PowerShell runner 上存在；跨平台脚本使用 `[IO.Path]::GetTempPath()`。
 
-**来源审计构建（ARM64）**：固定官方Harness 639ed015397290b3745d163aafe02ffee4aa3f84 / 0.2.0-rc.2，workflow检查packageManager pnpm11.7.0及Node范围 ^22.19.0 || >=24.0.0（来源runner使用Node24）。不启用LFS、不读旧base快照；第一方产物由固定源码构建并记录manifest/commit/hash。Electron桌面bundle不属于Android CLI部署闭包，构建脚本临时排除并留provenance；Cordis依赖按本次官方源码，不回退旧版源码伪装新pin。Termux bootstrap固定SHA认证、官方InRelease验签与逐deb哈希仍执行；node-pty源码/NDK与上游原生二进制输入分别披露，不声称全部本地编译。固定debug签名与apksigner自证沿用，真实APK/hash/provenance待构建后记录；source后缀与artifact名不代表另一签名。
+**来源审计构建（ARM64）** 使用同一官方 `dsh-v0.4.0-rc.1`，提交 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。来源流程以 `scripts/source-build/check-build-pin.mjs` 校验 pnpm 11.28.5、Node 范围 `^24.22.3 || >=26.13.1` 和 pnpm 锁的 SHA-256。上游原始锁为 `88b40220178458517c960c51cecaa731983d906430e1f2ea82c61036cf7425e0`。来源构建从已验证的 Termux 材料、固定上游源码和登记的外部输入装配，独立保存来源记录。随包 Node 与宿主工具分别核验。
 
 **同工作区复跑**：两处源码 clone 可复用，但固定 commit 的 fetch/detach/assert 仍执行；bootstrap 与 NDK 只在固定哈希命中时复用，损坏/半包重下，解包前校验不省略。Harness 阶段从本次 `GITHUB_SHA` 恢复权威 overlay，先复位专用源码 checkout（保留 ignored 依赖），deploy 只清理验证过的专用目标。`source-chain-rerun.test.mjs` 使用本 workflow 的实际守卫和本地假输入覆盖 cache-hit/miss、下载中断、坏字节拒绝解包、依赖保留与清理边界；CI 与本地预检均调用。来源链两次完整运行的证据不得由局部守卫测试代替。
 
@@ -119,7 +119,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 
 来源流程的 marketplace 用**固定 npm 发布产物**：`curl` 拉 `dshmarketplace-plugin-0.1.7.tgz` → `sha256sum --check` 对照钉在 workflow 里的哈希 → 解包进 `vendor/dshmarketplace-plugin`（**不再从其 `src/` 重建**，也不参与插件源码构建循环）。理由：仓库镜像与全部 market-* 补丁都按发布字节定义（`vendor/dshmarketplace-plugin/PATCHES.md`），重建会用不同工具链产出不同字节并把补丁锚空（0.1.5 时代就是这样，见坑 205；此前靠适配器里一段源码构建专用改写兜着，已随 0.1.7 退役）。随后运行 `node scripts/source-build/apply-source-marketplace-patches.mjs vendor --apply`：这一步**不修改共享补丁器**，适配器只把生成副本的 `HERE` 指回 `scripts/patches`，然后按原参数执行；共享 runner、生成 runner、registry、适配器自身及补丁后产物的哈希写入 `marketplace-patch-adapter.json`。锚点整体失配不需要适配器兜底——共享执行器对「check 为假且 apply 零改动」本就判红并拒报 ALL OK。已登记的移动端补丁（包括 `/api/dshmarketplace/*` 鉴权）先施加到解包产物，随后 API 路由门禁才能检查最终注入文件。artifact 的 `marketplace-source-provenance.json` 记录发布 tarball URL 与哈希、包版本、补丁 registry/实现哈希及补丁后 lib 哈希。
 
-Harness按固定0.2.0-rc.2源码完成全仓构建；prepare-harness-vendor-overrides保留来源登记接口但不再把五个旧Cordis源码覆盖新官方目标。reconcile-harness-vendor-lock只接受目标pin约束，不以旧importer规则掩盖依赖漂移；来源报告必须记录实际版本/lock。工作区链接仍禁止递归copytree跟随复制。
+第一方 CLI、Web 与部署依赖按上述提交构建。保持上游 checkout 只读，所有构建期适配在独立暂存目录中完成。Cordis 采用目标版本的官方依赖。来源报告记录原始与处理后的锁、供应商包和桌面组件排除范围。
 
 来源构建还会从本仓九个带 `package-lock.json` 的插件/组件目录执行 `npm ci`。`check-package-lock-roots.mjs` 在来源构建的早期步骤核对各目录 `package.json` 与锁文件根声明中的名称、版本及四类依赖，发现镜像后的旧声明就立即报错，避免完成 Harness 和 Termux 构建后才在插件安装阶段失败（坑 196）。锁文件更新后还应对受影响目录运行 `npm ci --dry-run --ignore-scripts --no-audit --no-fund`，因为根声明一致不能证明整份依赖图有效。
 
@@ -330,25 +330,16 @@ foreach ($d in $dirs) {
 **④ 上游引擎是独立输入**
 以 `scripts/contract.json` 中的 `upstream.tag`、`upstream.commit` 和 `upstream.adaptationSourceRepo` 为准。源码适配须保留上游的 Git 元数据以核对版本；不要复制旧协调仓的工作树。
 
-**⑤ 官方快照要校大小**
-`gh release download` 会静默截断（实测首轮下到 4.4MB / 2.9MB）。必须核对字节数：
+**⑤ 校验当前检出对应的已注入快照**
+
+优先从本次检出的代码重新构建。复用归档时，用同一产物清单校验 APK、快照、指纹和 `plugin-hard-manifest.json`，并核对目标 ABI 和实际引擎。已发布的历史归档可能仍对应上一代引擎。只比较文件名或大小无法确认可复用。
+
 ```powershell
-gh release download v<ver> -R kelai141/dsh-mobile-apk -p "snapshot-*.tar.xz" -D .deploy-tmp\snapdl --clobber
-# v0.14.10: arm64=157948528  x86_64=153914720
+python3 scripts/source-build/check-snapshot-pin.py --abi x86_64 --snapshot app/src/main/assets/snapshot.tar.xz
+node scripts/check-snapshot-packages.mjs --snapshot app/src/main/assets/snapshot.tar.xz
 ```
-放到位：`.deploy-tmp/snapshot-013/<abi>/snapshot.tar.xz`。**这样跑的是「打包链 + 门禁」，不是「快照构建链」**——快照来源是已发布资产，报告里要写清这个边界。
 
-#### 已知门禁倒挂（不是环境问题，别白折腾）
-
-装齐环境后 `check-gate-skips` 会报 3 项 FAIL，而净检出只报 1 项——**环境越完整越多红**：
-
-| FAIL | 真因 | 追踪 |
-|---|---|---|
-| `check-contract` 在 `--require` 下仍以 SKIP=1 结案 | 自包含树的合法缺席被门禁自己单方面豁免 | issue #1153 |
-| `check-runtime-assets` / `check-mcp-client-deps` 审计基线未复现 | 依赖装齐后缺口不再复现，销账规则要求删 `AUDIT_BASELINE` 登记 | issue #1154 |
-| `check-tool-output-schema` 有 SKIP 面却无判据行 | 净检出缺依赖走「校验器缺席」分支 | CI 有依赖即绿 |
-
-**在 #1153 / #1154 修复前，本地全链到 `check-gate-skips` 必然停住**；这不是配置能绕过的，别为此去改 `AUDIT_BASELINE`（那是让本地污染规范基线）。
+ARM64 使用 `--abi arm64`。验收记录中应区分重建与复用，并保留基线、来源提交、归档摘要和包检查结果。门禁出现 SKIP 时用 `node scripts/check-gate-skips.mjs` 核对当前遗漏，先排除缺依赖、缺上游 checkout 及缺构建产物。
 
 #### 跨平台完整性说明
 
@@ -405,9 +396,8 @@ Node 侧编译目标与此无关。注入前上游目录通过不等于 APK 内�
 
 - 为什么需要：dev-fast 构建复用仓内快照、不重建不注入；资产一旦落后，设备上表现为「引擎起得来但服务永远 pending」——缺 `@deepseek-ai/dsh-fs-patch` 时 `fs-sandbox` 导入失败，`sessionController` 随之不可用，新建会话直接 `service-unavailable`，而打包阶段毫无提示。
 - 用法：`node scripts/check-snapshot-packages.mjs`（默认查仓内资产）；`--snapshot <tar>` 查指定快照；`--json` 机器可读；`--self-test` 判别力自检（缺包与缺插件都必须判红）。退出码 0 通过 / 1 有缺失 / 2 前置缺失。
-- 实测：仓内 2026-10-28 资产判红（缺 `dsh-fs-patch` 与 `linux-bootstrap` 等）；同版本 release 附带的 `snapshot-x86_64.tar.xz` 判绿（378 个引擎包、11 个登记插件齐全）。
-- 接线状态（0.15.0 增补）：`build-apk-debug.mjs` 在**注入之后**对注入后的 tar 跑本门禁（`--snapshot <注入后快照>`）。顺序是硬约束：未注入的快照一个插件都没有，先跑必恒红，而红的是「还没轮到注入」这个事实。`snapshot_source=release` 档跳过本门禁（理由同上节）。
-- 接线状态：`build-apk-dev-fast.mjs` 在重打包前调用本脚本并**硬阻断**：检测到缺失/不一致即构建失败，并打印缺失条目与修复步骤（下载当前 Release 的快照覆盖本地资产后重跑）。作用范围仅限 dev-fast 这条实际消费本地快照的路径；release/Fast/CI/静态检查不经过它。
+- `build-apk-debug.mjs` 对已注入的快照执行包清单检查，复用发布归档同样检查，完成组装后对 APK 运行 `check-snapshot-pin.py`。
+- `build-apk-dev-fast.mjs` 复用已有资产，打包前核验包清单、硬清单、Node 和目标 ABI。验证失败时重新生成当前输入对应的整组资产，不混用另一构建的指纹或插件清单。
 
 **快照指纹门禁**：干净工作树缺少归档时，默认档打印具名 SKIP 和计数，严格档返回失败。有归档且三份指纹一致时，打印通过和 SKIP=0。覆盖了两档输出后，SKIP 审计不再为本门禁保留缺口登记。
 

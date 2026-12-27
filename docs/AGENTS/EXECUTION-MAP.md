@@ -11,7 +11,7 @@ Both `sweepGraveyards` at startup and explicit retries require a complete `sessi
 > 2. 手里是**文件或函数** → 查 §2 主表的「关键文件」列，或 §6 分块详解里的小节；
 > 3. 想**先通读一遍** → §1 全局运行顺序（阶段 0-4 + 时序图）→ §2 主表 → §4 耦合矩阵。
 >
-> **当前源码登记**：v0.14.5基线 + 0.14.5-fx-1本地实施（详见下方实施补充）；上游官方639ed015（0.2.0-rc.2），新模块/fixtures与当前锚点见§6/§7；旧cc0c921/coord1f9852d审查条目仅历史溯源，非本轮运行证据。
+> **当前源码登记** 适配官方 `dsh-v0.4.0-rc.1`，提交 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。构建契约以 `scripts/contract.json` 和 `scripts/source-build/harness-040rc1.json` 为准。下文按日期保留的旧版记录仅供历史追溯。
 > **锚点语法**
 >
 > ```
@@ -610,7 +610,7 @@ sequenceDiagram
 | B01 | 补丁注册 | 本仓 scripts/patches/** 是登记与实现的唯一来源 | `scripts/check-patch-registry.mjs:17#expect=const%20ids%20%3D%20registry.patches.map(p%20%3D%3E%20p.id)` |
 | B01 | 发布链 build-release.ps1 | 复用同一门禁集与指纹对账，输入走设备侧 make-snapshot.sh 产出的 snapshot/snapshot-*.tar.xz | scripts/check-release-gates.mjs#runGate@96969818 |
 | B01 | CI 与云端构建链 | 云端 build-apk.mjs 与本地链门禁集差集必须为 0。0.14.5：原先并列的 apk 仓独立快照 workflow `build-snapshot.yml`（走 inject-snapshot.py 三包注入、无引擎 overlay/补丁/语法降级）已删除，快照构建入口收敛为单一链 | `scripts/check-release-gates.mjs:220#expect=%2F%2F%20%20%20a.%20%E9%BB%98%E8%AE%A4%E6%A1%A3%EF%BC%88%E6%97%A0%E5%8F%82%E6%95%B0%EF%BC%89%E2%80%94%E2%80%94%E6%8C%89%20%60--segments%2F--probe%60%20%3E%20%60DSH_BOOT_SEGMENTS%60%2F%60DSH_BOOT_PROBE%60%20%3E` |
-| B01 | 来源审计 ARM64 构建 | 官方639ed015/0.2.0-rc.2源码构建CLI/Web/第一方包；Cordis按目标官方源码、不回退旧版本；bootstrap/InRelease/deb认证、native来源审计与overlay pin恢复。PTC双文件/六provider exact verifier及全部pnpm同包副本同步、最终snapshot检查同口径，普通post-apply复用runner --check；构建证据待父任务 | .github/workflows/build-apk-source.yml:134,`scripts/patches/registry.json:586#expect=%22id%22%3A%20%22ptc-android-native-A1%22%2C`,`scripts/patches/apply-patches.mjs:209#expect=const%20m%20%3D%20%2F%5E%5Cs*-%3F%5Cs*name%3A%5Cs*(.%2B%3F)%5Cs*%24%2F.exec(line)`,scripts/source-build/reconcile-engine-patch-copies.mjs:58,scripts/source-build/check-dsh-source-snapshot.mjs:25 |
+| B01 | 来源审计 ARM64 构建 | 从官方 a27af8b2 / 0.4.0-rc.1 构建 CLI、Web 及第一方包。校验原始 pnpm 锁、Termux 材料和本机库来源，按同一登记表复核补丁、物理副本和 APK 内的快照 | .github/workflows/build-apk-source.yml:134,`scripts/patches/registry.json:586#expect=%22id%22%3A%20%22ptc-android-native-A1%22%2C`,`scripts/patches/apply-patches.mjs:209#expect=const%20m%20%3D%20%2F%5E%5Cs*-%3F%5Cs*name%3A%5Cs*(.%2B%3F)%5Cs*%24%2F.exec(line)`,scripts/source-build/reconcile-engine-patch-copies.mjs:58,scripts/source-build/check-dsh-source-snapshot.mjs:25 |
 | B02 | B01 | 门禁集由两条编排器逐项调用；聚合入口断言本地链与云端链门禁集差集为 0，并锁发布链必须走 --run | scripts/check-release-gates.mjs#GATES@08ca1eb6 |
 | B02 | B03 | 冷启动预算的真数据只能来自设备产物，--require-real 由设备验收承担，构建机与 CI 只计 SKIP | scripts/check-boot-budget.mjs:671 |
 | B02 | K03 | 快照指纹、剥离后置断言、运行时补丁资产三门禁共同守内嵌 assets/snapshot.tar.xz 与 assets/patched 同源 | `scripts/check-runtime-assets.mjs:111#expect=%2F%2F%20%E2%94%80%E2%94%80%20P3%EF%BC%880.14.8%20%E9%97%A8%E7%A6%81%E4%BC%98%E5%8C%96%EF%BC%89` |
@@ -1486,7 +1486,7 @@ FileProvider XML path regression coverage: `scripts/check-manifest-hardening.tes
 
 #### B01 构建链与快照注入
 
-- **0.14.3当前**：官方639ed015/0.2.0-rc.2、pi-ai0.87.1；PTC A1 host/child及官方streaming020六provider在registry/runner，G2 requires streaming020、A1 requires L1。source reconcile展开additionalTargets、exact verifier后同步同包pnpm物理副本，最终source snapshot复用。普通snapshot post-apply已统一runner --check复核companion/exact verifier（streaming描述marker不当产物literal）；新runtime assets、组件lib/镜像与双ABI tester构建/hash仍待父任务，不填造测量。见 [补丁台账](<dsh-mobile-apk/docs/AGENTS/RUNTIME-PATCHES.md>)。
+- **0.14.3 历史登记**：官方639ed015/0.2.0-rc.2、pi-ai0.87.1；PTC A1 host/child及官方streaming020六provider在registry/runner，G2 requires streaming020、A1 requires L1。source reconcile展开additionalTargets、exact verifier后同步同包pnpm物理副本，最终source snapshot复用。普通snapshot post-apply已统一runner --check复核companion/exact verifier（streaming描述marker不当产物literal）；新runtime assets、组件lib/镜像与双ABI tester构建/hash仍待父任务，不填造测量。见 [补丁台账](<dsh-mobile-apk/docs/AGENTS/RUNTIME-PATCHES.md>)。
 - 以下旧来源链锚点仅为历史流程；当前官方0.2源码pin/无旧Cordis回退以 [构建环境](<dsh-mobile-apk/docs/AGENTS/build-and-env.md>) 为准。本委派没跑任何脚本。
 
 

@@ -15,7 +15,7 @@
 ## 2. Gradle依赖
 
 <!-- generated:gradle-declarations:start -->
-当前源码声明：versionName `0.15.0-preview` / versionCode `85`；suffix 来自 Gradle 属性。此处不证明 APK 产物或验收状态。
+当前源码声明：versionName `0.15.0-preview-3` / versionCode `96`；suffix 来自 Gradle 属性。此处不证明 APK 产物或验收状态。
 
 | 配置 | 声明 |
 |---|---|
@@ -43,6 +43,7 @@
 | androidTestImplementation | `androidx.test:runner:1.6.2` |
 | testImplementation | `org.json:json:20240303` |
 | exclude | `**/node_modules/**` |
+| file | `src/main/assets/snapshot.tar.xz` |
 <!-- generated:gradle-declarations:end -->
 
 | 依赖 | 当前用途 / 升级联动 |

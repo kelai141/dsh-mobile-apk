@@ -298,7 +298,7 @@
     "B01 -> 发布链 build-release.ps1 | 复用同一门禁集与指纹对账，输入走设备侧 make-snapshot.sh 产出的 snapshot/snapshot-*.tar.xz",
     "B01 -> 壳侧快照解压 | 归档软链与权限判据必须对齐设备侧 SnapshotExtractor 的沙箱边界，构建期净化是为了不让设备静默丢弃条目",
     "B01 -> 插件源码与 vendor 固化面 | 注入内容取自 plugin-dirs.json 指向的插件目录与 vendor 固化副本，补丁由 apply-patches.mjs 施加",
-    "B01 -> 来源审计 ARM64 构建 | 官方639ed015/0.2.0-rc.2源码构建CLI/Web/第一方包；Cordis按目标官方源码、不回退旧版本；bootstrap/InRelease/deb认证、native来源审计与overlay pin恢复。PTC双文件/六provider exact verifier及全部pnpm同包副本同步、最终snapshot检查同口径，普通post-apply复用runner --check；构建证据待父任务",
+    "B01 -> 来源审计 ARM64 构建 | 从官方 a27af8b2 / 0.4.0-rc.1 构建 CLI、Web 及第一方包。校验原始 pnpm 锁、Termux 材料和本机库来源，按同一登记表复核补丁、物理副本和 APK 内的快照",
     "B01 -> 补丁注册 | 本仓 scripts/patches/** 是登记与实现的唯一来源",
     "B01 -> 门禁块 | 27 项门禁集在 check-release-gates.mjs 唯一声明，本地链逐条内联、发布链走聚合入口 --run --require",
     "B02 -> B01 | 门禁集由两条编排器逐项调用；聚合入口断言本地链与云端链门禁集差集为 0，并锁发布链必须走 --run",

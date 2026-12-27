@@ -42,7 +42,7 @@ Screenshots come from real task runs.
 
 | Item | Requirement |
 |---|---|
-| OS | RC2 builds on this branch require Android 9 (API 28) or later. For existing releases, see their release notes. |
+| OS | This branch uses DSH `0.4.0-rc.1` and requires Android 9 (API 28) or later. For existing releases, see their release notes. |
 | Download size | about 150-160 MB, Wi-Fi recommended |
 | Root | not required (optional Shizuku unlocks advanced device control) |
 
