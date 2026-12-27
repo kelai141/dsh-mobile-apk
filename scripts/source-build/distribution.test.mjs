@@ -69,3 +69,21 @@ test('only the tagged release workflow can collect signing inputs, debug uploads
     }
   }
 })
+
+test('both release paths require the full original two-device adoption result', () => {
+  const release = workflow('release')
+  const identity = release.split('  identity:\n')[1].split('  snapshot:\n')[0]
+  assert.match(identity, /fetch-depth: 0/)
+  assert.match(identity, /run: bash scripts\/source-build\/check-release-adoption\.sh/)
+  assert.doesNotMatch(identity, /continue-on-error|if:|\|\| true/)
+  for (const job of ['snapshot','preview-build']) {
+    assert.ok(release.includes('  ' + job + ':\n    needs: [identity]'))
+  }
+  const gate = read('./check-release-adoption.sh')
+  assert.match(gate, /set -euo pipefail/)
+  assert.match(gate, /for abi in arm64 x86_64/)
+  assert.match(gate, /git show "\$previous:scripts\/plugin-test-samples\.json"/)
+  assert.match(gate, /check-harness-adoption\.mjs/)
+  assert.match(gate, /assert\.equal\(state, "validated"\)/)
+  assert.match(gate, /assert\.deepEqual\(results\.map.*"arm64", "x86_64"/)
+})

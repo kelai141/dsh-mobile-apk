@@ -52,6 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
@@ -69,6 +70,9 @@ jobs:
           node scripts/source-build/prepare-bionilux.mjs --release-inputs
           bash scripts/check-release-tag.sh --self-test
           bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$INPUT_VERSION" "$GITHUB_SHA"
+
+      - name: 发布前核验 arm64 与 x86_64 主 ABI 模拟器插件对照
+        run: bash scripts/source-build/check-release-adoption.sh
 
   # ── J1 从源重建快照（双 ABI）─────────────────────────────────────────────
   # 独立 job：这是整链最重的一段（本地约 4 分钟/ABI），且不需要 gradle；失败时可只重跑它。

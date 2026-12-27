@@ -16,6 +16,8 @@ node -e "const b=require('./scripts/source-build/harness-040rc1.json').bionilux;
 
 ## 正式预览链
 
+发布前运行 `bash scripts/source-build/check-release-adoption.sh`。工作流的 `identity` 作业使用迁移前主干的原始契约和样本计划，核对两个官方上游提交。要求在 `docs/adapt/harness-evidence/<上游提交>/arm64/` 和 `x86_64/` 分别提供对应主 ABI 模拟器的 `baseline.json` 与 `candidate.json`，每侧实测 11 个插件、49 个用例。任一侧缺失、回归或结论不明都会阻断发布。Code 95 集成阶段使用的双 ABI 构建记录不能代替 ARM64 实测，真机补验另行记录。
+
 从本仓已审核提交的 `v0.15.0-preview-3` 标签派发 [release.yml](../.github/workflows/release.yml)。版本填 `0.15.0-preview-3`，附核准的发布说明和上述三项 Bionilux 输入。工作流校验远端标签、工作流及实际提交，再调用 [build-apk.yml](../.github/workflows/build-apk.yml) 的双 ABI 入口。后缀与安装号覆盖均留空。禁止启用 CUA 实验选项、源码审计或 Node 候选开关。
 
 两份 `preview-3-input-*` 仅为签名前材料。每个 ABI 均复核 APK 中的运行时、硬清单、原生库和快照摘要。受保护的 `apk-release-signing` 作业负责签名，按[签名说明](../docs/AGENTS/release-signing.md)核对证书。`pre-sign-*.json` 记录签名前摘要，正式 APK 摘要以签名后的 `MANIFEST.txt` 为准。工作流只创建草稿。公开前复核双 ABI 交付物，并完成安装、从上一公开版本带数据升级、冷启动和关键设备回归。
