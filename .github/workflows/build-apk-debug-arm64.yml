@@ -263,6 +263,7 @@ jobs:
           # 摘要与脚本自报值对账：上传的字节必须就是被验过的那份字节。
           actual="$(sha256sum "$APK" | cut -d' ' -f1)"
           test "$actual" = "$APK_SHA256" || { echo "::error::APK 摘要与构建期声明不一致：$actual vs $APK_SHA256"; exit 1; }
+          python3 scripts/source-build/check-snapshot-pin.py --abi arm64 --apk "$APK"
           node scripts/check-native-linux-loader.mjs --apk "$APK" --abi arm64 --require
           node scripts/check-apk-signatures.mjs --self-test
           # keystore 凭据必须显式声明（issue #1031：门禁不再回落到 androiddebugkey/android）。

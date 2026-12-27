@@ -50,6 +50,25 @@ def signed_sha256(release_text: str, relative_path: str) -> tuple[str, int]:
     raise ValueError(f"signed Termux Release does not list {relative_path}")
 
 
+def pinned_record(rows, package, arch, version, digest):
+    matches = [row for row in rows if row["Package"] == package
+               and row["Architecture"] == arch and row["Version"] == version]
+    if len(matches) != 1:
+        raise ValueError(f"{package} {version} ({arch}): expected one record, found {len(matches)}")
+    if matches[0]["SHA256"] != digest:
+        raise ValueError(f"{package} differs from reviewed digest")
+    return matches[0]
+
+
+def source_records(rows):
+    # Authenticated indexes may also contain older revisions of the same package.
+    records = {row["Package"]: row for row in rows}
+    lock = json.loads(pathlib.Path(__file__).with_name("android-node-candidate.json").read_bytes())
+    node = lock["packages"]["nodejs-lts"]
+    records["nodejs-lts"] = pinned_record(rows, "nodejs-lts", "aarch64", node["version"], node["arm64"])
+    return records
+
+
 def main() -> None:
     if len(sys.argv) != 4:
         raise SystemExit("usage: prepare-termux-signed-repo.py <extracted-bootstrap-usr> <webroot> <preinstall.json>")
@@ -85,7 +104,7 @@ def main() -> None:
     actual_index_hash = hashlib.sha256(index_gz).hexdigest()
     if len(index_gz) != expected_index_size or actual_index_hash != expected_index_hash:
         raise ValueError("Termux Packages.gz does not match the signed Release file")
-    records = {record["Package"]: record for record in parse_stanzas(gzip.decompress(index_gz).decode("utf-8"))}
+    records = source_records(list(parse_stanzas(gzip.decompress(index_gz).decode("utf-8"))))
     config = json.loads(preinstall_file.read_text(encoding="utf-8"))
     targets = config["targets"]
     missing_required = [name for name in config.get("requiredTargets", []) if name not in records]

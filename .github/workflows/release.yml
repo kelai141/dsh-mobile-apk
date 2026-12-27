@@ -92,6 +92,8 @@ jobs:
             "base/base-usr-${{ matrix.abi }}.tar.xz" "base/base-dsh.tar.xz"
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: Verify pinned Harness and Android Node before snapshot assembly
+        run: node scripts/source-build/check-build-pin.mjs
       - name: python -> python3
         run: |
           sudo apt-get update -y
@@ -141,6 +143,7 @@ jobs:
           set -e
           f=".deploy-tmp/snapshot-013/${{ matrix.abi }}/snapshot.tar.xz"
           [ -f "$f" ] || { echo "::error::快照未产出: $f"; exit 1; }
+          python3 scripts/source-build/check-snapshot-pin.py --abi "${{ matrix.abi }}" --snapshot "$f"
           ls -l "$f"
       - uses: actions/upload-artifact@v4
         with:
@@ -391,6 +394,7 @@ jobs:
           [ "$apk_count" -ge 2 ] || { echo "::error::APK 少于 2 件（双 ABI 缺件）"; exit 1; }
           for abi in arm64 x86_64; do
             apk="$OUT/apk/dsh-mobile-apk-v${ver}-$abi.apk"
+            python3 scripts/source-build/check-snapshot-pin.py --abi "$abi" --apk "$apk"
             node scripts/check-native-linux-loader.mjs --apk "$apk" --abi "$abi" --require
             case "$abi" in
               arm64) android_abi=arm64-v8a; asset=bionilux-loader-aarch64.so ;;
@@ -482,6 +486,7 @@ jobs:
               '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == 90 and .versionName == $ver and .version == $pin[0].version and .commit == $pin[0].commit and .lock == $pin[0].lockSha256 and .assets == $pin[0].assetsSha256[$abi] and .minSdk == 28' "$dir/rc1-proof.json" >/dev/null
             cp "$dir/rc1-proof.json" "$out/provenance/pre-sign-$abi.json"
             cp "$dir/plugin-lock-resolution-$abi.json" "$out/provenance/"
+            python3 scripts/source-build/check-snapshot-pin.py --abi "$abi" --apk "$apk"
             cp "$apk" "$out/apk/"
             unzip -p "$apk" assets/snapshot.tar.xz > "$out/snapshot/snapshot-$abi.tar.xz"
             test -s "$out/snapshot/snapshot-$abi.tar.xz"

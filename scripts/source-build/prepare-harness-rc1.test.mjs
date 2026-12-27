@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { checkNodePin } from './check-build-pin.mjs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -90,6 +91,18 @@ test('both native selections verify the committed overlay without changing it', 
   }
 })
 
+test('Node headers, runtime version, ABI and both Android bases stay locked together', () => {
+  const runtime = read('scripts/snapshot-config/snapshot-runtime.json')
+  const node = read('scripts/source-build/android-node-candidate.json')
+  checkNodePin(runtime, node)
+  for (const patch of [
+    { nodeVersion: '24.18.0' }, { nodeMajor: 22 }, { nodeModuleVersion: 136 },
+    { baseTarballs: { ...runtime.baseTarballs, arm64: runtime.baseTarballs.x86_64 } },
+  ]) assert.throws(() => checkNodePin({ ...runtime, ...patch }, node), assert.AssertionError)
+  node.packages['nodejs-lts'].version = '24.18.0-1'
+  assert.throws(() => checkNodePin(runtime, node), /unreviewed Android Node/)
+})
+
 test('archived records are readable but never eligible in any build channel', () => {
   for (const code of [1, 2, 4, 5]) {
     const archived = read('scripts/source-build/harness-rc' + code + '.json')
@@ -124,6 +137,9 @@ test('the isolated channel is main-only, disjoint from normal, preview and CUA a
   }
   for (const name of ['candidate-rc2-cua-arm64', 'candidate-rc2-managed-cua-arm64', 'candidate-rc2-managed-cua93-arm64', 'release']) {
     assert.match(yaml(name), /uses: \.\/\.github\/workflows\/build-apk\.yml[^]*harness_040rc1: true/)
+  }
+  for (const name of ['build-apk', 'build-apk-debug-arm64', 'build-apk-debug-x86_64', 'build-apk-source', 'release']) {
+    assert.match(yaml(name), /check-snapshot-pin\.py --abi .* --apk /)
   }
   assert.match(yaml('release'), /\.version == \$pin\[0\]\.version and \.commit == \$pin\[0\]\.commit/)
   assert.match(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8'), /^    minSdk = 28$/m)

@@ -75,6 +75,16 @@ export function checkOverlay(m, abi) {
   }
 }
 
+export function checkNodePin(runtime, node) {
+  assert.equal(node.packages['nodejs-lts'].version, '24.24.0-1', 'unreviewed Android Node build')
+  assert.equal(runtime.nodeVersion, '24.24.0', 'wrong Android Node version')
+  assert.equal(runtime.nodeMajor, 24)
+  assert.equal(runtime.nodeModuleVersion, 137)
+  for (const [abi, digest] of Object.entries(current.nodeBases)) {
+    assert.equal(runtime.baseTarballs[abi].sha256, digest, 'Android Node base drift: ' + abi)
+  }
+}
+
 export function checkBuildPin() {
   assert(process.env.DSH_RC2_CUA94 !== 'true', 'retired CUA94 build')
   const contract = candidateContract(read('scripts/contract.json'))
@@ -83,10 +93,8 @@ export function checkBuildPin() {
   const runtime = read('scripts/snapshot-config/snapshot-runtime.json')
   assert.equal(runtime.requiredBy, '@deepseek-ai/dsh@' + lock.version)
   assert.equal(runtime.requiredRangeAtRecord, lock.enginesNode)
-  for (const [abi, digest] of Object.entries(lock.nodeBases)) {
-    assert.equal(runtime.baseTarballs[abi].sha256, digest)
-    checkOverlay(overlay, abi)
-  }
+  checkNodePin(runtime, read('scripts/source-build/android-node-candidate.json'))
+  for (const abi of Object.keys(lock.nodeBases)) checkOverlay(overlay, abi)
   assert.equal(sha(readFileSync(join(root, overlay.requiredUpstreamPatches[0].patch))), lock.patchSha256)
   return lock
 }

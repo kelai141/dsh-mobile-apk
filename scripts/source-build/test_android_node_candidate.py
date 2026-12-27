@@ -18,6 +18,16 @@ class CandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "found 0"):
             node.pinned_record(other, "nodejs-lts", "arm64", pin)
 
+    def test_signed_source_index_cannot_select_an_old_node_or_a_republished_build(self):
+        pin = node.LOCK["packages"]["nodejs-lts"]
+        row = dict(Package="nodejs-lts", Architecture="aarch64", Version="24.24.0-1", SHA256=pin["arm64"])
+        old = dict(row, Version="24.18.0-1")
+        for records in [[old, row], [row, old]]:
+            self.assertIs(node.termux.source_records(records)["nodejs-lts"], row)
+        for records in [[old], [dict(row, SHA256="wrong")], [row, row], [dict(row, Architecture="x86_64")]]:
+            with self.assertRaises(ValueError):
+                node.termux.source_records(records)
+
     def test_reject_duplicate_or_republished_revision(self):
         pin = {"version": "1", "x86_64": "reviewed"}
         row = dict(Package="libicu", Architecture="x86_64", Version="1", SHA256="reviewed")
