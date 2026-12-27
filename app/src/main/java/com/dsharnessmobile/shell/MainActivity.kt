@@ -321,6 +321,13 @@ class MainActivity : ComponentActivity() {
     internal var webViewRef: WebView? = null
     @Volatile private var legacyWebOwner: java.lang.ref.WeakReference<MainActivity>? = null
 
+    internal fun legacyWebDocumentTicket(): Any? {
+      val owner = legacyWebOwner?.get() ?: return null
+      val ticket = owner.legacyWebDocument.ticket(owner.pageRecovery.foreground,
+        owner.pageRecovery.rendererGone || owner.enginePageFailed)
+      return if (owner.webView === webViewRef) ticket else null
+    }
+
     /** Socket threads only read published mirrors; never query WebView or wait for its UI thread. */
     internal fun legacyWebDocumentState(): String {
       val owner = legacyWebOwner?.get() ?: return "host-unavailable"
@@ -510,6 +517,7 @@ class MainActivity : ComponentActivity() {
         } else loadConfirmedEnginePage(confirmed)
       } else if (engineDocument.needsRefresh(confirmed) && observedChildStillOwnsGeneration()) {
         // Never stamp a newer endpoint that was not the subject of this HTTP observation.
+        legacyWebDocument.navigationRequested()
         webView.reload()
         engineDocument.navigated(confirmed)
       }
@@ -587,6 +595,7 @@ class MainActivity : ComponentActivity() {
         if (ticket != null && (!pageRecovery.mayDispatch(ticket, generation) ||
           pendingCookie != pendingEngineCookie || reloadCurrent != EngineProbe.isEngineOrigin(webView.url.orEmpty()))) return
         if (ticket == null && pageRecovery.reloadPending) return
+        legacyWebDocument.navigationRequested()
         if (reloadCurrent) {
           // This is the existing explicit/error recovery cache policy, not a generation-only refresh.
           clearEngineWebViewCache("page-recovery-reload")
@@ -1239,6 +1248,7 @@ class MainActivity : ComponentActivity() {
     // 退后台不继续解码视频（省电、避免后台播放）；回前台且仍在等引擎时续播。
     splashOverlay?.pause()
     pageRecovery.pause()
+    legacyWebDocument.invalidatePendingCalls()
     engineFlow.stopMonitoring() // Only Activity page probes/heartbeats; EngineService task watchdog remains running.
     // BrowserHost owns its independent background policy; do not pause global WebView timers.
     if (::browserHost.isInitialized) browserHost.onActivityPaused()
@@ -1434,6 +1444,7 @@ class MainActivity : ComponentActivity() {
           BackDecision.GO_BACK_HISTORY -> {
             backHistoryPending = true
             beginBackRequest(view)
+            legacyWebDocument.navigationRequested()
             view.goBack()
           }
           BackDecision.FINISH_ACTIVITY -> dispatchActivityBack()
@@ -1618,7 +1629,7 @@ class MainActivity : ComponentActivity() {
           if (!request.isForMainFrame || view !== webView) return false
           if (engineDocument.isFragmentNavigation(view.url, url)) return false
           if (!engineDocument.matches(targetEngine, EngineEndpoint.confirmedGeneration)) return true
-          legacyWebDocument.committed = false
+          legacyWebDocument.navigationRequested()
           trustedTopFrameUrl = url
           view.loadUrl(url)
           engineDocument.navigated(targetEngine)
@@ -1726,14 +1737,14 @@ class MainActivity : ComponentActivity() {
       override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
         if (view === webView) {
-          legacyWebDocument.committed = false
+          legacyWebDocument.navigationStarted()
+          // #686：只有当前 WebView 的主线程回调可以更新桥面门禁的 URL 镜像。
+          trustedTopFrameUrl = url
           photoDocumentFinished = false
         }
         dirPickerController.onDocumentChanged()
         attachmentDownloads?.reset()
         clearWebViewHint()
-        // #686：主线程镜像顶层帧 URL（桥面门禁在 JavaBridge 线程只读这个字段）。
-        trustedTopFrameUrl = url
         if (isEngineSource(url)) enginePageFailed = false
         resetBackDocument()
         // 新文档＝还没有任何像素：露出请求若已发生，回到「透明等首帧」状态（#242）。
@@ -1749,8 +1760,8 @@ class MainActivity : ComponentActivity() {
        */
       override fun onPageCommitVisible(view: WebView, url: String?) {
         super.onPageCommitVisible(view, url)
-        if (view === webView) legacyWebDocument.committed =
-          url == trustedTopFrameUrl && isEngineSource(url ?: "") && !enginePageFailed
+        if (view === webView) legacyWebDocument.committed(
+          url == trustedTopFrameUrl && isEngineSource(url ?: "") && !enginePageFailed)
         if (isEngineSource(url ?: "")) {
           webFrameCommitted = true
           onWebFrameCommitted()

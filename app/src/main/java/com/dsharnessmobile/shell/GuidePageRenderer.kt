@@ -1197,6 +1197,7 @@ internal class GuidePageRenderer(private val activity: MainActivity) {
     // a documented engine-origin load error requires a fresh navigation.
     if (activity.enginePageFailed) {
       activity.enginePageFailed = false
+      activity.legacyWebDocument.navigationRequested()
       activity.webView.reload()
     }
   }

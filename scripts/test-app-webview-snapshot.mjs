@@ -35,3 +35,37 @@ test('large snapshots materialize only 120 labels and keep late viewport hits fi
   read()
   assert.equal(context.window.__dshWebRefs.map[ref], undefined)
 })
+
+test('shared DOM calls compare their original ticket before visual submission and before delivering a result', () => {
+  const first = source.indexOf('val requestedDocument = MainActivity.legacyWebDocumentTicket()')
+  const guard = 'MainActivity.legacyWebDocumentTicket() !== requestedDocument'
+  const beforePaint = source.indexOf(guard, first)
+  const visual = source.indexOf('web.postVisualStateCallback(', beforePaint)
+  const gate = source.indexOf('if (!authorize())', visual)
+  const submitted = source.indexOf('web.evaluateJavascript(script)', gate)
+  const delivery = source.indexOf(guard, submitted)
+  const unknown = source.indexOf('failure("webview-document-unavailable", "unknown")', delivery)
+  const receipt = source.indexOf('JSONObject(decoded)', unknown)
+  assert.ok(first >= 0 && first < beforePaint && beforePaint < visual && visual < gate &&
+    gate < submitted && submitted < delivery && delivery < unknown && unknown < receipt)
+  assert.match(source.slice(visual, gate), /onComplete\(requestId: Long\) = dispatch\(web\)/)
+})
+
+test('native navigation revokes document readiness before WebView may deliver onPageStarted', () => {
+  const read = file => readFileSync(new URL('../app/src/main/java/com/dsharnessmobile/shell/' + file, import.meta.url), 'utf8')
+  const activity = read('MainActivity.kt')
+  for (const entry of [
+    ['if (engineDocument.needsRefresh(confirmed)', 'webView.reload()'],
+    ['fun navigate() {', 'webView.reload()'],
+    ['fun navigate() {', 'webView.loadUrl(initialUrl)'],
+    ['BackDecision.GO_BACK_HISTORY -> {', 'view.goBack()'],
+    ['val targetEngine = EngineEndpoint.confirmedGeneration', 'view.loadUrl(url)'],
+  ]) {
+    const start = activity.indexOf(entry[0])
+    const navigation = activity.indexOf(entry[1], start)
+    assert.ok(start >= 0 && navigation > start && activity.slice(start, navigation).includes('legacyWebDocument.navigationRequested()'), entry[1])
+  }
+  assert.match(read('GuidePageRenderer.kt'), /navigationRequested\(\)\s+activity\.webView\.reload\(\)/)
+  assert.match(activity, /override fun onPageStarted[^]*?legacyWebDocument\.navigationStarted\(\)/)
+  assert.match(activity, /pageRecovery\.pause\(\)\s+legacyWebDocument\.invalidatePendingCalls\(\)/)
+})
