@@ -62,6 +62,13 @@ export function sessionsRoot(home) {
   return join(home, 'sessions')
 }
 
+// 同步 scripts/patches/data/session-delete-staging.mjs 和 JSONL 的临时目录规则。
+// 只跳过这三种保留名。其他点开头的工作区仍参与冲突检查。
+function isProject(entry) {
+  return entry.isDirectory() && !entry.name.startsWith('.dsh-mkdir-')
+    && !/^\.trash-(?:\d{8}-\d{6}|\d{13})-delete$/.test(entry.name)
+}
+
 /**
  * Locate the one stored directory for a session.
  * @param {string} root - sessions root.
@@ -79,7 +86,7 @@ export async function findSessionDir(root, sessionId) {
   }
   const hits = []
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+    if (!isProject(entry)) continue
     const candidate = join(root, entry.name, sessionId)
     try {
       if ((await stat(candidate)).isDirectory()) hits.push(candidate)
@@ -313,7 +320,7 @@ async function scanStoredStorage(home, options = {}) {
   }
   for (const workspace of workspaces) {
     if (shouldStop()) { snapshot.cancelled = true; return snapshot }
-    if (!workspace.isDirectory()) continue
+    if (!isProject(workspace)) continue
     const workspaceDir = join(root, workspace.name)
     let entries
     try {
@@ -501,7 +508,7 @@ export async function findGraveyardDirs(root, sessionId, options = {}) {
   }
   const hits = []
   for (const workspace of workspaces) {
-    if (!workspace.isDirectory()) continue
+    if (!isProject(workspace)) continue
     let entries
     try { entries = await readdir(join(root, workspace.name), { withFileTypes: true }) } catch (error) {
       if (error?.code !== 'ENOENT' && typeof options.onProblem === 'function') {
@@ -576,7 +583,7 @@ export async function findQuarantinedDirs(root, sessionId, options = {}) {
   //   但它确实让我们看不见该工作区里的副本 —— 只在「一处都没命中」时才据此判失败。
   const note = (message, blocking) => problems.push(blocking ? 'BLOCK:' + message : message)
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+    if (!isProject(entry)) continue
     const trash = join(root, entry.name, QUARANTINE_DIR)
     let names
     try {

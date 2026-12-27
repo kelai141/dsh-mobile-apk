@@ -2,6 +2,8 @@
 
 给会话行「…」菜单添加 **删除对话** 和 **隔离**。永久删除使用 0.4.0-rc.1 的工作区注册表，隔离仍由插件负责。
 
+项目查找、隔离区和墓地扫描共用 JSONL 的目录过滤规则。跳过 `.dsh-mkdir-*` 与两种严格匹配的删除暂存名（`.trash-YYYYMMDD-HHMMSS-delete`、`.trash-<13 位时间戳>-delete`），不触碰其中的副本。其他相似名称仍参与冲突检查。复核时同时运行 `scripts/patches/tests/session-delete-staging.test.mjs` 和本插件的删除测试。
+
 ## 组成
 
 - **src/client.js**：两处注册
