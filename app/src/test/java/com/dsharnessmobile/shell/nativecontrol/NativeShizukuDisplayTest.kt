@@ -20,6 +20,19 @@ import java.util.concurrent.TimeUnit
  * 虚拟目标不会被「当前选中屏」顶替、坐标手势带目标 displayId 而全局动作仍限真实屏。
  */
 class NativeShizukuDisplayTest {
+  @Test fun screenshotTokenProbeReportsFixedStagesForMissingAndAmbiguousTarget() {
+    val stages = mutableListOf<String>()
+    fun observe(text: String) = com.dsharnessmobile.shell.NativeShizukuCapture.parseToken(text, "virtual-1", { stages.add(it) })
+    assertEquals(null, observe("Virtual Display 7\nname=\"DSH virtual-2\""))
+    assertEquals(listOf("token-not-observed"), stages)
+    stages.clear()
+    assertEquals(null, observe("Virtual Display 7\nname=\"DSH virtual-1\"\nVirtual Display 8\nname=\"DSH virtual-1\""))
+    assertEquals(listOf("token-ambiguous"), stages)
+    stages.clear()
+    assertEquals("7", observe("Virtual Display 7\nname=\"DSH virtual-1\""))
+    assertTrue(stages.isEmpty())
+  }
+
   private var now = 1_000L
   private val facts = NativeShizukuFacts(clock = { now })
 
