@@ -140,6 +140,7 @@
 | `chat-tail-metrics` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `streaming-markdown-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js` |
 | `chat-navigation-reuse` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
+| `chat-flow-window` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `history-page-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js` |
 | `draft-persistence` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js` |
 | `draft-persistence-lifecycle` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
@@ -183,12 +184,21 @@ S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectI
 | 输入区 `conversation-input-dock` | 把输入订阅下放到实际使用者，输入不再使会话父级和宽度计算跟着执行 | 原有渲染槽仍收到每次更新。会话切换继续走上游的订阅清理 |
 | 流式正文 `streaming-markdown-budget` | 以同一渲染器最近收到的文本判断连续追加。活跃尾部达到 2,048 个 UTF-16 单元时最小间隔 64 ms，8,192 起 120 ms | 待显示的尾部被改写、回退时立即更新，回到已渲染文本时取消等待。短消息、未闭合代码块保持原路径。标签变化和结束态立即处理，卸载取消定时器。连续追加不延后首次确定的期限 |
 | 轮次导航 `chat-navigation-reuse` | 轮次顺序不变时只重算受影响的预览，包括移动前后和删除的轮次 | 顺序变更走完整重建。真实预览变化仍会复制有序索引 |
+| 聊天正文 `chat-flow-window` | 内置 `ChatFlow` 只为可见轮次和最近使用的轮次挂载正文。正文追加且分组未变时复用索引 | 保留完整的会话数据、分组、渲染槽参数和导航索引。滚动接近占位区时按原顺序恢复整轮。选区、焦点、展开中的控件和分页交界可临时超出预算 |
 | 历史读取 `history-page-budget` | 只对带 turnWindow 的分页请求增加 1,024 条记录、512 KiB 的软上限，缩小首屏传输和投影 | 截至 `throughSeq` 的首屏保留上游窗口内进行中轮次的 `turn/start`，使客户端能识别并停止该轮。已结束、向前翻页或没有起始标记时沿用原分组切分。进行中的轮次和不可拆的工具、事件引用组可超限 |
 | 草稿 `draft-persistence` | 只合并前台、非空、仅草稿变化的同步存储，第一笔起 200 ms 内按最新值写入 | 清空、发送、切换和页面生命周期边界主动提交。删除持久化记录时立即取消待写并释放当前写入者。普通卸载保留同一存储的重挂能力。支持 `FinalizationRegistry` 时，废弃写入者被回收后按身份清理索引，不影响同名新实例。系统强行终止进程时仍可能损失尚未提交的编辑 |
 
-六个补丁共用 0.4.0-rc.1 的真实发布夹具，草稿的存储和生命周期入口是一对。多条补丁作用于同一个文件时，`check-engine-overlay.mjs` 对每条补丁的标记取并集，精确验证器独立执行。仅保留输入区标记且缺少草稿生命周期标记的会话文件会被拒绝。回退时同步移除对应实现登记、测试、夹具记录和生成的活动清单并重建快照。无需修改用户数据格式。升级上游时先运行 `node scripts/probe-engine-anchors.mjs` 和 `node --test --test-concurrency=1 "scripts/patches/tests/*.test.mjs"`，再用实际快照核对补丁命中。
+七个补丁共用 0.4.0-rc.1 的真实发布夹具，草稿的存储和生命周期入口是一对。多条补丁作用于同一个文件时，`check-engine-overlay.mjs` 对每条补丁的标记取并集，精确验证器独立执行。仅保留输入区标记且缺少草稿生命周期标记的会话文件会被拒绝。回退时同步移除对应实现登记、测试、夹具记录和生成的活动清单并重建快照。无需修改用户数据格式。升级上游时先运行 `node scripts/probe-engine-anchors.mjs` 和 `node --test --test-concurrency=1 "scripts/patches/tests/*.test.mjs"`，再用实际快照核对补丁命中。
 
 `streaming-markdown-budget.test.mjs` 以发布版解析器和可控时钟检查 256 次、每次 64 字符的追加，要求流式稳定后及完成态语法树与原实现一致，累计解析量低于原来的四分之一。只统计解析器输入，设备帧率和真实会话延迟须另外测量。
+
+#### 长会话正文的挂载与回读
+
+上游按页读取历史，导航条已有独立的可视窗口，正文却会持续挂载每个已加载的分组。补丁只改变内置正文的挂载范围。10 轮以内沿用原列表。更长的会话首开保留末尾 4 轮，再按视口补齐。通常保留最近使用的 10 轮，含尾部。未结束的轮次、非连续分组、会话级行、选区覆盖的行和当前交互所需的行优先保留。一次选择很多轮或单轮很长时，节点数量仍可增加。
+
+尚未挂载的连续区间共用占位元素，初值每轮 480 CSS 像素。移出视口时记录实际高度与顶部间距。滚动时按需恢复原有行，并按可见锚点的剩余位移校正滚动位置。单帧位移超过一个可读视口时，先挂载覆盖面积最大的轮次，下一帧按最新位置补齐边缘。选区内、接近历史顶部和普通速度滚动时一次补齐。已加载的远端目标先挂载再交给原导航逻辑。向前翻页和等待加载的跳转在提交新列表时保留交界行与目标。回底、跟随、折叠及持久化继续由上游处理。浏览器页内查找和无障碍树只覆盖当前挂载的正文，离屏轮次可通过滚动或轮次导航进入。
+
+运行 `node --test scripts/patches/tests/chat-flow-window.test.mjs` 检查真实发布文件的锚点、组合施加和挂载行为。浏览器和 WebView 另验连续向前翻页、手动加载时原行位置、跨轮选择后滚动、跳到已加载及待加载轮次、转屏和回底。以会话事件源核对全部消息的顺序和内容，分别记录已加载与已挂载轮数。性能判据见 [长会话基准](../adapt/long-chat-benchmark.md)。
 
 ## 7. 0.13.7 重出（引擎 0.1.5-rc.1，2026-09-10）
 

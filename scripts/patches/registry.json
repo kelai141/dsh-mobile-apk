@@ -742,6 +742,15 @@
       "test": "scripts/patches/tests/chat-navigation-reuse.test.mjs"
     },
     {
+      "id": "chat-flow-window",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
+      "scope": "engine",
+      "summary": "按完整轮次挂载视口及附近的正文，保留流式尾部、选区、阅读锚点和轮次跳转",
+      "provenance": "0.4.0-rc.1 的导航条已有虚拟化，正文每次翻页仍累积挂载全部已加载的 React 行",
+      "marker": "dsh-mobile chat flow window",
+      "test": "scripts/patches/tests/chat-flow-window.test.mjs"
+    },
+    {
       "id": "history-page-budget",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js",
       "scope": "engine",

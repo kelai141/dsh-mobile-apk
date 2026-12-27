@@ -60,6 +60,7 @@ import { androidQuotePlacement } from './data/android-quote-placement.mjs'
 import { chatTailMetrics } from './data/chat-tail-metrics.mjs'
 import { conversationInputDock } from './data/conversation-input-dock.mjs'
 import { streamingMarkdownBudget } from './data/streaming-markdown-budget.mjs'
+import { chatFlowWindow } from './data/chat-flow-window.mjs'
 import { chatNavigationReuse } from './data/chat-navigation-reuse.mjs'
 import { historyPageBudget } from './data/history-page-budget.mjs'
 import { hasDraftPersistence, patchDraftPersistence, hasDraftPersistenceLifecycle, patchDraftPersistenceLifecycle } from './data/draft-persistence.mjs'
@@ -274,6 +275,7 @@ const IMPLS = {
   'conversation-input-dock': conversationInputDock,
   'streaming-markdown-budget': streamingMarkdownBudget,
   'chat-navigation-reuse': chatNavigationReuse,
+  'chat-flow-window': chatFlowWindow,
   'history-page-budget': historyPageBudget,
   'draft-persistence': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js',

@@ -6091,7 +6091,8 @@
         "sealed-reasoning-1304",
         "android-quote-placement",
         "chat-tail-metrics",
-        "chat-navigation-reuse"
+        "chat-navigation-reuse",
+        "chat-flow-window"
       ]
     },
     "dsh-ptc-runtime-node-0.4.0-rc.1": {
@@ -6522,6 +6523,6 @@
       ]
     },
     "overlaySha256": "9d9f3c974bde271889e81b73a06024e1197b0b098508f1f6602b89ae973cd725",
-    "registrySha256": "ee5c19e0f41f28c7faeaff11d29470e217efad2c5e52a6989ace7a4c1def939c"
+    "registrySha256": "fc7ec6cf7a04eaeecde3429abc9e212ea6232a19761ab667ffc27839afe49b57"
   }
 }
