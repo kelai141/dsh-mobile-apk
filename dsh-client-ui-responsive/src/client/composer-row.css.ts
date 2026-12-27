@@ -29,7 +29,9 @@ html[data-dsh-device-form^="phone-"] [data-composer-card] [data-slot="conversati
 html[data-dsh-device-form^="phone-"] [data-composer-card] [data-slot="conversation.input.model"] button[aria-haspopup="menu"] {
   max-width: 152px;
 }
-/* Keep the entire 44px button tappable. Paint only the central 32px disc. */
+/* The RC1 send control carries aria-busy, the separate stop button does not.
+   Keep the full 44px hit target and paint a 32px disc like the add control. */
+html[data-dsh-device-form^="phone-"] [data-composer-card] > [class$="_row"] button[class$="_primary"][aria-busy],
 html[data-dsh-device-form^="phone-"] [data-composer-card] > [class$="_row"] button[class$="_add"] {
   box-sizing: border-box;
   width: 44px;
