@@ -134,8 +134,85 @@ test('the full quote predicate survives the Chrome 83 snapshot transform',()=>{
   const {requiredMarkers}=patches.find(item=>item.id==='android-quote-placement')
   // This predicate must remain byte-stable under check-browser-syntax-floor --degrade.
   const emitted='const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;'
+  const handoff='const androidSelectionHandoff = view.androidBridge !== void 0 && event?.type === "pointercancel" && event.pointerType === "touch";'
+  assert.ok(requiredMarkers.includes(handoff))
+  const lost=patched.replace(handoff,'const androidSelectionHandoff = false;')
+  assert.equal(patch.check(lost),false)
+  assert.ok(requiredMarkers.some(marker=>!lost.includes(marker)))
   assert.ok(requiredMarkers.includes(emitted))
   assert.ok(patched.includes(emitted))
   const stale=emitted.replace('viewportBottom','visible.bottom')
   assert.equal(requiredMarkers.every(marker=>stale.includes(marker)),false)
+})
+
+// Execute the upstream gesture handlers with the observed Android WebView 83
+// event ordering. The action itself still belongs to message-quotes.
+function gestures(bundle, {android=true, claim=false, touch=true}={}) {
+  const start = bundle.indexOf('let pointerSelecting=false;')
+  const end = bundle.indexOf('document.addEventListener(' + String.fromCharCode(96) + 'selectionchange',start)
+  assert.ok(start>0 && end>start)
+  const view = android ? { androidBridge:{} } : {}
+  const target = { current:null }
+  const surface = { contains:()=>false }
+  const root = { contains:el=>el===node }
+  const node = {
+    scrollLeft:0,scrollTop:0,
+    closest:q=>q==='[data-text-interaction-source]' ? node : null,
+    getBoundingClientRect:()=>rect(100,30),
+  }
+  const range={ cloneRange:()=>range, getClientRects:()=>[rect(100,30)] }
+  const state={selected:false,opens:0}
+  const handlers=runInNewContext(bundle.slice(start,end)+
+    ';({pointerDown,pointerUp,cancel,updateSelection,contextMenu,keyDown})',{
+    target,root,surface,view,document:{activeElement:null,getSelection:()=>({})},
+    dismiss:()=>{target.current=null},domVersion:{current:1},readMarkdown:()=>{},
+    readTextSelection:()=>state.selected ? {range} : null,
+    sameRange:(a,b)=>a===b,isBackwardSelection:()=>false,selectedText:()=> 'the text',
+    available:()=>true,selectionSources:()=>[node],lastSourceOf:items=>items.at(-1),
+    dispatchInteraction:({trigger,readText})=>trigger==='selection' && readText()==='the text'
+      ? 'quote' : claim && trigger==='contextmenu' ? 'other' : null,
+    setActive:()=>{state.opens++},
+  })
+  const event={button:0,clientX:80,clientY:107,pointerType:touch?'touch':'mouse',target:node,composedPath:()=>[node,root]}
+  return {
+    start(){ handlers.pointerDown(event); state.selected=true },
+    menu(){handlers.contextMenu(event)},
+    selection(){handlers.updateSelection({type:'selectionchange'})},
+    cancel(){handlers.cancel({...event,type:'pointercancel'})},
+    escape(){handlers.keyDown({key:'Escape'})},
+    clear(){state.selected=false;handlers.updateSelection({type:'selectionchange'})},
+    panel:()=>target.current?.point===null ? 'quote' : target.current ? 'other' : null,
+    opens:()=>state.opens,
+  }
+}
+
+test('WebView 83 native toolbar takeover no longer dismisses the newly selected text action',()=>{
+  for (const events of [['menu','selection','cancel'],['selection','cancel'],['selection','menu'],['cancel','selection']]) {
+    const page=gestures(patched)
+    page.start()
+    for(const name of events) page[name]()
+    assert.equal(page.panel(),'quote',events.join(' / '))
+    assert.equal(page.opens(),1)
+    page.clear()
+    assert.equal(page.panel(),null)
+  }
+  const old=gestures(source)
+  old.start(); old.menu(); old.selection(); old.cancel()
+  assert.equal(old.panel(),null)
+})
+
+test('context menu ownership, desktop cancellation, escape and a scroll on an unchanged selection are preserved',()=>{
+  const other=gestures(patched,{claim:true})
+  other.start();other.menu()
+  assert.equal(other.panel(),'other')
+  for(const opts of [{touch:false},{android:false}]) {
+    const page=gestures(patched,opts)
+    page.start();page.selection();page.cancel()
+    assert.equal(page.panel(),null)
+  }
+  const page=gestures(patched)
+  page.start();page.selection();page.cancel();page.escape()
+  assert.equal(page.panel(),null)
+  page.start();page.cancel()
+  assert.equal(page.panel(),null)
 })

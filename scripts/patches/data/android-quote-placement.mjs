@@ -1,12 +1,28 @@
-// Keep the official text-interaction owner and QuoteSelectionAction; only place
-// their surface outside Android's native floating toolbar/selection handles.
+// Keep the official text-interaction owner and QuoteSelectionAction. Android
+// can transfer long-press to native selection without ever sending pointerup.
 const marker = 'dsh-mobile Android quote placement'
 const bounds = 'const visible=visibleBounds(root,current.source,view);'
 const preferredY = 'const preferredY=current.point===null&&above>=visible.top&&(current.backward||below+size.height>visible.bottom)?above:below;'
 const mount = 'view.addEventListener(`resize`,schedulePlacement);'
 const unmount = 'view.removeEventListener(`resize`,schedulePlacement);'
 const guard = 'view.androidBridge!==void 0&&current.point===null&&surface.querySelector("[data-selection-action-bar]")!==null'
+const pointerStart = 'pointerSelecting=event.button===0&&root.contains(event.target)'
+const pointerEnd = 'const cancel=()=>{pointerSelecting=false;keyboardSelecting=false;dismiss()}'
+const contextEnd = 'source.scrollTop}},event)};document.addEventListener(`selectionchange`,updateSelection);'
+// Android transfers a long press to its own selection toolbar. A pointercancel
+// can be the last event, even after the selectionchange. Re-read the live DOM
+// through the same selection dispatcher. Never steal a claimed context menu.
+const handoff = 'const cancel=event=>{const androidSelectionHandoff = view.androidBridge !== void 0 && event?.type === "pointercancel" && event.pointerType === "touch";' +
+  'const resume=androidSelectionHandoff&&!keyboardSelecting&&(pointerSelecting||target.current?.point===null);' +
+  'pointerSelecting=false;keyboardSelecting=false;if(resume){updateSelection(event);return}androidTouch=false;dismiss()}'
+const menuHandoff = 'source.scrollTop}},event);if(androidTouch&&!keyboard&&selection!==null&&target.current===null){' +
+  'selectionChangedDuringGesture=true;updateSelection(event)}androidTouch=false};document.addEventListener(`selectionchange`,updateSelection);'
 const changes = [
+  ['let pointerSelecting=false;', 'let pointerSelecting=false;let androidTouch=false;'],
+  [pointerStart, pointerStart + ';androidTouch=pointerSelecting&&view.androidBridge!==void 0&&event.pointerType==="touch"'],
+  ['const pointerUp=event=>{if(!pointerSelecting)return;', 'const pointerUp=event=>{androidTouch=false;if(!pointerSelecting)return;'],
+  [pointerEnd, handoff],
+  [contextEnd, menuHandoff],
   [bounds, bounds + '/* ' + marker + ' */const androidQuote=' + guard + ';' +
     'const viewport=androidQuote?view.visualViewport:null;if(viewport){' +
     'visible.left=Math.max(visible.left,viewport.offsetLeft);visible.right=Math.min(visible.right,viewport.offsetLeft+viewport.width);' +

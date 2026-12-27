@@ -705,11 +705,12 @@
       "id": "android-quote-placement",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
       "scope": "engine",
-      "summary": "Android WebView 把官方引用按钮移到选区附近留有避让空间的位置，保留系统选择工具栏和原有引用行为",
+      "summary": "Android WebView 接续系统长按选区并把官方引用按钮移到选区附近留有避让空间的位置，保留系统选择工具栏和原有引用行为",
       "provenance": "#2145 在安卓选择会话文本时系统工具栏遮挡官方引用按钮",
       "marker": "dsh-mobile Android quote placement",
       "requiredMarkers": [
-        "const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;"
+        "const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;",
+        "const androidSelectionHandoff = view.androidBridge !== void 0 && event?.type === \"pointercancel\" && event.pointerType === \"touch\";"
       ],
       "test": "scripts/patches/tests/android-quote-placement.test.mjs"
     },
