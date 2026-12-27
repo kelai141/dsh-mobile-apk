@@ -21,22 +21,22 @@
     "build": "tsc -p ."
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-bash-local": "0.2.2-rc.3 || 0.3.0-rc.2",
-    "@deepseek-ai/dsh-shell": "0.2.2-rc.3 || 0.3.0-rc.2",
-    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.3 || 0.3.0-rc.2",
-    "@deepseek-ai/dsh-sandbox": "0.2.2-rc.3 || 0.3.0-rc.2",
-    "@deepseek-ai/cordis": "4.1.0 || 4.2.0",
-    "@deepseek-ai/schemastery": "3.19.0 || 3.20.0"
+    "@deepseek-ai/dsh-bash-local": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-shell": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-subprocess": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-sandbox": "0.4.0-rc.1",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/schemastery": "3.21.0"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-bash-local": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-shell": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-subprocess": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-sandbox": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-settings": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-timeout": "0.2.2-rc.3",
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/dsh-bash-local": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-shell": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-subprocess": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-sandbox": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-settings": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-timeout": "0.4.0-rc.1",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/schemastery": "3.21.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.5.0"
   },

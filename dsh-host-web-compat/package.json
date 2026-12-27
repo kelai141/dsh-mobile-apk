@@ -12,11 +12,19 @@
     "test": "node --test --test-reporter=spec scripts/open-path-session.test.mjs scripts/boot-watchdog.test.mjs scripts/file-click-defer.test.mjs scripts/array-copy-polyfills.test.mjs scripts/polyfill-property-descriptors.test.mjs scripts/polyfill-spec-parity.test.mjs scripts/legacy-workspace.test.mjs && node scripts/smoke-injections.mjs"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.1.0"
+    "@deepseek-ai/cordis": "4.3.0"
   },
   "repository": {
     "type": "git",
     "url": "https://github.com/kelai141/dsh-mobile-apk.git",
     "directory": "dsh-host-web-compat"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": {
+      "optional": true
+    }
   }
 }
