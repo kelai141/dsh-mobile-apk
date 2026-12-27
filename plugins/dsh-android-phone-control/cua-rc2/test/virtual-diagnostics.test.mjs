@@ -152,6 +152,26 @@ for (const [name, change, expected = 'STALE_TARGET'] of [
   })
 }
 
+test('managed controls require measured operations on the selected display', async t => {
+  const facts = shizukuFacts()
+  const call = connect(t, {
+    async nativeControlCapabilities() { return structuredClone(facts) },
+    async nativeControlPrepareVirtual() { assert.fail('discovery must not allocate') },
+    async nativeControlExecute() { assert.fail('discovery must not dispatch') },
+  })
+  const ops = ['snapshot', 'swipe', 'vdLaunchApp', 'keyEvent']
+  facts.operations = ops
+  facts.channels.shizuku.supportedOps.ops = ops
+  facts.channels.shizuku.displayOperations[0] = ops
+  const controls = async () => {
+    const { coordinateInput, launchApp, navigationKeys } = (await call('getCapabilities')).result.android
+    return { coordinateInput, launchApp, navigationKeys }
+  }
+  assert.deepEqual(await controls(), { coordinateInput:false, launchApp:false, navigationKeys:[] })
+  facts.channels.shizuku.displayOperations[8] = ops
+  assert.deepEqual(await controls(), { coordinateInput:true, launchApp:true, navigationKeys:['back'] })
+})
+
 test('no reader, unreadable window and revoked permission remain distinct', async t => {
   let facts = shizukuFacts(false)
   const call = connect(t, {
@@ -161,7 +181,8 @@ test('no reader, unreadable window and revoked permission remain distinct', asyn
   })
   const state = (await call('getCapabilities')).result.android
   assert.equal(state.reason, 'ANDROID_TREE_UNAVAILABLE')
-  assert.match(state.guidance, /无法确认.+manually/)
+  assert.match(state.guidance, /无法确认 virtual-1 是否为空.+恢复起始页/)
+  assert.match(state.guidance, /No readable window was verified on virtual-1.+restore the starter in .+Windows and apps/)
   for (const key of ['granted', 'bound', 'functionalReady']) {
     facts = shizukuFacts(false)
     facts.channels.shizuku[key] = 'no'
