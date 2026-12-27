@@ -14,6 +14,7 @@
 // If you change one of these two Gradle tasks, read the other one first: the two
 // chains intentionally differ, so "the other chain says assembleDebug" is not by
 // itself evidence that this one is wrong (or right).
+import './lib/apk-node-runtime.cjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs'
