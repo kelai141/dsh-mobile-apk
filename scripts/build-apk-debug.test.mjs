@@ -265,19 +265,19 @@ test('MANIFEST 负控：不存在的资产、被截断的行、非十六进制�
 test('安装号取已发包与当前公开版的较大值，历史发布覆盖必须绑定提交', () => {
   const old = 'versionName = "0.15.0-preview"\nversionCode = providers.gradleProperty("versionCode").getOrElse("85").toInt()'
   const tag = 'v0.15.0-preview-2'
-  const current = { versionName: '0.15.0-preview-3', versionCode: 96 }
+  const current = { versionName: '0.15.0-preview-3', versionCode: 95 }
   const issued = releasedVersionCode(tag, 'bee1261d1f8b1f7c548dae913e4d39a917c60e5e', old, current)
   assert.equal(issued, 90)
-  assert.equal(debugVersionCode(96, issued), 97)
-  assert.equal(debugVersionCode(96, 105), 106)
-  assert.equal(debugVersionCode(96, 90, '109'), 109)
+  assert.equal(debugVersionCode(95, issued), 96)
+  assert.equal(debugVersionCode(95, 105), 106)
+  assert.equal(debugVersionCode(95, 90, '109'), 109)
   assert.throws(() => releasedVersionCode(tag, '0'.repeat(40), old, current), /提交不符/)
   assert.equal(releasedVersionCode('v0.15.0-preview-4', '1'.repeat(40), old, current), null)
-  assert.throws(() => debugVersionCode(96, null), /--version-code/)
-  assert.equal(debugVersionCode(96, null, '101'), 101)
-  assert.throws(() => debugVersionCode(96, MAX_VERSION_CODE), /越界/)
-  for (const value of ['90', '95', '96', '97.0', '097', '1e3', '-5']) {
-    assert.throws(() => debugVersionCode(96, issued, value))
+  assert.throws(() => debugVersionCode(95, null), /--version-code/)
+  assert.equal(debugVersionCode(95, null, '101'), 101)
+  assert.throws(() => debugVersionCode(95, MAX_VERSION_CODE), /越界/)
+  for (const value of ['90', '94', '95', '97.0', '097', '1e3', '-5']) {
+    assert.throws(() => debugVersionCode(95, issued, value))
   }
 })
 

@@ -145,7 +145,7 @@ class CandidateIdentityTest(unittest.TestCase):
                 check(bad)
 
     def test_distinct_preview_versions(self):
-        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 96, "0.15.0-preview-3")]:
+        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 95, "0.15.0-preview-3")]:
             text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
                     f"versionName='{name}'\nminSdkVersion:'28'\n")
             self.assertEqual(verifier["check_manifest"](text, mode), (code, name))
@@ -154,7 +154,7 @@ class CandidateIdentityTest(unittest.TestCase):
 
 
     def test_retired_or_double_suffix_is_never_a_release(self):
-        for code, name in [(90, "0.15.0-preview-2"), (96, "0.15.0-preview-3-3"), (95, "0.15.0-preview-cua-local95")]:
+        for code, name in [(90, "0.15.0-preview-2"), (95, "0.15.0-preview-3-3"), (96, "0.15.0-preview-3"), (95, "0.15.0-preview-cua-local95")]:
             text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
                     f"versionName='{name}'\nminSdkVersion:'28'\n")
             with self.assertRaisesRegex(ValueError, "wrong APK identity"):

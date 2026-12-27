@@ -6,11 +6,14 @@ import { checkBioniluxInputs } from './prepare-bionilux.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 const workflow = name => read('../../.github/workflows/' + name + '.yml')
-const published = { versionName: '0.15.0-preview-3', versionCode: 96 }
+const published = { versionName: '0.15.0-preview-3', versionCode: 95 }
 
-test('public identity and isolated profiles are disjoint', () => {
+test('preview and managed test share code 95 with distinct names and selectors', () => {
   assert.deepEqual(shellIdentity(), published)
-  assert.deepEqual(shellIdentity('-DEV-FAST'), { versionName: published.versionName + '-DEV-FAST', versionCode: 97 })
+  assert.deepEqual(shellIdentity('-DEV-FAST'), { versionName: published.versionName + '-DEV-FAST', versionCode: 96 })
+  assert.deepEqual(shellIdentity('', '95'), published)
+  assert.equal(shellIdentity('-cua-local95').versionCode, published.versionCode)
+  assert.notEqual(shellIdentity('-cua-local95').versionName, published.versionName)
   for (const [suffix, code] of [['-test2', 87], ['-cua-test91', 91], ['-cua-test92', 92],
     ['-cua-test93', 93], ['-cua-local95', 95]]) {
     const expected = { versionName: '0.15.0-preview' + suffix, versionCode: code }
@@ -18,8 +21,8 @@ test('public identity and isolated profiles are disjoint', () => {
     assert.deepEqual(shellIdentity(suffix, String(code)), expected)
     assert.throws(() => shellIdentity(suffix, '96'))
   }
-  for (const [suffix, code] of [['-2', 90], ['-2', 97], ['-3', 96], ['-3', 97], ['', 95],
-    ['', 90], ['', 97], ['-test2', 95], ['-new', 90], ['-new', 95], ['-new', 96], ['-new', '1e3']]) {
+  for (const [suffix, code] of [['-2', 90], ['-2', 97], ['-3', 96], ['-3', 97], ['', 96],
+    ['', 90], ['', 97], ['-test2', 95], ['-new', 90], ['-new', 95], ['-new', 94], ['-new', '1e3']]) {
     assert.throws(() => shellIdentity(suffix, code))
   }
 })

@@ -1,6 +1,6 @@
 # APK 发布流程
 
-本树的公开预览版本为 **0.15.0-preview-3**，安装号 **96**。完整版本名和安装号取自 [app/build.gradle.kts](../app/build.gradle.kts)，发布时后缀为空。保留此前的公开标签、签名和附件，禁止把新构建写入历史发布。
+本树的公开预览版本为 **0.15.0-preview-3**，安装号 **95**。完整版本名和安装号取自 [app/build.gradle.kts](../app/build.gradle.kts)，发布时后缀为空。专用测试包 `0.15.0-preview-cua-local95` 共用安装号 95。按完整版本名、工作流、签名和来源提交区分两个包。保留此前的公开标签、签名和附件，禁止把新构建写入历史发布。
 
 引擎只使用 [harness-040rc1.json](../scripts/source-build/harness-040rc1.json) 锁定的 DSH 0.4.0-rc.1，提交为 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。两种 ABI 使用 Android Node 24.24.0 和 Bionilux v0.10.13。壳版本、引擎版本和 Android 安装号分别核对。
 

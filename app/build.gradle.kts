@@ -101,7 +101,7 @@ android {
     targetSdk = 34
     // 公开版本完整写在这里，正式构建无需再传预览序号。
     val snapshotSuffix = providers.gradleProperty("versionNameSuffix").getOrElse("")
-    versionCode = providers.gradleProperty("versionCode").getOrElse("96").toInt()
+    versionCode = providers.gradleProperty("versionCode").getOrElse("95").toInt()
     versionName = "0.15.0-preview-3" + snapshotSuffix
     val fixedName = verificationVersion(snapshotSuffix, requireNotNull(versionCode))
     if (fixedName != null) versionName = fixedName
