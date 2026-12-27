@@ -27,11 +27,13 @@ interface Attachable {
  * @returns 逐个 detach 的函数（幂等）。
  */
 export async function attachBootObservers(): Promise<() => void> {
+  const { installChatScrollbar } = await import('../src/client/mobile/chat-scrollbar.ts')
   const { BackStackSignal } = await import('../src/client/mobile/back-stack.ts')
   const { ComposerPopupGuard } = await import('../src/client/composer-popup-guard.ts')
   const { TopBarFold } = await import('../src/client/mobile/top-bar-fold.ts')
   const { MobileFormMarker } = await import('../src/client/mobile/form-marker.ts')
-  const { SessionLogDialogObserver } = await import('../src/client/session-log-dialog-observer.ts')
+  const { MobileDialogs } = await import('../src/client/mobile/dialogs.ts')
+  const { ReferenceMenuEnhancer } = await import('../src/client/mobile/reference-menu.ts')
   const { SnapshotPanelsObserver } = await import('../src/client/snapshot-panels-observer.ts')
   const { TrajectoryPanelsObserver } = await import('../src/client/trajectory-panels-observer.ts')
   const { FileCardCapsule } = await import('../src/client/mobile/file-card-actions.ts')
@@ -50,11 +52,14 @@ export async function attachBootObservers(): Promise<() => void> {
     fold.attach(); handles.push(fold)
     const marker = new MobileFormMarker()
     marker.attach(); handles.push(marker)
-    const sessionLog = new SessionLogDialogObserver()
-    sessionLog.attach(); handles.push(sessionLog)
+    handles.push({ detach: installChatScrollbar() })
+    const dialogs = new MobileDialogs()
+    dialogs.attach(); handles.push(dialogs)
+    const references = new ReferenceMenuEnhancer()
+    references.attach(); handles.push(references)
     const snapshot = new SnapshotPanelsObserver()
     snapshot.attach(); handles.push(snapshot)
-    const trajectory = new TrajectoryPanelsObserver(null)
+    const trajectory = new TrajectoryPanelsObserver()
     trajectory.attach(); handles.push(trajectory)
     const capsule = new FileCardCapsule(() => ({ openFileExternal: undefined, shareFile: undefined }), {
       external: () => '', share: () => '', failure: () => '',

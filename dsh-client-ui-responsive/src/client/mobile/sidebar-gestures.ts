@@ -169,6 +169,7 @@ export interface SidebarGestureActions {
    * 平滑收敛到最终态，否则会出现「先弹回 0 再展开」的跳动。
    */
   endPreview?(): void
+  dialogs?(): Iterable<Element>
 }
 
 type GestureAction = 'open-left' | 'return' | 'open-right' | 'close-right'
@@ -251,8 +252,9 @@ function clamp01(value: number): number {
  *
  * @returns true = 有模态面挡着，本模块不得认领手势。
  */
-function modalSurfaceOpen(): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>(MODAL_SURFACE_SELECTOR)) {
+function modalSurfaceOpen(dialogs: Iterable<Element> = document.querySelectorAll(MODAL_SURFACE_SELECTOR)): boolean {
+  for (const dialog of dialogs) {
+    if (!dialog.matches(MODAL_SURFACE_SELECTOR)) continue
     if (dialog.hasAttribute('data-dsh-settings-dialog')) continue
     // 侧栏自己的根（抽屉 / 右栏）不是"挡在页面前的模态面"，它正是手势要操作的对象。
     if (dialog.closest(PANEL_ROOT_SELECTOR) !== null) continue
@@ -321,6 +323,7 @@ export class MobileSidebarGestures {
       // Collect candidates only. Dimension and computed-style reads happen later,
       // after the gesture, and only for the changed subtree/element.
       let changed = false
+      const styled = new Set<HTMLElement>()
       for (const record of records) {
         if (record.type === 'childList') {
           if (!(record.target instanceof Element) || record.target.closest('[data-dsh-frame]') === null) continue
@@ -328,14 +331,21 @@ export class MobileSidebarGestures {
           for (const node of record.addedNodes) changed = this.queueSurfaceSubtree(node) || changed
           continue
         }
-        if (!(record.target instanceof HTMLElement) || record.target.closest('[data-dsh-frame]') === null) continue
+        if (!(record.target instanceof HTMLElement) || record.target.closest('[data-dsh-frame]') === null ||
+            record.target.closest('[data-dsh-chat-track]')) continue
         if (record.attributeName === 'class') {
           if (!this.pendingSurfaceNodes.has(record.target)) {
             changed = this.queueSurfaceSubtree(record.target) || changed
           }
-        } else if (record.attributeName === 'style'
-          && this.layoutStyle(record.oldValue ?? '') !== this.layoutStyle(record.target.getAttribute('style') ?? '')) {
-          changed = this.queueSurfaceSubtree(record.target) || changed
+        } else if (record.attributeName === 'style' && !styled.has(record.target)) {
+          // Compare the first old value with the final style once per batch.
+          // flow-motion writes height, margin, opacity and translate together.
+          styled.add(record.target)
+          if (record.target.hasAttribute('data-chat-turn-spacer')) continue
+          const flowRow = record.target.matches('[data-chat-flow-key], [data-submission-echo], [data-pending-steering]')
+          if (this.layoutStyle(record.oldValue ?? '', flowRow) !== this.layoutStyle(record.target.getAttribute('style') ?? '', flowRow)) {
+            changed = this.queueSurfaceSubtree(record.target) || changed
+          }
         }
       }
       if (changed && this.start === null) this.queueSurfaceRefresh(false)
@@ -391,7 +401,7 @@ export class MobileSidebarGestures {
       || (event.target instanceof Element && event.target.closest('[data-dsh-bubble-nav]') !== null)
       // 互斥：sidebar-reorder 正在做长按拖动重排时不认领本次手势，重排拖动期间抽屉绝不能开合。
       || document.documentElement.hasAttribute(REORDER_ATTR)
-      || modalSurfaceOpen()) return
+      || modalSurfaceOpen(this.actions.dialogs?.())) return
 
     const width = document.documentElement.clientWidth || window.innerWidth
     const touch = event.touches[0]
@@ -633,9 +643,15 @@ export class MobileSidebarGestures {
 
   private readonly queueFullSurfaceRefresh = (): void => { this.queueSurfaceRefresh() }
 
-  private layoutStyle(style: string): string {
+  private layoutStyle(style: string, flowRow: boolean): string {
     const layoutProperties = /^(?:--|overflow(?:-x)?$|width$|height$|min-width$|max-width$|min-height$|max-height$|display$|box-sizing$|padding(?:-.+)?$|border(?:-.+)?$|font(?:-.+)?$|line-height$|white-space$|flex(?:-.+)?$|grid(?:-.+)?$)/i
-    return style.split(';').map(part => part.trim()).filter(part => layoutProperties.test(part.slice(0, part.indexOf(':')).trim()))
+    // RC updates these on the ancestor of every message. Neither changes
+    // horizontal overflow, even while streaming or resizing a draft.
+    return style.split(';').map(part => part.trim()).filter(part => {
+      const name = part.slice(0, part.indexOf(':')).trim()
+      if (flowRow && (name === 'height' || (name === 'overflow' && /^overflow:\s*hidden$/i.test(part)))) return false
+      return name !== '--dsh-composer-height' && name !== '--dsh-conversation-viewport-height' && layoutProperties.test(name)
+    })
       .map(part => part.replace(/\s+/g, '').toLowerCase()).sort().join(';')
   }
 

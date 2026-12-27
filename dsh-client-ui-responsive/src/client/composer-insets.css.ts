@@ -61,7 +61,7 @@ html [data-conversation-content][data-content-phase='hero'] > [data-conversation
   flex: 1 0 0px;
 }
 
-/* The 0.3 hero frame uses display:contents slot wrappers. They still
+/* The RC hero frame uses display:contents slot wrappers. They still
    break the child combinator above, and older WebViews drop the upstream
    :where() rule. Auto margins share free space, then collapse on short screens. */
 @supports not selector(:where(*)) {
@@ -88,16 +88,34 @@ html [data-conversation-content][data-content-phase='hero'] > [data-conversation
   overflow-y: auto;
 }
 
-/* The @ and / lists are anchored above the card and need to paint outside the
-   seat. Bound the scrollable draft against the conversation viewport instead. */
+/* The @ and / lists are anchored above the card. Release the seat's clip
+   on their own lifetime, including WebViews without :has() or cqh. */
+[data-composer-seat][data-dsh-trigger-open] {
+  overflow: visible;
+}
+
+/* Bound the scrollable draft against the conversation viewport. */
 @supports (height: 1cqh) {
-  [data-conversation-scroll]:has([data-composer-seat] [data-input-scroll]) {
+  /* The active Chat sets this mark itself. Do not match :has() through
+     all of its messages or establish containment around Trajectory. */
+  [data-conversation-scroll][data-conversation-overscroll="none"],
+  [data-content-phase="hero"] [data-conversation-scroll] {
     container-type: size;
     container-name: dsh-conversation-scroll;
   }
 
-  [data-composer-seat]:has([data-composer-card] > [data-input-scroll]) {
-    overflow: visible;
+  @container dsh-conversation-scroll (min-height: 261px) {
+    [data-composer-seat]:has([data-composer-card] > [data-input-scroll]) {
+      overflow: visible;
+    }
+  }
+
+  /* Short keyboard viewports may need to scroll a tall attachment/dock
+     stack. Release the clip only for an actual upward suggestion menu. */
+  @container dsh-conversation-scroll (max-height: 260px) {
+    [data-composer-seat]:has([data-composer-overlay] [role="listbox"]) {
+      overflow: visible;
+    }
   }
 
   @container dsh-conversation-scroll (min-height: 0px) {

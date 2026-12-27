@@ -23,8 +23,8 @@
 // ## 夹具
 // 上游 settle-pick 用「行被派发 mousedown」代表，这是插件驱动上游的唯一动作
 // （`pickByKey` 里 `row.dispatchEvent(new MouseEvent('mousedown'))`）；插入是否「仍在途」
-// 由上游等待窗口决定，这里用真实计时器跑（每项 600ms），不伪造时间。
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+// 由上游是否关闭菜单决定。只控制等待截止时间，保留真实帧、DOM 观察和手势派发。
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { ReferenceMenuEnhancer } from '../src/client/mobile/reference-menu.ts'
 
 const BAR = '[data-dsh-ref-bar]'
@@ -34,10 +34,6 @@ const ROW = '[data-trigger-menu] [role="option"]'
 let enhancer: ReferenceMenuEnhancer
 /** 上游 settle-pick 被驱动的次数（每次 = 插件对某一行派发了 mousedown）。 */
 let picks = 0
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => { setTimeout(resolve, ms) })
-}
 
 function flush(): Promise<void> {
   return new Promise((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) }) })
@@ -91,6 +87,7 @@ function addButton(): HTMLButtonElement {
 }
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   picks = 0
   document.documentElement.setAttribute('data-dsh-mobile-form', '')
   composer()
@@ -100,6 +97,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   enhancer.detach()
+  vi.useRealTimers()
   document.documentElement.removeAttribute('data-dsh-mobile-form')
   document.body.innerHTML = ''
 })
@@ -114,7 +112,7 @@ describe('@ 菜单在途标志随 detach 复位（issue #1527）', () => {
     // ---- 造出在途窗口：第一项的上游等待是 600ms ----
     const first = addButton()
     first.click()
-    await sleep(80)
+    await vi.advanceTimersByTimeAsync(300)
     // 判据 1：在途事实（没有这条，后面「重挂后能点」可能只是没进过在途态）。
     expect(first.disabled, '在途期间按钮必须 disabled').toBe(true)
     expect(first.getAttribute('aria-busy')).toBe('true')
@@ -135,15 +133,21 @@ describe('@ 菜单在途标志随 detach 复位（issue #1527）', () => {
 
     // ---- 判据 3（核心）：点击必须真的起新链，而不是被旧的 busy 挡掉 ----
     second.click()
-    await sleep(80)
+    await vi.advanceTimersByTimeAsync(80)
     expect(picks, '重挂后点「添加」必须真的驱动上游（旧 busy 不得挡住点击）').toBe(2)
     expect(second.disabled, '新链在途时按钮必须重新 disabled').toBe(true)
     expect(second.getAttribute('aria-busy')).toBe('true')
 
-    // ---- 判据 4：旧链（1 项，600ms 窗口）此刻已收尾，但它不得抹掉新链的在途标志 ----
-    await sleep(700)
+    // 在旧链的 600ms 截止点之后、新链的 600ms 截止点之前检查两代互斥。
+    await vi.advanceTimersByTimeAsync(221)
     expect(second.disabled, '旧链收尾不得复位新链的在途标志').toBe(true)
     expect(second.getAttribute('aria-busy')).toBe('true')
+    // 菜单未关闭，未收到第一项的落定信号，不能误报成功并继续投递第二项。
+    await vi.advanceTimersByTimeAsync(300)
+    expect(second.disabled).toBe(false)
+    expect(second.hasAttribute('aria-busy')).toBe(false)
+    expect(picks).toBe(2)
+    expect(document.querySelector(BAR)?.textContent).toContain('已插入 0 项')
   })
 
   it.each(['reused', 'rebuilt'])('keeps a %s menu independent of an earlier insertion', async (kind) => {
@@ -164,7 +168,7 @@ describe('@ 菜单在途标志随 detach 复位（issue #1527）', () => {
     tap(rows()[0])
     const current = addButton()
     // Let the previous pick cross the upstream's 600 ms settlement window.
-    await sleep(800)
+    await vi.advanceTimersByTimeAsync(800)
 
     expect(picks).toBe(1)
     expect(addButton()).toBe(current)

@@ -30,13 +30,16 @@ it('leaves the running text in the transcript without an overlay background', ()
   expect(TO_BOTTOM_GUTTER_CSS).not.toContain('[data-chat-running]')
 })
 
-it('leaves the running text in the transcript without an overlay background', () => {
+it('keeps the live composer offset off the history and on the sticky button slot', () => {
   document.head.innerHTML = '<style>' + TO_BOTTOM_GUTTER_CSS + '</style>'
-  document.body.innerHTML = '<main data-conversation-scroll><div data-chat-running style="position: relative">Running</div>' +
-    '<div class="hash_toBottomSlot"><button>⌄</button></div></main>'
-  const running = document.querySelector('[data-chat-running]')!
-  const style = getComputedStyle(running)
-  expect(style.position).toBe('relative')
-  expect(style.backgroundColor).toBe('rgba(0, 0, 0, 0)')
-  expect(TO_BOTTOM_GUTTER_CSS).not.toContain('[data-chat-running]')
+  document.body.innerHTML = '<main data-conversation-scroll><div data-chat-flow></div>' +
+    '<div class="hash_toBottomSlot"><button></button></div></main>'
+  const scroll = document.querySelector('main')!
+  const slot = scroll.lastElementChild!
+  const offset = '--dsh-chat-back-bottom'
+  expect(getComputedStyle(scroll).getPropertyValue(offset)).toBe('')
+  expect(getComputedStyle(scroll.firstElementChild!).getPropertyValue(offset)).toBe('')
+  expect(getComputedStyle(slot).getPropertyValue(offset)).toContain('var(--dsh-composer-height')
+  expect(getComputedStyle(slot).position).toBe('sticky')
+  expect(getComputedStyle(slot.firstElementChild!).minWidth).toBe('44px')
 })

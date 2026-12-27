@@ -1,64 +1,67 @@
 /**
- * 轨迹详情面板开合的 class 降级路径（2026-08-23，#17 回归修复）：
- * 主 CSS 用 :has()（Chromium 105+）抬升 ledger z-index；旧 WebView（MIUI12
- * 时代 Chromium 83）不支持 :has()，整条规则被丢弃 → 面板被顶部 banner 遮挡。
- * 本观察器用 MutationObserver 检测 aside[aria-label="Event details"] 的存在，
- * 给所属 ledger 切换 dsh-mobile-ledger-raised class（trajectory-details.css.ts
- * 的伴随规则兜底），并在浏览器原生支持 :has() 时自动停摆（零重复开销）。
+ * The RC translates the panel and its tablist identically. The virtual table
+ * pane's next sibling is the actual details surface, in every locale. Only
+ * watch direct changes to the split and discover newly mounted panes. Never
+ * query the table, its recycled rows, or a streaming message's parent.
  */
+const PANE = '[data-trajectory-scroll]'
+const RAISED = 'data-dsh-trajectory-details'
+
+interface Panel {
+  ledger: Element
+  root: Element
+}
+
 export class TrajectoryPanelsObserver {
-  private readonly mutationObserver = new MutationObserver((records) => {
-    if (records.some(record => this.isRelevantMutation(record))) this.sync()
+  private readonly panes = new Map<Element, Panel>()
+  private readonly observer = new MutationObserver(records => {
+    for (const [pane, panel] of this.panes) {
+      if (!pane.isConnected || panel.ledger.parentElement !== panel.root || !panel.ledger.contains(pane)) {
+        this.release(panel)
+        this.panes.delete(pane)
+      }
+    }
+    for (const record of records) {
+      if (!(record.target instanceof Element) ||
+          record.target.closest('[data-chat-flow], [data-trajectory-scroll], [data-composer-seat]')) continue
+      const first = record.target.firstElementChild
+      if (first && this.panes.has(first)) this.sync(first)
+      for (const node of record.addedNodes) {
+        if (node instanceof Element && node.isConnected) this.discover(node)
+      }
+    }
   })
-  private readonly ledger: Element | null
-  private attached = false
 
-  constructor(ledger: Element | null) {
-    this.ledger = ledger
-  }
-
-  /** 开始监听面板开合（幂等）。 */
   attach(): void {
-    if (this.attached) return
-    // 原生支持 :has() 时 CSS 路径已足够，class 降级不启用。
-    if (this.supportsHasSelector()) return
-    this.attached = true
-    this.mutationObserver.observe(document.body, { childList: true, subtree: true })
-    this.sync()
+    this.observer.observe(document.body, { childList: true, subtree: true })
+    this.discover(document.body)
   }
 
-  /** 停止监听并清除 class。 */
   detach(): void {
-    this.mutationObserver.disconnect()
-    if (this.attached && this.ledger !== null) {
-      this.ledger.classList.remove('dsh-mobile-ledger-raised')
+    this.observer.disconnect()
+    for (const panel of this.panes.values()) this.release(panel)
+    this.panes.clear()
+  }
+
+  private discover(node: Element): void {
+    if (node.matches(PANE)) this.sync(node)
+    else if (node.childElementCount) {
+      for (const pane of node.querySelectorAll(PANE)) this.sync(pane)
     }
-    this.attached = false
   }
 
-  /** 面板存在 → 抬升 ledger（class 路径，CSS .dsh-mobile-ledger-raised）；否则移除。 */
-  private sync(): void {
-    if (this.ledger === null) return
-    const panel = this.ledger.querySelector<HTMLElement>('aside[aria-label="Event details"]')
-    this.ledger.classList.toggle('dsh-mobile-ledger-raised', panel !== null)
+  private sync(pane: Element): void {
+    const ledger = pane.parentElement?.parentElement
+    const root = ledger?.parentElement
+    if (!root || !ledger?.matches('[class$="_ledger"]')) return
+    this.panes.set(pane, { ledger, root })
+    const shown = !!pane.nextElementSibling?.matches('aside[aria-label]')
+    ledger.toggleAttribute(RAISED, shown)
+    root.toggleAttribute(RAISED, shown)
   }
 
-  private isRelevantMutation(record: MutationRecord): boolean {
-    const targets = [record.target, ...record.addedNodes, ...record.removedNodes]
-    return targets.some(node => {
-      if (!(node instanceof Element)) return false
-      return node.matches('aside[aria-label="Event details"]') ||
-        node.querySelector('aside[aria-label="Event details"]') !== null
-    })
-  }
-
-  /** CSS 支持探测：:has() 对旧内核很可能是 SyntaxError 整条丢弃后的误报，
-   *  用 CSS.supports 的官方探测（Chromium 105+ 才有 CSS.supports('selector(:has(*))') 真值）。 */
-  private supportsHasSelector(): boolean {
-    try {
-      return typeof CSS !== 'undefined' && CSS.supports !== undefined && CSS.supports('selector(:has(*))')
-    } catch {
-      return false
-    }
+  private release({ ledger, root }: Panel): void {
+    ledger.removeAttribute(RAISED)
+    root.removeAttribute(RAISED)
   }
 }
