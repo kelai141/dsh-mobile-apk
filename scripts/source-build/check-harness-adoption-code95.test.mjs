@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { adoptionCheck, compareDevicePair } from './check-harness-adoption.mjs'
-import { ABIS, BASE, EVIDENCE, NEXT, OLD, PLAN, checkDevices, checkProof, checkSource, committedEvidence, enginePatches, hash,
+import { ABIS, BASE, EVIDENCE, NEXT, OLD, PLAN, checkDevices, checkProof, checkSource, cliSources, committedEvidence, enginePatches, hash,
   metadata, prHead, root, verifyBuilds, versionName } from './check-harness-adoption-code95.mjs'
 import { sanitizeDevice } from './check-harness-adoption-collect.mjs'
 
@@ -103,6 +103,10 @@ function fixture(abi) {
     const embedded = engine[path] = lower ? hash('chrome83-' + path) : patched
     engineAssetReplay[path] = { upstream, patched, replayed: embedded, stage: embedded, embedded }
   }
+  for (const [path, { npm, android }] of Object.entries(cliSources)) {
+    engine[path] = android
+    engineAssetReplay[path] = { upstream: npm, patched: npm, replayed: android, stage: android, embedded: android }
+  }
   engine['node_modules/@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm'] = hash('wasm')
   engine['node_modules/@koromix/koffi-android-' + arch + '/android_' + arch + '/koffi.node'] = hash(abi + 'koffi')
   const proof = {
@@ -178,6 +182,33 @@ test('Code 95 device pair uses the original 49 cases and both independent ABI bu
     const copy = structuredClone(pair)
     change(copy[1])
     assert.throws(() => deviceCheck(copy, builds), String(change))
+  }
+})
+
+test('only the two published CLI sources may be rewritten for Android', () => {
+  const files = ['src/bin.ts', 'src/installed-bin.ts']
+  assert.deepEqual(Object.keys(cliSources), files)
+  for (const abi of ABIS) {
+    const { proof } = fixture(abi)
+    checkProof(proof, abi, ctx)
+    for (const path of files) {
+      const missing = structuredClone(proof)
+      delete missing.engine[path]
+      delete missing.engineAssetReplay[path]
+      assert.throws(() => checkProof(missing, abi, ctx), /missing replay/)
+      const wrongSource = structuredClone(proof)
+      const fake = hash('different CLI input')
+      Object.assign(wrongSource.engineAssetReplay[path], { upstream: fake, patched: fake })
+      assert.throws(() => checkProof(wrongSource, abi, ctx), /wrong CLI source/)
+      const wrongTarget = structuredClone(proof)
+      wrongTarget.engine[path] = fake
+      Object.assign(wrongTarget.engineAssetReplay[path], { replayed: fake, stage: fake, embedded: fake })
+      assert.throws(() => checkProof(wrongTarget, abi, ctx), /wrong Android shebang/)
+    }
+    const extra = 'src/extra.ts'
+    proof.engine[extra] = proof.engine[files[0]]
+    proof.engineAssetReplay[extra] = proof.engineAssetReplay[files[0]]
+    assert.throws(() => checkProof(proof, abi, ctx), /invalid replay path/)
   }
 })
 

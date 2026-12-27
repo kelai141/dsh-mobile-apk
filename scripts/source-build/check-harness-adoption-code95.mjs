@@ -15,6 +15,18 @@ export const ABIS = ['x86_64', 'arm64']
 export const versionName = '0.15.0-preview-cua-local95'
 export const apkName = abi => 'dsh-mobile-apk-v' + versionName + '-' + abi + '.apk'
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+// The published CLI includes these two TypeScript entry points. The snapshot
+// replaces only their /usr/bin/env shebang with the Android runtime path.
+export const cliSources = {
+  'src/bin.ts': {
+    npm: '19904398fb12e9299597b3ea78111b5d43987983c39859280fd65142c0e81ac5',
+    android: '2794849d31f738ac4f3d888a12fa3ad814e50cf00f361dc2381f5ebd2eb3c21b',
+  },
+  'src/installed-bin.ts': {
+    npm: 'e37d9ccfc2df8b2023b2f4543f96673f43afa7c61688fe302b859ccc65ccbfc4',
+    android: '8bf8600aa059b480bd22124e100f6062c2022677ae947ced707d81512e3ae864',
+  },
+}
 const verifier = 'scripts/source-build/verify-rc1-apk.py'
 const fullCommit = /^[0-9a-f]{40}$/
 const sha = /^[a-f0-9]{64}$/
@@ -104,16 +116,20 @@ function checkEngine({ engine, upstreamAssets: assets, upstreamPaths, engineAsse
     assert.equal(row.upstream !== row.patched, webEntry, 'unexpected RC patch ' + key)
     assert.equal(row.patched !== row.replayed, lower, 'unexpected Chrome 83 conversion ' + key)
   }
-  for (const path of [loop, dsh + 'web-frontend/dist/index.html', ...patchPaths]) {
+  for (const path of [loop, dsh + 'web-frontend/dist/index.html', ...Object.keys(cliSources), ...patchPaths]) {
     assert(Object.hasOwn(replay, path), 'missing replay ' + path)
   }
   for (const [path, row] of Object.entries(replay)) {
     assert(/^[\w@.+-]+(?:\/[\w@.+-]+)*$/.test(path) && !path.split('/').some(x => x === '.' || x === '..')
-      && (path.startsWith(dsh) || path.startsWith('lib/') || patchPaths.has(path)), 'invalid replay path')
+      && (path.startsWith(dsh) || path.startsWith('lib/') || Object.hasOwn(cliSources, path) || patchPaths.has(path)), 'invalid replay path')
     const upstream = digest(row.upstream, path)
     const patched = digest(row.patched, path)
     const embedded = digest(engine[path], path)
     assert.deepEqual(row, { upstream, patched, replayed: embedded, stage: embedded, embedded }, 'replay mismatch ' + path)
+    if (Object.hasOwn(cliSources, path)) {
+      assert.equal(upstream, cliSources[path].npm, 'wrong CLI source ' + path)
+      assert.equal(embedded, cliSources[path].android, 'wrong Android shebang replay ' + path)
+    }
     if (path === loop) assert.notEqual(patched, upstream, 'missing managed capture patch')
     else if (!patchPaths.has(path)) assert.equal(patched, upstream, 'unexpected patch ' + path)
   }
