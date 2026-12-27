@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { checkReleaseSource, shellIdentity } from './shell-identity.mjs'
+import { releaseNotes } from './release-notes.mjs'
 import { checkBioniluxInputs } from './prepare-bionilux.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
@@ -89,4 +90,19 @@ test('both release paths require the full original two-device adoption result', 
   assert.match(gate, /check-harness-adoption\.mjs/)
   assert.match(gate, /assert\.equal\(state, "validated"\)/)
   assert.match(gate, /assert\.deepEqual\(results\.map.*"arm64", "x86_64"/)
+})
+
+test('both draft jobs preserve supplied Markdown and template empty or blank notes', () => {
+  const yaml = workflow('release')
+  assert.equal(yaml.split('node scripts/source-build/release-notes.mjs "$ver" > ').length - 1, 2)
+  assert.doesNotMatch(yaml, /test -n "\$RELEASE_NOTES"/)
+  const { versionName } = published
+  for (const input of [undefined, '', '  \n\t\r\n']) {
+    const template = releaseNotes(versionName, input)
+    assert.ok(template.startsWith('# v' + versionName + ' 发布说明\n'))
+    assert.match(template, /更新内容[\s\S]+待填写/)
+  }
+  const supplied = '  # 变更说明\r\n\n- $shell\n- **保留格式**  \n'
+  assert.equal(releaseNotes(versionName, supplied), supplied)
+  assert.throws(() => releaseNotes('', supplied), /版本/)
 })

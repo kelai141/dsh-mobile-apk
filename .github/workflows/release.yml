@@ -415,9 +415,7 @@ jobs:
         run: |
           set -e
           OUT="release/v${ver}"
-          # 用 env 传多行 notes（避免把表达式直接嵌进 heredoc——YAML 缩进与多行内容都会出问题）
-          printf '%s\n' "$RELEASE_NOTES" > "$OUT/notes.md"
-          [ -s "$OUT/notes.md" ] || printf '# v%s 发布说明\n\n## 改动\n- \n' "${ver}" > "$OUT/notes.md"
+          node scripts/source-build/release-notes.mjs "$ver" > "$OUT/notes.md"
       - uses: actions/upload-artifact@v4
         with:
           name: release-signing-input-v${{ inputs.version }}
@@ -467,8 +465,7 @@ jobs:
           bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$ver" "$GITHUB_SHA"
           out="release/v$ver"
           mkdir -p "$out"/{apk,snapshot,plugins,provenance}
-          test -n "$RELEASE_NOTES"
-          printf '%s' "$RELEASE_NOTES" > "$out/notes.md"
+          node scripts/source-build/release-notes.mjs "$ver" > "$out/notes.md"
           cp inputs/preview-3-input-arm64/bionilux-* "$out/provenance/"
           test "$(jq -er .tag "$out/provenance/bionilux-build-info.json")" = "$BIONILUX_TAG"
           test "$(sha256sum "$out/provenance/bionilux-linux-release.json" | cut -d' ' -f1)" = "$MANIFEST_SHA"
