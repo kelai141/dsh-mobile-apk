@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -85,7 +86,7 @@ test('snapshot build launches the post-strip gate through the same Node runtime'
   for (const dir of ['lib', 'patches', 'snapshot-config', 'source-build']) {
     cpSync(join(source, dir), join(scripts, dir), { recursive: true })
   }
-  for (const file of ['build-snapshot-013.mjs', 'check-strip-noop.mjs']) {
+  for (const file of ['build-snapshot-013.mjs', 'build-snapshot-inputs.mjs', 'check-strip-noop.mjs']) {
     copyFileSync(join(source, file), join(scripts, file))
   }
   // Intentionally stop right after the real strip gate, before any network I/O.
@@ -99,8 +100,27 @@ test('snapshot build launches the post-strip gate through the same Node runtime'
   mkdirSync(join(seed, 'usr'))
   const base = join(root, '.deploy-tmp', 'arm64-base')
   mkdirSync(base, { recursive: true })
-  const tar = spawnSync('tar', ['-cJf', join(base, 'base-usr.tar.xz'), '-C', seed, 'usr', 'home'], { encoding: 'utf8' })
-  assert.equal(tar.status, 0, tar.stderr)
+  // Pin both synthetic inputs in the isolated checkout. The real strip gate
+  // must see one retired file in the seed and prove it was removed.
+  writeFileSync(join(seed, 'home/.dsh/.anonymous-user-id'), 'fixture')
+  const pack = (file, tree) => {
+    const path = join(base, file)
+    const tar = spawnSync('tar', ['-cJf', path, '-C', seed, tree], { encoding: 'utf8' })
+    assert.equal(tar.status, 0, tar.stderr)
+    const bytes = readFileSync(path)
+    return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+  }
+  const usr = pack('base-usr.tar.xz', 'usr')
+  const home = pack('base-dsh.tar.xz', 'home')
+  const pin = (file, update) => {
+    const path = join(scripts, file)
+    const data = JSON.parse(readFileSync(path))
+    update(data)
+    writeFileSync(path, JSON.stringify(data))
+  }
+  pin('source-build/harness-040rc1.json', lock => { lock.nodeBases.arm64 = usr.sha256 })
+  pin('snapshot-config/snapshot-runtime.json', spec => Object.assign(spec.baseTarballs.arm64, usr))
+  pin('snapshot-config/slim.json', spec => { spec.retiredWebSeed.sha256 = home.sha256 })
   const result = run(t, process.execPath, [join(scripts, 'build-snapshot-013.mjs'), 'arm64'], true, {
     DSH_SNAPSHOT_STAGE: '',
     WSL_DISTRO_NAME: '',

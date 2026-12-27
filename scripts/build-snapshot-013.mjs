@@ -21,6 +21,8 @@ import { sanitizeSymlinks } from './lib/symlink-sanitize.mjs'
 import { overlayForAbi } from './lib/overlay-abi.mjs'
 import { assertOverlayDigest } from './lib/overlay-integrity.mjs'
 import { overlayCacheHit, overlayCacheStore } from './lib/overlay-cache.mjs'
+import { checkOverlay } from './source-build/check-build-pin.mjs'
+import { checkBaseInputs, checkStagedNode } from './build-snapshot-inputs.mjs'
 import { prepareTermuxRepository } from './lib/termux-packages.mjs'
 import { relocateGitShellPath } from './lib/git-shell-path.mjs'
 import { stageOverrideError, stageRemovalCommand } from './lib/snapshot-stage.mjs'
@@ -106,8 +108,7 @@ const RGPKG = `@vscode/ripgrep-android-${ABI === 'arm64' ? 'arm64' : 'x64'}`
 function log(msg) { console.log(`[build-013/${ABI}] ${msg}`) }
 
 // ── 0. 基座 ────────────────────────────────────────────────────────────
-const baseTar = join(BASE_DIR, 'base-usr.tar.xz')
-if (!existsSync(baseTar)) { console.error(`基座缺失: ${baseTar}`); process.exit(1) }
+const { baseTar, baseDsh, sourceOverlay } = await checkBaseInputs({ root: ROOT, abi: ABI, baseDir: BASE_DIR })
 if (existsSync(STAGE)) {
   // Windows rmSync 可被 WSL 侧句柄/9p 语义挡住；清场一律走 WSL（Linux 侧删除）。
   try { wsl(stageRemovalCommand(wslPath(STAGE))) } catch { rmSync(STAGE, { recursive: true, force: true }) }
@@ -120,17 +121,13 @@ mkdirSync(join(STAGE, 'root'), { recursive: true })
 // 撑满 → 同时运行的 MuMu 模拟器卡顿/系统不稳；「模拟器优先」是铁律 2。统一用 shell.mjs 的 XZ_THREADS。
 log('解压基座（WSL）…')
 wsl(`mkdir -p "${wslPath(join(STAGE, 'root'))}" && xz -dT${XZ_THREADS} -c "${wslPath(baseTar)}" | tar -x -C "${wslPath(join(STAGE, 'root'))}" && du -sh ${wslPath(join(STAGE, 'root', 'usr'))} | cut -f1`)
-// home/.dsh 配置层在独立基座包（架构无关），一并合并
-const baseDsh = join(BASE_DIR, 'base-dsh.tar.xz')
-if (existsSync(baseDsh)) {
+// 源码基座内含出厂配置，其余渠道必须合并匹配的独立配置层。
+if (baseDsh) {
   wsl(`xz -dT${XZ_THREADS} -c "${wslPath(baseDsh)}" | tar -x -C "${wslPath(join(STAGE, 'root'))}"`)
   log('合并 base-dsh（home/.dsh 配置层）')
-}
-// 仅对已审计的出厂基座移除退役包及其独占依赖。新基座需重新核对闭包。
-if (existsSync(baseDsh)) {
   const pruned = pruneRetiredWebSeed(join(STAGE, 'root'), baseDsh, SLIM.retiredWebSeed)
-  if (pruned === null) log('跳过 Web 出厂退役包裁剪：base-dsh 摘要与审计输入不同')
-  else log(`Web 出厂退役包裁剪：${pruned} 个路径`)
+  if (pruned === null) throw new Error('base-dsh 摘要与审计输入不同')
+  log(`Web 出厂退役包裁剪：${pruned} 个路径`)
 }
 // 🔒 机密剥离（安全审计 C1，2026-08-23）：base-dsh 是从运行中设备提取的配置层，
 // 可能携带运行期真实凭据/会话/用户数据。分发快照只应含配置与依赖（等价 make-snapshot.sh 67-73 的剥离面）：
@@ -189,7 +186,7 @@ for (const dir of STRIP.runtimeDirs) {
 // （基座里命中的条目必须在输出里消失）——防「清单键名/前缀漂移导致剥离静默 no-op」而无人知。
 {
   const stripArgs = [join(ROOT, 'scripts', 'check-strip-noop.mjs'), '--stage', join(STAGE, 'root')]
-  if (existsSync(baseDsh)) stripArgs.push('--base', baseDsh)
+  if (baseDsh) stripArgs.push('--base', baseDsh)
   const r = spawnSync(process.execPath, stripArgs, { cwd: ROOT, encoding: 'utf8' })
   if (r.stdout) process.stdout.write(r.stdout)
   if (r.stderr) process.stderr.write(r.stderr)
@@ -213,7 +210,9 @@ const U = join(STAGE, 'root', 'usr')
 /* 0.14.2 rc.2 追版实修：此处原为硬编码 '0.1.2-rc.1'——追版三次都没人改，构建日志里永远打印
  * 一个与本次构建无关的版本号（rc.2 构建时日志仍写 0.1.2-rc.1），排查时会把归因带错。
  * 版本号一律取登记表，不写死。 */
-const OVERLAY = overlayForAbi(JSON.parse(readCfg('engine-overlay.json')), ABI)
+const inventory = sourceOverlay ?? JSON.parse(readCfg('engine-overlay.json'))
+if (!sourceOverlay) checkOverlay(inventory, ABI)
+const OVERLAY = overlayForAbi(inventory, ABI)
 log('引擎 overlay：' + OVERLAY.engineVersion + ' 逐包覆盖…')
 const ENGINE_ROOT_STAGE = join(STAGE, 'root', 'usr/lib/node_modules/@deepseek-ai/dsh')
 const ENGINE_NM_STAGE = join(ENGINE_ROOT_STAGE, 'node_modules')
@@ -1394,6 +1393,7 @@ execSync(`${PYTHON} scripts/fix-shebang.py "${U}" ${NEW_PREFIX} "${SHEBANG_MANIF
 
 // ── 8. 归档 ────────────────────────────────────────────────────────────
 import { writeSnapshotArchive } from './lib/snapshot-archive.mjs'
+await checkStagedNode(join(STAGE, 'root'), ABI)
 log('归档 snapshot.tar.xz…')
 const archive = join(OUT_DIR, 'snapshot.tar.xz')
 // 归档命令和三项内容校验由同一入口执行。A1 也只核对实际压缩文件，失败时撤销临时输出。

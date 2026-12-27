@@ -9,13 +9,38 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const generator = join(root, 'scripts', 'build-hard-manifest.mjs')
+const nodeBytes = machine => {
+  const elf = Buffer.alloc(48)
+  elf.write('\x7fELF\x02\x01', 'ascii')
+  elf.writeUInt16LE(machine, 18)
+  return elf
+}
+const nodeDigest = machine => createHash('sha256').update(nodeBytes(machine)).digest('hex')
+
+// Exercise the real CLI with a private copy of the lock. Production never
+// accepts test digests, a caller-supplied lock or an option to skip Node.
+function copyGenerator(dir) {
+  const scripts = join(dir, 'scripts')
+  for (const file of ['build-hard-manifest.mjs', 'snapshot_baseline.py', 'contract.json',
+    'snapshot-config/engine-overlay.json', 'source-build/harness-040rc1.json']) {
+    mkdirSync(join(scripts, file, '..'), { recursive: true })
+    copyFileSync(join(root, 'scripts', file), join(scripts, file))
+  }
+  const lock = 'source-build/android-node-candidate.json'
+  const android = JSON.parse(readFileSync(join(root, 'scripts', lock), 'utf8'))
+  android.runtime.arm64['usr/bin/node'] = nodeDigest(183)
+  android.runtime.x86_64['usr/bin/node'] = nodeDigest(62)
+  writeFileSync(join(scripts, lock), JSON.stringify(android))
+  return join(scripts, 'build-hard-manifest.mjs')
+}
 const factoryName = '@vendor/factory'
 const factoryPatches = [['patches/a.yml', 'first patch\n'], ['patches/b.yml', 'second patch\n']]
 
-function fixture(profileText = '', { profile = { dsh: { profile: { bundles: [factoryName] } } }, bundlePackage = { name: factoryName, version: '1.2.3', dsh: { bundle: { patch: factoryPatches.map(([path]) => path) } } }, patchFiles = Object.fromEntries(factoryPatches), profileBundlePackage = null, installBundleSymlink = false, drift = '' } = {}) {
+function fixture(profileText = '', { profile = { dsh: { profile: { bundles: [factoryName] } } }, bundlePackage = { name: factoryName, version: '1.2.3', dsh: { bundle: { patch: factoryPatches.map(([path]) => path) } } }, patchFiles = Object.fromEntries(factoryPatches), profileBundlePackage = null, installBundleSymlink = false, drift = '', dev = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hard-manifest-'))
   const archive = join(dir, 'snapshot.tar.xz')
   const output = join(dir, 'manifest.json')
+  const cli = copyGenerator(dir)
   const py = String.raw`import io,sys,tarfile,json
 texts={
  'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-base/cordis.patch.yml': b"- insert:\n  - id: base-entry\n    name: '@vendor/dsh-base'\n",
@@ -34,6 +59,10 @@ from pathlib import Path
 overlay=json.loads(Path(sys.argv[8]).read_text(encoding='utf-8'))
 engine='usr/lib/node_modules/@deepseek-ai/dsh/'
 packages={name:version for name,version in overlay['packages'].items() if name.startswith('@deepseek-ai/')}
+if sys.argv[11]=='dev':
+  packages.update(overlay['packages'])
+  for profile in ('web','headless'):
+    texts['home/.dsh/profiles/'+profile+'/node_modules/@fixture/plugin/package.json']=b'{"name":"@fixture/plugin"}'
 packages.update(overlay['pins'])
 packages['@deepseek-ai/dsh']=overlay['engineVersion']
 for name,version in packages.items():
@@ -43,7 +72,23 @@ for name,version in packages.items():
   texts[path]=json.dumps(dict(name=name,version=version)).encode()
 if sys.argv[9]=='nested':
   texts[engine+'node_modules/a/node_modules/@deepseek-ai/dsh-tools/package.json']=b'{"name":"@deepseek-ai/dsh-tools","version":"0.3.0-rc.2"}'
+drift=sys.argv[9]
+node=bytes.fromhex(sys.argv[10])
+if drift=='node-stale': node=node[:-1]+b'X'
+if drift=='node-empty': node=b''
+if drift=='node-not-elf': node=b'bad executable'
+if drift not in ('node-missing','node-symlink','node-hardlink'):
+  texts['./usr/bin/node']=node
 with tarfile.open(sys.argv[1],'w:xz') as archive:
+  if drift in ('node-symlink','node-hardlink','node-parent'):
+    item=tarfile.TarInfo('usr/bin' if drift=='node-parent' else 'usr/bin/node')
+    item.type=tarfile.LNKTYPE if drift=='node-hardlink' else tarfile.SYMTYPE
+    item.linkname='other'
+    archive.addfile(item)
+  if drift in ('node-duplicate','node-traversal','node-absolute'):
+    item=tarfile.TarInfo({'node-duplicate':'usr//bin/./node','node-traversal':'../usr/bin/node','node-absolute':'/usr/bin/node'}[drift])
+    item.size=len(node)
+    archive.addfile(item,io.BytesIO(node))
   for path,text in reversed(list(texts.items())):
     item=tarfile.TarInfo(path)
     item.size=len(text)
@@ -54,9 +99,9 @@ with tarfile.open(sys.argv[1],'w:xz') as archive:
     item.type=tarfile.SYMTYPE
     item.linkname='../../../../profile-copy'
     archive.addfile(item)`
-  const made = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', py, archive, profileText, JSON.stringify(profile), JSON.stringify(bundlePackage), JSON.stringify(patchFiles), JSON.stringify(profileBundlePackage), String(installBundleSymlink), join(root, 'scripts/snapshot-config/engine-overlay.json'), drift], { encoding: 'utf8' })
+  const made = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', py, archive, profileText, JSON.stringify(profile), JSON.stringify(bundlePackage), JSON.stringify(patchFiles), JSON.stringify(profileBundlePackage), String(installBundleSymlink), join(root, 'scripts/snapshot-config/engine-overlay.json'), drift, nodeBytes(drift === 'node-arm64' ? 183 : 62).toString('hex'), dev ? 'dev' : 'hard'], { encoding: 'utf8' })
   assert.equal(made.status, 0, made.stderr)
-  return { dir, archive, output }
+  return { dir, archive, output, cli }
 }
 
 function bundleHash(files) {
@@ -74,9 +119,10 @@ function bundleHash(files) {
 test('hard manifest binds exact inserts and selected factory bundle patches to final snapshot', () => {
   const f = fixture("- insert:\n  - id: factory-one\n    name: '@vendor/factory'\n    config:\n      name: display-only\n- insert:\n  - id: factory-two\n    name: local-hard\n")
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
     const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
+    assert.deepEqual(manifest.androidNode, { abi: 'x86_64', sha256: nodeDigest(62) })
     assert.equal(manifest.schema, 2)
     assert.equal(manifest.complete, true)
     const pin = JSON.parse(readFileSync(join(root, 'scripts/source-build/harness-040rc1.json'), 'utf8'))
@@ -100,7 +146,7 @@ test('hard manifest binds exact inserts and selected factory bundle patches to f
 
 test('storage inventory rounds files independently and counts implicit parents and links once', () => {
   const read = fixture => {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', fixture.archive, '--out', fixture.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [fixture.cli, '--snapshot', fixture.archive, '--out', fixture.output], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
     const manifest = JSON.parse(readFileSync(fixture.output, 'utf8'))
     assert.equal(manifest.fingerprint, createHash('sha256').update(readFileSync(fixture.archive)).digest('hex'))
@@ -132,7 +178,7 @@ test('a patch outside the streaming metadata cache still uses the declared conte
     patchFiles: Object.fromEntries(files),
   })
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
     const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
     assert.equal(manifest.factoryBundles[0].patchSha256, bundleHash(files))
@@ -154,7 +200,7 @@ test('factory ownership rejects same-name metadata mismatch and missing patch by
   ]) {
     const f = fixture('', options)
     try {
-      const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+      const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
       assert.notEqual(run.status, 0)
       assert.match(run.stderr, /identity mismatch|patch file missing/)
     } finally { rmSync(f.dir, { recursive: true, force: true }) }
@@ -164,7 +210,7 @@ test('factory ownership rejects same-name metadata mismatch and missing patch by
 test('bundle identity follows Harness install-first resolution when profile has an impostor duplicate', () => {
   const f = fixture('', { profileBundlePackage: { name: factoryName, version: '999.0.0', dsh: { bundle: { patch: 'wrong.yml' } } } })
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
     const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
     assert.deepEqual(manifest.factoryBundles, [{ name: factoryName, version: '1.2.3', patchSha256: bundleHash(factoryPatches) }])
@@ -178,7 +224,7 @@ test('an unresolved install symlink cannot silently fall back to a profile dupli
     installBundleSymlink: true,
   })
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.notEqual(run.status, 0)
     assert.match(run.stderr, /crosses archive symlink/)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
@@ -187,7 +233,7 @@ test('an unresolved install symlink cannot silently fall back to a profile dupli
 test('an explicitly empty factory selection is preserved as known empty', () => {
   const f = fixture('', { profile: { dsh: { profile: { bundles: [] } } } })
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
     assert.deepEqual(JSON.parse(readFileSync(f.output, 'utf8')).factoryBundles, [])
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
@@ -196,7 +242,7 @@ test('an explicitly empty factory selection is preserved as known empty', () => 
 test('hard manifest refuses a product insert that lacks exact id identity', () => {
   const f = fixture("- insert:\n  - name: '@vendor/factory'\n")
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.notEqual(run.status, 0)
     assert.match(run.stderr, /no exact id/)
   } finally { rmSync(f.dir, { recursive: true, force: true }) }
@@ -226,7 +272,7 @@ test('root and APK require exact nonempty factory inventory, version and framed 
     profileBundlePackage: { name: factoryName, version: '999', dsh: { bundle: { patch: 'wrong.yml' } } },
   })
   try {
-    const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+    const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stderr)
     const manifest = JSON.parse(readFileSync(f.output, 'utf8'))
     checkBoth(f, manifest)
@@ -271,9 +317,93 @@ test('final archive rejects a stable release, stale dependency, hidden copy, mis
     'nested', 'missing', 'duplicate']) {
     const f = fixture('', { drift })
     try {
-      const run = spawnSync(process.execPath, [generator, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+      const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
       assert.notEqual(run.status, 0, drift)
       assert.match(run.stderr, /Harness baseline: (wrong package in|missing package metadata|invalid or duplicate metadata)/, drift)
     } finally { rmSync(f.dir, { recursive: true, force: true }) }
   }
+})
+
+test('Node is checked in the final archive with or without a target ABI', t => {
+  for (const [drift, abi, failure] of [
+    ['node-arm64', 'arm64', null], ['', 'x86_64', null],
+    ['node-arm64', 'x86_64', /snapshot ABI is arm64 but the target is x86_64/],
+    ['', 'arm64', /snapshot ABI is x86_64 but the target is arm64/],
+    ['node-stale', '', /unreviewed Android Node for x86_64/],
+    ['node-not-elf', '', /unsupported Android ELF/],
+    ['node-missing', '', /missing usr\/bin\/node/],
+    ['node-empty', '', /invalid or duplicate usr\/bin\/node/],
+    ['node-duplicate', '', /invalid or duplicate usr\/bin\/node/],
+    ['node-symlink', '', /invalid or duplicate usr\/bin\/node/],
+    ['node-hardlink', '', /invalid or duplicate usr\/bin\/node/],
+    ['node-parent', '', /invalid Node parent/],
+    ['node-absolute', '', /unsafe snapshot path/],
+    ['node-traversal', '', /unsafe snapshot path/],
+  ]) {
+    const f = fixture('', { drift })
+    t.after(() => rmSync(f.dir, { recursive: true, force: true }))
+    const args = ['--snapshot', f.archive, '--out', f.output]
+    if (abi) args.push('--abi', abi)
+    const run = spawnSync(process.execPath, [f.cli, ...args], { encoding: 'utf8' })
+    if (failure) {
+      assert.equal(run.status, 1, drift)
+      assert.match(run.stderr, failure, drift)
+      assert.throws(() => readFileSync(f.output), { code: 'ENOENT' })
+    } else {
+      assert.equal(run.status, 0, run.stderr)
+      const manifest = JSON.parse(readFileSync(f.output))
+      assert.deepEqual(manifest.androidNode, { abi, sha256: nodeDigest(abi === 'arm64' ? 183 : 62) })
+      const rejected = spawnSync(process.execPath, [generator, ...args], { encoding: 'utf8' })
+      assert.equal(rejected.status, 1)
+      assert.match(rejected.stderr, /unreviewed Android Node/)
+    }
+  }
+})
+
+// The Windows package-listing gate shells out to WSL. Exercise that gate and
+// the full dev entry together on Linux without a device, Gradle or an SDK.
+test('dev --abi-only accepts a pinned snapshot, rejects stale Node and never rewrites sidecars',
+  { skip: process.platform !== 'linux' }, t => {
+    for (const drift of ['', 'node-stale']) {
+      const f = fixture('', { drift, dev: true })
+      t.after(() => rmSync(f.dir, { recursive: true, force: true }))
+      const scripts = join(f.dir, 'scripts')
+      for (const file of ['build-apk-dev-fast.mjs', 'build-apk-engine.mjs', 'check-snapshot-packages.mjs',
+        'check-native-linux-loader.mjs', 'lib/apk-node-runtime.cjs', 'lib/bionilux-debug-native.mjs', 'lib/shell.mjs']) {
+        mkdirSync(join(scripts, file, '..'), { recursive: true })
+        copyFileSync(join(root, 'scripts', file), join(scripts, file))
+      }
+      writeFileSync(join(scripts, 'plugin-dirs.json'), JSON.stringify({ dirs: ['test-plugin'] }))
+      mkdirSync(join(f.dir, 'test-plugin'))
+      writeFileSync(join(f.dir, 'test-plugin/package.json'), JSON.stringify({ name: '@fixture/plugin' }))
+      const assets = join(f.dir, 'app/src/main/assets')
+      mkdirSync(assets, { recursive: true })
+      copyFileSync(f.archive, join(assets, 'snapshot.tar.xz'))
+      const sidecars = ['snapshot.sha256', 'plugin-hard-manifest.json']
+      for (const file of sidecars) writeFileSync(join(assets, file), 'unchanged')
+      const check = abi => spawnSync(process.execPath,
+        [join(scripts, 'build-apk-dev-fast.mjs'), '--abi-only', '--abi', abi], { cwd: f.dir, encoding: 'utf8' })
+      const run = check('x86_64')
+      assert.equal(run.status, drift ? 1 : 0, run.stderr)
+      if (drift) assert.match(run.stderr, /unreviewed Android Node/)
+      else {
+        assert.match(run.stdout, /DEV-FAST snapshot ABI = x86_64/)
+        const wrong = check('aarch64')
+        assert.equal(wrong.status, 1, wrong.stdout)
+        assert.match(wrong.stderr, /snapshot ABI is x86_64 but the target is arm64/)
+      }
+      for (const file of sidecars) assert.equal(readFileSync(join(assets, file), 'utf8'), 'unchanged')
+    }
+  })
+
+test('hard manifest rejects XZ corruption after the TAR payload', t => {
+  const f = fixture()
+  t.after(() => rmSync(f.dir, { recursive: true, force: true }))
+  const bytes = readFileSync(f.archive)
+  bytes[bytes.length - 1] ^= 1
+  writeFileSync(f.archive, bytes)
+  const run = spawnSync(process.execPath, [f.cli, '--snapshot', f.archive, '--out', f.output], { encoding: 'utf8' })
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /LZMAError|corrupt|invalid data/i)
+  assert.throws(() => readFileSync(f.output), { code: 'ENOENT' })
 })

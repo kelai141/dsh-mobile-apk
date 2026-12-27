@@ -16,7 +16,6 @@
 // itself evidence that this one is wrong (or right).
 import './lib/apk-node-runtime.cjs'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,7 +57,7 @@ if (!existsSync(snapshot)) {
     process.stderr.write(detail)
     throw new Error(
       'snapshot asset is out of sync with engine-overlay/plugin registry; replace app/src/main/assets/snapshot.tar.xz ' +
-        'with the snapshot published for the current release (see docs/AGENTS/build-and-env.md), then rebuild',
+        'with a verified snapshot for this checkout and target ABI (see docs/AGENTS/build-and-env.md), then rebuild',
     )
   }
 }
@@ -73,40 +72,19 @@ if (!existsSync(snapshot)) {
 //     is for EM_AARCH64 (183) instead of EM_X86_64 (62)
 // boot-start stays 0 and engine.log never appears. Any measurement taken on such a package
 // (startup budget, a11y channel, bridge) is worthless, so refuse to build it instead.
+const { normalizeLoaderAbi } = await import('./build-apk-engine.mjs')
+const { readHardManifest, writeHardManifest } = await import('./build-hard-manifest.mjs')
 const abiFlag = process.argv.indexOf('--abi')
 const abiOnly = process.argv.includes('--abi-only')
-if (abiFlag !== -1 && !process.argv[abiFlag + 1]) {
-  throw new Error('--abi needs a value (x86_64 or aarch64)')
+const target = abiFlag !== -1 ? process.argv[abiFlag + 1] : (process.env.DSH_DEV_ABI || process.env.DSH_TARGET_ABI)
+const requestedAbi = normalizeLoaderAbi(target)
+if ((abiFlag !== -1 || target) && (!requestedAbi || process.argv.lastIndexOf('--abi') !== abiFlag)) {
+  throw new Error('expected one valid --abi (x86_64 or aarch64)')
 }
-const wantedAbi = abiFlag !== -1 ? process.argv[abiFlag + 1] : (process.env.DSH_DEV_ABI || null)
-// Python's bundled tarfile streams the xz archive; do not read 200 MB into memory, and do not
-// extract anything. Same helper style as build-hard-manifest.mjs, which already requires Python.
-const probeAbi = String.raw`import sys,tarfile
-MACH={62:'x86_64',183:'aarch64'}
-try:
-  tf=tarfile.open(sys.argv[1],'r:xz')
-except Exception as exc:
-  print('UNREADABLE: %s' % exc); sys.exit(5)
-with tf:
-  for m in tf:
-    if m.name.endswith('usr/bin/node') and m.isfile():
-      hdr=tf.extractfile(m).read(20)
-      if len(hdr)<20 or hdr[:4]!=b'\x7fELF':
-        print('NOT_ELF'); sys.exit(3)
-      m2=int.from_bytes(hdr[18:20],'little')
-      print(MACH.get(m2,'unknown-0x%x' % m2)); sys.exit(0)
-print('MISSING'); sys.exit(4)`
-const python = process.platform === 'win32' ? 'python' : 'python3'
-const probe = spawnSync(python, ['-c', probeAbi, snapshot], { encoding: 'utf8' })
-const snapshotAbi = (probe.stdout || '').trim()
-if (probe.status !== 0 || !snapshotAbi) {
-  throw new Error('cannot read the ABI out of ' + snapshot + ': '
-    + (probe.stderr || probe.stdout || 'probe exited ' + probe.status).trim())
-}
-if (snapshotAbi !== 'x86_64' && snapshotAbi !== 'aarch64') {
-  throw new Error('snapshot runtime is neither x86_64 nor aarch64 (probe said "' + snapshotAbi
-    + '"); this asset cannot run on any supported device')
-}
+const wantedAbi = requestedAbi === 'arm64' ? 'aarch64' : requestedAbi
+// Even --abi-only checks the actual executable digest and duplicate entries.
+const manifest = readHardManifest(snapshot, requestedAbi)
+const snapshotAbi = manifest.androidNode.abi === 'arm64' ? 'aarch64' : manifest.androidNode.abi
 console.log('DEV-FAST snapshot ABI = ' + snapshotAbi)
 // When the caller did not say which ABI they are targeting, ask the device they are about to
 // install on instead of quietly skipping the check. Inferring here is what turns the guard from
@@ -191,7 +169,7 @@ const output = join(root, '.deploy-tmp', 'dev-fast', artifact)
 // build-apk-engine.mjs already writes this file for the release/Fast paths; dev repack simply
 // forgot the step. Derive it from the same archive we are about to embed, never invent a value.
 const fingerprint = join(apkDir, 'app/src/main/assets/snapshot.sha256')
-const digest = createHash('sha256').update(readFileSync(snapshot)).digest('hex')
+const digest = manifest.fingerprint
 // A declared fingerprint that disagrees with the archive sitting next to it is the ONLY cheap
 // evidence that somebody swapped the archive without regenerating the declaration (issue #668).
 // The write below erases that evidence, so report it first instead of silently adopting the value.
@@ -216,10 +194,8 @@ mkdirSync(dirname(output), { recursive: true })
 // ("SNAPSHOT-FINGERPRINT CHECK FAILED: Hard 插件清单缺席") even though the very next step was going
 // to create exactly that file. Generating first also makes the gate meaningful: it now validates the
 // manifest derived from THIS archive instead of whatever a previous build left behind.
-execFileSync(process.execPath, [join(root, 'scripts', 'build-hard-manifest.mjs'),
-  '--snapshot', snapshot, '--out', join(apkDir, 'app/src/main/assets/plugin-hard-manifest.json')],
-  { cwd: root, stdio: 'inherit' })
 const hardManifest = join(apkDir, 'app/src/main/assets/plugin-hard-manifest.json')
+writeHardManifest(hardManifest, manifest)
 if (!existsSync(hardManifest) || readFileSync(hardManifest).length === 0) {
   throw new Error('missing or empty ' + hardManifest + ': engine would refuse to start')
 }
@@ -236,7 +212,8 @@ execFileSync(process.execPath, [join(root, 'scripts', 'check-snapshot-fingerprin
 // local chain (build-apk-013.ps1 clears this run per ABI): the terminal APK is always freshly built.
 rmSync(join(apkDir, 'app', 'build', 'outputs', 'apk', 'debug'), { recursive: true, force: true })
 const gradle = process.platform === 'win32' ? 'gradlew.bat' : './gradlew'
-const args = [':app:assembleDebug', '--no-daemon', '--console=plain', '-PversionNameSuffix=-DEV-FAST']
+const args = [':app:assembleDebug', '--no-daemon', '--console=plain', '-PversionNameSuffix=-DEV-FAST',
+  '-PnativeControlAbis=' + (snapshotAbi === 'aarch64' ? 'arm64-v8a' : snapshotAbi)]
 console.log('DEV-FAST: all release gates skipped; artifact is for local verification only')
 let nativeStage
 try {
@@ -247,17 +224,17 @@ try {
     const jni = join(nativeStage, 'x86_64')
     mkdirSync(jni)
     for (const { name, bytes } of nativeAssets) writeFileSync(join(jni, name), bytes)
-    args.push(`-PnativeLinuxCompatibilityDir=build/${basename(nativeStage)}`, '-PnativeControlAbis=x86_64')
+    args.push(`-PnativeLinuxCompatibilityDir=build/${basename(nativeStage)}`)
   }
   execFileSync(gradle, args, { cwd: apkDir, stdio: 'inherit', shell: process.platform === 'win32' })
   const built = join(apkDir, 'app/build/outputs/apk/debug/app-debug.apk')
   if (!existsSync(built)) throw new Error('gradle finished without ' + built)
   if (nativeAssets) {
     assertBioniluxDebugApk(built, nativeAssets)
-    execFileSync(process.execPath, [join(apkDir, 'scripts/check-snapshot-fingerprint.mjs'),
-      '--apk', built, '--sha256', digest], { cwd: root, stdio: 'inherit' })
     console.log('Bionilux debug APK contains the verified x86_64 loader and ldconfig')
   }
+  execFileSync(process.execPath, [join(apkDir, 'scripts/check-snapshot-fingerprint.mjs'),
+    '--apk', built, '--sha256', digest], { cwd: root, stdio: 'inherit' })
   copyFileSync(built, output)
 } finally {
   if (nativeStage) rmSync(nativeStage, { recursive: true, force: true })
