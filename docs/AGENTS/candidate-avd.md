@@ -1,4 +1,4 @@
-# 0.3.0-rc.1 测试包的云端冷启动检查
+# 0.4.0-rc.1 测试包的云端冷启动检查
 
 入口是手动工作流 [RC1 candidate AVD smoke](../../.github/workflows/candidate-avd.yml)。它只装现成的 APK，不重编壳、不发布、不接实体设备。验证的是 x86_64 模拟器，不是 arm64 真机或用户账号。
 

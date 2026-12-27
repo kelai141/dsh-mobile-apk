@@ -1907,7 +1907,7 @@ function resolveSessionPath(rel, ctx, sessionId) {
   return { error: 'not-found', reason: '未提供会话且无法在活动会话中命中' }
 }
 
-// DSH 0.2.2-rc.3 and 0.3.0-rc.1 both append this inline script after the head.
+// The webserver in packages/host/webserver/src/injections.ts appends this after the head.
 // It is not a file in dist, so the snapshot's esbuild pass cannot lower ??= here.
 const BOOT_READY = '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>'
 const LEGACY_BOOT_READY = '<script>(globalThis.__DSH_BOOT_READY__ ?? (globalThis.__DSH_BOOT_READY__ = Promise.withResolvers())).resolve()</script>'

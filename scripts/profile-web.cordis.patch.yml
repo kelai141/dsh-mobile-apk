@@ -215,9 +215,9 @@
       kind: node-script
       executable: /data/data/com.dsharnessmobile.shell/files/usr/libexec/dsh-node
 
-# Office（0.2.2-rc.3 追版复核，2026-11-15）——**上游已把 office-to-pdf 行换成 office-kit 行，本地禁用项随之下岗**。
+# Office 转换由 office-kit 按需加载，Android 不安装桌面转换引擎。
 #
-# rc.1 时代：web-app bundle 里是 `office-to-pdf`（包 @deepseek-ai/dsh-office-to-pdf），它
+# 历史配置中，web-app bundle 里是 `office-to-pdf`（包 @deepseek-ai/dsh-office-to-pdf），它
 # `import { createConverter } from '@deepseek-ai/libreoffice-kit'` 是**静态 import**，而
 # libreoffice-kit 在本平台无条件不可用（platformTarget() 只认 darwin/win32/linux-glibc，
 # Android 的 process.platform === 'android' ⇒ resolveEngine() 落到
@@ -225,7 +225,7 @@
 # 静态 import 意味着即使不调用也会解析模块 ⇒ boot 阶段崩。故当时禁该行 + 在
 # check-engine-overlay 的 RUNTIME_MISSING_OK 里豁免 libreoffice-kit。
 #
-# rc.3 现状（逐字节实测）：上游删掉了 office-to-pdf 包与行，改挂 `office-kit`
+# 当前清单中，上游删掉了 office-to-pdf 包与行，改挂 `office-kit`
 # （@deepseek-ai/dsh-office-kit）。后者对 libreoffice-kit **只有 `import type` 与延迟解析**：
 #   · 类型 import 在构建后被擦除（产物 lib/index.js 的 10 条 import 里没有 libreoffice-kit）；
 #   · 真正的取用点是 loadKit() → resolveKitModule(() => import.meta.resolve(...))，
@@ -240,14 +240,14 @@
 #   · check-engine-overlay 的 RUNTIME_MISSING_OK 仍保留 libreoffice-kit 豁免——office-kit 的行
 #     在传递闭包里仍会指向它，而它确实不进快照（两者同进同出，不单独删）。
 #   · 逆转条件：出现 Android 上真能跑的引擎实现 ⇒ 删掉那条豁免并恢复行面消费。
-# Official 0.2.0-rc.2 desktop product telemetry/analytics are not Android services.
+# Official desktop product telemetry/analytics are not Android services.
 # Retain the shared otel service and official ui-settings-session-log upload control.
 - id: desktop-product-telemetry
   disabled: true
 - id: product-analytics
   disabled: true
 
-# 持久 Shell 后端（issue #1344）：**上游在 0.2.2-rc.2 已自行拆掉双入口，本地禁用项随之下岗**。
+# 持久 Shell 后端（issue #1344）由平台互斥条件选择。
 #
 # 缺陷形态（0.14.x 实测，红米 K Pad / Android 16）：@deepseek-ai/dsh-experimental-terminal-bundle
 # 的补丁里，持久终端组同时挂了 optional-terminal-bash 与 optional-terminal-pwsh，两个入口都指向
@@ -258,7 +258,7 @@
 # 以 `with (ctx) { return eval(expr) }` 求值，现场两个入口同时激活，判据没兜住。故本仓在 profile 层
 # 用**字面量** `disabled: true` 定向关掉 pwsh 入口（profile 层在所有 bundle 层之后应用，不依赖求值）。
 #
-# rc.3 现状（逐字节实测）：上游把这个组重写成**只剩 bash 一个入口**——
+# 当前清单将两种终端后端移到预设里。
 #   packages/experimental/terminal-bundle/cordis.patch.yml 现在是
 #   optional-persistent-terminals → { optional-terminal-registry(dsh-terminal),
 #   optional-terminal-panel(dsh-terminal-panel), optional-tool-terminal(dsh-tool-terminal) }，
