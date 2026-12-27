@@ -142,6 +142,7 @@
     "tslib": "0BSD",
     "koffi": "MIT",
     "@koromix/koffi-android-x64": "MIT",
-    "@koromix/koffi-android-arm64": "MIT"
+    "@koromix/koffi-android-arm64": "MIT",
+    "unicode-case-folding": "MIT"
   }
 }

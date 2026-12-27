@@ -357,6 +357,51 @@
       "name": "@deepseek-ai/dsh-cua-bundle",
       "lastSeenVersion": "0.3.0-rc.1",
       "reason": "Retired from the locked DSH 0.3.0-rc.2 closure."
+    },
+    {
+      "name": "@deepseek-ai/dsh-agent-tool-presentation",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-client-ui-workflow-run",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-experimental-ralph-bundle",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-tool-exec-host",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-tool-ralph",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-tool-workflow",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-workflow",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "@deepseek-ai/dsh-workflow-ptc",
+      "lastSeenVersion": "0.3.0-rc.2",
+      "reason": "Removed upstream and no longer referenced by the locked DSH 0.4.0-rc.1 runtime."
+    },
+    {
+      "name": "acorn-walk",
+      "lastSeenVersion": "8.3.5",
+      "reason": "Removed from ptc-runtime-node and absent from the upstream lockfile."
     }
   ],
   "platformDeadPackages": [

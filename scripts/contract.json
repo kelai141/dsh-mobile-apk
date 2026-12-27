@@ -1,31 +1,20 @@
 {
-  "baseline": "0.3.0-rc.2",
-  "cordis": "4.2.0",
-  "schemastery": "3.20.0",
-  "upstreamRepo": ".deploy-tmp/harness-030rc2",
+  "baseline": "0.4.0-rc.1",
+  "cordis": "4.3.0",
+  "schemastery": "3.21.0",
+  "upstreamRepo": ".deploy-tmp/harness-040rc1",
   "upstream": {
-    "tag": "dsh-v0.3.0-rc.2",
-    "describe": "dsh-v0.3.0-rc.2",
-    "commit": "3c8592f5417a5cb74e52832ac656260f3a3b58ee",
-    "rootVersion": "0.3.0-rc.2",
+    "tag": "dsh-v0.4.0-rc.1",
+    "describe": "dsh-v0.4.0-rc.1",
+    "commit": "a27af8b2726eccfcbdbffc1c79b5100248bb81bc",
+    "rootVersion": "0.4.0-rc.1",
     "packageManager": "pnpm@11.28.5",
     "enginesNode": "^24.22.3 || >=26.13.1",
-    "adaptationSourceRepo": ".deploy-tmp/harness-030rc2"
+    "adaptationSourceRepo": ".deploy-tmp/harness-040rc1"
   },
   "runtimeCompat": {
     "$comment": "§7 判据的登记表（0.14.2 N-1）。上游 0.1.7 起在 boot 期按 peerDependencies 判兼容，不满足即整行 disabled + stderr 一行 ⇒ 功能面静默消失。这里只登记两类事实：① 没有 dsh peer 的行（上游 fail-open，不等于验过兼容）；② 被精确豁免的行（任一版本变动即重新判红，不允许带进发布）。",
-    "noPeerRows": [
-      {
-        "rowId": "host-web-compat",
-        "pkg": "@dsh-android/dsh-host-web-compat",
-        "why": "本轮实测其 package.json 无任何 @deepseek-ai/dsh* peer ⇒ 走的是上游「无 peer 即放行」，不是验过兼容。追版后的真处置是补 peer（§4 G-7 兼容元数据单一真源）；补上后本条必须删除。"
-      },
-      {
-        "rowId": "dsh-undo-savepoint",
-        "pkg": "dsh-undo-savepoint",
-        "why": "Third-party vendor copy 0.4.9 has no @deepseek-ai/dsh* peer; upstream fail-open is not a compatibility test. Runtime behavior remains subject to the registered Android undo patches and future artifact/runtime acceptance."
-      }
-    ],
+    "noPeerRows": [],
     "exemptions": [],
     "metadataDeltas": [
       {
@@ -34,22 +23,22 @@
         "packageVersion": "0.1.7",
         "publishedTarball": "https://registry.npmjs.org/dshmarketplace-plugin/-/dshmarketplace-plugin-0.1.7.tgz",
         "publishedTarballSha256": "881c21ec33a4a91ad65c61676540faab4122440e3f9685f69939533a6dbbc0c1",
-        "targetSourceCommit": "3c8592f5417a5cb74e52832ac656260f3a3b58ee",
+        "targetSourceCommit": "a27af8b2726eccfcbdbffc1c79b5100248bb81bc",
         "fields": [
           {
             "section": "peerDependencies",
             "name": "@deepseek-ai/dsh-native-command",
             "from": "^0.1.0-rc.6",
-            "to": "0.3.0-rc.2"
+            "to": "0.4.0-rc.1"
           },
           {
             "section": "peerDependencies",
             "name": "@deepseek-ai/dsh-tools",
             "from": "^0.1.0-rc.6",
-            "to": "0.3.0-rc.2"
+            "to": "0.4.0-rc.1"
           }
         ],
-        "reason": "The published 0.1.7 caret peers reject the 0.2 prerelease. This explicitly recorded Android declaration delta prevents silent row disabling; no vendor runtime payload is changed and runtime compatibility is not claimed."
+        "reason": "The published 0.1.7 caret peers reject the pinned DSH prerelease. This Android metadata delta keeps the row eligible for loading without modifying the vendor runtime payload. Runtime validation is separate."
       }
     ]
   },
@@ -298,789 +287,849 @@
     "upstreamUniverse": {
       "$comment": "G-1 反向判据的登记集：上游**声明面**槽位全集（见 scanUpstreamSlots 的枚举范围），不是「上游一共有多少座位」的哲学断言——它只负责让「新长出来/被删掉」两类漂移判红。追版换树后必须重新 --capture-slots 并逐条判定新增项。",
       "scanScope": "packages/client/<pkg>/src/**（排除 tests/__tests__ 与 *.test.tsx）里的 `'slot': { kind: …; scope: … }`",
-      "capturedFrom": "dsh-v0.3.0-rc.2",
-      "capturedReason": "Use the official slot declarations; no new Android override or replacement.",
-      "total": 130,
+      "capturedFrom": "dsh-v0.4.0-rc.1",
+      "capturedReason": "复核新增的十个上游槽位。Android 未新增注入，继续检查全部既有消费点的声明与作用域。",
+      "total": 140,
       "entries": [
         {
           "slot": "contextMenu.content",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-context-menu/src/client/index.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-context-menu/src/client/index.ts"
         },
         {
           "slot": "contextMenu.icon",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-context-menu/src/client/index.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-context-menu/src/client/index.ts"
         },
         {
           "slot": "conversation.approval.detail",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-approval/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-approval/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.aside",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.assistant-actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.commandview",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.flow",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.markdown.fence",
           "kind": "hoc",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.message.images",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.node",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.reasoning.body",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.text-interaction",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.turnTail",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.user-actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.user.before",
           "kind": "chain",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.chat.user.images",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.composer",
           "kind": "chain",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.composer.dock",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.header.leading",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.hero.brand.mark",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.hero.frame",
           "kind": "hoc",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
+        },
+        {
+          "slot": "conversation.hero.headline",
+          "kind": "hoc",
+          "scope": "root",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.hero.options",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.hero.workspace",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.hero.workspace.directoryFlow",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
+        },
+        {
+          "slot": "conversation.hero.workspace.mark",
+          "kind": "list",
+          "scope": "session",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.activity",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.dock",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.left",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.model",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.model.label",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-model-selection/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-model-selection/src/client/slots.ts"
         },
         {
           "slot": "conversation.input.model.options",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-model-selection/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-model-selection/src/client/slots.ts"
         },
         {
           "slot": "conversation.input.model.pane",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-model-selection/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-model-selection/src/client/slots.ts"
+        },
+        {
+          "slot": "conversation.input.model.teamIcon",
+          "kind": "single",
+          "scope": "session",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-model-selection/src/client/slots.ts"
         },
         {
           "slot": "conversation.input.overlay",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.permission",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.placeholder",
           "kind": "chain",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.plan",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
+        },
+        {
+          "slot": "conversation.input.reference.icon",
+          "kind": "keyed",
+          "scope": "session",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.input.right",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.plan-review.actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-user-questions/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-user-questions/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.header",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.header.actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.header.corner",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.header.lineage",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.header.utilities",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.header.views.actions",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.session.panel.activity.icon",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.activity.item.actions",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.activity.item.content",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.activity.item.details",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.activity.item.status",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.environment.row",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.section",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.session.panel.section.actions",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-session-panel/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-session-panel/src/client/slots.ts"
         },
         {
           "slot": "conversation.trajectory.images",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-trajectory/src/client/trajectory-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-trajectory/src/client/trajectory-contract.ts"
         },
         {
           "slot": "conversation.user.text.node",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "conversation.view",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-conversation/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-conversation/src/client/contract/slots.ts"
         },
         {
           "slot": "deliverables.file.actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-deliverables/src/client/file-actions.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-deliverables/src/client/file-actions.ts"
         },
         {
           "slot": "deliverables.review.file.actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-deliverables/src/client/file-actions.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-deliverables/src/client/file-actions.ts"
         },
         {
           "slot": "plugins.add.actions",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.bundle.activation",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.bundle.config",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+        },
+        {
+          "slot": "plugins.bundle.settings",
+          "kind": "list",
+          "scope": "root",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.detail.actions",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.detail.badge",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.detail.section",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.item.control",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+        },
+        {
+          "slot": "plugins.item.preview",
+          "kind": "keyed",
+          "scope": "root",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.row.config",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+        },
+        {
+          "slot": "plugins.section.detail",
+          "kind": "keyed",
+          "scope": "root",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "plugins.tab",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-plugin-manager/src/client/slot-contract.ts"
         },
         {
           "slot": "rightbar.session",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.action",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.close",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.group",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.group.data.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.group.display.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.group.interaction.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.group.notifications.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.group.updates.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.general.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.header",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.launcher",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.launcher.notifications",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings-account/src/client/account-ui.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings-account/src/client/account-ui.ts"
         },
         {
           "slot": "settings.models.footer",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings-models/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings-models/src/client/slot-contract.ts"
         },
         {
           "slot": "settings.models.provider-card",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings-models/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings-models/src/client/slot-contract.ts"
         },
         {
           "slot": "settings.models.sign-in",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings-models/src/client/slot-contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings-models/src/client/slot-contract.ts"
         },
         {
           "slot": "settings.notice",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.onboarding",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.remoteConnection.content",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/remote-connection/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/remote-connection/src/client/slots.ts"
         },
         {
           "slot": "settings.remoteConnection.extensions",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/remote-connection/src/client/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/remote-connection/src/client/slots.ts"
         },
         {
           "slot": "settings.section",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.section.icon",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "settings.trigger",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-settings/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-settings/src/client/contract/slots.ts"
         },
         {
           "slot": "shell.bottom",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-layout/src/client/index.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-layout/src/client/index.ts"
         },
         {
           "slot": "shell.leading",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-layout/src/client/index.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-layout/src/client/index.ts"
         },
         {
           "slot": "shell.overlay",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-layout/src/client/index.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-layout/src/client/index.ts"
         },
         {
           "slot": "shell.quota-notice",
           "kind": "chain",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-chat/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-chat/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.brand.mark",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.brand.name",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.chat.conversation",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-subagent/src/client/sidebar-chat/index.tsx"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-subagent/src/client/sidebar-chat/index.tsx"
         },
         {
           "slot": "sidebar.footer.action",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.panellist",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.panellist.actions",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.panellist.trailing",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.right.pane.tab",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.right.pane.tab.title",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.right.tab.document",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
         },
         {
           "slot": "sidebar.right.tab.document.action",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
         },
         {
           "slot": "sidebar.right.tab.document.actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
         },
         {
           "slot": "sidebar.right.tab.document.office.native",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
         },
         {
           "slot": "sidebar.right.tab.document.office.native.action",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
         },
         {
           "slot": "sidebar.right.tab.document.office.pdf",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+        },
+        {
+          "slot": "sidebar.right.tab.document.office.pdf.action",
+          "kind": "keyed",
+          "scope": "session",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
         },
         {
           "slot": "sidebar.right.tab.document.office.spreadsheet",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/office/OfficeBody.tsx"
         },
         {
           "slot": "sidebar.right.tab.document.unpreviewable",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-documentpreview/src/client/document/contract.ts"
         },
         {
           "slot": "sidebar.right.tab.files.actions",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-files/src/client/index.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-files/src/client/index.ts"
         },
         {
           "slot": "sidebar.right.tab.guide",
           "kind": "chain",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.right.tab.guide.actions",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.right.tab.guide.entry",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.right.tab.menu.item",
           "kind": "list",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar-right/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.session.action",
           "kind": "hoc",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.session.row.hover",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.session.row.leading",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.session.row.trailing",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.settings",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.toggle.badge",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.workspaces",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-sidebar/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-sidebar/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.workspaces.directoryFlow",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
+        },
+        {
+          "slot": "sidebar.workspaces.header.action",
+          "kind": "list",
+          "scope": "root",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.workspaces.session.menu.item",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "sidebar.workspaces.session.row.action",
           "kind": "list",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "tool.call.images",
           "kind": "single",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-tool/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-tool/src/client/contract/slots.ts"
         },
         {
           "slot": "tool.call.toolview",
           "kind": "keyed",
           "scope": "session",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-tool/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-tool/src/client/contract/slots.ts"
+        },
+        {
+          "slot": "workspace.dialogs.directoryFlow",
+          "kind": "single",
+          "scope": "root",
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "workspace.picker.directoryFlow",
           "kind": "single",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/slots.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/slots.ts"
         },
         {
           "slot": "workspace.toast",
           "kind": "keyed",
           "scope": "root",
-          "file": ".deploy-tmp/harness-030rc2/packages/client/ui-workspace/src/client/contract/toast.ts"
+          "file": ".deploy-tmp/harness-040rc1/packages/client/ui-workspace/src/client/contract/toast.ts"
         }
       ]
     },
@@ -1119,9 +1168,9 @@
   },
   "upstreamRows": {
     "$comment": "G-4 判据的登记集：上游 base + web-app 两个 bundle 的全部行 id（含我们未挂载的）。新增行必须逐条判「挂载 / 明确不挂」后重新登记——0.14.2 追版时 `mcp-resources` 这类新行走的就是这里。",
-    "capturedFrom": "dsh-v0.3.0-rc.2",
-    "capturedReason": "Inherit official row defaults; retain the explicit Android patch. Session uses session-store; native/PTC use tool-registry.",
-    "total": 229,
+    "capturedFrom": "dsh-v0.4.0-rc.1",
+    "capturedReason": "沿用辅助模型、会话搜索与环境、代码查看、输入触发及命令行的上游配置。移除 workflow 行。Android 继续显式关闭产品遥测和分析。",
+    "total": 236,
     "entries": [
       {
         "key": "action-cards",
@@ -1196,6 +1245,36 @@
         "bundle": "base"
       },
       {
+        "key": "auxiliary-model",
+        "name": "@deepseek-ai/dsh-auxiliary-model",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "auxiliary-model-auto-review",
+        "name": "@deepseek-ai/dsh-auxiliary-model/slot",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "auxiliary-model-session-title",
+        "name": "@deepseek-ai/dsh-auxiliary-model/slot",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "auxiliary-model-timeline-report",
+        "name": "@deepseek-ai/dsh-auxiliary-model/slot",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
+        "key": "auxiliary-model-translation",
+        "name": "@deepseek-ai/dsh-auxiliary-model/slot",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
         "key": "bash-sandbox",
         "name": "@deepseek-ai/dsh-bash-sandbox",
         "upstreamDisabled": false,
@@ -1206,6 +1285,12 @@
         "name": "@deepseek-ai/dsh-cli-account",
         "upstreamDisabled": false,
         "bundle": "base"
+      },
+      {
+        "key": "client-commands",
+        "name": "@deepseek-ai/dsh-client-commands",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
       },
       {
         "key": "client-hmr",
@@ -1404,6 +1489,12 @@
         "name": "@deepseek-ai/dsh-compaction-image-offload",
         "upstreamDisabled": false,
         "bundle": "base"
+      },
+      {
+        "key": "input-trigger",
+        "name": "@deepseek-ai/dsh-client-input-trigger",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
       },
       {
         "key": "job-controller",
@@ -1664,6 +1755,12 @@
         "bundle": "base"
       },
       {
+        "key": "session-environment",
+        "name": "@deepseek-ai/dsh-session-environment",
+        "upstreamDisabled": false,
+        "bundle": "base"
+      },
+      {
         "key": "session-log-deepseek",
         "name": "@deepseek-ai/dsh-session-log-deepseek",
         "upstreamDisabled": false,
@@ -1704,6 +1801,12 @@
         "name": "@deepseek-ai/dsh-session-reference",
         "upstreamDisabled": false,
         "bundle": "web-app"
+      },
+      {
+        "key": "session-search-sqlite",
+        "name": "@deepseek-ai/dsh-session-search-sqlite",
+        "upstreamDisabled": false,
+        "bundle": "base"
       },
       {
         "key": "session-stats",
@@ -1982,12 +2085,6 @@
         "bundle": "base"
       },
       {
-        "key": "tool-workflow",
-        "name": "@deepseek-ai/dsh-tool-workflow",
-        "upstreamDisabled": false,
-        "bundle": "base"
-      },
-      {
         "key": "tools",
         "name": "@deepseek-ai/dsh-tools",
         "upstreamDisabled": false,
@@ -2050,6 +2147,12 @@
       {
         "key": "ui-chat",
         "name": "@deepseek-ai/dsh-client-ui-chat",
+        "upstreamDisabled": false,
+        "bundle": "web-app"
+      },
+      {
+        "key": "ui-code-viewer",
+        "name": "@deepseek-ai/dsh-client-ui-code-viewer",
         "upstreamDisabled": false,
         "bundle": "web-app"
       },
@@ -2384,12 +2487,6 @@
         "bundle": "web-app"
       },
       {
-        "key": "ui-workflow-run",
-        "name": "@deepseek-ai/dsh-client-ui-workflow-run",
-        "upstreamDisabled": false,
-        "bundle": "web-app"
-      },
-      {
         "key": "ui-workspace",
         "name": "@deepseek-ai/dsh-client-ui-workspace",
         "upstreamDisabled": false,
@@ -2448,12 +2545,6 @@
         "name": "@deepseek-ai/dsh-host-webserver",
         "upstreamDisabled": false,
         "bundle": "web-app"
-      },
-      {
-        "key": "workflow-ptc",
-        "name": "@deepseek-ai/dsh-workflow-ptc",
-        "upstreamDisabled": false,
-        "bundle": "base"
       },
       {
         "key": "working-directory",

@@ -1,6 +1,6 @@
 {
-  "checkedOn": "2026-12-26",
-  "requiredBy": "@deepseek-ai/dsh@0.3.0-rc.2",
+  "checkedOn": "2026-12-27",
+  "requiredBy": "@deepseek-ai/dsh@0.4.0-rc.1",
   "requiredRangeAtRecord": "^24.22.3 || >=26.13.1",
   "nodeVersion": "24.24.0",
   "nodeMajor": 24,
