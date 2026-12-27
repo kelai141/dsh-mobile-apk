@@ -85,7 +85,7 @@ test('自有页面引用复用唯一输入工具，失败命令仍保留已执�
 
 test('status shows candidate routes and counts without attaching native diagnostics', async () => {
   const h = harness(async () => assert.fail('capabilities must not probe by executing'))
-  const ledger = { count: 3, limit: 512, retireCompleted: true, byPhase: { unknown: 1, prepared: 2 },
+  const ledger = { count: 3, limit: 65536, workingCount: 2, workingLimit: 512, byteLimit: 1048576, retireCompleted: true, byPhase: { unknown: 1, prepared: 2 },
     byOperation: { shExec: 2, private: 1 }, command: 'private' }
   h.bridge.nativeControlCapabilities = async () => ({ ok: true, code: 'capabilities', ledger,
     availability: { kind: 'policy-snapshot', observedAtMs: 123,
@@ -94,6 +94,9 @@ test('status shows candidate routes and counts without attaching native diagnost
   assert.deepEqual(diagnostics.plannedBackends, { snapshot: ['shizuku'] })
   assert.equal(diagnostics.ledger.byOperation.shExec, 2)
   assert.equal(diagnostics.ledger.other, 1)
+  assert.equal(diagnostics.ledger.workingCount, 2)
+  assert.equal(diagnostics.ledger.workingLimit, 512)
+  assert.equal(diagnostics.ledger.byteLimit, 1048576)
   assert.ok(!JSON.stringify(diagnostics).includes('private'))
   const full = harness(async () => ({ ok: false, code: 'capacity-exhausted', executed: 'unknown', ledger }))
   const response = await full.execute('android_shell_exec', { command: 'true' })

@@ -53,10 +53,12 @@ export function statusDiagnostics(reply: NativeControlReply): Record<string, Jso
     diagnostics.hint = '账本容量或预留空间不足。等待在途请求结束，先核实未知操作的实际结果，不要清空记录重试。'
   } else return {}
 
-  const { count, limit, retireCompleted, byPhase, byOperation } = object(reply.ledger)
+  const { count, limit, retireCompleted, byPhase, byOperation, workingCount, workingLimit, byteLimit } = object(reply.ledger)
   if (number(count) && number(limit) && typeof retireCompleted === 'boolean') {
     const known = counts(byOperation, operations)
-    diagnostics.ledger = { count, limit, retireCompleted, byPhase: counts(byPhase, phases), byOperation: known,
+    diagnostics.ledger = { count, limit, retireCompleted,
+      ...(number(workingCount) && number(workingLimit) && number(byteLimit)
+        ? { workingCount, workingLimit, byteLimit } : {}), byPhase: counts(byPhase, phases), byOperation: known,
       other: Math.max(0, count - Object.values(known).reduce((sum, value) => sum + value, 0)) }
   }
   return Object.keys(diagnostics).length ? { diagnostics } : {}
