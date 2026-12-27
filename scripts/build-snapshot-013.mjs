@@ -353,9 +353,6 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
     log('Android 会话原生写锁加载器就位')
   }
   log(`引擎树补丁就位（${enginePatches.length} 项，包含全部 companion 文件与精确上游 verifier）`)
-  if (previewCua && process.env.DSH_PREVIEW_3 === 'true' && process.env.DSH_PREVIEW3_NO_TESTS === 'true') {
-    log('preview-3 本次未执行引擎补丁行为回归')
-  } else {
   // 行为回归（0.13.7）：G1/G2 这类补丁光有 marker 不足以证明「改完还能跑」——marker 只证文本被替换。
   // 两个测试直接驱动刚打过补丁的产物（不联网、不花额度），缺目标文件时自行 skip（裸 clone 正常）。
   for (const [label, script, flag, target] of [
@@ -397,7 +394,6 @@ for (const entry of OVERLAY.keepUnpublished ?? []) {
     process.exit(1)
   }
   log('引擎树补丁行为回归 external-draft-conversation-seam-J1: PASS')
-  }
 }
 
 // ── 0f-1b. 浏览器语法下限降级：dist 和 client.js 与最终注入共用一个目标 ──
