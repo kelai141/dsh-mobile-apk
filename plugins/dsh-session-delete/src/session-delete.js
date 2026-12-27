@@ -98,6 +98,7 @@ export async function findSessionDir(root, sessionId) {
  * @param {string} options.home - absolute `DSH_HOME`.
  * @param {string} options.sessionId - session to delete.
  * @param {boolean} options.isActive - whether any provider reports running work for the session.
+ * @param {boolean} [options.residualOnly] - refuse any ordinary session directory after registry deletion.
  * @param {(info: { sessionId: string, dir: string }) => Promise<void>} [options.beforeRemove] - bookkeeping hook
  *   (unarchive/unpin). issue #1617：它在目录已经离开扫描路径、内存会话已卸载**之后**才跑，
  *   失败只记 warn 不阻断删除——记账永远不是「删除失败但副作用已发生」的中间态来源。
@@ -109,7 +110,7 @@ export async function findSessionDir(root, sessionId) {
  * @returns {Promise<{ ok: true, sessionId: string, dir: string }>} outcome.
  * @throws {SessionDeleteError} on every refused state.
  */
-export async function deleteStoredSession({ home, sessionId, isActive, beforeRemove, afterResolve, logger, removeDir }) {
+export async function deleteStoredSession({ home, sessionId, isActive, beforeRemove, afterResolve, logger, removeDir, residualOnly = false }) {
   const log = typeof logger === 'function' ? logger : () => {}
   assertSessionId(sessionId)
   log('info', 'delete requested', { sessionId, isActive: isActive === true })
@@ -123,6 +124,10 @@ export async function deleteStoredSession({ home, sessionId, isActive, beforeRem
     stored = await findSessionDir(root, sessionId)
   } catch (error) {
     if (!(error instanceof SessionDeleteError) || error.code !== 'not-found') throw error
+  }
+  // 上游注册表持有正常目录的独占删除权。只清理已确认删除的会话所遗留的隔离件和墓地。
+  if (residualOnly && stored) {
+    throw new SessionDeleteError('delete-conflict', 'the session directory is still present', { sessionId })
   }
   // #1587：永久删除覆盖这个 id 的全部隔离副本；枚举失败不能冒充 not-found。
   // 先完整定位，再开始删除：歧义或隔离区不可读时，不产生部分删除副作用。
@@ -149,7 +154,7 @@ export async function deleteStoredSession({ home, sessionId, isActive, beforeRem
       afterResolve: index === 0 ? afterResolve : undefined,
       beforeRemove: index === 0 ? beforeRemove : undefined })
   }
-  await removeSessionProjectionCacheFile(home, sessionId, log)
+  if (!residualOnly) await removeSessionProjectionCacheFile(home, sessionId, log)
   return { ok: true, sessionId, dir: dirs[0] }
 }
 
@@ -686,8 +691,14 @@ function projectionCacheSessionsDir(home) {
 
 /** Remove the per-session projection cache file (and stale .bak.* siblings) after permanent session delete. */
 export async function removeSessionProjectionCacheFile(home, sessionId, logger) {
+  return removeSessionProjectionCacheFiles(home, [sessionId], logger)
+}
+
+/** One directory scan even when a conversation has many subagents. */
+export async function removeSessionProjectionCacheFiles(home, ids, logger) {
   const log = typeof logger === 'function' ? logger : () => {}
-  if (typeof home !== 'string' || home === '' || !SESSION_ID_PATTERN.test(sessionId)) return { removed: [] }
+  const targets = new Set(ids.filter(id => typeof id === 'string' && SESSION_ID_PATTERN.test(id)))
+  if (typeof home !== 'string' || home === '' || !targets.size) return { removed: [] }
   const cacheDir = projectionCacheSessionsDir(home)
   const removed = []
   let entries
@@ -696,14 +707,16 @@ export async function removeSessionProjectionCacheFile(home, sessionId, logger) 
   } catch (error) {
     if (error?.code === 'ENOENT') return { removed }
     log('warn', 'session projection cache directory unreadable during delete cleanup (ignored)', {
-      sessionId, cacheDir, error: String(error?.message ?? error),
+      count: targets.size, cacheDir, error: String(error?.message ?? error),
     })
     return { removed }
   }
-  const exact = `${sessionId}.json`
-  const bakPrefix = `${exact}.bak.`
   for (const entry of entries) {
-    if (entry.name !== exact && !entry.name.startsWith(bakPrefix)) continue
+    const dot = entry.name.indexOf('.')
+    if (dot < 0) continue
+    const sessionId = entry.name.slice(0, dot)
+    if (!targets.has(sessionId)) continue
+    if (entry.name.slice(dot) !== '.json' && !entry.name.startsWith('.json.bak.', dot)) continue
     if (!entry.isFile() || entry.isSymbolicLink()) continue
     const target = join(cacheDir, entry.name)
     try {
@@ -717,7 +730,7 @@ export async function removeSessionProjectionCacheFile(home, sessionId, logger) 
       }
     }
   }
-  if (removed.length > 0) log('info', 'removed session projection cache entries', { sessionId, count: removed.length })
+  if (removed.length > 0) log('info', 'removed session projection cache entries', { sessions: targets.size, count: removed.length })
   return { removed }
 }
 

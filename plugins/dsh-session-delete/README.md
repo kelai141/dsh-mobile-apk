@@ -1,6 +1,6 @@
 # dsh-session-delete
 
-给会话行「…」菜单加一个 **删除对话**。引擎目前只有归档（issue #493），没有真正的删除；本插件补上。
+给会话行「…」菜单添加 **删除对话** 和 **隔离**。永久删除使用 0.4.0-rc.1 的工作区注册表，隔离仍由插件负责。
 
 ## 组成
 
@@ -20,23 +20,12 @@
   （回归用例：`test/host-routes.test.mjs` 的 #1595 一条，按 HMR 时序跑 apply → dispose → apply）
   - `POST /api/session-delete`：`connection.requestRejection(req)` 同源鉴权；只接受 `session-<uuid>`；
     请求体上限 4 KB；
-  - 只有两条拒绝（409）：
-    - `workspace/session-activity` 瀑布报告有活动 → `session-active`；
-    - **探测状态未知**（provider 抛错 / 返回非数组 / 老引擎没有瀑布）→ `activity-unknown`，
-      绝不把「不知道」当「空闲」；
-  - **加载中的会话照常可删**：顺序是「定位目录与隔离副本 → 改名 → 卸载内存会话 → 清归档/置顶 → 删目录」。
-    卸载放在目录移出扫描路径之后：目录不存在 / 不唯一 / 移动失败都发生在卸载之前，避免
-    「报错但会话已经从内存消失、文件还在」。
-    卸载走引擎自己的 teardown 边 `entry.detach()`（**维护者在 PR #496 里接受了插件内驱动这条边，
-    不额外加引擎补丁**；上游若改名或改语义，插件会以 `unload-failed` 明确失败、文件不动）：移除 store 条目并派发 `session/disposed`，
-    agent loop 据此释放 Agent、jsonl 持久化清理写入状态、api-session controller 广播
-    `api-session/removed`——侧栏/搜索/历史因此自然消失，不需要 CSS 隐藏、也不需要重启应用；
-  - **卸载失败 = 请求失败**（`unload-failed` → 409），磁盘文件保持原状（可恢复），
-    不会再出现「目录删了、内存里还在」却报成功的情况；
-  - 删除前 best-effort 调用 `workspaceRegistry.unarchiveSession/unpinSession`（失败只记日志）。
+  - 永久删除前，中英文确认框说明删除范围涵盖子代理和分支会话，相关任务会停止。确认后请求携带 `scope: "conversation-tree"`。旧页面的未完成请求不能授权新范围。已确认请求在 120 秒内可续做。
+  - 根会话仍在运行或无法确认活动状态时返回 409。由 `workspaceRegistry.deleteSession` 获取锁、停止相关任务、删除历史、更新登记并通知订阅者。根会话有父代理、锁冲突、释放超时或引擎不支持时拒绝。部分失败明确要求刷新查看剩余记录。
+  - 注册表删除后，只清理所选会话的旧隔离件与删除残留。清理前如果又发现正常目录则拒绝。按确认删除的 id 集合一次扫描投影缓存，不递归扫描每个子会话。隔离仍可恢复，不会删除后代。旧单条协议仅服务没有注册表删除能力的历史调用者。
   - `POST /api/session-delete-trace`：客户端决策回传（写 engine.log，便于现场取证）。
   - `GET /api/session-delete-version`：构建戳，供页面自更新。
-- **src/session-delete.js**：可单测的删除核心——定位 `<DSH_HOME>/sessions/<cwd-key>/<id>/`，
+- **src/session-delete.js**：负责旧存储残留与隔离——定位 `<DSH_HOME>/sessions/<cwd-key>/<id>/`，
   存储目录命中 2 个报 `ambiguous`（一个都不删）。永久删除同时清除该 id 的所有 `.corrupt/<id>.<时间戳>`
   隔离副本；只有存储与隔离都不存在才报 `not-found`。枚举失败如实报错，不能成为客户端视为成功的 404。
   每个目录先 `rename` 成 `.deleting-<t>` 再递归删除；失败报告残留，重试可继续清理。

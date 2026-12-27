@@ -65,7 +65,7 @@ function loadClient(options = {}) {
   }
   FakeXHR.instances = []
   if (options.pending !== undefined) {
-    storage.set('dsh.session-delete.pending', JSON.stringify({ sessionId: options.pending, at: Date.now() }))
+    storage.set('dsh.session-delete.pending', JSON.stringify({ sessionId: options.pending, at: Date.now(), scope: options.legacy ? undefined : 'conversation-tree' }))
   }
   const toasts = []
   const fetches = []
@@ -164,6 +164,7 @@ test('menu item click opens the overlay and the confirm button sends the request
 
   assert.equal(sent.length >= 1, true, 'confirm must send the delete request')
   assert.equal(sent[0].url, '/api/session-delete')
+  assert.equal(JSON.parse(sent[0].body).scope, 'conversation-tree')
   assert.equal(JSON.parse(sent[0].body).sessionId, 'session-11111111-1111-4111-8111-111111111111')
   assert.equal(FakeXHR.instances.length >= 1, true)
 })
@@ -263,6 +264,18 @@ test('a 404 carrying not-found is treated as already deleted', async () => {
   assert.equal(trace.some((row) => row.step === 'deleted'), true, '404 must count as deleted')
   assert.equal(trace.some((row) => row.step === 'failed'), false, '404 must not be reported as failure')
   assert.equal(reloads.length, 0, 'nothing mounted ⇒ no reload')
+})
+
+test('a pending deletion from an older client never authorizes deleting descendants', () => {
+  const { module, FakeXHR, storage } = loadClient({ pending: 'session-66666666-6666-4666-8666-666666666666', legacy: true })
+  module.apply({
+    get: () => undefined,
+    effect: (fn) => fn(),
+    locale: { register: () => () => {} },
+    slots: { inject: () => {}, register: () => ({}) },
+  })
+  assert.equal(storage.has('dsh.session-delete.pending'), false)
+  assert.equal(FakeXHR.instances.length, 0)
 })
 
 test('a pending delete from a previous page resumes automatically', async () => {

@@ -85,7 +85,77 @@ async function call(routes, path, req, peer) {
   return { status: res.out.status, json: res.out.body === '' ? null : JSON.parse(res.out.body), headers: res.out.headers }
 }
 
-test('DSH 0.3 version, trace and delete accept only live owner peers', async () => {
+test('workspace deletion needs explicit scope, then delegates once without detaching by hand', async (t) => {
+  const root = 'session-22222222-2222-4222-8222-222222222250'
+  const child = 'session-22222222-2222-4222-8222-222222222251'
+  const calls = []
+  const host = makeHost({
+    registry: { async deleteSession(id) { calls.push(id); return [root, child] } },
+    sessions: { get() { return { detach() { calls.push('detach') } } } },
+    waterfall: async () => [],
+  })
+  t.after(host.unload)
+  const send = (scope) => call(host.routes, '/api/session-delete', request('POST', { sessionId: root, scope }))
+  assert.equal((await send(undefined)).status, 409)
+  assert.equal((await send('single')).status, 409)
+  assert.deepEqual(calls, [])
+  const cache = join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions')
+  await mkdir(cache, { recursive: true })
+  const unrelated = root + '.json.tmp'
+  for (const key of [root + '.json', child + '.json', child + '.json.bak.prev', unrelated]) {
+    await writeFile(join(cache, key), 'projection')
+  }
+  const result = await send('conversation-tree')
+  assert.equal(result.status, 200)
+  assert.deepEqual(await readdir(cache), [unrelated])
+  assert.equal(result.json.deletedCount, 2)
+  assert.deepEqual(calls, [root])
+})
+
+test('registry deletion preserves the active guard and never bypasses a refused or uncertain operation', async (t) => {
+  const sessionId = 'session-22222222-2222-4222-8222-222222222252'
+  const dir = join(sessionsRoot(process.env.DSH_HOME), 'safe', sessionId)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'keep'), 'still here')
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const calls = []
+  let active = true
+  let errorName
+  const host = makeHost({
+    registry: { async deleteSession(id) { calls.push(id); throw Object.assign(new Error('private cause'), { name: errorName }) } },
+    waterfall: async () => active ? [{ kind: 'running' }] : [],
+  })
+  t.after(host.unload)
+  const send = () => call(host.routes, '/api/session-delete', request('POST', { sessionId, scope: 'conversation-tree' }))
+  assert.equal((await send()).json.error, 'session-active')
+  assert.deepEqual(calls, [])
+  active = false
+  for (const [name, status] of [
+    ['WorkspaceUnknownSessionError', 409], ['WorkspaceSessionDeleteOriginError', 409],
+    ['WorkspaceSessionDeleteUnsupportedError', 409], ['WorkspaceSessionReleaseTimeoutError', 409],
+    ['SessionAlreadyOwnedError', 409], ['WorkspaceSessionDeleteFailedError', 500], ['Error', 500],
+  ]) {
+    errorName = name
+    const result = await send()
+    assert.equal(result.status, status, name)
+    assert.doesNotMatch(result.json.message, /private cause/)
+    assert.deepEqual(await readdir(dir), ['keep'])
+  }
+  assert.equal(calls.length, 7)
+})
+
+test('tree deletion fails closed if the registry is missing, idempotent only for a known missing root', async (t) => {
+  const sessionId = 'session-22222222-2222-4222-8222-222222222253'
+  for (const registry of [undefined, { async deleteSession() { throw Object.assign(new Error(), { name: 'WorkspaceUnknownSessionError' }) } }]) {
+    const host = makeHost({ registry, waterfall: async () => [] })
+    t.after(host.unload)
+    const result = await call(host.routes, '/api/session-delete', request('POST', { sessionId, scope: 'conversation-tree' }))
+    assert.equal(result.status, registry ? 404 : 409)
+    assert.equal(result.json.error, registry ? 'not-found' : 'delete-conflict')
+  }
+})
+
+test('version, trace and delete accept only live owner peers', async () => {
   const { routes } = makeHost({ requestRejection: () => 401 })
   const owner = { principal: { kind: 'owner' }, signal: { aborted: false } }
   for (const path of ['/api/session-delete-version', '/api/session-delete-trace', '/api/session-delete']) {
@@ -253,6 +323,20 @@ test('其他错误码的回包不带 paths 字段（issue #983）', async () => 
   assert.equal(res.status, 404)
   assert.equal(res.json.error, 'not-found')
   assert.equal(Object.prototype.hasOwnProperty.call(res.json, 'paths'), false, 'not-found 不得携带 paths')
+})
+
+test('a missing registry root only permits finishing its own earlier quarantine', async (t) => {
+  const sessionId = 'session-22222222-2222-4222-8222-222222222254'
+  const home = process.env.DSH_HOME
+  await makeSession(home, sessionId)
+  await quarantineStoredSession({ home, sessionId })
+  const registry = { async deleteSession() { throw Object.assign(new Error(), { name: 'WorkspaceUnknownSessionError' }) } }
+  const host = makeHost({ registry, waterfall: async () => [] })
+  t.after(host.unload)
+  const send = () => call(host.routes, '/api/session-delete', request('POST', { sessionId, scope: 'conversation-tree' }))
+  assert.equal((await send()).status, 200)
+  assert.deepEqual(await findQuarantinedDirs(sessionsRoot(home), sessionId), [])
+  assert.equal((await send()).status, 404)
 })
 
 test('#1587: POST permanent delete succeeds only after quarantined files are removed', async () => {

@@ -487,6 +487,37 @@ test('claim accepts Android-equivalent /data/user/0 and /data/data workspace pre
   process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-file-open-'))
 })
 
+test('V3 使用主目录查询，忽略历史 path 和次目录，不删除同名工作区，重新装配后重新查询', async (t) => {
+  const previous = process.env.DSH_HOME
+  t.after(() => { process.env.DSH_HOME = previous })
+  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-v3-'))
+  const incoming = join(realpathSync(process.env.DSH_HOME), 'workspaces', 'incoming')
+  const observed = []
+  const registry = {
+    async findByMainDirectory(directory) {
+      observed.push(['lookup', directory])
+      return observed.length === 1
+        ? [{ id: 'a', defaultEnvironmentId: 'first' }, { id: 'b', title: '临时工作区', defaultEnvironmentId: 'second' }]
+        : []
+    },
+    list() { observed.push('list'); return [{ id: 'other', path: incoming, title: '临时工作区' }] },
+    async create(directory, title) { observed.push(['create', directory, title]); return { id: 'c' } },
+    async delete(id) { observed.push(['delete', id]) },
+  }
+  for (let i = 0; i < 2; i++) await boot(makeCtx(undefined, { workspaceRegistry: registry }).ctx)
+  assert.deepEqual(observed, [['lookup', incoming], ['lookup', incoming], ['create', incoming, '临时工作区']])
+})
+
+test('V3 主目录查询失败时不回退到旧清理逻辑', async () => {
+  const observed = []
+  await boot(makeCtx(undefined, { workspaceRegistry: {
+    async findByMainDirectory() { observed.push('lookup'); throw new Error('store unavailable') },
+    list() { observed.push('list'); return [] },
+    async create() { observed.push('create') },
+  } }).ctx)
+  assert.deepEqual(observed, ['lookup'])
+})
+
 test('R2：同目录非 canonical 毒条目自愈删除并重建为 canonical 条目（IX-TW-01）', async () => {
   const realHome = mkdtempSync(join(tmpdir(), 'dsh-real-'))
   const linkHome = join(mkdtempSync(join(tmpdir(), 'dsh-link-')), 'home')

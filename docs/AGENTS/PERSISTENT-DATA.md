@@ -135,6 +135,12 @@ Do not copy raw preference files into ordinary diagnostics or exports: several c
 
 带附件send在提交前同步将捕获ID批从输入rail移交到in-flight，附件registry仍保字节；明确拒绝只向当前可编辑input补缺失ID，避免重复归还/改写后来新附件，不改文字或结构化refs。调用后unknown持续持有确切session/附件所有权与防重发锁，真实结果后若拒绝恢复的rail仍有附件且generation精确，将retain移交keepDraftReference keeper，只有rail空或host/runtime.dispose才释放；incoming retainSession.ready4s超时释放且可下轮重试。consumer admittedEntries/pendingAcks只重试同ticket complete，插件256项completedDraftTickets幂等表是进程内有界缓存。原生PendingOverlayTextSend/requestId同样仅内存，unknown只读state/events证据，不因UI回滚清空；真Service destroy清回调。无RAF附件prompt的fixed UUID在单次发送前生成并随原operation保留，unknown不产生第二UUID/提交；attachmentUiToRestore仅内存sid标记，系统Picker前撤窗保草稿，回执匹配后后台才恢复。新的unknownSendChecks按operation只读核对同request state/events，查询回包type/rpcId/literal ok与requestId正证才结算，carrier gateway/*失联不恢复重发；dispose中止本地查询/恢复监听并释放ref/keeper，不证明Host撤销。visible watchState的stores/marker监听、100ms失效timer只随composer可见存活，hide/suspend/destroy退订；缩略图缓存最多8、并发2和短时dataURL也仅页面内存，最长边256/总长49152，不新文件/prefs。以上不新增耐久outbox，也不宣称页面/进程死亡后可自动恢复或exactly-once。生命周期与拒绝/未知/恢复边界见 [设计§6.5](<docs/overlay-refactor-2026-11/design.md>)，实际崩溃/重启/回执遗失仍须设备验证。
 
+## 环境主目录和会话删除
+
+外部来件用 `workspaceRegistry.findByMainDirectory` 查找默认环境的主目录。插件装配时重新查询，有同名临时工作区时优先复用。没有匹配项时由注册表按规范路径创建。次要资源目录、失效的旧 path 字段和同名工作区都不会触发 V3 记录删除。
+
+永久删除使用 `workspaceRegistry.deleteSession`。必须先确认包含分支对话和子代理的范围，旧待办不能扩展授权。引擎负责存储锁、停止任务、工作区、归档与置顶索引。插件按返回的删除集合清理投影缓存，并保留对所选会话既有隔离件和中断删除的收尾能力。引擎拒绝或报部分失败时，不得改走直接删除目录。隔离仍是独立、可恢复的操作。
+
 ## 原生插件管理的待重启状态
 
 `PluginManagementRepository` 新增 SharedPreferences `plugin_management_pending`。键绑定插件 entryId 与 moduleName，只保存已被运行时确认持久化、但需要重启的期望启用状态；运行时实际状态匹配后移除。实际配置仍由引擎 `pluginManager` 写入原有 profile patch。配置编辑走 `settings/mutate` 与 revision 校验，省略的字段（包括脱敏 secret）保持原值。本改动不迁移或重写用户文件。
