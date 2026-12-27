@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { compareBundles, normalizeAbi } from '../verify-plugin-compat-evidence.mjs'
 import { auditHarnessUpstream } from './audit-harness-upstream.mjs'
 import { readHarnessIdentity } from './harness-identity.mjs'
-import { OLD, NEXT, PLAN, checkDevices, prEvidence } from './check-harness-adoption-code95.mjs'
+import { OLD, NEXT, PLAN, checkDevices, prEvidence } from './harness-adoption-code95.mjs'
 
 const MATRIX = ['x86_64', 'arm64']
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')

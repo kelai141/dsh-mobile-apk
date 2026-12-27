@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { validateBundle } from '../verify-plugin-compat-evidence.mjs'
 import { compareDevicePair } from './check-harness-adoption.mjs'
 import { ABIS, BASE, EVIDENCE, NEXT, OLD, PLAN, apkName, checkDevices, checkProof, checkSource,
-  hash, inputs, metadata, root, verifyBuilds } from './check-harness-adoption-code95.mjs'
+  hash, inputs, metadata, root, verifyBuilds } from './harness-adoption-code95.mjs'
 
 // Re-read each APK locally. The PR verifier checks only the resulting metadata
 // and pins; keep the binaries available for independent replay.

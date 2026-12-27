@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { adoptionCheck, compareDevicePair } from './check-harness-adoption.mjs'
 import { ABIS, BASE, EVIDENCE, NEXT, OLD, PLAN, checkDevices, checkProof, checkSource, cliSources, committedEvidence, enginePatches, hash,
-  metadata, prHead, root, verifyBuilds, versionName } from './check-harness-adoption-code95.mjs'
+  metadata, prHead, root, verifyBuilds, versionName } from './harness-adoption-code95.mjs'
 import { sanitizeDevice } from './check-harness-adoption-collect.mjs'
 
 const read = file => readFileSync(join(root, file))
