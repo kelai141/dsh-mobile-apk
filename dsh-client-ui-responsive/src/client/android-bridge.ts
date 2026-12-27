@@ -208,9 +208,6 @@ export interface AndroidShellBridge {
   /** 0.14.0 设置页「手机控制」：虚拟屏分辨率档位（0.5 / 0.75 / 1.0）。 */
   getVdisplayScale?: () => number
   setVdisplayScale?: (value: number) => number
-  /** 0.14.0 设置页「手机控制」：app 退后台自动浮窗开关。 */
-  getVdisplayFloatEnabled?: () => boolean
-  setVdisplayFloatEnabled?: (enable: boolean) => boolean
   /** 0.14.0 设置页「手机控制」：强制销毁全部虚拟屏（三连点确认后调用）。 */
   forceDestroyVdisplay?: () => string
   /** 0.14.1 块J FIX-4：通知设置读回（JSON：suppressForeground / suppressForegroundDefault / categories）。

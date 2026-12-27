@@ -1,6 +1,7 @@
 # Cordis 与 Android 原生服务的边界
 
-基线：Harness `0.2.2-rc.3`，提交 `38a6a5c965aa99ab525161efb7cc5cf1fe62fced`。
+基线为 Harness `0.4.0-rc.1`（`a27af8b2726eccfcbdbffc1c79b5100248bb81bc`）。
+Cordis 4.3.0 的关联服务键使用冒号，例如 `std:timer`。事件监听器的第三个参数使用选项对象。
 本说明记录迁移边界与验收口径。当前没有替换 Cordis，也没有启用新的跨进程服务。
 
 Cordis 的 `Context` 用 Proxy、原型链和 Symbol 表达隔离与继承；`provide` 的对象由当前

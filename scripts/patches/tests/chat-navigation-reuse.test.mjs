@@ -22,7 +22,7 @@ function mount(bundle) {
   const Builder = runInNewContext(
     part('const DEPTH=', 'function markdownLabels(') +
     part('function locationCoordinates(', 'function chatNode(') +
-    part('function isSettledTool(', 'const chatViewDefinition=') +
+    part('function isVisibleChatNode(', 'const chatViewDefinition=') +
     'ChatSnapshotBuilder', {
       _deepseek_ai_dsh_client_store: { notifySubscribers(listeners) { for (const listener of listeners) listener() } },
     })

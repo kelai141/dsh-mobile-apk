@@ -28,7 +28,14 @@ function hostProbe(src, env, records = rows, dshMobileRealpathSync = realpathSyn
     ? slice(src, 'function dshMobileIsIncomingWorkspace(', 'function workspaceView(') : ''
   const views = slice(src, 'function workspaceView(', '/** Owns Workspace domain observation')
   const del = slice(src, '\n\tdelete(request) {', '\n\t/**')
-  const regs = new Map(records.map(r => [r.id, r])), touched = []
+  // Workspace records no longer own paths. Keep the environment independently mutable.
+  const directories = new Map(records.map(r => ['env-' + r.id, r.path]))
+  const entity = ({ path, ...row }) => ({ ...row, defaultEnvironmentId: 'env-' + row.id })
+  const environments = {
+    mainDirectory: id => { assert.ok(directories.has(id)); return directories.get(id) },
+    require: () => ({ updatedAt: '2026-01-01T00:00:00Z' }),
+  }
+  const regs = new Map(records.map(r => [r.id, entity(r)])), touched = []
   const identity = x => x
   const notFound = id => new Error('workspace not found: ' + id)
   const api = runInNewContext(helper + views + '\n({ view: workspaceView, changed: changedWorkspaceView, cmd: {' + del + '}})', {
@@ -36,10 +43,14 @@ function hostProbe(src, env, records = rows, dshMobileRealpathSync = realpathSyn
     RemoteError: class extends Error { constructor(code, msg) { super(msg); this.code = code } },
     workspaceNotFound: notFound,
   })
-  api.cmd.ctx = { workspaceRegistry: { delete: id => { touched.push(id); return regs.delete(id) } } }
+  api.cmd.ctx = { workspaceRegistry: { environments, delete: id => { touched.push(id); return regs.delete(id) } } }
   api.cmd.enqueue = fn => Promise.resolve().then(fn)
   api.cmd.requireWorkspace = id => { if (!regs.has(id)) throw notFound(id); return regs.get(id) }
-  return { ...api, regs, touched }
+  return {
+    cmd: api.cmd, regs, touched, directories,
+    view: row => api.view(entity(row), environments),
+    changed: (id, row) => api.changed(id, entity(row), environments),
+  }
 }
 
 function provider(src, views, allowed) {
@@ -76,6 +87,15 @@ test('canonical identity survives rename, initial listing and incremental refres
   assert.equal((await api.cmd.delete({ workspaceId: 'ordinary' })).deleted, true)
   assert.deepEqual(api.touched, ['ordinary'])
   await assert.rejects(api.cmd.delete({ workspaceId: 'missing' }), /not found/)
+})
+
+test('serialized delete rechecks the current environment instead of trusting a stale projection', async () => {
+  const api = hostProbe(host.apply(hostSrc), { DSH_MOBILE_INCOMING_WORKSPACE: incoming })
+  assert.equal(api.view(rows[1]).dshMobileKeepWorkspace, undefined)
+  api.directories.set('env-ordinary', incoming)
+  assert.equal(api.changed('ordinary', rows[1]).dshMobileKeepWorkspace, true)
+  await assert.rejects(api.cmd.delete({ workspaceId: 'ordinary' }), e => e.code === 'gateway/bad-request')
+  assert.deepEqual(api.touched, [])
 })
 
 test('legacy private path aliases retain their workspace and sessions; unrelated directories do not', { skip: process.platform === 'win32' }, async t => {
@@ -186,7 +206,7 @@ test('ordinary hosts without the Android folder identity keep their upstream beh
 })
 
 test('patches apply exactly once and fail closed on upstream drift', () => {
-  for (const [p, s, anchor] of [[host, hostSrc, 'path: record.path,'], [menu, uiSrc, 'id:`workspace.delete`,target:`workspace`']]) {
+  for (const [p, s, anchor] of [[host, hostSrc, 'path: environments.mainDirectory(record.defaultEnvironmentId),'], [menu, uiSrc, 'id:`workspace.delete`,target:`workspace`']]) {
     assert.equal(p.check(s), false)
     const out = p.apply(s)
     assert.ok(p.check(out))

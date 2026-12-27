@@ -1,0 +1,72 @@
+{
+  "name": "@deepseek-ai/dsh-message-quotes",
+  "description": "Selected-text quotation and Markdown blockquote presentation",
+  "version": "0.4.0-rc.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
+    "directory": "packages/session/message-quotes"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./src/*": "./src/*",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    }
+  },
+  "files": [
+    "locale/*.json",
+    "lib/index.js",
+    "lib/client.js",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.3.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-brand": "0.4.0-rc.1",
+    "@deepseek-ai/cordis": "~4.3.0",
+    "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-locale": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-chat": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.4.0-rc.1",
+    "react": "^19.3.1",
+    "@deepseek-ai/dsh-client-test-runtime": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.4.0-rc.1"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ],
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "bundle": "tsdown",
+    "watch": "tsdown --watch"
+  }
+}

@@ -42,6 +42,7 @@ jobs:
           java-version: '17'
       - name: Verify pinned source replacement before the expensive build
         run: |
+          node scripts/source-build/check-build-pin.mjs
           python3 -m unittest discover -s scripts/source-build -p 'test_*.py' -v
           node --test scripts/source-build/*.test.mjs scripts/check-apk-signatures.test.mjs scripts/resolve-version-suffix.test.mjs
           node scripts/source-build/check-package-lock-roots.mjs
@@ -130,7 +131,6 @@ jobs:
           set -euo pipefail
           mkdir -p .deploy-tmp
           # 已存在则复用：CI 每轮全新目录，本地复跑却会撞 `destination path already exists`。
-          # 下面几条 fetch/checkout 本身幂等，只有 clone 不是，故只守这一条。
           if [ ! -d .deploy-tmp/deepseek-harness/.git ]; then
             git clone --filter=blob:none --no-checkout --depth=1 https://github.com/deepseek-ai/deepseek-harness.git .deploy-tmp/deepseek-harness
           fi
@@ -142,11 +142,12 @@ jobs:
           # A previous interrupted build may have modified tracked inputs before this checkout.
           # Reset only this dedicated source checkout; preserve ignored dependency caches.
           test "$(realpath .deploy-tmp/deepseek-harness)" = "$(realpath .)/.deploy-tmp/deepseek-harness"
-          git -C .deploy-tmp/deepseek-harness checkout -- .
+          # A fresh --no-checkout clone has no index. Populate or reset it from the pinned commit.
+          git -C .deploy-tmp/deepseek-harness checkout --detach --force "$COMMIT"
           git -C .deploy-tmp/deepseek-harness clean -fdq
-          git -C .deploy-tmp/deepseek-harness checkout --detach "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness rev-parse HEAD)" = "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness describe --tags --always)" = "dsh-v$TAG"
+          node scripts/source-build/check-build-pin.mjs --upstream .deploy-tmp/deepseek-harness
           # 合同的工作树字段只决定「按哪条路径读这棵树」，不规定它必须叫 deepseek-harness。
           # 它是仓库文件，按不可信输入校验：拒绝 Windows 绝对路径与盘符、反斜杠、空段、
           # 点段（. 与 ..）、控制字符；必须落在 .deploy-tmp/ 下。
@@ -268,48 +269,13 @@ jobs:
           done
           test -n "$deployment_pnpm"
           printf '%s\n' "$deployment_pnpm" >> "$GITHUB_WORKSPACE/.deploy-tmp/source-build/package-manager-versions.txt"
-          root_manifest="package.json"
-          root_manifest_backup="$GITHUB_WORKSPACE/.deploy-tmp/source-build/harness-root-package.json.original"
-          cp "$root_manifest" "$root_manifest_backup"
-          node <<'NODE'
-          const crypto = require('node:crypto')
-          const fs = require('node:fs')
-          const path = 'package.json'
-          const reportPath = `${process.env.GITHUB_WORKSPACE}/.deploy-tmp/source-build/harness-build-script-exclusion.json`
-          const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex')
-          const original = fs.readFileSync(path, 'utf8')
-          // Official Harness appends the Electron desktop bundle to build:lib:host. This
-          // source audit builds an Android APK: @deepseek-ai/dsh-desktop is private,
-          // absent from the engine overlay, and outside the apps/cli production
-          // deploy closure, while the recursive bundle pass below already bundles
-          // every workspace package. Removing the clause restores the 0.1.5-rc.1
-          // build shape. The clause is dropped for the build only and the root manifest is
-          // restored before anything is packed, so every packed manifest stays
-          // exactly as the pinned release ships it.
-          const clause = ' && pnpm --filter @deepseek-ai/dsh-desktop run bundle'
-          const occurrences = original.split(clause).length - 1
-          if (occurrences !== 1) {
-            throw new Error(`expected exactly one desktop bundle clause in the pinned root manifest, found ${occurrences}`)
-          }
-          const temporary = original.replace(clause, '')
-          fs.writeFileSync(path, temporary)
-          const report = {
-            file: 'package.json',
-            field: 'scripts.build:lib:host',
-            originalValue: JSON.parse(original).scripts['build:lib:host'],
-            temporaryValue: JSON.parse(temporary).scripts['build:lib:host'],
-            originalManifestSha256: sha256(original),
-            temporaryManifestSha256: sha256(temporary),
-            restoredAfterBuild: true,
-            reason: 'The pinned Harness release builds the Electron desktop app from build:lib:host. The source audit produces an Android APK, where @deepseek-ai/dsh-desktop is private, absent from the engine overlay and outside the apps/cli production deploy closure; the recursive bundle pass already covers every workspace package.',
-          }
-          fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n')
-          console.log(`harness desktop bundle excluded for the source build: ${report.originalValue.length} -> ${report.temporaryValue.length} chars`)
-          NODE
+          # 0.4 的构建入口由 scripts/build.ts 调度。完整保留上游类型检查、
+          # Host/Client 构建与 Web 打包，避免改写已不参与调度的 build:lib:host。
+          node "$GITHUB_WORKSPACE/scripts/source-build/check-build-pin.mjs" --upstream "$PWD"
+          build_inputs="$GITHUB_WORKSPACE/.deploy-tmp/source-build/harness-build-inputs.sha256"
+          sha256sum package.json pnpm-lock.yaml scripts/build.ts scripts/compile-referenced-projects.ts > "$build_inputs"
           corepack pnpm run build
-          cp "$root_manifest_backup" "$root_manifest"
-          corepack pnpm --recursive --if-present run bundle
-          corepack pnpm run build:web
+          sha256sum --check --strict "$build_inputs"
           # Audit all overlay-pinned vendor source bytes at the official target.
           # No source replacement or second compilation of older packages occurs.
           python3 "$GITHUB_WORKSPACE/scripts/source-build/prepare-harness-vendor-overrides.py" \
@@ -400,10 +366,12 @@ jobs:
             .deploy-tmp/deepseek-harness \
             .deploy-tmp/engine-deploy \
             .deploy-tmp/source-build/harness-web-preview-exclusion.json
+          node scripts/source-build/check-build-pin.mjs
           cp scripts/snapshot-config/engine-overlay.json .deploy-tmp/source-build/engine-overlay.original.json
+          cp scripts/snapshot-config/engine-overlay.json .deploy-tmp/source-build/effective-engine-overlay.json
           node <<'NODE'
           const fs = require('node:fs')
-          const path = 'scripts/snapshot-config/engine-overlay.json'
+          const path = '.deploy-tmp/source-build/effective-engine-overlay.json'
           const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
           const baseHash = require('node:crypto').createHash('sha256').update(fs.readFileSync(path)).digest('hex')
           const sourceOnlyVendorTop = { 'partial-json': '0.1.7' }
@@ -434,7 +402,7 @@ jobs:
             .deploy-tmp/source-build/first-party-deploy-injection.json
           node <<'NODE'
           const fs = require('node:fs')
-          const path = 'scripts/snapshot-config/engine-overlay.json'
+          const path = '.deploy-tmp/source-build/effective-engine-overlay.json'
           const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
           const injection = JSON.parse(fs.readFileSync('.deploy-tmp/source-build/first-party-deploy-injection.json', 'utf8'))
           const runtimeClosure = JSON.parse(fs.readFileSync('.deploy-tmp/source-build/pnpm-deploy-runtime-closure.json', 'utf8'))
@@ -454,7 +422,6 @@ jobs:
             firstPartyOverlayReason: 'The source-built package tarballs are injected into the physical targets of the pnpm deploy package links before bootstrap packaging. This supplies built lib files while preserving each package symlink and its sibling virtual-store dependency links; the snapshot builder skips re-extracting these packages.',
             exportedFirstPartyTarballs: 'Built from the pinned source, hashed in source-build-manifest.json, and injected into the pnpm deploy tree before that tree is copied into the APK runtime.',
           }, null, 2) + '\n')
-          fs.writeFileSync('.deploy-tmp/source-build/effective-engine-overlay.json', JSON.stringify(manifest, null, 2) + '\n')
           NODE
 
       - name: Authenticate official Termux bootstrap and extract signing keys
@@ -569,7 +536,7 @@ jobs:
           node -e 'const fs=require("fs"); const p="scripts/snapshot-config/preinstall.json"; const x=JSON.parse(fs.readFileSync(p,"utf8")); if (!x.targets.includes("nodejs-lts")) x.targets.push("nodejs-lts"); x.requiredTargets=["nodejs-lts"]; fs.writeFileSync(p,JSON.stringify(x,null,2)+"\n")'
           node <<'NODE'
           const fs = require('fs')
-          const path = 'scripts/snapshot-config/engine-overlay.json'
+          const path = '.deploy-tmp/source-build/effective-engine-overlay.json'
           const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
           const omitted = manifest.keepUnpublished ?? []
           manifest.keepUnpublished = []
@@ -579,7 +546,6 @@ jobs:
           policy.omittedLegacyKeepUnpublished = omitted
           policy.omittedLegacyKeepUnpublishedReason = 'These packages are absent from the pinned Harness source commit and are unmounted legacy residue inherited only from the old LFS runtime base.'
           fs.writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n')
-          fs.writeFileSync('.deploy-tmp/source-build/effective-engine-overlay.json', JSON.stringify(manifest, null, 2) + '\n')
           NODE
 
       - name: Verify signed Termux repository and stage pinned packages
@@ -662,7 +628,15 @@ jobs:
           set -euo pipefail
           original=".deploy-tmp/source-build/preinstall.original.json"
           test -f "$original"
-          restore_config() { cp "$original" scripts/snapshot-config/preinstall.json; }
+          overlay=scripts/snapshot-config/engine-overlay.json
+          full=.deploy-tmp/source-build/engine-overlay.original.json
+          effective=.deploy-tmp/source-build/effective-engine-overlay.json
+          cmp "$overlay" "$full"
+          node scripts/source-build/check-build-pin.mjs
+          restore_config() {
+            cp "$original" scripts/snapshot-config/preinstall.json
+            cp "$full" "$overlay"
+          }
           server_pid=""
           cleanup() {
             restore_config
@@ -679,8 +653,16 @@ jobs:
             sleep 1
           done
           curl --silent --fail http://127.0.0.1:8787/dists/stable/main/binary-aarch64/Packages.gz >/dev/null
+          # Only the snapshot builder may see the reduced list. Source packages
+          # have already been injected into its pnpm tree and must not be replaced.
+          node scripts/source-build/restore-overlay-pins.mjs "$effective" \
+            .deploy-tmp/source-build/source-build-policy.json "$full" --check
+          cp "$effective" "$overlay"
           if node scripts/build-snapshot-013.mjs arm64; then
-            :
+            node scripts/source-build/restore-overlay-pins.mjs "$overlay" \
+              .deploy-tmp/source-build/source-build-policy.json "$full"
+            cmp "$overlay" "$full"
+            node scripts/source-build/check-build-pin.mjs
           else
             node <<'NODE'
           const fs = require('node:fs')
@@ -733,6 +715,7 @@ jobs:
               | xz -T8 -6 > "$snapshot_repacked"
           )
           mv "$snapshot_repacked" "$snapshot_archive"
+          python3 scripts/source-build/check-snapshot-pin.py --abi arm64 --snapshot "$snapshot_archive"
           sha256sum "$snapshot_archive" | cut -d' ' -f1 > .deploy-tmp/snapshot-013/arm64/snapshot.sha256
           node scripts/source-build/check-dsh-runtime-dependencies.mjs \
             .deploy-tmp/snapshot-013/arm64/stage/root/usr/lib/node_modules/@deepseek-ai/dsh \
@@ -769,14 +752,20 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
 
+      - name: Verify pinned Bionilux release manifest and loaders
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/source-build/prepare-bionilux.mjs --github-env
+
       - name: Build ARM64 APK
         shell: bash
         run: |
           set -euo pipefail
+          cmp scripts/snapshot-config/engine-overlay.json .deploy-tmp/source-build/engine-overlay.original.json
+          node scripts/source-build/check-build-pin.mjs
           overlay_gate_backup=.deploy-tmp/source-build/check-engine-overlay.original.mjs
           cp scripts/check-engine-overlay.mjs "$overlay_gate_backup"
           restore_overlay() {
-            cp .deploy-tmp/source-build/engine-overlay.original.json scripts/snapshot-config/engine-overlay.json
             cp "$overlay_gate_backup" scripts/check-engine-overlay.mjs
           }
           trap restore_overlay EXIT
@@ -797,9 +786,6 @@ jobs:
           }
           fs.writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n')
           NODE
-          node scripts/source-build/restore-overlay-pins.mjs \
-            scripts/snapshot-config/engine-overlay.json \
-            .deploy-tmp/source-build/source-build-policy.json
           cp scripts/source-build/check-dsh-source-snapshot-gate.mjs scripts/check-engine-overlay.mjs
           node scripts/build-apk.mjs --abi arm64 --suffix -source
           echo "构建步骤退出，记录产物来源；上传前统一验证三签与证书"
@@ -869,7 +855,10 @@ jobs:
           mapfile -t apks < <(find out -type f -name '*.apk' | sort)
           [ "${#apks[@]}" -gt 0 ] || { echo "::error::source build has no final APKs"; exit 1; }
           args=()
-          for apk in "${apks[@]}"; do args+=(--apk "$apk"); done
+          for apk in "${apks[@]}"; do
+            python3 scripts/source-build/check-snapshot-pin.py --abi arm64 --apk "$apk"
+            args+=(--apk "$apk")
+          done
           # keystore 凭据必须显式声明（issue #1031）：门禁不再回落到 androiddebugkey/android。
           node scripts/check-apk-signatures.mjs "${args[@]}" --apksigner "$(cat .deploy-tmp/source-build/apksigner-path.txt)" \
             --keystore keystore/debug.keystore --keystore-alias androiddebugkey --keystore-pass android
@@ -914,8 +903,7 @@ jobs:
             .deploy-tmp/source-build/harness-vendor-overrides.json
             .deploy-tmp/source-build/harness-vendor-lock-reconciliation.json
             .deploy-tmp/source-build/harness-pnpm-lock.original.yaml
-            .deploy-tmp/source-build/harness-build-script-exclusion.json
-            .deploy-tmp/source-build/harness-root-package.json.original
+            .deploy-tmp/source-build/harness-build-inputs.sha256
             .deploy-tmp/source-build/android-build-inputs-sha256.txt
             .deploy-tmp/source-build/gradle-artifacts-sha256.txt
             .deploy-tmp/source-build/signing-certificate-sha256.txt

@@ -79,7 +79,7 @@ internal class NativeControlDispatcher(
     val op = request.optString("operation")
     if (managed && execute && (bound || !independentOp(op)) &&
       (!bound || revision == null || request.optString("cuaReader") !in setOf("a11y", "shizuku") ||
-        !request.has("generation") || !managedArguments(op, request.optJSONObject("args")))) return unavailable("no")
+        !request.has("generation") || !managedArguments(op, screen, request.optJSONObject("args")))) return unavailable("no")
     if (!current()) return unavailable("no")
     val response = when (request.getString("method")) {
       "cuaStatus" -> cuaStatus?.invoke()?.response() ?: error("cua-unmanaged", "no")
@@ -128,13 +128,25 @@ internal class NativeControlDispatcher(
 
   // Only the four explicit operations emitted by the official Android provider.
   // A valid reader/lease cannot promote a node edit to point or focused input.
-  private fun managedArguments(operation: String, args: JSONObject?): Boolean {
-    val ref = args?.opt("ref") as? String
+  private fun managedArguments(operation: String, screen: String, args: JSONObject?): Boolean {
+    if (args == null) return operation == "snapshot"
+    fun coord(name: String) = (args.opt(name) as? Int)?.let { it >= 0 } == true
+    fun point() = coord("x") && coord("y")
+    val ref = args.opt("ref") as? String
+    fun launcher() = (args.opt("pkg") as? String)?.let { NativeShizukuMotion.validPackage(it) } == true
     return when (operation) {
-      "snapshot" -> args == null || args.length() == 0
-      "screenshot" -> args?.length() == 1 && args.opt("format") == "png"
-      "click" -> !ref.isNullOrEmpty() && args?.length() == 1
-      "setText" -> !ref.isNullOrEmpty() && args?.length() == 3 && args.opt("text") is String && args.opt("clear") == true
+      "snapshot" -> args.length() == 0
+      "screenshot" -> args.length() == 1 && args.opt("format") == "png"
+      "click", "longClick" -> !ref.isNullOrEmpty() && args.length() == 1 || args.length() == 2 && point()
+      "swipe" -> args.length() == 5 && listOf("x1","y1","x2","y2").all(::coord) && args.opt("durationMs") == 300
+      "scroll" -> args.length() == 4 && point() && args.optString("direction") in setOf("up","down","left","right") &&
+        (args.opt("fraction") as? Number)?.toDouble()?.let { it in 0.1..1.0 } == true
+      "global" -> screen == ScreenTargets.REAL && args.length() == 1 && args.optString("action") in setOf("back","home","recents")
+      "keyEvent" -> screen == ScreenTargets.VIRTUAL && args.length() == 1 && args.opt("key") == "back"
+      "launchApp" -> screen == ScreenTargets.REAL && args.length() == 1 && launcher()
+      "vdLaunchApp" -> screen == ScreenTargets.VIRTUAL && args.length() == 2 && launcher() &&
+        (args.opt("session") as? String)?.isNotBlank() == true
+      "setText" -> !ref.isNullOrEmpty() && args.length() == 3 && args.opt("text") is String && args.opt("clear") == true
       else -> false
     }
   }
@@ -144,6 +156,7 @@ internal class NativeControlDispatcher(
   private class ManagedTarget(request: JSONObject, private val displayId: Int) {
     val screen = request.getString("screenId")
     val operation = request.getString("operation")
+    private val nodeAction = request.optJSONObject("args")?.has("ref") == true
     val generation = request.getString("generation")
     val epoch = request.getString("epoch")
     fun matches(plan: JSONObject, requireNode: Boolean): Boolean =
@@ -151,7 +164,7 @@ internal class NativeControlDispatcher(
         (screen == ScreenTargets.REAL && displayId == ScreenTargets.REAL_DISPLAY_ID ||
           screen == ScreenTargets.VIRTUAL && displayId > 0) &&
         plan.opt("operation") == operation && plan.opt("generation") == generation && plan.opt("epoch") == epoch &&
-        (!requireNode || operation != "click" && operation != "setText" || plan.optJSONObject("nodeTarget") != null)
+        (!requireNode || nodeAction == (plan.optJSONObject("nodeTarget") != null))
   }
 
   private fun execute(request: JSONObject, cancellation: NativeControlSocketServer.Cancellation): JSONObject {

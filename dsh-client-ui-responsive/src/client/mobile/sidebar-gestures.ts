@@ -169,6 +169,7 @@ export interface SidebarGestureActions {
    * 平滑收敛到最终态，否则会出现「先弹回 0 再展开」的跳动。
    */
   endPreview?(): void
+  dialogs?(): Iterable<Element>
 }
 
 type GestureAction = 'open-left' | 'return' | 'open-right' | 'close-right'
@@ -181,12 +182,7 @@ interface StartPoint {
   /** 该动作的基准长度（见 panelWidth），除零保护在 progressFor。 */
   width: number
   /**
-   * 最近两次位移采样（第一条是 touchstart 的位置），最多保留两条。
-   *
-   * 甩动速度取**最后两条采样之间**的瞬时速度，不能拿「最后一次采样 → 抬手位置」来算：
-   * touchend 的 clientX 在真实内核里通常与最后一次 touchmove 完全相同（手指在两次事件之间
-   * 并没有移动），那样算出来的位移恒为 0，甩动通道永远不会命中。同理也不能用整段手势的
-   * 平均速度 —— 慢拖一大段再停住松手会被平均成一个不小的值，反而误判成甩动。
+   * 最近 80 ms 的横向采样，抬手时按有符号速度识别甩动和反向撤回。
    */
   samples: { x: number; t: number }[]
 }
@@ -218,17 +214,23 @@ export function setSidebarSwipeEnabled(side: SidebarGestureSide, enabled: boolea
   }
 }
 
-function editableOrInteractive(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return true
-  if (target.closest(INTERACTIVE) !== null) return true
+function hasTextSelection(): boolean {
   const selection = window.getSelection()
   return selection !== null && !selection.isCollapsed
 }
 
-function horizontalScroller(target: EventTarget | null): boolean {
+function editableOrInteractive(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return true
+  if (target.closest(INTERACTIVE) !== null) return true
+  return hasTextSelection()
+}
+
+function horizontalScroller(target: EventTarget | null, checked: WeakSet<Node>): boolean {
   if (!(target instanceof Element)) return false
   for (let node: Element | null = target; node !== null; node = node.parentElement) {
     if (node === document.body || node === document.documentElement) continue
+    if (node.hasAttribute(HORIZONTAL_SCROLL_ATTR)) return true
+    if (checked.has(node)) continue
     const overflowX = getComputedStyle(node).overflowX
     if ((overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay')
       && node.scrollWidth > node.clientWidth + 2) return true
@@ -251,8 +253,9 @@ function clamp01(value: number): number {
  *
  * @returns true = 有模态面挡着，本模块不得认领手势。
  */
-function modalSurfaceOpen(): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>(MODAL_SURFACE_SELECTOR)) {
+function modalSurfaceOpen(dialogs: Iterable<Element> = document.querySelectorAll(MODAL_SURFACE_SELECTOR)): boolean {
+  for (const dialog of dialogs) {
+    if (!dialog.matches(MODAL_SURFACE_SELECTOR)) continue
     if (dialog.hasAttribute('data-dsh-settings-dialog')) continue
     // 侧栏自己的根（抽屉 / 右栏）不是"挡在页面前的模态面"，它正是手势要操作的对象。
     if (dialog.closest(PANEL_ROOT_SELECTOR) !== null) continue
@@ -302,6 +305,7 @@ export class MobileSidebarGestures {
   private opened: GestureAction | null = null
   private suppressClickTimer: number | null = null
   private readonly horizontalScrollers = new Set<HTMLElement>()
+  private checked = new WeakSet<Node>()
   private readonly pendingSurfaceNodes = new Set<HTMLElement>()
   private surfaceObserver: MutationObserver | null = null
   private surfaceTimer: number | undefined
@@ -321,6 +325,7 @@ export class MobileSidebarGestures {
       // Collect candidates only. Dimension and computed-style reads happen later,
       // after the gesture, and only for the changed subtree/element.
       let changed = false
+      const styled = new Set<HTMLElement>()
       for (const record of records) {
         if (record.type === 'childList') {
           if (!(record.target instanceof Element) || record.target.closest('[data-dsh-frame]') === null) continue
@@ -328,14 +333,24 @@ export class MobileSidebarGestures {
           for (const node of record.addedNodes) changed = this.queueSurfaceSubtree(node) || changed
           continue
         }
-        if (!(record.target instanceof HTMLElement) || record.target.closest('[data-dsh-frame]') === null) continue
+        if (!(record.target instanceof HTMLElement) || record.target.closest('[data-dsh-frame]') === null ||
+            record.target.closest('[data-dsh-chat-track]')) continue
         if (record.attributeName === 'class') {
+          // Opening a drawer changes layout chrome classes. The phone grid stays fixed,
+          // so the mounted chat subtree does not need a full overflow walk.
+          if (record.target.matches('[data-dsh-frame], [data-dsh-frame] > [class*="centerCol"]')) continue
           if (!this.pendingSurfaceNodes.has(record.target)) {
             changed = this.queueSurfaceSubtree(record.target) || changed
           }
-        } else if (record.attributeName === 'style'
-          && this.layoutStyle(record.oldValue ?? '') !== this.layoutStyle(record.target.getAttribute('style') ?? '')) {
-          changed = this.queueSurfaceSubtree(record.target) || changed
+        } else if (record.attributeName === 'style' && !styled.has(record.target)) {
+          // Compare the first old value with the final style once per batch.
+          // flow-motion writes height, margin, opacity and translate together.
+          styled.add(record.target)
+          if (record.target.matches('[data-chat-turn-spacer], [data-dsh-frame], [data-dsh-frame] > [class*="centerCol"]')) continue
+          const flowRow = record.target.matches('[data-chat-flow-key], [data-submission-echo], [data-pending-steering]')
+          if (this.layoutStyle(record.oldValue ?? '', flowRow) !== this.layoutStyle(record.target.getAttribute('style') ?? '', flowRow)) {
+            changed = this.queueSurfaceSubtree(record.target) || changed
+          }
         }
       }
       if (changed && this.start === null) this.queueSurfaceRefresh(false)
@@ -384,14 +399,18 @@ export class MobileSidebarGestures {
   private readonly onTouchStart = (event: TouchEvent): void => {
     // 任何新触点先终结上一条拖动：多指加入不能留下半个开着的抽屉，也不能让
     // DRAWER_DRAGGING_ATTR 跨手势残留（残留的代价是抽屉永久失去过渡动画）。
+    // A new finger cannot be the synthesized click of the preceding drag.
+    this.suppressClick = false
+    if (this.suppressClickTimer !== null) window.clearTimeout(this.suppressClickTimer)
+    this.suppressClickTimer = null
     this.abandon()
     this.start = null
     if (!this.actions.mobileForm() || event.touches.length !== 1
-      || editableOrInteractive(event.target) || horizontalScroller(event.target)
+      || editableOrInteractive(event.target) || horizontalScroller(event.target, this.checked)
       || (event.target instanceof Element && event.target.closest('[data-dsh-bubble-nav]') !== null)
       // 互斥：sidebar-reorder 正在做长按拖动重排时不认领本次手势，重排拖动期间抽屉绝不能开合。
       || document.documentElement.hasAttribute(REORDER_ATTR)
-      || modalSurfaceOpen()) return
+      || modalSurfaceOpen(this.actions.dialogs?.())) return
 
     const width = document.documentElement.clientWidth || window.innerWidth
     const touch = event.touches[0]
@@ -441,13 +460,16 @@ export class MobileSidebarGestures {
     // 速度采样：每条 touchmove 都记，且在任何门禁之前 —— 甩动常常在刚过死区那一刻就抬手，
     // 若只记"已确认横向"之后的样本，短甩会因为采样太少而算不出速度。
     start.samples.push({ x: touch.clientX, t: event.timeStamp })
-    if (start.samples.length > 2) start.samples.shift()
-    if (window.getSelection() !== null && !window.getSelection()!.isCollapsed) {
+    while (start.samples.length > 2 && (start.samples.length > 8 ||
+      event.timeStamp - start.samples[0]!.t > 80)) start.samples.shift()
+    if (hasTextSelection()) {
       this.abandon()
       this.start = null
       return
     }
-    if (Math.abs(dx) < START_SLOP_PX || Math.abs(dx) <= Math.abs(dy) * HORIZONTAL_RATIO) {
+    // A small diagonal wobble after horizontal capture must not remount both panels.
+    const ratio = this.dragging ? 0.72 : HORIZONTAL_RATIO
+    if (Math.abs(dx) < START_SLOP_PX || Math.abs(dx) <= Math.abs(dy) * ratio) {
       // 已经跟手拖动过、但这次位移不再像横向手势（中途转成纵向滚动）：立刻回退复位。
       // 不复位的话抽屉会停在半开处，而原生滚动已经在动了。
       if (Math.abs(dy) >= START_SLOP_PX && Math.abs(dx) <= Math.abs(dy) * HORIZONTAL_RATIO) {
@@ -522,8 +544,9 @@ export class MobileSidebarGestures {
     const dx = touch.clientX - start.x
     const dy = touch.clientY - start.y
     const action = start.action
-    if (action === null) {
-      // 没确认过动作 = 没提前提交过任何状态；仍要撤掉可能存在的预览。
+    // A selection can appear after the last move. Roll the preview back
+    // before settling the swipe or suppressing the next quote-button click.
+    if (action === null || hasTextSelection()) {
       this.abandon()
       return
     }
@@ -536,10 +559,11 @@ export class MobileSidebarGestures {
     //
     // 判定用**抬手前那一瞬**的速度（start.last，在 touchmove 里采样）：慢拖一大段再停住
     // 时速度接近 0，不会误判成甩动；只有真正快速松手才命中。
+    if (start.samples[start.samples.length - 1]?.x !== touch.clientX) start.samples.push({ x: touch.clientX, t: event.timeStamp })
     const fling = this.flingVelocity(start, event.timeStamp)
     const flung = fling >= FLING_VELOCITY_PX_PER_MS && Math.abs(dx) >= FLING_MIN_PX
     // 距离闸门对甩动放行，其余仍要求 SWIPE_PX：斜向手势只看横向分量（1.0 倍）。
-    if (Math.abs(dx) <= Math.abs(dy) * HORIZONTAL_RATIO || (!flung && Math.abs(dx) < SWIPE_PX)) {
+    if (Math.abs(dx) <= Math.abs(dy) * (this.dragging ? 0.72 : HORIZONTAL_RATIO) || (!flung && Math.abs(dx) < SWIPE_PX)) {
       this.abandon()
       return
     }
@@ -578,8 +602,9 @@ export class MobileSidebarGestures {
     //   「要拖很久才动」的那一段。
     // 都不成立（未达 SWIPE_PX、回退、拖过头）一律回退到起始态。
     const progress = progressFor(action, dx, start.width)
-    const distanceSettled = action === 'open-left' || action === 'open-right' ? progress >= 0.5 : progress <= 0.5
-    if (flung || distanceSettled) {
+    const travelled = action === 'open-left' || action === 'open-right' ? progress : 1 - progress
+    const distanceSettled = travelled >= 0.5 || Math.abs(dx) >= 120
+    if (flung || (distanceSettled && fling > -FLING_VELOCITY_PX_PER_MS)) {
       // Closing may restore editor focus as the conversation becomes active. Arm before
       // the layout action so even synchronous focus is caught. Keep an open IME usable.
       if ((action === 'return' || action === 'close-right') && imeInsetPx() === 0) {
@@ -617,6 +642,7 @@ export class MobileSidebarGestures {
       this.surfaceRefreshFull = false
       if (full) {
         this.scan = null
+        this.checked = new WeakSet()
         this.roots.length = 0
         this.pendingSurfaceNodes.clear()
         for (const frame of document.querySelectorAll<HTMLElement>('[data-dsh-frame]')) this.queueSurfaceSubtree(frame)
@@ -627,15 +653,21 @@ export class MobileSidebarGestures {
 
   private readonly onSurfaceLoad = (event: Event): void => {
     if (!(event.target instanceof HTMLElement)) return
-    const parent = event.target.closest<HTMLElement>('[data-chat-flow-key], [data-dsh-frame]')
-    if (parent && this.queueSurfaceSubtree(parent)) this.queueSurfaceRefresh(false)
+    const parent = event.target.closest<HTMLElement>('[data-chat-flow-key], [data-dsh-horizontal-scroll]') ?? event.target.parentElement
+    if (parent && !parent.hasAttribute('data-dsh-frame') && this.queueSurfaceSubtree(parent)) this.queueSurfaceRefresh(false)
   }
 
   private readonly queueFullSurfaceRefresh = (): void => { this.queueSurfaceRefresh() }
 
-  private layoutStyle(style: string): string {
+  private layoutStyle(style: string, flowRow: boolean): string {
     const layoutProperties = /^(?:--|overflow(?:-x)?$|width$|height$|min-width$|max-width$|min-height$|max-height$|display$|box-sizing$|padding(?:-.+)?$|border(?:-.+)?$|font(?:-.+)?$|line-height$|white-space$|flex(?:-.+)?$|grid(?:-.+)?$)/i
-    return style.split(';').map(part => part.trim()).filter(part => layoutProperties.test(part.slice(0, part.indexOf(':')).trim()))
+    // RC updates these on the ancestor of every message. Neither changes
+    // horizontal overflow, even while streaming or resizing a draft.
+    return style.split(';').map(part => part.trim()).filter(part => {
+      const name = part.slice(0, part.indexOf(':')).trim()
+      if (flowRow && (name === 'height' || (name === 'overflow' && /^overflow:\s*hidden$/i.test(part)))) return false
+      return !name.startsWith('--dsh-sidebar-') && name !== '--dsh-composer-height' && name !== '--dsh-conversation-viewport-height' && layoutProperties.test(name)
+    })
       .map(part => part.replace(/\s+/g, '').toLowerCase()).sort().join(';')
   }
 
@@ -644,6 +676,7 @@ export class MobileSidebarGestures {
     // Store roots only. Never enumerate a newly mounted transcript in a
     // mutation microtask (before the browser can paint the gesture).
     if (!this.pendingSurfaceNodes.has(node)) this.roots.push(node)
+    this.checked.delete(node)
     this.pendingSurfaceNodes.add(node)
     return true
   }
@@ -680,6 +713,7 @@ export class MobileSidebarGestures {
       }
       if (!(node instanceof HTMLElement)) continue
       this.pendingSurfaceNodes.delete(node)
+      this.checked.add(node)
       const scrollable = ['auto', 'scroll', 'overlay'].includes(getComputedStyle(node).overflowX)
         && node.scrollWidth > node.clientWidth + 2
       if (scrollable === this.horizontalScrollers.has(node)) continue
@@ -755,10 +789,10 @@ export class MobileSidebarGestures {
     this.opened = null
     if (opened === null) return
     if (opened === 'open-left') {
-      if (this.actions.leftOpen()) this.actions.closeLeft?.()
+      this.actions.closeLeft?.()
       return
     }
-    if (this.actions.rightOpen()) this.actions.closeRight()
+    this.actions.closeRight()
   }
 
   /**
@@ -771,7 +805,7 @@ export class MobileSidebarGestures {
   }
 
   /**
-   * 抬手前的瞬时速度（px/ms）：由**最后两条采样**算得，即"松手时还在不在动"。
+   * 抬手前的瞬时速度（px/ms）：由最近 80ms 内的方向和位移算得，即"松手时还在不在动"。
    *
    * 三道守卫，缺一条就会误判：
    * - 采样不足两条（本次手势没有 touchmove）：返回 0，宁可不开也不能凭空造速度；
@@ -782,11 +816,12 @@ export class MobileSidebarGestures {
   private flingVelocity(start: StartPoint, endTimestamp: number): number {
     if (start.samples.length < 2) return 0
     const last = start.samples[start.samples.length - 1]!
-    const previous = start.samples[start.samples.length - 2]!
+    const previous = start.samples[0]!
     if (!(endTimestamp - last.t <= FLING_MAX_GAP_MS)) return 0
     const elapsed = last.t - previous.t
     if (!(elapsed > 0)) return 0
-    return Math.abs(last.x - previous.x) / elapsed
+    const direction = start.action === 'open-left' || start.action === 'close-right' ? 1 : -1
+    return (last.x - previous.x) * direction / elapsed
   }
 
   /** 位移是否已超出一个面板宽度所能表达的意图（见 MAX_TRAVEL_RATIO）。width 由调用方缓存。 */

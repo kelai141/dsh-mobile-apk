@@ -1,18 +1,26 @@
 #!/usr/bin/env node
 // Build exact product ownership identities from the final, injected snapshot archive.
-import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { createReadStream, writeFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdirSync } from 'node:fs'
+import { parseArgs } from 'node:util'
 import { dirname, resolve } from 'node:path'
 
-const args = process.argv.slice(2)
-const value = (flag) => { const i = args.indexOf(flag); return i < 0 ? '' : args[i + 1] ?? '' }
-const snapshot = resolve(value('--snapshot'))
-const output = resolve(value('--out'))
-if (!value('--snapshot') || !value('--out')) { console.error('usage: build-hard-manifest.mjs --snapshot <final.tar.xz> --out <manifest.json>'); process.exit(2) }
 const py = String.raw`import json,sys,tarfile,hashlib,posixpath,lzma
 from contextlib import ExitStack
-archive,out=sys.argv[1:3]
+archive,scripts,abi=sys.argv[1:4]
+sys.path.insert(0,scripts)
+from snapshot_baseline import SnapshotBaseline
+baseline=SnapshotBaseline(abi=abi or None)
+# Hash the exact compressed bytes supplied to the XZ decoder, even at TAR EOF.
+class SnapshotReader:
+  def __init__(self, file):
+    self.file=file
+    self.digest=hashlib.sha256()
+  def read(self, size=-1):
+    chunk=self.file.read(size)
+    self.digest.update(chunk)
+    return chunk
+
 names=[]
 # The final compressed archive is the only source of ownership and allocation
 # data. Cache common composition inputs as they pass, not the whole unpacked tar.
@@ -21,17 +29,24 @@ with ExitStack() as stack:
   all_members={}
   cached={}
   cache_left=16*1024*1024
-  with lzma.open(archive, 'rb') as compressed:
+  source=SnapshotReader(stack.enter_context(open(archive, 'rb')))
+  with lzma.open(source, 'rb') as compressed:
     with tarfile.open(fileobj=compressed, mode='r|', bufsize=256*1024) as tf:
       for item in tf:
-        path=item.name.lstrip('./')
+        if item.name.startswith('/') or '..' in item.name.split('/'):
+          raise ValueError('unsafe snapshot path: '+item.name)
+        path=posixpath.normpath(item.name)
+        if path=='.': continue
         all_members[path]=item
         cached.pop(path, None)
         if item.isfile() and item.size <= cache_left and path.endswith(('/package.json','.yml','.yaml')):
           cached[path]=tf.extractfile(item).read()
           cache_left-=item.size
+        baseline.observe(path, item, tf, cached.get(path))
     # Closing before the XZ footer would miss integrity failures after TAR EOF.
     while compressed.read(1024*1024): pass
+  while source.read(1024*1024): pass
+  harness=baseline.finish()
   members={path:m for path,m in all_members.items() if m.isfile()}
   indexed=None
   def content(path):
@@ -146,21 +161,40 @@ entries={ (row['id'],row['name']):row for row in names }
 if not entries: raise SystemExit('no plugin insert identities found in final snapshot')
 hard=[{'id':row['id'],'name':row['name']} for row in entries.values()]
 profile=[{'id':row['id'],'name':row['name']} for row in entries.values() if row['source']=='home/.dsh/profiles/web/cordis.patch.yml']
-print(json.dumps({'snapshotStorage':storage,'entries':sorted(hard,key=lambda x:(x['name'],x['id'] or '')),'profileEntries':sorted(profile,key=lambda x:(x['name'],x['id'] or '')),'factoryBundles':sorted(bundles,key=lambda x:x['name'])},separators=(',',':')))`
+print(json.dumps({'fingerprint':source.digest.hexdigest(),'androidNode':baseline.android_node,
+                  'harness':harness,'snapshotStorage':storage,'entries':sorted(hard,key=lambda x:(x['name'],x['id'] or '')),'profileEntries':sorted(profile,key=lambda x:(x['name'],x['id'] or '')),'factoryBundles':sorted(bundles,key=lambda x:x['name'])},separators=(',',':')))`
 const python = process.platform === 'win32' ? 'python' : 'python3'
-const extracted = spawnSync(python, ['-c', py, snapshot, output], { encoding: 'utf8' })
-if (extracted.status !== 0) {
-  process.stderr.write(extracted.stderr || extracted.stdout || 'manifest extraction failed\n')
-  process.exit(extracted.status ?? 1)
+// dev-fast needs the detected ABI before writing any sidecars. Share this scan
+// with the CLI so it does not have to decompress the snapshot for a separate probe.
+export function readHardManifest(snapshot, abi) {
+  const extracted = spawnSync(python, ['-B', '-c', py, snapshot, import.meta.dirname, abi ?? ''], { encoding: 'utf8' })
+  if (extracted.error) throw extracted.error
+  if (extracted.status !== 0) {
+    throw new Error((extracted.stderr || extracted.stdout || 'manifest extraction failed').trim())
+  }
+  const result = JSON.parse(extracted.stdout)
+  return { schema: 2, complete: true, ...result, names: [...new Set(result.entries.map(entry => entry.name))].sort() }
 }
-const result = JSON.parse(extracted.stdout)
-const digest = createHash('sha256')
-for await (const chunk of createReadStream(snapshot)) digest.update(chunk)
-const fingerprint = digest.digest('hex')
-const manifest = { schema: 2, complete: true, fingerprint, entries: result.entries, profileEntries: result.profileEntries,
-  factoryBundles: result.factoryBundles,
-  snapshotStorage: result.snapshotStorage,
-  names: [...new Set(result.entries.map((entry) => entry.name))].sort() }
-mkdirSync(dirname(output), { recursive: true })
-writeFileSync(output, JSON.stringify(manifest) + '\n', 'utf8')
-console.log(`hard manifest: ${manifest.entries.length} exact identities; snapshot=${fingerprint}`)
+
+export function writeHardManifest(output, manifest) {
+  mkdirSync(dirname(output), { recursive: true })
+  writeFileSync(output, JSON.stringify(manifest) + '\n', 'utf8')
+  console.log(`hard manifest: ${manifest.entries.length} exact identities; snapshot=${manifest.fingerprint}`)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  const { values } = parseArgs({ options: {
+    snapshot: { type: 'string' }, out: { type: 'string' }, abi: { type: 'string', multiple: true },
+  } })
+  if (!values.snapshot || !values.out || (values.abi &&
+      (values.abi.length !== 1 || !['arm64', 'x86_64'].includes(values.abi[0])))) {
+    console.error('usage: build-hard-manifest.mjs --snapshot <final.tar.xz> --out <manifest.json> [--abi arm64|x86_64]')
+    process.exit(2)
+  }
+  try {
+    writeHardManifest(resolve(values.out), readHardManifest(resolve(values.snapshot), values.abi?.[0]))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
+}

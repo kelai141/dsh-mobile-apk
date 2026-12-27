@@ -1,17 +1,8 @@
 /**
- * Host half: `POST /api/session-delete` removes one stored conversation.
- *
- * The engine ships no session-delete RPC (issue #493), so the plugin owns the
- * on-disk half. It is deliberately narrow:
- * - same-origin authenticated route (client-connection rejection is honoured);
- * - `session-<uuid>` ids only;
- * - a session with running work is refused (409), and an unverifiable activity probe
- *   refuses too — "unknown" is never treated as "idle";
- * - a loaded session is unloaded BEFORE its files go away: `entry.detach()` is the
- *   engine's own teardown edge (store removal + `session/disposed`, which releases the
- *   agent, closes persistence state and emits `api-session/removed`). If the unload
- *   cannot be completed the request fails and the files stay untouched;
- * - archive/pin membership is dropped best-effort before the directory goes away.
+ * Authenticated POST /api/session-delete. Reject running or unverifiable
+ * sessions. Confirmed tree deletion goes through the Workspace registry,
+ * which owns the locks, stopped sessions and durable indexes. The shell
+ * still owns quarantined copies and interrupted legacy cleanups.
  *
  * The client half (session row menu) is the only caller; the route is not a
  * general file-deletion primitive.
@@ -25,7 +16,7 @@ import {
   assertSessionId,
   deleteStoredSession,
   quarantineStoredSession,
-  removeSessionProjectionCacheFile,
+  removeSessionProjectionCacheFiles,
   runDeferredStorageMaintenance,
   sessionsRoot,
   sweepGraveyards,
@@ -172,12 +163,6 @@ async function sessionActivity(ctx, sessionId) {
 }
 
 /**
- * Delete one stored session through the engine's own registries.
- * @param {object} ctx - cordis context.
- * @param {string} sessionId - validated id.
- * @returns {Promise<{ ok: true, sessionId: string, dir: string }>} outcome.
- */
-/**
  * Take the session out of the host's live set.
  *
  * `entry.detach()` is the engine's own teardown edge: it removes the store entry
@@ -262,7 +247,50 @@ export async function quarantineSession(ctx, sessionId) {
   }
   return result
 }
-export async function removeSession(ctx, sessionId) {
+async function evictProjection(ctx, sessionId) {
+  try {
+    await ctx.get('sessionProjectionCache')?.table?.delete?.(sessionId)
+  } catch (error) {
+    log(ctx, 'warn', 'projection cache memory eviction failed (ignored)', { sessionId, error: String(error?.message ?? error) })
+  }
+}
+
+/** Archive / pin / search state and locks belong to WorkspaceRegistry. Never bypass a refusal. */
+async function deleteConversationTree(ctx, registry, sessionId) {
+  let deleted
+  let missing = false
+  try {
+    deleted = await registry.deleteSession(sessionId)
+  } catch (error) {
+    if (error?.name === 'WorkspaceUnknownSessionError') {
+      // The session may have been quarantined earlier or a previous removal interrupted.
+      missing = true
+      deleted = [sessionId]
+    } else {
+      const conflict = ['WorkspaceSessionDeleteOriginError', 'WorkspaceSessionReleaseTimeoutError',
+        'SessionAlreadyOwnedError', 'WorkspaceSessionDeleteUnsupportedError'].includes(error?.name)
+      throw new SessionDeleteError(conflict ? 'delete-conflict' : 'registry-delete-failed',
+        'the workspace could not complete deletion', { sessionId })
+    }
+  }
+  if (!Array.isArray(deleted) || deleted[0] !== sessionId) {
+    throw new SessionDeleteError('registry-delete-failed', 'the workspace did not confirm deletion', { sessionId })
+  }
+  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const logger = (level, message, extra) => log(ctx, level, message, extra)
+  for (const id of deleted) assertSessionId(id)
+  // Only the selected conversation's quarantined copies belong to this explicit request.
+  try {
+    await deleteStoredSession({ home, sessionId, isActive: false, residualOnly: true, logger })
+  } catch (error) {
+    if (missing || !(error instanceof SessionDeleteError) || error.code !== 'not-found') throw error
+  }
+  for (const id of deleted) await evictProjection(ctx, id)
+  await removeSessionProjectionCacheFiles(home, deleted, logger)
+  return { ok: true, sessionId, deletedCount: deleted.length }
+}
+
+export async function removeSession(ctx, sessionId, scope) {
   // 先做纯校验：非法 id 必须在探测活动之前就返回 invalid-id（400），
   // 否则会被报成 activity-unknown（409），错误归因完全错位。
   assertSessionId(sessionId)
@@ -284,6 +312,13 @@ export async function removeSession(ctx, sessionId) {
     throw new SessionDeleteError('session-active', 'the conversation is running; stop it before deleting', { sessionId })
   }
 
+  if (scope !== undefined || typeof registry?.deleteSession === 'function') {
+    if (scope !== 'conversation-tree' || typeof registry?.deleteSession !== 'function') {
+      throw new SessionDeleteError('delete-conflict', 'refresh and confirm the deletion scope', { sessionId })
+    }
+    return deleteConversationTree(ctx, registry, sessionId)
+  }
+  // Compatibility only for older hosts and callers without tree support.
   const outcome = await deleteStoredSession({
     home: process.env.DSH_HOME ?? join(homedir(), '.dsh'),
     sessionId,
@@ -312,14 +347,7 @@ export async function removeSession(ctx, sessionId) {
       }
     },
   })
-  try {
-    const cache = typeof ctx.get === 'function' ? ctx.get('sessionProjectionCache') : undefined
-    if (typeof cache?.table?.delete === 'function') {
-      await cache.table.delete(sessionId)
-    }
-  } catch (error) {
-    log(ctx, 'warn', 'projection cache memory eviction failed (ignored)', { sessionId, error: String(error?.message ?? error) })
-  }
+  await evictProjection(ctx, sessionId)
   return outcome
 }
 
@@ -341,7 +369,7 @@ function failureOf(error) {
   const status = code === 'invalid-id' || code === 'invalid-body' || code === 'invalid-action'
     ? 400
     : code === 'not-found' ? 404
-      : code === 'session-active' || code === 'activity-unknown' || code === 'unload-failed' || code === 'already-quarantined' || code === 'ambiguous' || code === 'deletion-incomplete' ? 409
+      : code === 'session-active' || code === 'activity-unknown' || code === 'delete-conflict' || code === 'unload-failed' || code === 'already-quarantined' || code === 'ambiguous' || code === 'deletion-incomplete' ? 409
         : 500
   const failure = { status, code, message: String(error?.message ?? error) }
   if (code === 'already-quarantined') {
@@ -469,7 +497,7 @@ export function apply(ctx) {
         }
         const result = action === 'quarantine'
           ? await quarantineSession(ctx, body?.sessionId)
-          : await removeSession(ctx, body?.sessionId)
+          : await removeSession(ctx, body?.sessionId, body?.scope)
         log(ctx, 'info', 'route completed', { sessionId: result.sessionId, ms: Date.now() - startedAt })
         sendJson(res, 200, result)
       } catch (error) {

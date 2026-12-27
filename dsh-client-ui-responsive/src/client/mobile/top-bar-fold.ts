@@ -1,6 +1,7 @@
 import { HeaderPopups, SESSION_MENU_TRIGGER, sessionHeaderMenu } from './header-popups.ts'
 import { MobileSessionPanel, SESSION_PANEL_TRIGGERS } from './session-panel.ts'
 import { tr } from '../i18n.ts'
+import { isShellMutation } from '../shell-mutations.ts'
 
 export { SESSION_PANEL_CSS } from './session-panel.css.ts'
 
@@ -175,8 +176,9 @@ export class TopBarFold {
     this.headerPopups.attach()
     this.media = typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_QUERY) : null
     this.observer = new MutationObserver(records => {
-      if (records.some(record => (record.type === 'childList' && !this.sessionPanel.ignoresContentChange(record)) ||
-        (record.target instanceof Element && record.target.matches(MENU_TRIGGERS)))) this.schedule()
+      if (records.some(record => record.type === 'childList'
+        ? isShellMutation(record) && !this.sessionPanel.ignoresContentChange(record)
+        : record.target instanceof Element && record.target.matches(MENU_TRIGGERS))) this.schedule()
     })
     this.observer.observe(document.body, {
       childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-controls'],

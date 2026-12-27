@@ -2,11 +2,23 @@
 // 在 Kotlin DSL 里写全限定名 `java.security.MessageDigest` 会先解析到 Gradle 的 `java` 扩展，
 // 报 "Unresolved reference: security"（实测踩到）。
 import java.security.MessageDigest
+import groovy.json.JsonSlurper
 
 plugins {
   id("com.android.application")
   id("org.jetbrains.kotlin.android")
 }
+
+// Only the public Code 95 package defaults to compiled support. Runtime
+// permission still belongs to the user's disabled-by-default preference.
+val requestedPhoneControlCua = providers.gradleProperty("phoneControlCua").orNull
+
+fun managedCode95(suffix: String, name: String?, code: Int?): Boolean =
+  code == 95 && when (suffix) {
+    "" -> name == "0.15.0-preview-3"
+    "-cua-local95" -> name == "0.15.0-preview-cua-local95"
+    else -> false
+  }
 
 // The release workflow supplies the validated Bionilux manifest as an APK asset.
 providers.environmentVariable("DSH_LINUX_PINNED_MANIFEST_DIR").orNull?.let { manifestDir ->
@@ -98,15 +110,16 @@ android {
     // Android 15+ blocks app-data ELF execution for targetSdk 35+. Keep 34 so
     // the engine, bash and child commands can run without linker64 wrappers.
     targetSdk = 34
-    // 公开预览版使用 85，以同一签名覆盖此前的测试包（最高已知为 84）。
-    // 本地测试可通过 -PversionCode=<n> 覆盖，发布使用默认值。
-    versionCode = providers.gradleProperty("versionCode").getOrElse("85").toInt()
-    // Snapshot builds append a suffix (e.g. -SN-1-RC13) via -PversionNameSuffix; release builds pass none.
+    // 公开版本完整写在这里，正式构建无需再传预览序号。
     val snapshotSuffix = providers.gradleProperty("versionNameSuffix").getOrElse("")
-    // 版本号单一来源：UI（GuidePageRenderer）、桥（androidBridge.version）、诊断日志、引擎环境变量
-    // （DSH_APP_VERSION，见 EngineManager.engineEnv）全部读这里，禁止任何地方再硬编码版本字面量。
-    versionName = "0.15.0-preview" + snapshotSuffix
-    val phoneControlCua = (providers.gradleProperty("phoneControlCua").orNull == "true").toString()
+    versionCode = providers.gradleProperty("versionCode").getOrElse("95").toInt()
+    versionName = "0.15.0-preview-3" + snapshotSuffix
+    val fixedName = verificationVersion(snapshotSuffix, requireNotNull(versionCode))
+    if (fixedName != null) versionName = fixedName
+    else if (snapshotSuffix.isNotEmpty() && !providers.gradleProperty("versionCode").isPresent)
+      versionCode = requireNotNull(versionCode) + 1
+    val publicCua = snapshotSuffix.isEmpty() && managedCode95(snapshotSuffix, versionName, versionCode)
+    val phoneControlCua = (requestedPhoneControlCua?.let { it == "true" } ?: publicCua).toString()
     buildConfigField("boolean", "PHONE_CONTROL_CUA", phoneControlCua)
     manifestPlaceholders["phoneControlCua"] = phoneControlCua
     buildConfigField("String", "TERMUX_VERSION", "\"0.118.3\"")
@@ -177,15 +190,19 @@ android {
   }
 }
 
-// The runtime snapshot comes from GitHub Releases (large files are not committed); the build fails with fetch guidance when it is missing.
+// The generated snapshot and hard manifest must correspond to the active runtime pin.
 tasks.whenTaskAdded {
   if (name == "mergeDebugAssets" || name == "mergeReleaseAssets") {
+    // A previously self-consistent set of ignored assets is still stale after a rebase.
+    val harnessPin = rootProject.file("scripts/source-build/harness-040rc1.json")
+    val harnessContract = rootProject.file("scripts/contract.json")
+    inputs.files(harnessPin, harnessContract)
     doFirst {
       val snap = file("src/main/assets/snapshot.tar.xz")
       if (!snap.exists()) {
         throw GradleException(
           "缺少运行时快照 assets/snapshot.tar.xz —— " +
-            "从 GitHub Releases 下载 snapshot-x86_64.tar.xz 后放到 app/src/main/assets/snapshot.tar.xz（见 README.md）",
+            "请从当前提交生成目标 ABI 的快照和硬清单，见 release/README.md。",
         )
       }
       // issue #1131：只判「存在」不够 —— 三份内嵌资产必须**同代**。
@@ -208,7 +225,8 @@ tasks.whenTaskAdded {
         "修复：先跑 scripts/build-apk-013.ps1 重建（拷贝 tar 后会一并重写 snapshot.sha256 与 " +
           "plugin-hard-manifest.json），或删掉 app/src/main/assets/ 下这三份陈旧产物后重跑构建链。"
       val shaFile = file("src/main/assets/snapshot.sha256")
-      if (shaFile.exists()) {
+      if (!shaFile.isFile) throw GradleException("缺少快照摘要。\n" + howToFix)
+      run {
         val declaredHex = shaFile.readText().trim().lowercase()
         if (declaredHex != actualHex) {
           throw GradleException(
@@ -220,11 +238,20 @@ tasks.whenTaskAdded {
         }
       }
       val hardFile = file("src/main/assets/plugin-hard-manifest.json")
-      if (hardFile.exists()) {
-        // fingerprint 的绑定关系已坐实：build-hard-manifest.mjs 把 sha256(tar 字节) 直接写进该字段。
-        val fingerprint = Regex("\"fingerprint\"\\s*:\\s*\"([0-9a-fA-F]{64})\"")
-          .find(hardFile.readText())?.groupValues?.get(1)?.lowercase()
-        if (fingerprint != null && fingerprint != actualHex) {
+      if (!hardFile.isFile) throw GradleException("缺少快照硬清单。\n" + howToFix)
+      run {
+        val manifest = JsonSlurper().parse(hardFile) as Map<*, *>
+        val identity = manifest["harness"] as? Map<*, *>
+        val pin = JsonSlurper().parse(harnessPin) as Map<*, *>
+        val contract = JsonSlurper().parse(harnessContract) as Map<*, *>
+        val upstream = contract["upstream"] as Map<*, *>
+        val fields = listOf("version", "commit", "lockSha256", "packagesSha256")
+        if (identity == null || fields.any { pin[it] !is String || identity[it] != pin[it] } ||
+          contract["baseline"] != pin["version"] || upstream["commit"] != pin["commit"]) {
+          throw GradleException("快照的 Harness 版本、提交或依赖锁与当前源码不一致。\n" + howToFix)
+        }
+        val fingerprint = (manifest["fingerprint"] as? String)?.lowercase()
+        if (fingerprint != actualHex) {
           throw GradleException(
             "内嵌 Hard 插件清单与快照不同代：plugin-hard-manifest.json 的 fingerprint=" + fingerprint +
               "，但 snapshot.tar.xz 实际是 " + actualHex + "。\n" +
@@ -333,5 +360,130 @@ providers.gradleProperty("nativeLinuxLoaderDir").orNull?.let { loaderDir ->
     packaging.jniLibs.useLegacyPackaging = true
     // Keep the release asset byte-for-byte so its published digest covers the APK entry.
     packaging.jniLibs.keepDebugSymbols.add("**/libbionilux-loader.so")
+  }
+}
+
+// Isolated validation packages keep their original names when the public preview advances.
+fun verificationVersion(suffix: String, code: Int): String? {
+  require(suffix !in listOf("-2", "-3") && code != 90) { "Retired or repeated preview identity" }
+  val profiles = JsonSlurper().parse(rootProject.file("scripts/source-build/shell-test-profiles.json")) as Map<*, *>
+  val profile = profiles[suffix] as? Map<*, *> ?: return null
+  require(profile["versionCode"] == code) { "Wrong versionCode for $suffix" }
+  return profile["versionName"] as String
+}
+
+// Inspect the same staged bytes even for a direct Gradle invocation. This runs
+// only when packaging assets, so JVM tests do not need a snapshot or loader.
+val runtimeChecksDir = rootProject.file("scripts/source-build")
+val compatibilityLoader = providers.gradleProperty("nativeLinuxCompatibilityDir").isPresent
+val shellSuffix = providers.gradleProperty("versionNameSuffix").getOrElse("")
+val configuredLoader = providers.gradleProperty("nativeLinuxLoaderDir").orNull?.let { file(it) }
+val configuredManifest = providers.environmentVariable("DSH_LINUX_PINNED_MANIFEST_DIR").orNull?.let { file(it) }
+val snapshotAbi = when (nativeControlAbis.singleOrNull()) {
+  "arm64-v8a" -> "arm64"
+  "x86_64" -> "x86_64"
+  else -> null
+}
+
+// The local DEV-FAST entry calls Gradle directly. Resolve its ordinary runtime
+// lazily, without downloading anything for sync, help, tests or other channels.
+val devFastStage = if (shellSuffix == "-DEV-FAST" && !compatibilityLoader && configuredLoader == null) {
+  layout.buildDirectory.dir("generated/dev-fast-bionilux/$snapshotAbi").get().asFile
+} else null
+val stagedLoader = configuredLoader ?: devFastStage?.resolve("jni")
+val stagedManifest = configuredManifest ?: devFastStage?.resolve("assets")
+if (devFastStage != null) {
+  val stage = requireNotNull(devFastStage)
+  val prepareDevFast = tasks.register("prepareDevFastBionilux") {
+    inputs.files(runtimeChecksDir.resolve("harness-040rc1.json"), runtimeChecksDir.resolve("prepare-bionilux.mjs"),
+      rootProject.file("scripts/check-native-linux-loader.mjs"))
+    providers.environmentVariable("DSH_NATIVE_LINUX_LOADER_DIR").orNull?.let { inputs.dir(it) }
+    outputs.dir(stage)
+    doLast {
+      val abi = requireNotNull(snapshotAbi) { "Select one DEV-FAST ABI" }
+      val response = providers.exec {
+        workingDir(rootProject.projectDir)
+        commandLine("node", runtimeChecksDir.resolve("prepare-bionilux.mjs"), "--abi", abi)
+      }.standardOutput.asText.get()
+      val result = JsonSlurper().parseText(response) as Map<*, *>
+      val loader = nativeControlAbis.single() + "/libbionilux-loader.so"
+      File(result["stageDir"] as String, loader).copyTo(stage.resolve("jni/$loader"), overwrite = true)
+      if (configuredManifest == null) {
+        File(result["manifestDir"] as String, "linux-release.json")
+          .copyTo(stage.resolve("assets/linux-release.json"), overwrite = true)
+      }
+    }
+  }
+  android {
+    sourceSets.getByName("debug").jniLibs.srcDir(stage.resolve("jni"))
+    if (configuredManifest == null) sourceSets.getByName("debug").assets.srcDir(stage.resolve("assets"))
+    packaging.jniLibs.useLegacyPackaging = true
+    packaging.jniLibs.keepDebugSymbols.add("**/libbionilux-loader.so")
+  }
+  tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(prepareDevFast) }
+}
+
+val requiresManagedCua = managedCode95(shellSuffix, android.defaultConfig.versionName, android.defaultConfig.versionCode)
+if (requiresManagedCua) {
+  // Read both final variant values, including any build-type overrides. Delay
+  // rejection until packaging so IDE sync, help and JVM tests stay asset-free.
+  androidComponents.onVariants { variant ->
+    val mergeTask = "merge" + variant.name.replaceFirstChar { it.uppercase() } + "Assets"
+    val compiledCua = variant.buildConfigFields.map { fields ->
+      val field = fields["PHONE_CONTROL_CUA"]
+      field?.type == "boolean" && field.value.toString() == "true"
+    }
+    val manifestCua = variant.manifestPlaceholders.map { it["phoneControlCua"] == "true" }
+    tasks.matching { it.name == mergeTask }.configureEach {
+      inputs.property("managedCuaRequested", requestedPhoneControlCua ?: "")
+      inputs.property("managedCuaCompiled", compiledCua)
+      inputs.property("managedCuaManifest", manifestCua)
+      inputs.property("managedCuaVersion", requireNotNull(android.defaultConfig.versionName))
+      inputs.files(runtimeChecksDir.resolve("managed_snapshot.py"), runtimeChecksDir.resolve("verify-rc1-apk.py"),
+        rootProject.file("scripts/profile-web.cordis.patch.yml"),
+        rootProject.file("plugins/dsh-android-phone-control/package.json"))
+      doFirst {
+        require(requestedPhoneControlCua == "true" || (shellSuffix.isEmpty() && requestedPhoneControlCua == null)) {
+          "Code 95 requires managed CUA. Set -PphoneControlCua=true (required for -cua-local95)."
+        }
+        require(compiledCua.get() && manifestCua.get()) {
+          "Code 95 requires PHONE_CONTROL_CUA=true in both BuildConfig and the Android manifest"
+        }
+      }
+    }
+  }
+}
+
+tasks.matching { it.name == "mergeReleaseAssets" || it.name == "mergeDebugAssets" }.configureEach {
+  inputs.files(listOf("check-snapshot-pin.py", "harness_pin.py", "apk_native.py", "android-node-candidate.json",
+    "shell-identity.mjs", "shell-test-profiles.json").map { runtimeChecksDir.resolve(it) })
+  inputs.files(listOfNotNull(stagedLoader, stagedManifest))
+  inputs.property("snapshotAbis", nativeControlAbis)
+  inputs.property("compatibilityLoader", compatibilityLoader)
+  inputs.property("shellSuffix", shellSuffix)
+  inputs.property("shellCode", requireNotNull(android.defaultConfig.versionCode))
+  doFirst {
+    val abi = requireNotNull(snapshotAbi) { "Select one snapshot ABI with -PnativeControlAbis" }
+    require(devFastStage == null || name == "mergeDebugAssets") { "DEV-FAST stage is debug-only" }
+    val checker = runtimeChecksDir.resolve("check-snapshot-pin.py")
+    val python = if (File.separatorChar == '\\') "python" else "python3"
+    val command = mutableListOf(python, checker.absolutePath, "--abi", abi, "--snapshot",
+      file("src/main/assets/snapshot.tar.xz").absolutePath)
+    if (requiresManagedCua) command.add("--managed-cua")
+    if (compatibilityLoader) {
+      require(name == "mergeDebugAssets" && shellSuffix == "-DEV-FAST" && abi == "x86_64" && stagedLoader == null) {
+        "Experimental Linux compatibility assets are restricted to the x86_64 dev debug build"
+      }
+    } else {
+      command.addAll(listOf("--loader-dir", requireNotNull(stagedLoader) { "Missing pinned loader stage" }.absolutePath,
+        "--manifest-dir", requireNotNull(stagedManifest) { "Missing pinned manifest stage" }.absolutePath))
+    }
+    val identity = listOf("node", runtimeChecksDir.resolve("shell-identity.mjs").absolutePath,
+      "--suffix=$shellSuffix", "--code=" + android.defaultConfig.versionCode)
+    for (args in listOf(identity, command)) {
+      check(ProcessBuilder(args).directory(rootProject.projectDir).inheritIO().start().waitFor() == 0) {
+        "APK input verification failed: " + args[1]
+      }
+    }
   }
 }

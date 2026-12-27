@@ -108,7 +108,7 @@ function main(argv) {
   for (const [label, path] of [['快照', snapshot], ['overlay', overlay], ['插件登记', plugins]]) {
     if (!existsSync(path)) {
       console.error('前置缺失: ' + label + ' 不存在: ' + path)
-      if (label === '快照') console.error('  快照是 gitignore 的本地产物，请从当前 Release 下载后放到该路径（见 docs/AGENTS/build-and-env.md）。')
+      if (label === '快照') console.error('  缺少本地快照，请用本次检出的代码、锁和目标 ABI 生成已注入的快照（见 docs/AGENTS/build-and-env.md）。')
       return 2
     }
   }
@@ -139,12 +139,11 @@ function main(argv) {
 
       console.error('')
       console.error('修复方式：')
-      console.error('  1) 取当前 Release 附带的快照（不要用历史遗留的本地副本）：')
-      console.error('       gh release download <tag> -R kelai141/dsh-mobile-apk --pattern \"snapshot-<abi>.tar.xz\" -D .deploy-tmp/snap')
-      console.error('  2) 覆盖本地资产：')
-      console.error('       copy .deploy-tmp/snap/snapshot-<abi>.tar.xz app/src/main/assets/snapshot.tar.xz')
-      console.error('  3) 重跑本脚本确认 PASSED，再构建：')
-      console.error('       node scripts/check-snapshot-packages.mjs')
+      console.error('  1) 用当前检出的代码重建目标 ABI 的快照并完成插件注入。')
+      console.error('  2) 校验引擎、Node 和 ABI，确认快照与同次构建的指纹、插件清单配套。')
+      console.error('       python3 scripts/source-build/check-snapshot-pin.py --abi <arm64|x86_64> --snapshot <已注入快照>')
+      console.error('  3) 放回配套资产，再核对包清单。')
+      console.error('       node scripts/check-snapshot-packages.mjs --snapshot <已注入快照>')
       console.error('CHECK-SNAPSHOT-PACKAGES FAILED：开发快照落后于 overlay/插件登记，构建已阻断')
     }
     return 1

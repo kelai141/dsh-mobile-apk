@@ -5,6 +5,7 @@
  */
 
 import { sessionHeaderMenu } from './header-popups.ts'
+import { isTranscriptMutation } from '../shell-mutations.ts'
 
 /** Layer kinds, bottom to top as detected within one pass. */
 export type BackLayerKind =
@@ -197,6 +198,10 @@ function affectsNavigation(record: MutationRecord): boolean {
   if (record.attributeName === 'aria-expanded' || record.attributeName === 'aria-controls') {
     return record.target.matches(SESSION_TOGGLE) || !!record.target.closest('[data-dsh-panel-title], ' + SESSION_PANEL)
   }
+  // Virtual turn buttons update their accessible labels on every preview.
+  // Only a labelled aside can gain/lose a navigation layer through that name.
+  if (record.attributeName === 'aria-label' && !record.target.matches('aside') &&
+      isTranscriptMutation(record)) return false
   if (record.target === document.documentElement || record.target.matches(MUTATION_CANDIDATE_SELECTOR)) return true
   // Closing attributes can make a previously matching element stop matching.
   if (record.attributeName?.startsWith('data-') || record.attributeName === 'role' ||
@@ -675,7 +680,8 @@ export class BackStackSignal {
   /** The trajectory inspector side panel. */
   private detectTrajectoryDetails(all: (selector: string) => HTMLElement[]): BackLayerDetection | null {
     for (const aside of all('aside[aria-label]')) {
-      if (!TRAJECTORY_LABELS.includes(aside.getAttribute('aria-label') ?? '')) continue
+      if (!aside.previousElementSibling?.hasAttribute('data-trajectory-scroll') &&
+          !TRAJECTORY_LABELS.includes(aside.getAttribute('aria-label') ?? '')) continue
       return {
         id: 'trajectory-details',
         kind: 'trajectory-details',

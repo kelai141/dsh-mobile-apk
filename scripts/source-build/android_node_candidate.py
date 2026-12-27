@@ -45,13 +45,7 @@ def file_sha(path):
 
 
 def pinned_record(records, pkg, abi, pin):
-    arch = ARCH[abi][0]
-    matches = [row for row in records if row["Package"] == pkg
-               and row["Architecture"] == arch and row["Version"] == pin["version"]]
-    require(len(matches) == 1, f"{pkg} {pin['version']} ({arch}): expected one record, found {len(matches)}")
-    row = matches[0]
-    require(row["SHA256"] == pin[abi], f"{pkg} differs from reviewed digest")
-    return row
+    return termux.pinned_record(records, pkg, ARCH[abi][0], pin["version"], pin[abi])
 
 
 def inputs(abi, cache, report):
@@ -261,7 +255,8 @@ def main():
         stage(args.abi, args.base or ROOT / f"base/base-usr-{args.abi}.tar.xz", args.stage, args.cache, report)
     else:
         report = json.loads(args.report.read_text())
-        require(report["abi"] == args.abi and report["runtime"] == LOCK["runtime"][args.abi], "wrong candidate report")
+        require(report["abi"] == args.abi and report["version"] == NODE_VERSION
+                and report["runtime"] == LOCK["runtime"][args.abi], "wrong candidate report")
         with zipfile.ZipFile(args.check_apk) as apk:
             member = "assets/snapshot.tar.xz"
             require(apk.namelist().count(member) == 1, "missing or ambiguous APK snapshot")

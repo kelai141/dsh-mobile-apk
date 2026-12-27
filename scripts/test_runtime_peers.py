@@ -1,4 +1,3 @@
-import copy
 import json
 from pathlib import Path
 import unittest
@@ -8,43 +7,38 @@ import runtime_peers
 
 
 class RuntimePeerTest(unittest.TestCase):
-    def setUp(self):
-        self.version, self.policy = runtime_peers._policy()
-        self.assertTrue(self.policy)
+    def test_registered_plugins_are_injected_verbatim(self):
+        root = Path(__file__).resolve().parents[1]
+        contract = json.loads((root / 'scripts/contract.json').read_text(encoding='utf-8'))
+        for row in contract['inserted']:
+            path = root / row["repo"] / "package.json"
+            with self.subTest(plugin=row['pkg']):
+                original = path.read_bytes()
+                self.assertEqual(json.loads(original)['name'], row['pkg'])
+                self.assertIs(runtime_peers.runtime_manifest(original), original)
+                self.assertEqual(path.read_bytes(), original)
 
-    def test_projection_changes_only_the_registered_peers_and_never_edits_source(self):
-        for pkg, gap in self.policy.items():
-            path = Path(__file__).resolve().parents[1] / gap["repo"] / "package.json"
-            original = path.read_bytes()
-            manifest = json.loads(original)
-            self.assertEqual(manifest["name"], pkg)
-            for peer, change in gap["runtimePeers"].items():
-                self.assertEqual(manifest["peerDependencies"][peer], change["from"])
-                manifest["peerDependencies"][peer] = "0.2.2-rc.3 || " + self.version
-            projected = runtime_peers.runtime_manifest(original)
-            self.assertEqual(json.loads(projected), manifest)
-            self.assertEqual(path.read_bytes(), original)
-            with self.assertRaises(ValueError):
-                runtime_peers.runtime_manifest(projected)
+    def test_reject_drift_in_every_dependency_section(self):
+        packages, baseline, _ = runtime_peers._policy()
+        original = {"name": sorted(packages)[0]}
+        for section in ("peerDependencies", "dependencies", "optionalDependencies", "devDependencies"):
+            for name, version in [("@deepseek-ai/dsh", "0.4.0"), ("@deepseek-ai/dsh-tools", "0.3.0-rc.2"),
+                                  ("@deepseek-ai/dsh-agent", "^" + baseline), ("@deepseek-ai/cordis", "*"),
+                                  ("@deepseek-ai/schemastery", "latest")]:
+                with self.subTest(section=section, name=name), self.assertRaisesRegex(ValueError, 'wrong ' + section):
+                    runtime_peers.runtime_manifest(json.dumps({**original, section: {name: version}}).encode())
 
-    def test_unknown_source_or_target_and_unregistered_changes_are_rejected(self):
-        pkg = next(iter(self.policy))
-        gap = self.policy[pkg]
-        peer = next(iter(gap["runtimePeers"]))
-        path = Path(__file__).resolve().parents[1] / gap["repo"] / "package.json"
-        for mutate in ("from", "to", "accepted"):
-            policy = copy.deepcopy(self.policy)
-            if mutate == "accepted":
-                policy[pkg][mutate] = []
-            else:
-                policy[pkg]["runtimePeers"][peer][mutate] = "*"
-            with patch.object(runtime_peers, "_policy", return_value=(self.version, policy)):
-                with self.assertRaises(ValueError):
-                    runtime_peers.runtime_manifest(path.read_bytes())
+    def test_runtime_override_cannot_hide_version_drift(self):
+        runtime_peers._policy.cache_clear()
+        self.addCleanup(runtime_peers._policy.cache_clear)
+        gaps = json.dumps({"gaps": [{"runtimePeers": {"@deepseek-ai/dsh": {"to": "latest"}}}]})
+        with patch.object(Path, 'read_text', side_effect=['{}', gaps]):
+            with self.assertRaisesRegex(ValueError, 'rewrites are retired'):
+                runtime_peers._policy()
 
     def test_unregistered_manifest_bytes_stay_verbatim(self):
         raw = b'{ "name": "@dsh-android/unchanged" }\r\n'
-        self.assertEqual(runtime_peers.runtime_manifest(raw), raw)
+        self.assertIs(runtime_peers.runtime_manifest(raw), raw)
 
 
 if __name__ == "__main__":

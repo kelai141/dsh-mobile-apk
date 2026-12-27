@@ -1626,7 +1626,7 @@ object ShizukuTransport {
 
   /** Dialog-only, pinned to an existing acknowledged shell. No ensureBound, prompt, retry or root. */
   internal fun settingsCommand(app: Context, identity: String, command: SettingsCommand,
-    authorize: () -> Boolean, eligible: () -> Boolean = { true }): SettingsReply? {
+    authorize: () -> Boolean, beforeDispatch: () -> Boolean = { true }, eligible: () -> Boolean = { true }): SettingsReply? {
     val rejected = SettingsReply(false, "", dispatched = false)
     val (remote, ticket) = nativeInputConnection() ?: return rejected
     fun current() = cachedCuaShellIdentity() == identity && cuaOwnerAcknowledged(remote, ticket) &&
@@ -1639,7 +1639,7 @@ object ShizukuTransport {
       try {
         if (!eligible()) return@command JSONObject().put("ok", false)
         lease.beforeRpc(remote)?.let { return@command it }
-        if (!current()) {
+        if (!current() || !beforeDispatch()) {
           lease.acknowledged()
           return@command lease.complete(JSONObject().put("ok", false))
         }
@@ -1954,7 +1954,8 @@ object ShizukuTransport {
 
   internal fun nativeMotionReal(operation: String, args: JSONObject, deadlineMs: Long, authorize: () -> Boolean): JSONObject {
     fun result(code: String, executed: String) = JSONObject().put("ok", false).put("code", code).put("executed", executed)
-    val (remote, token) = nativeFeatureConnection(16, deadlineMs, authorize)
+    val feature = if (BuildConfig.PHONE_CONTROL_CUA && operation == "launchApp") 64 else 16
+    val (remote, token) = nativeFeatureConnection(feature, deadlineMs, authorize)
       ?: return result("shizuku-motion-unavailable", "no")
     return try {
       val reply = remote.nativeMotionReal(operation, args.toString(), deadlineMs)

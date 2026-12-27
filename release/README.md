@@ -1,16 +1,33 @@
 # APK 发布流程
 
-从本仓根目录操作。Android 工程、内置插件、快照配置、补丁和发布工作流都在这里；不需要再检出旧协调仓或三个历史插件仓。上游引擎仍按 `scripts/contract.json` 固定，Bionilux 的独立发布与摘要校验保留。
+本树的公开预览版本为 **0.15.0-preview-3**，安装号 **95**。完整版本名和安装号取自 [app/build.gradle.kts](../app/build.gradle.kts)，发布时后缀为空。专用测试包 `0.15.0-preview-cua-local95` 共用安装号 95。按完整版本名、工作流、签名和来源提交区分两个包。保留此前的公开标签、签名和附件，禁止把新构建写入历史发布。
 
-1. 核对 `app/build.gradle.kts` 的 versionName 与 versionCode，按[构建指南](../docs/AGENTS/build-and-env.md)准备依赖和两种 ABI 的 LFS 基座。测试包用 `pwsh -File scripts/build-apk-013.ps1 -Fast`，不要当成发布产物。
-2. 从干净提交运行 `node scripts/check-release-gates.mjs --require`。这里只检查接线，不表示 APK 已打包。完整快照验证使用 `node scripts/check-release-gates.mjs --run --require --snapshot-dir snapshot`，目录下须有 `snapshot-arm64.tar.xz` 和 `snapshot-x86_64.tar.xz`。
-3. 正式发布使用本仓 [release 工作流](../.github/workflows/release.yml)。输入与 Gradle 一致的版本号（不带 v）、发布说明、已经验收且正式发布的 Bionilux 标签（带 v）和对应 linux-release.json 的 SHA-256。缺资产、摘要不符或任一 ABI 验证失败都应停止。
-4. 核对签名作业的双 ABI APK、内嵌快照和交付清单与所选提交一致，并检查安装、带数据升级、终端启动和关键设备回归。工作流只创建草稿，人工复核后再决定发布。
+引擎只使用 [harness-040rc1.json](../scripts/source-build/harness-040rc1.json) 锁定的 DSH 0.4.0-rc.1，提交为 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。两种 ABI 使用 Android Node 24.24.0 和 Bionilux v0.10.13。壳版本、引擎版本和 Android 安装号分别核对。
 
-本地 `scripts/build-release.ps1` 是组装脚本，不是上传入口。它从本仓 `snapshot/` 读取输入，向 `release/v<版本>/` 输出，不替代受保护的签名作业。仅验证时用 `-GatesOnly`。独立的 diff viewer 不打入新快照；不改变已有用户安装。
+## 准备和验证
 
-## 0.15.0-preview-2 专用链
+1. 从干净的审核提交按[构建指南](../docs/AGENTS/build-and-env.md)准备依赖及两种 ABI 的 LFS 基座，运行 `node scripts/source-build/check-build-pin.mjs` 和 `node scripts/check-release-gates.mjs --require`。后者只检查门禁接线。完整快照检查运行 `node scripts/check-release-gates.mjs --run --require --snapshot-dir snapshot`，目录中需要 `snapshot-arm64.tar.xz` 和 `snapshot-x86_64.tar.xz`。
+2. 构建器校验 Bionilux 正式发布的 `BUILD_INFO.json`、`SHA256SUMS`、`linux-release.json` 和两个 loader。离线时将 `DSH_NATIVE_LINUX_LOADER_DIR` 指向这五个原始文件所在的目录。未指定时通过 `gh` 获取锁定发布。只把当前 ABI 的 loader 和独立的 `linux-release.json` 打入 APK。
+3. 运行 `node scripts/source-build/shell-identity.mjs` 核对公开身份。下列命令按工作流字段顺序打印 Bionilux 标签、清单摘要和两个 loader 摘要。提交派发前，逐项与已验收的发布材料比对。
 
-- 仅出候选：在 main 派发 build-apk.yml，选 both、后缀 -2、安装号 90、harness_rc2=true，其他开关关闭，虚拟屏留空。两份 preview-2-input-* 仅为签名前材料，不能直接分发。原有 -test2/87 保持不变。
-- 正式链：从已审核提交的 v0.15.0-preview-2 tag 派发 release.yml，版本不带 v，正文使用核准的 notes.md。Bionilux 输入取 scripts/source-build/harness-rc1.json 的 bionilux（RC2 继承），两项 loader 摘要按 aarch64、x86_64 顺序空格分隔。每个 ABI 独立生成 RC2 合同和 Node 基座，维持现用手机控制；双包 Android 9+，版本为 Gradle 基值加后缀并覆盖安装号。pre-sign-*.json 记录签名前摘要，正式 APK 摘要以签名后的 MANIFEST.txt 为准。
-- 可沿用历史签名，无需换证。按[签名说明](../docs/AGENTS/release-signing.md)配置 apk-release-signing，核对双 ABI 证书指纹并验证从上一公开版本带数据覆盖升级。
+```sh
+node -e "const b=require('./scripts/source-build/harness-040rc1.json').bionilux; console.log(b.tag); console.log(b.sha256['linux-release.json']); console.log(b.sha256['bionilux-loader-aarch64.so'], b.sha256['bionilux-loader-x86_64.so'])"
+```
+
+## 正式预览链
+
+发布前运行 `bash scripts/source-build/check-release-adoption.sh`。工作流的 `identity` 作业使用迁移前主干的原始契约和样本计划，核对两个官方上游提交。要求在 `docs/adapt/harness-evidence/<上游提交>/arm64/` 和 `x86_64/` 分别提供对应主 ABI 模拟器的 `baseline.json` 与 `candidate.json`，每侧实测 11 个插件、49 个用例。任一侧缺失、回归或结论不明都会阻断发布。Code 95 集成阶段使用的双 ABI 构建记录不能代替 ARM64 实测，真机补验另行记录。
+
+从本仓已审核提交的 `v0.15.0-preview-3` 标签派发 [release.yml](../.github/workflows/release.yml)。版本填 `0.15.0-preview-3`，附上述三项 Bionilux 输入。两条归集路径均原样保留非空的 Markdown 说明。说明留空或仅有空白时，草稿附带当前版本的待填写模板，公开前补齐并审核内容。工作流校验远端标签、工作流及实际提交，再调用 [build-apk.yml](../.github/workflows/build-apk.yml) 的双 ABI 入口。后缀与安装号覆盖均留空。禁止启用 CUA 实验选项、源码审计或 Node 候选开关。
+
+两个 ABI 都在隔离目录中装配与 Code 95 测试包相同的托管 CUA。精确预览标签决定是否编入，外部实验参数保持为空。首次安装时手机控制默认关闭。用户需要自行开启、选择屏幕范围并授权对应通道。默认目标为 `virtual-1`，不启用计时跟踪。
+
+两份 `preview-3-input-*` 仅为签名前材料。每个 ABI 均复核 APK 中的运行时、硬清单、原生库和快照摘要，同时核对应用级 CUA 标记、托管插件编译文件、web 与 headless 配置和工具捕获前的状态刷新。受保护的 `apk-release-signing` 作业负责签名，按[签名说明](../docs/AGENTS/release-signing.md)核对证书。`pre-sign-*.json` 记录签名前摘要，正式 APK 摘要以签名后的 `MANIFEST.txt` 为准。工作流只创建草稿。公开前复核双 ABI 交付物，并完成安装、从上一公开版本带数据升级、冷启动和关键设备回归。
+
+本地 `scripts/build-release.ps1` 读取 `snapshot/`，输出到 `release/v<版本>/`。使用 `-GatesOnly` 只运行门禁。本地组装不上传文件，也不能代替受保护的签名作业。
+
+## 隔离验证
+
+- 标准验证入口在 main 上派发 `build-apk.yml`，选 `harness_040rc1=true`、`-test2` 和安装号 87。标准 AVD 只接受对应的 x86_64 产物。托管 CUA 专用测试包的固定身份为 `0.15.0-preview-cua-local95` 和 95。两者均不追加公开预览序号。
+- 两条 debug 工作流默认从当前提交生成快照。显式选择 release 时，版本和快照绑定同一标签，旧引擎或旧 Node 会被拒绝。调试安装号默认高于本树公开号与已核实的发布号，当前为 97。这类包只作为 Actions 产物供测试，安装后不能指望用较低安装号直接覆盖。
+- `pwsh -File scripts/build-apk-013.ps1 -Fast` 生成单 ABI 测试包。固定测试身份、调试产物和实验分支结果都不能充当发布证据。

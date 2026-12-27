@@ -130,3 +130,86 @@ test('overlay pins the complete private telemetry SDK closure', () => {
   for (const name of ['core', 'resources', 'sdk-metrics', 'sdk-trace']) assert.equal(closure['@opentelemetry/' + name], '2.11.0')
   assert.equal(overlay.nested['@deepseek-ai/dsh-session-telemetry-otel']['@opentelemetry/api-logs'], '0.222.0')
 })
+
+const versionStart = source.indexOf('function engineVersionIssues(')
+const versionEnd = source.indexOf('const fails = engineVersionIssues(', versionStart)
+assert.ok(versionStart > 0 && versionEnd > versionStart)
+const versionIssues = runInNewContext(source.slice(versionStart, versionEnd) + '\nengineVersionIssues')
+const target = { engineVersion: '0.4.0-rc.1', keepUnpublished: ['@deepseek-ai/node-addon-landlock-run (0.1.1)'] }
+
+test('all installed DSH copies match the prerelease, including transitive copies and aliases', () => {
+  const tools = '@deepseek-ai/dsh-tools'
+  const path = engine + tools + '/package.json'
+  const nested = engine + 'consumer/node_modules/' + tools + '/package.json'
+  const present = {
+    [path]: packageMeta(tools, target.engineVersion),
+    [nested]: packageMeta(tools, target.engineVersion),
+    [engine + 'consumer/fixtures/package.json']: packageMeta(tools, '0.1.1-rc.2'),
+    [engine + '@deepseek-ai/node-addon-landlock-run/package.json']: packageMeta('@deepseek-ai/node-addon-landlock-run', '0.1.1'),
+  }
+  assert.equal(versionIssues(present, target).length, 0)
+  for (const version of ['0.3.0-rc.2', '0.4.0', undefined]) {
+    assert.equal(versionIssues({ ...present, [nested]: packageMeta(tools, version) }, target).length, 1)
+  }
+  assert.equal(versionIssues({ ...present, [nested]: {} }, target).length, 1)
+  assert.equal(versionIssues({ ...present, [engine + 'alias/package.json']: packageMeta(tools, '0.4.0') }, target).length, 1)
+  assert.equal(versionIssues(present, { ...target, keepUnpublished: [tools + ' (0.1.1-rc.2)'] }).length, 1)
+})
+
+test('retired base packages are pruned and the independent native helper remains', () => {
+  const overlay = JSON.parse(readFileSync(new URL('./snapshot-config/engine-overlay.json', import.meta.url)))
+  const slim = JSON.parse(readFileSync(new URL('./snapshot-config/slim.json', import.meta.url)))
+  assert.deepEqual(overlay.keepUnpublished, target.keepUnpublished)
+  for (const slug of ['client-runtime', 'host-apiproxy', 'tool-subagent-report', 'agent-presets', 'invariants']) {
+    const name = '@deepseek-ai/dsh-' + slug
+    assert.equal(overlay.packages[name], undefined)
+    assert.equal(slim.engineStalePackages.find(p => p.name === name)?.lastSeenVersion, '0.1.1-rc.2')
+  }
+  assert.ok(!slim.engineStalePackages.some(p => p.name === '@deepseek-ai/node-addon-landlock-run'))
+})
+
+test('pinned packages require the reviewed license even when their version matches', () => {
+  const start = source.indexOf('  if (meta.version) {')
+  const end = source.indexOf("  } else if (meta.kind === 'patch-marker')", start)
+  assert.ok(start > 0 && end > start)
+  const meta = { kind: 'vendor', name: 'fixture', version: '1.0.0' }
+  for (const [registered, license, count] of [['MIT', 'MIT', 0], ['MIT', 'ISC', 1], [undefined, 'MIT', 1]]) {
+    const fails = []
+    const content = JSON.stringify({ ...meta, license })
+    runInNewContext(source.slice(start, end) + '\n}', { meta, content, fails, LICENSES: { fixture: registered }, checked: 0 })
+    assert.equal(fails.length, count)
+  }
+})
+
+test('every selected ABI, nested and vendor package has a license record', () => {
+  const m = JSON.parse(readFileSync(new URL('./snapshot-config/engine-overlay.json', import.meta.url)))
+  const { licenses } = JSON.parse(readFileSync(new URL('./snapshot-config/engine-overlay-licenses.json', import.meta.url)))
+  for (const table of [m.vendorTop, m.pins, ...Object.values(m.nested), ...Object.values(m.vendorByAbi ?? {})]) {
+    for (const name of Object.keys(table)) assert.ok(licenses[name], name)
+  }
+})
+
+test('conditional CUA rows resolve to their owning package and disabled rows stay excluded', () => {
+  const start = source.indexOf('const ROW_FILES = [')
+  const end = source.indexOf('/* 正向闭包豁免', start)
+  assert.ok(start > 0 && end > start)
+  const { rows, files } = runInNewContext(source.slice(start, end) + '\n({ rows: mountedRowNames, files: ROW_FILES })', { NM: '' })
+  assert.ok(files.includes('node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml'))
+  const patch = [
+    '- insert:',
+    '    - id: ui-cua',
+    "      name: '@deepseek-ai/dsh-cua'",
+    '      disabled: !!js process.platform !== "darwin"',
+    '    - id: cua-runtime',
+    "      name: '@deepseek-ai/dsh-cua/runtime-group'",
+    '      group: true',
+    '      config:',
+    '        - id: provider',
+    "          name: '@deepseek-ai/dsh-computer-use'",
+    '        - id: unused',
+    '          name: unused',
+    '          disabled: true',
+    '# - name: ignored',
+  ]
+  assert.deepEqual([...rows(patch.join('\n'))], ['@deepseek-ai/dsh-cua', '@deepseek-ai/dsh-computer-use'])
+})

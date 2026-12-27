@@ -97,7 +97,7 @@ test('pinned RC2 live session permission presets, one-shot official approval and
   assert.equal(await resumed.authorize('setText',signal),true)
   assert.equal(requests,3)
   resumed.release()
-  // Real RC2 registry pipeline: preserve authority through an external
+  // Real Harness registry pipeline: preserve authority through an external
   // reviewer/approval that waits before tools/execute; deny an old grant
   // after a switch away and back, even when the final mode is identical.
   ctx.provide('systemPrompt',{tools:()=>()=>{}})

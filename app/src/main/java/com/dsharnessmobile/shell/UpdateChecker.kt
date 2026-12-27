@@ -863,6 +863,18 @@ object UpdateChecker {
   /** 剥掉白名单后缀（internal：单测复算 6 组 tag 形态）。 */
   internal fun stripPrereleaseSuffix(v: String): String = PRERELEASE_SUFFIX.replace(v, "")
 
+  // The managed CUA builds installed between public previews 2 and 3 use
+  // installation codes in their names. Keep those codes out of the core
+  // version and use them only to order that cohort. Preserve actual names
+  // everywhere else, including asset lookup and signer verification.
+  private val managedPreview = Regex("""^(v?0[.]15[.]0)-preview-cua-(?:test(9[123])|local(9[45]))$""")
+  private fun comparisonName(raw: String): String {
+    val name = raw.substringBefore('+')
+    val match = managedPreview.matchEntire(name) ?: return name
+    val (core, test, local) = match.destructured
+    return "$core-preview-2." + test.ifEmpty { local }
+  }
+
   /** 语义比较：取版本串（先剥白名单后缀）里的**全部数字组**逐位比大小（"0.13.7fx-1" → [0,13,7,1]），
    *  位数不足补 0（0.13 == 0.13.0）。覆盖两种命名：语义化版本与 0.13.7fx-N 修订号。
    *  tag 形如 v0.13.8 / 0.13.8 / v0.13.7fx-2 / v0.13.7-rc.1（rc 段不参与比较）。
@@ -873,7 +885,7 @@ object UpdateChecker {
     // 随后去要 `…-v0.14.5+build.7-arm64.apk` 必然不存在，最终把"版本号写法"错报成
     // "没有适配本机架构的包"（与 0.14.6 修掉的那类错误归类同源）。
     fun parts(v: String) =
-      Regex("\\d+").findAll(stripPrereleaseSuffix(v.substringBefore('+'))).map { it.value.toLongOrNull() ?: 0L }.toList()
+      Regex("\\d+").findAll(stripPrereleaseSuffix(comparisonName(v))).map { it.value.toLongOrNull() ?: 0L }.toList()
     val a = parts(tag); val b = parts(current)
     for (i in 0 until maxOf(a.size, b.size)) {
       val x = a.getOrElse(i) { 0L }; val y = b.getOrElse(i) { 0L }
@@ -882,7 +894,8 @@ object UpdateChecker {
     // issue #1365：核心数字相同**不等于**同版本——预发布段必须单独比。
     // 旧实现在这里直接 return false：`v0.14.2-rc.2` 与 `0.14.2-rc.1` 都归约成 [0,14,2]，
     // 于是 rc 用户被永久钉在当前 rc；正式版对 rc 用户同样判「已是最新」。
-    val preA = prereleaseOf(tag); val preB = prereleaseOf(current)
+    val preA = prereleaseOf(comparisonName(tag))
+    val preB = prereleaseOf(comparisonName(current))
     return when {
       preA == null && preB == null -> false   // 同核心、都无预发布段 = 同版本
       preA == null -> true                    // 正式版 > 同核心的预发布

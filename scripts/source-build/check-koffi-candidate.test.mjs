@@ -15,7 +15,7 @@ function fixture(t) {
   }
   function consumer(name, requested = '3.1.1') {
     const path = join(modules, '@deepseek-ai', name)
-    write(path, { name: '@deepseek-ai/' + name, version: '0.3.0-rc.1', dependencies: { koffi: requested } })
+    write(path, { name: '@deepseek-ai/' + name, version: '0.4.0-rc.1', dependencies: { koffi: requested } })
     return path
   }
   const loader = join(modules, 'koffi', 'index.cjs')

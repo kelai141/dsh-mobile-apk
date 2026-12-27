@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// verify-vdisplay-float.mjs — T5：虚拟屏浮窗 + 档位 + 选择器置灰（0.14.0）。
+// 虚拟屏侧栏、分辨率和选择器验收。
 //
 // verify-vdisplay-viewer 已覆盖：自动露出（两相）/ 关闭不销毁 / 重开重挂 / 实时选择器 / 多查看器仲裁 / 销毁。
 // 本脚本补它**没覆盖**的部分：
-//   1) 浮窗开关真源往返：setVdisplayFloatEnabled(true/false) 后 getVdisplayFloatEnabled 收敛；
+//   1) 退后台悬浮窗桥已移除。
 //   2) 档位（densityDpi 同比）：setVdisplayScale 0.5/0.75/1 后 getVdisplayScale 收敛且为三个合法档；
 //   3) 选择器置灰：真实屏 selectable=false 且带 reason（不可镜像）；
 //   4) 强制销毁通道在场（设置页三连点的底层入口 forceDestroyVdisplay 可达）；
@@ -11,7 +11,6 @@
 //
 // 用法：node scripts/verify-vdisplay-float.mjs --ws <main-webview-cdp-ws> [--serial 127.0.0.1:16416]
 
-import { booleanReadbackMatches } from './vdisplay-float-contract.mjs'
 
 const argv = process.argv.slice(2)
 const argOf = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 ? (argv[i + 1] ?? def) : def }
@@ -36,41 +35,21 @@ function evaluate(expression) {
   })
 }
 
-// 桥方法返回形态（0.14.0 实测）：浮窗开关与档位是**裸原始值**（boolean / number），
-// 不是 {ok:true} JSON 对象；vdisplayStatus/forceDestroy 才是 JSON 字符串。
+// 档位返回数字，状态与销毁返回 JSON 字符串。
 async function callBridge(expr) {
   const raw = await evaluate(expr)
   return typeof raw === 'string' ? JSON.parse(raw) : raw
 }
-const readBool = (v) => v === true || v?.enabled === true
 const readNum = (v) => (typeof v === 'number' ? v : v?.scale)
 
 try {
   // 0) 前置：确认桥面在场
   const surface = await evaluate('Object.keys(window.androidBridge).filter((k) => /vdisplay/i.test(k))')
-  for (const need of ['getVdisplayFloatEnabled', 'setVdisplayFloatEnabled', 'setVdisplayScale', 'getVdisplayScale', 'forceDestroyVdisplay']) {
+  for (const need of ['setVdisplayScale', 'getVdisplayScale', 'forceDestroyVdisplay']) {
     if (!surface.includes(need)) fail('桥面缺 ' + need + '（当前：' + surface.join(',') + '）')
   }
-  ok('浮窗/档位/强制销毁桥面在场', surface.length + ' 个 vdisplay* 方法')
-
-  // 1) 浮窗开关往返（记忆原值，测完还原）
-  const original = await callBridge('window.androidBridge.getVdisplayFloatEnabled()')
-  const originalEnabled = readBool(original)
-  const flipped = !originalEnabled
-  const set1 = await callBridge('window.androidBridge.setVdisplayFloatEnabled(' + String(flipped) + ')')
-  await sleep(400)
-  const read1 = await callBridge('window.androidBridge.getVdisplayFloatEnabled()')
-  const read1Enabled = readBool(read1)
-  if (!booleanReadbackMatches(flipped, read1Enabled)) fail('浮窗开关未收敛：set=' + flipped + ' returned=' + JSON.stringify(set1) + ' readback=' + JSON.stringify(read1))
-  ok('浮窗开关真源往返', originalEnabled + ' -> ' + flipped + ' (returned=' + JSON.stringify(set1) + ')')
-  // 还原
-  await callBridge('window.androidBridge.setVdisplayFloatEnabled(' + String(originalEnabled) + ')')
-  await sleep(300)
-  const restored = await callBridge('window.androidBridge.getVdisplayFloatEnabled()')
-  const restoredEnabled = readBool(restored)
-  if (restoredEnabled !== originalEnabled) fail('浮窗开关未能还原：' + JSON.stringify(restored))
-  ok('浮窗开关已还原', String(originalEnabled))
-
+  if (surface.some(k => /vdisplayfloat/i.test(k))) fail('旧浮窗桥仍在')
+  ok('档位、强制销毁可用，虚拟屏浮窗已移除')
   // 2) 档位收敛（0.5 / 0.75 / 1）
   const beforeScale = await callBridge('window.androidBridge.getVdisplayScale()')
   const scales = [0.5, 0.75, 1]

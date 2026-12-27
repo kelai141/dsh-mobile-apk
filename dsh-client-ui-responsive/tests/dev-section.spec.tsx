@@ -181,13 +181,11 @@ describe('通知页悬浮球', () => {
     expect(overlayToggle(el).checked).toBe(false)
   })
 
-  // P5-6：与「手机控制」页的虚拟屏浮窗去混淆。两处都叫「浮」，必须各说各是什么，
-  // 且其中一处点名另一处（本页点名「虚拟屏浮窗」）。
-  it('P5-6：悬浮球文案必须点名「虚拟屏浮窗」以示区分', async () => {
+  it('悬浮球仍是独立的任务面板入口', async () => {
     const el = await renderNotify({})
     const text = el.textContent ?? ''
     expect(text).toContain('悬浮球')
-    expect(text, '必须点名「手机控制」页的虚拟屏浮窗是另一个东西').toContain('虚拟屏浮窗')
+    expect(text).not.toContain('虚拟屏浮窗')
     expect(text, '必须说清悬浮球是什么').toContain('任务面板')
   })
 

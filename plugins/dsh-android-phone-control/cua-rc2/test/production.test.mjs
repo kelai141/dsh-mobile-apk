@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync, mkdtempSync, symlinkSyn
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { patchManagedAgentLoop, patchManagedAgentLoopSource } from '../stage.mjs'
+import { patchManagedAgentLoop, patchManagedAgentLoopSource, version } from '../stage.mjs'
 import { parse } from 'yaml'
 import { createPhoneControlBridge } from '../../lib/native-bridge.js'
 
@@ -25,7 +25,7 @@ test('managed capture patch refuses a linked entry outside the staging root on P
   const external = join(dir, 'snapshot-neighbor')
   mkdirSync(target, {recursive:true})
   mkdirSync(external)
-  writeFileSync(join(target,'package.json'), JSON.stringify({name:'@deepseek-ai/dsh-agent-loop',version:'0.3.0-rc.2'}))
+  writeFileSync(join(target,'package.json'), JSON.stringify({name:'@deepseek-ai/dsh-agent-loop',version}))
   const entry = join(external, 'index.js')
   const original = readFileSync(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-agent-loop')), 'utf8')
   writeFileSync(entry, original)
@@ -34,7 +34,7 @@ test('managed capture patch refuses a linked entry outside the staging root on P
   assert.equal(readFileSync(entry, 'utf8'), original)
 })
 
-// Import the actual, locked RC2 loop class; only expose its otherwise private
+// Import the actual, locked upstream loop class; only expose its otherwise private
 // prototype in a disposable test module, never alter the installed dependency.
 async function officialPreStep(t, managed) {
   const input = fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-agent-loop'))
@@ -49,7 +49,7 @@ async function officialPreStep(t, managed) {
     writeFileSync(manifest,JSON.stringify({name:'@deepseek-ai/dsh-agent-loop',version:'0.3.0-rc.1'}))
     const entry = join(target,'lib/index.js')
     writeFileSync(entry,upstream)
-    assert.throws(()=>patchManagedAgentLoop(snapshot),/exact RC2/)
+    assert.throws(()=>patchManagedAgentLoop(snapshot),/exact Harness/)
     writeFileSync(manifest,readFileSync(join(dirname(input),'../package.json')))
     patchManagedAgentLoop(snapshot)
     code=readFileSync(entry,'utf8')
@@ -61,12 +61,12 @@ async function officialPreStep(t, managed) {
     assert.throws(() => patchManagedAgentLoopSource(code.replace('?.refresh()', '?.not_refresh()')), /partial/)
   }
   const path = join(dirname(input), '.managed-capture-' + randomUUID() + '.mjs')
-  writeFileSync(path, code + '\nexport { ReactLoopAgent as TestRC2Loop };\n', { flag: 'wx' })
+  writeFileSync(path, code + '\nexport { ReactLoopAgent as TestHarnessLoop };\n', { flag: 'wx' })
   t.after(() => rmSync(path, { force: true }))
-  return (await import(pathToFileURL(path))).TestRC2Loop.prototype.preStep
+  return (await import(pathToFileURL(path))).TestHarnessLoop.prototype.preStep
 }
 
-test('standard RC2 model request declares one official CUA after enable, none after disconnect/off; live agent need not restart', async t => {
+test('standard Harness model request declares one official CUA after enable, none after disconnect/off; live agent need not restart', async t => {
   const staged=build(t,false,true)
   const production=await import(pathToFileURL(staged.entry))
   // Optional end-to-end handoff from the JVM snapshot-upgrade fixture. Only
@@ -163,7 +163,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
     if (previous === undefined) delete process.env.DSH_FILES_DIR; else process.env.DSH_FILES_DIR = previous })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  const session = { id: 'stable-existing-session', modelState: 'preserved' }, agent={ id:session.id, session }
+  const session = { id: 'stable-existing-session', header: { origin: 'user' }, modelState: 'preserved' }, agent={ id:session.id, session }
   agent.ctx=createScope(ctx,agent).ctx
   ctx.provide('agents', new Map([[agent.id,agent]]))
   ctx.provide('sessions', new Map([[session.id, session]]))
@@ -174,7 +174,12 @@ test('standard RC2 model request declares one official CUA after enable, none af
     assert.match(request.reason,/session remains read-only/);mutationApprovals++
     return approvalOutcome
   }})
-  ctx.provide('userQuestions',{async ask({questions}){assert.match(questions[0].question,/virtual-1/)
+  ctx.provide('userQuestions',{async ask({questions}){
+    if (questions[0].id === 'cua-first-use') {
+      assert.deepEqual(questions[0].options.map(o => o.label), ['Got it'])
+      return {answers:[{id:questions[0].id,selected:['Got it']}]}
+    }
+    assert.match(questions[0].question,/virtual-1/)
     return {answers:[{id:questions[0].id,selected:['Allow for this session']}]}}})
   const sections=new Set()
   let offer
@@ -216,7 +221,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(names(),[]); assert.equal(ctx.get('computerUse'),undefined)
   assert.deepEqual([...sections],[])
   state.on=true
-  // The unmodified official RC2 captures the previous tool state; the exact
+  // The unmodified official Harness captures the previous tool state; the exact
   // staged patch refreshes before capture, even on the first immediate send.
   assert.deepEqual(await step(unmodifiedPreStep),[])
   assert.deepEqual(await step(),['cua'])
@@ -277,7 +282,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   const expectedOps=['snapshot','click','snapshot','setText','snapshot']
   assert.deepEqual(state.actions.map(op=>op.operation),expectedOps)
 
-  // A real staged RC2 tool call in the SAME session switches policy rather
+  // A real staged Harness tool call in the SAME session switches policy rather
   // than requiring a different full-access agent or bypassing app consent.
   state.mode='read-only'
   assert.equal((await call('getCapabilities')).android.actionApprovalRequired,true)
@@ -390,14 +395,14 @@ test('standard RC2 model request declares one official CUA after enable, none af
   assert.deepEqual(await step(),[]) // invalid status is not a trusted negative
   assert.deepEqual(await awaitReady(),['cua'])
 
-  // Benchmark the actual patched RC2 preStep, not a synthetic ToolStep-only
+  // Benchmark the actual patched Harness preStep, not a synthetic ToolStep-only
   // loop: responsive transport uses one fresh status per capture.
   let statusReads=state.statusReads, started=performance.now()
   for(let i=0;i<300;i++) assert.deepEqual(await step(),['cua'])
   const fastMs=performance.now()-started
   const fastReads=state.statusReads-statusReads
   assert.ok(fastReads>=300 && fastReads<310, `positive observations must not be cached: ${fastReads}`)
-  t.diagnostic(`responsive 300 RC2 captures: ${fastReads} status reads, ${fastMs.toFixed(2)} ms`)
+  t.diagnostic(`responsive 300 Harness captures: ${fastReads} status reads, ${fastMs.toFixed(2)} ms`)
 
   // Mimic both workers/queue occupied: the actual native client socket gets no
   // response. Concurrent captures join the same 1000ms timeout; subsequent
@@ -410,7 +415,7 @@ test('standard RC2 model request declares one official CUA after enable, none af
   for(let i=0;i<300;i++) assert.deepEqual(await step(),[])
   const blockedMs=performance.now()-started
   assert.equal(state.statusReads-statusReads,1,'one timeout even when all capture calls overlap')
-  t.diagnostic(`no-response 306 RC2 captures: 1 status read, ${blockedMs.toFixed(2)} ms`)
+  t.diagnostic(`no-response 306 Harness captures: 1 status read, ${blockedMs.toFixed(2)} ms`)
   assert.ok(blockedMs<3000,'ordinary chat must not wait a full deadline per step')
   await assert.rejects(ctx.waterfall('tools/execute',{agent,name:'cua',signal:new AbortController().signal},
     ()=>stale.execute({method:'getCapabilities',params:{}},{agent,name:'cua',signal:new AbortController().signal})))

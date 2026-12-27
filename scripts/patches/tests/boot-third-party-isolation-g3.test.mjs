@@ -260,13 +260,11 @@ try {
     const owned = mkdtempSync(join(tmpdir(), 'g3-owned-'))
     try {
       const rel = 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai'
-      for (const [sub, body] of [
-        ['dsh-base', '- id: mcp-resources\n  name: \'@deepseek-ai/dsh-mcp-resources\'\n- id: settings\n  name: \'@deepseek-ai/dsh-settings\'\n'],
-        ['dsh-web-app', '- id: workspace\n  name: \'@deepseek-ai/dsh-workspace\'\n'],
-      ]) {
+      // Keep the missing-list cases above, then use both production bundles for the complete case.
+      for (const sub of ['dsh-base', 'dsh-web-app']) {
         const p = join(owned, rel, sub, 'cordis.patch.yml')
         mkdirSync(dirname(p), { recursive: true })
-        writeFileSync(p, body)
+        writeFileSync(p, readFileSync(versionedFixture(sub, 'cordis.patch.yml')))
       }
       const p3 = join(owned, 'home/.dsh/profiles/web/cordis.patch.yml')
       mkdirSync(dirname(p3), { recursive: true })
@@ -283,6 +281,9 @@ try {
       const isoOwned = buildIsolator(patchedOwned, async () => {})
       check('⑩ 清单完整（complete=true）——否则本条判据会回落到保守前缀规则',
         /"complete":true/.test(patchedOwned), patchedOwned.slice(patchedOwned.indexOf('DSH_MOBILE_ASSEMBLED_MANIFEST'), patchedOwned.indexOf('DSH_MOBILE_ASSEMBLED_MANIFEST') + 90))
+      check('⑩ npm 两份清单中的核心插件与 Web 聊天插件均属于产品',
+        isoOwned.dshMobileIsShippedPlugin('@deepseek-ai/dsh-llm') === true
+        && isoOwned.dshMobileIsShippedPlugin('@deepseek-ai/dsh-client-ui-chat') === true)
       check('⑩ (a) 用户自挂的官方包 @deepseek-ai/dsh-mcp-client 可隔离（旧前缀判据下为 false = 本轮缺陷）',
         isoOwned.dshMobileIsIsolatableEntry('@deepseek-ai/dsh-mcp-client') === true,
         'isolatable=' + isoOwned.dshMobileIsIsolatableEntry('@deepseek-ai/dsh-mcp-client'))

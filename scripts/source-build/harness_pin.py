@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import os
 import re
 from typing import NamedTuple
 
@@ -13,21 +14,17 @@ _VERSION = re.compile(r"^\d+\.\d+\.\d+-rc\.\d+$")
 _PACKAGE_MANAGER = re.compile(r"^pnpm@\d+\.\d+\.\d+$")
 
 
+PIN_PATH = pathlib.Path(__file__).with_name("harness-040rc1.json")
+CURRENT_VERSION = json.loads(PIN_PATH.read_bytes())["version"]
+
+
 def candidate_lock(version: str | None) -> dict:
-    """Load only reviewed Android candidates, defaulting to the production pin."""
-    base = json.loads(pathlib.Path(__file__).with_name("harness-rc1.json").read_text(encoding="utf-8"))
-    if version is None:
-        version = read_harness_identity().version
-    if version == base["version"]:
-        return base
-    for filename in ("harness-rc2.json", "harness-rc4.json", "harness-rc5.json"):
-        delta = json.loads(pathlib.Path(__file__).with_name(filename).read_text(encoding="utf-8"))
-        if version == delta["version"]:
-            lock = base | delta
-            for group in ("components", "vendor"):
-                lock[group] = base[group] | delta.get(group, {})
-            return lock
-    raise ValueError("unsupported candidate")
+    """Resolve the one buildable pin. Historical records cannot select a build."""
+    lock = json.loads(PIN_PATH.read_bytes())
+    if version is not None and version != lock["version"]:
+        raise ValueError("unsupported candidate")
+    read_harness_identity()
+    return lock
 
 
 def framework_packages(lock: dict) -> dict[str, str]:
@@ -69,4 +66,10 @@ def read_harness_identity(contract_path: pathlib.Path | None = None) -> HarnessI
         raise ValueError("contract.upstream.packageManager must be an exact pnpm version")
     if not isinstance(engines_node, str) or not engines_node.strip():
         raise ValueError("contract.upstream.enginesNode must be declared")
-    return HarnessIdentity(commit, version, package_manager, engines_node)
+    identity = HarnessIdentity(commit, version, package_manager, engines_node)
+    if contract_path is None:
+        pin = json.loads(PIN_PATH.read_bytes())
+        if (identity != HarnessIdentity(pin["commit"], pin["version"], pin["packageManager"], pin["enginesNode"])
+                or os.environ.get("DSH_CANDIDATE_VERSION", version) != version):
+            raise ValueError("contract or build override disagrees with the reviewed Harness pin")
+    return identity

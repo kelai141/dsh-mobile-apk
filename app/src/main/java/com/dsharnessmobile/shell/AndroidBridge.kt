@@ -96,9 +96,6 @@ class AndroidBridge(
   /** 0.14.0 设置页「手机控制」：虚拟屏分辨率档位（0.5 / 0.75 / 1.0）。 */
   private val onGetVdisplayScale: () -> Double = { 0.75 },
   private val onSetVdisplayScale: (Double) -> Double = { value -> value },
-  /** 0.14.0 设置页「手机控制」：app 退后台自动浮窗开关。 */
-  private val onGetVdisplayFloat: () -> Boolean = { true },
-  private val onSetVdisplayFloat: (Boolean) -> Boolean = { enable -> enable },
   /** 0.14.0 设置页「手机控制」：强制销毁全部虚拟屏（用户三连点确认；无视会话归属）。 */
   private val onForceDestroyVdisplay: () -> String = { """{"ok":false,"code":"vdisplay-not-wired"}""" },
   /** 0.13.5 W4：无障碍控制通道状态 JSON {enabled, label, restrictedHint}。 */
@@ -591,13 +588,6 @@ class AndroidBridge(
 
   @JavascriptInterface
   fun setVdisplayScale(value: Double): Double = trusted { onSetVdisplayScale(value) }
-
-  /** 0.14.0：退后台自动浮窗开关（设置页「手机控制」）。 */
-  @JavascriptInterface
-  fun getVdisplayFloatEnabled(): Boolean = trusted { onGetVdisplayFloat() }
-
-  @JavascriptInterface
-  fun setVdisplayFloatEnabled(enable: Boolean): Boolean = trusted { onSetVdisplayFloat(enable) }
 
   /** 0.14.0：强制销毁全部虚拟屏（设置页「手机控制」三连点确认后调用）。 */
   @JavascriptInterface

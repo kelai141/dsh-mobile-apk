@@ -39,8 +39,10 @@ if (apiPackage.name !== 'node-addon-api' || !/^7\./.test(apiPackage.version)) {
   throw new Error(`unexpected node-addon-api source: ${apiPackage.name}@${apiPackage.version}`)
 }
 const headerVersion = readFileSync(join(headersRoot, 'node_version.h'), 'utf8')
-const nodeMajor = Number(headerVersion.match(/^#define NODE_MAJOR_VERSION (\d+)$/m)?.[1])
-if (nodeMajor !== 24) throw new Error(`expected signed Termux Node 24 headers, found major ${nodeMajor}`)
+const nodePackage = JSON.parse(readFileSync(join(import.meta.dirname, 'android-node-candidate.json'), 'utf8')).packages['nodejs-lts']
+const nodeVersion = ['MAJOR', 'MINOR', 'PATCH'].map(part =>
+  headerVersion.match(new RegExp('^#define NODE_' + part + '_VERSION\\s+(\\d+)$', 'm'))?.[1]).join('.')
+if (nodeVersion !== nodePackage.version.split('-')[0]) throw new Error('unexpected signed Termux Node headers: ' + nodeVersion)
 const ndkProperties = readFileSync(join(ndkRoot, 'source.properties'), 'utf8')
 const ndkRevision = ndkProperties.match(/^Pkg\.Revision\s*=\s*(.+)$/m)?.[1]
 if (ndkRevision !== '30.0.16248370') throw new Error(`expected Google NDK r30, found ${ndkRevision}`)
@@ -104,7 +106,8 @@ const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('h
 const report = {
   package: { name: ptyPackage.name, version: ptyPackage.version, packageJsonSha256: hash(join(ptyRoot, 'package.json')) },
   nodeAddonApi: { version: apiPackage.version, packageJsonSha256: hash(join(apiRoot, 'package.json')) },
-  termuxNodeMajor: nodeMajor,
+  termuxNodeMajor: Number(nodeVersion.split('.')[0]),
+  termuxNodeVersion: nodeVersion,
   ndkRevision,
   ndkSourcePropertiesSha256: hash(join(ndkRoot, 'source.properties')),
   compilerSha256: hash(clang),

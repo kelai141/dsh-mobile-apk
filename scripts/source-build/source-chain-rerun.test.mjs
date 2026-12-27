@@ -50,6 +50,7 @@ function resolveConcurrencyGroup(template, workflow, ref) {
   return template
     .replaceAll('${{ github.workflow }}', workflow)
     .replaceAll('${{ github.ref }}', ref)
+    .replaceAll("${{ inputs.cua93_expected_sha != '' && 'cua93' || inputs.cua92_expected_sha != '' && 'cua92' || 'standard' }}", 'standard')
 }
 function assertDistinctConcurrencyGroups(caller, called, context) {
   const callerGroup = resolveConcurrencyGroup(caller, context.workflow, context.ref)
@@ -66,7 +67,7 @@ test('source-audit caller and reusable workflow use separate concurrency namespa
   assert.ok(sourceGroup)
   const context = { workflow: 'build-apk', ref: 'refs/heads/concurrency-test' }
   const resolved = assertDistinctConcurrencyGroups(callerGroup, sourceGroup, context)
-  assert.equal(resolved.callerGroup, 'build-apk-entry-refs/heads/concurrency-test')
+  assert.equal(resolved.callerGroup, 'build-apk-entry-refs/heads/concurrency-test-standard')
   assert.equal(resolved.calledGroup, 'build-apk-source-refs/heads/concurrency-test')
   assert.equal(
     resolveConcurrencyGroup(sourceGroup, 'build-apk', context.ref),
@@ -182,6 +183,27 @@ test('bad downloaded bytes are rejected before bootstrap extraction', linux, () 
   assert.ok((checked.stderr + checked.stdout).includes('SHA-256 mismatch'))
   assert.equal(existsSync(destination), false)
 }))
+function checkoutPinned(root, commit) {
+  const checkout = step('Checkout pinned DeepSeek Harness source')
+  const start = checkout.indexOf('test "$(realpath')
+  const end = checkout.indexOf('test "$(git -C .deploy-tmp/deepseek-harness describe')
+  assert.ok(start >= 0 && end > start)
+  const result = bash(checkout.slice(start, end), root, { COMMIT: commit })
+  assert.equal(result.status, 0, result.stderr)
+}
+
+test('first source checkout populates an empty index at the pinned commit', linux, () => fixture(root => {
+  const setup = bash('git init -q origin\ncd origin\n' +
+    'git config user.email fixture@example.invalid\ngit config user.name Fixture\n' +
+    'echo pinned > source.txt\ngit add .\ngit commit -qm pinned\ngit rev-parse HEAD\n' +
+    'echo latest > source.txt\ngit commit -qam latest\ncd ..\n' +
+    'git clone -q --no-checkout origin .deploy-tmp/deepseek-harness\n' +
+    'test -z "$(git -C .deploy-tmp/deepseek-harness ls-files)"', root)
+  assert.equal(setup.status, 0, setup.stderr)
+  checkoutPinned(root, setup.stdout.trim())
+  assert.equal(readFileSync(join(root, '.deploy-tmp/deepseek-harness/source.txt'), 'utf8'), 'pinned\n')
+}))
+
 test('source reset restores inputs but preserves ignored dependencies', linux, () => fixture(root => {
   const source = join(root, '.deploy-tmp/deepseek-harness')
   mkdirSync(source, { recursive: true })
@@ -191,10 +213,7 @@ test('source reset restores inputs but preserves ignored dependencies', linux, (
   writeFileSync(join(source, 'source.txt'), 'pinned'); git('add', '.'); git('commit', '-qm', 'fixture')
   writeFileSync(join(source, 'source.txt'), 'interrupted override'); writeFileSync(join(source, 'untracked.txt'), 'remove')
   mkdirSync(join(source, 'node_modules')); writeFileSync(join(source, 'node_modules/sentinel'), 'keep')
-  const checkout = step('Checkout pinned DeepSeek Harness source')
-  const reset = checkout.slice(checkout.indexOf('test "$(realpath'), checkout.indexOf('\ngit -C .deploy-tmp/deepseek-harness checkout --detach'))
-  const r = bash(reset, root)
-  assert.equal(r.status, 0, r.stderr)
+  checkoutPinned(root, git('rev-parse', 'HEAD').toString().trim())
   assert.equal(readFileSync(join(source, 'source.txt'), 'utf8'), 'pinned')
   assert.equal(existsSync(join(source, 'untracked.txt')), false)
   assert.equal(readFileSync(join(source, 'node_modules/sentinel'), 'utf8'), 'keep')
@@ -357,4 +376,60 @@ test('contract upstreamRepo is validated and aliased onto the fixed checkout', l
   } finally {
     rmSync(outside, { recursive: true, force: true })
   }
+}))
+
+test('source overlay is reduced only for snapshot assembly and restored on success and failure', linux, () => fixture(root => {
+  const build = step('Build and pack DeepSeek Harness from source')
+  const snapshot = step('Build runtime snapshot from verified inputs')
+  const overlay = 'scripts/snapshot-config/engine-overlay.json'
+  const archive = JSON.parse(readFileSync(join(ROOT, overlay)))
+  const count = Object.keys(archive.packages).filter(key => key.startsWith('@deepseek-ai/')).length
+  const put = (path, bytes) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), bytes)
+  }
+  for (const file of [overlay, 'scripts/contract.json', 'scripts/snapshot-config/snapshot-runtime.json',
+    'scripts/snapshot-config/preinstall.json', 'scripts/lib/overlay-abi.mjs', archive.requiredUpstreamPatches[0].patch,
+    ...['check-build-pin.mjs', 'restore-overlay-pins.mjs', 'harness-candidate.mjs', 'check-cua95-dispatch.mjs',
+      'harness-040rc1.json', 'android-node-candidate.json'].map(x => 'scripts/source-build/' + x)]) {
+    put(file, readFileSync(join(ROOT, file)))
+  }
+  for (const file of ['harness-vendor-overrides', 'harness-vendor-lock-reconciliation', 'source-build-policy',
+    'first-party-deploy-injection', 'pnpm-deploy-runtime-closure']) {
+    put('.deploy-tmp/source-build/' + file + '.json', JSON.stringify(file === 'first-party-deploy-injection' ? { packageCount: count } : {}))
+  }
+  // Only the compiler and downloads are fixtures. The shell, policy, pin checker
+  // and the restoration logic are those of the workflow, including the EXIT trap.
+  put('scripts/build-snapshot-013.mjs', [
+    'import { readFileSync } from "node:fs"',
+    'import assert from "node:assert/strict"',
+    'const load = f => JSON.parse(readFileSync(f))',
+    'const effective = load(".deploy-tmp/source-build/effective-engine-overlay.json")',
+    'assert.deepEqual(load("scripts/snapshot-config/engine-overlay.json"), effective)',
+    'assert(!Object.keys(effective.packages).some(p => p.startsWith("@deepseek-ai/")))',
+    'assert.deepEqual(effective.keepUnpublished, [])',
+    'assert.equal(effective.vendorTop["partial-json"], "0.1.7")',
+    'process.exit(Number(process.env.SNAPSHOT_EXIT))',
+  ].join('\n'))
+  const begin = build.indexOf('node scripts/source-build/check-build-pin.mjs\ncp scripts/snapshot-config/engine-overlay.json')
+  const emit = build.indexOf('node scripts/source-build/export-dsh-engine.mjs', begin)
+  const omit = build.indexOf("node <<'NODE'", emit)
+  const setup = snapshot.indexOf('python3 -m http.server')
+  const verify = snapshot.indexOf('node scripts/source-build/restore-overlay-pins.mjs "$effective"')
+  const diagnostic = snapshot.indexOf('\nelse\n', verify)
+  assert(begin >= 0 && emit > begin && omit > emit && setup >= 0 && verify > setup && diagnostic > verify)
+  const prepare = [build.slice(begin, emit), build.slice(omit), step('Add Node.js to the clean Termux base')].join('\n')
+  const assemble = [snapshot.slice(0, setup), snapshot.slice(verify, diagnostic), 'else exit 27', 'fi'].join('\n')
+  const assertCanonical = () => assert.deepEqual(readFileSync(join(root, overlay)), readFileSync(join(ROOT, overlay)))
+  for (const code of [1, 0]) {
+    const prepared = bash(prepare, root)
+    assert.equal(prepared.status, 0, prepared.stderr)
+    assertCanonical()
+    const result = bash(assemble, root, { SNAPSHOT_EXIT: String(code) })
+    assert.equal(result.status, code ? 27 : 0, result.stderr)
+    assertCanonical()
+  }
+  const apk = step('Build ARM64 APK')
+  assert(apk.indexOf('node scripts/source-build/check-build-pin.mjs') >= 0)
+  assert(apk.indexOf('node scripts/source-build/check-build-pin.mjs') < apk.indexOf('node scripts/build-apk.mjs'))
 }))

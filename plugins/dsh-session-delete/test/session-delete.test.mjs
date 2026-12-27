@@ -9,6 +9,8 @@ import {
   assertSessionId,
   deleteStoredSession,
   findSessionDir,
+  findGraveyardDirs,
+  findQuarantinedDirs,
   sessionsRoot,
   sweepGraveyards,
 } from '../lib/session-delete.js'
@@ -25,6 +27,42 @@ async function homeWith(ids, key = '--workspace--') {
   }
   return home
 }
+
+test('matches JSONL project visibility and leaves staging and quarantined copies alone', async t => {
+  const home = await homeWith([ID])
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = sessionsRoot(home)
+  const bins = ['.trash-20261120-164353-delete', '.trash-1734211000000-delete', '.dsh-mkdir-trial']
+  for (const bin of bins) {
+    for (const path of [[ID], [ID + '.deleting-deadbeef'], ['.corrupt', ID + '.1234567890123']]) {
+      await mkdir(join(root, bin, ...path), { recursive: true })
+    }
+  }
+  assert.equal(await findSessionDir(root, ID), join(root, '--workspace--', ID))
+  await deleteStoredSession({ home, sessionId: ID, isActive: false })
+  await assert.rejects(findSessionDir(root, ID), { code: 'not-found' })
+  assert.deepEqual(await findQuarantinedDirs(root, ID), [])
+  assert.deepEqual(await findGraveyardDirs(root, ID), [])
+  await sweepGraveyards(home)
+  for (const bin of bins) {
+    assert.ok(existsSync(join(root, bin, ID)))
+    assert.ok(existsSync(join(root, bin, ID + '.deleting-deadbeef')))
+    assert.ok(existsSync(join(root, bin, '.corrupt', ID + '.1234567890123')))
+  }
+})
+
+test('lookalike project names retain conflict protection', async t => {
+  const home = await homeWith([])
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = sessionsRoot(home)
+  for (const project of ['.trash-notes-delete', '.trash-20261120-164353-restore', '.dsh-mkdir', '_no-cwd']) {
+    const dir = join(root, project, ID)
+    await mkdir(dir, { recursive: true })
+    await assert.rejects(deleteStoredSession({ home, sessionId: ID, isActive: false, residualOnly: true }), { code: 'delete-conflict' })
+    assert.ok(existsSync(dir))
+    await rm(dir, { recursive: true })
+  }
+})
 
 test('rejects ids that are not session-<uuid>', async () => {
   for (const bad of ['', 'session-1', '../etc/passwd', 'session-12345678-1234-4abc-8def-1234567890ab/../x']) {

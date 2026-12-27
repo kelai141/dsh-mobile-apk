@@ -19,7 +19,7 @@ function controller(bundle) {
     return bundle.slice(start, end)
   }
   const code = [
-    part('const MESSAGE_TYPES$1 =', '//#region lib/types/history/listener.js'),
+    part('const MESSAGE_TYPES =', '//#region lib/types/history/listener.js'),
     part('function history(observation, request)', '//#region lib/types/state/listener.js'),
     '({ history, projections, resolveHistoryRequest })',
   ].join('\n')
@@ -88,13 +88,19 @@ test('real controller anchors apply exactly once and reject drift or partial pat
   const anchor = 'function paginate(events, beforeSeq, maxMessages, throughSeq, turnWindow) {'
   assert.throws(() => patch.apply(source.replace(anchor, '')), /anchor mismatch/)
   assert.throws(() => patch.apply(source + anchor), /anchor mismatch/)
+  for (const input of [source, patched]) {
+    const drifted = input.replaceAll('MESSAGE_TYPES', 'MESSAGE_TYPES$1')
+    assert.notEqual(drifted, input)
+    assert.equal(patch.check(drifted), false)
+    assert.throws(() => patch.apply(drifted), /bindings drift|partial patch/)
+  }
   const partial = patched.replace(/dshMobileHistoryCut\(events, cut, end[^)]*\)/, 'cut')
   assert.equal(patch.check(partial), false)
   assert.throws(() => patch.apply(partial), /partial patch/)
   assert.equal(patched.slice(patched.indexOf('function entryFor(')), source.slice(source.indexOf('function entryFor(')))
 })
 
-test('ordinary turns, jumps, exact cuts, empty pages and validation retain RC2 semantics', () => {
+test('ordinary turns, jumps, exact cuts, empty pages and validation retain upstream semantics', () => {
   const fixture = log()
   assert.equal(JSON.stringify(page(current, fixture.observe())), JSON.stringify(page(old, fixture.observe())))
   for (let turn = 0; turn < 120; turn++) {

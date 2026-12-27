@@ -67,8 +67,6 @@ class MainActivity : ComponentActivity() {
   private lateinit var vdisplayHost: VdisplayHost
   /** 虚拟屏空闲回收定时器（前台期间每 [VDISPLAY_REAP_INTERVAL_MS] 扫一次；退后台停掉）。 */
   private var vdisplayReaper: android.os.Handler? = null
-  /** 0.14.0：退后台时把虚拟屏画面以小窗浮在系统上（只读；回前台立即隐藏并交还侧栏）。 */
-  private lateinit var vdisplayFloat: VdisplayFloat
   internal lateinit var guideView: LinearLayout
     private set
   /** True only after WebView reported a load error for the local engine origin. */
@@ -807,7 +805,6 @@ class MainActivity : ComponentActivity() {
     provisionPublicRepoAndRefreshChip(PublicRepoProvision.TRIGGER_ON_CREATE)
     browserHost = BrowserHost(this, root, webView)
     vdisplayHost = VdisplayHost(root, webView)
-    vdisplayFloat = VdisplayFloat(this)
     // The accessibility control service carries the model-facing browser* ops; it reaches this
     // Activity-owned isolated WebView only through the process-wide holder.
     BrowserHostHolder.host = browserHost
@@ -1268,8 +1265,6 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     splashOverlay?.resume()
-    // 回前台：浮窗让位，侧栏查看器重新接管虚拟屏 Surface。
-    if (::vdisplayFloat.isInitialized) vdisplayFloat.hide()
     if (::vdisplayHost.isInitialized) vdisplayHost.reattach()
     startVdisplayReaper()
   }
@@ -1308,11 +1303,7 @@ class MainActivity : ComponentActivity() {
     // 退后台：停止回收定时器（进程存活期间由 vd op 入口路径兜底，避免后台空转）。
     vdisplayReaper?.removeCallbacksAndMessages(null)
     vdisplayReaper = null
-    // 退后台：侧栏 Surface 交还给浮窗（只读、小窗；开关/权限/无屏时 fail-closed 不显示）。
-    if (::vdisplayFloat.isInitialized && ::vdisplayHost.isInitialized && VdisplayPrefs.floatEnabled(this)) {
-      vdisplayHost.detachForBackground()
-      vdisplayFloat.show()
-    }
+    if (::vdisplayHost.isInitialized) vdisplayHost.detachForBackground()
     super.onStop()
   }
 
@@ -1352,7 +1343,6 @@ class MainActivity : ComponentActivity() {
     } catch (_: Exception) {
     }
     // Tear down native stage owners before their trusted geometry source is destroyed.
-    if (::vdisplayFloat.isInitialized) vdisplayFloat.destroy()
     if (::vdisplayHost.isInitialized) vdisplayHost.destroy()
     if (::browserHost.isInitialized) {
       browserHost.destroy()
@@ -2076,7 +2066,7 @@ class MainActivity : ComponentActivity() {
         },
         onVdisplayCreate = {
           if (BuildConfig.PHONE_CONTROL_CUA) {
-            val receipt = PhoneControlCua.prepareVirtual(this, PhoneControlCua.status(this).revision, autoStarter = false) { false }
+            val receipt = PhoneControlCua.prepareVirtual(this, PhoneControlCua.status(this).revision, autoStarter = true) { false }
             // Trusted UI previously received the full virtual-screen registry, not the socket's
             // narrow CUA receipt. Keep that contract while never turning a refusal into success.
             val state = VdisplayController.status(this)
@@ -2090,8 +2080,6 @@ class MainActivity : ComponentActivity() {
         onVdisplaySelect = { alias -> VdisplayController.select(this, alias).toString() },
         onGetVdisplayScale = { VdisplayPrefs.scale(this) },
         onSetVdisplayScale = { value -> VdisplayPrefs.setScale(this, value); VdisplayPrefs.scale(this) },
-        onGetVdisplayFloat = { VdisplayPrefs.floatEnabled(this) },
-        onSetVdisplayFloat = { enable -> VdisplayPrefs.setFloatEnabled(this, enable); VdisplayPrefs.floatEnabled(this) },
         onForceDestroyVdisplay = { forceDestroyVdisplayAndClearUi() },
         // 0.13.5 W4：无障碍控制通道（状态 + 系统设置引导 + Android 13 受限设置一键解锁）。
         onA11yStatus = { DeviceControlService.statusJson(this) },
@@ -2798,11 +2786,10 @@ class MainActivity : ComponentActivity() {
     }
   }
 
-  /** 强制销毁全部虚拟屏并同步收起浮窗与侧栏画面。 */
+  /** 强制销毁全部虚拟屏并同步收起侧栏画面。 */
   private fun forceDestroyVdisplayAndClearUi(): String {
     val reply = VdisplayController.forceDestroy(this)
     runOnUiThread {
-      vdisplayFloat.hide()
       vdisplayHost.clearPresentation()
     }
     return reply.toString()

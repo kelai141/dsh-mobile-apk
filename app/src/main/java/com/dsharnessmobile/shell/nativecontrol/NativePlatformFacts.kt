@@ -11,6 +11,7 @@ import com.dsharnessmobile.shell.VdisplayController
 import com.dsharnessmobile.shell.RootGrant
 import com.dsharnessmobile.shell.PhoneControlCua
 import com.dsharnessmobile.shell.ScreenScope
+import com.dsharnessmobile.shell.ScreenTargets
 import com.dsharnessmobile.shell.MainActivity
 import com.dsharnessmobile.shell.BuildConfig
 import org.json.JSONArray
@@ -27,8 +28,8 @@ internal class NativePlatformFacts(
   override fun capture(): JSONObject {
     val managed = BuildConfig.PHONE_CONTROL_CUA
     val selected = scope()
-    val scopeWire = if (managed && selected == ScreenScope.ALL.wire)
-      PhoneControlCua.platform.effectiveScope(ScreenScope.ALL).wire else selected
+    val virtualAllowed = !managed || PhoneControlCua.status(context).allows(ScreenTargets.VIRTUAL)
+    val scopeWire = if (!virtualAllowed && selected == ScreenScope.ALL.wire) ScreenScope.REAL_ONLY.wire else selected
     val screenScope = ScreenScope.fromWire(scopeWire)
     val screenAccess = !managed || PhoneControlCua.enabled(context)
     val systemAccess = systemAccessibilityEnabled(context)
@@ -66,7 +67,7 @@ internal class NativePlatformFacts(
     }
     manager.getDisplay(Display.DEFAULT_DISPLAY)?.let { publishDisplay("real", it) }
     // Keep each alias, Android Display object, and identity from the same owner snapshot.
-    val allocations = VdisplayController.nativeDisplayAllocations()
+    val allocations = if (virtualAllowed) VdisplayController.nativeDisplayAllocations() else emptyList()
     val registeredDisplayIds = allocations.mapNotNull { allocation ->
       runCatching { allocation.display.displayId }.getOrNull()
     }.toSet()

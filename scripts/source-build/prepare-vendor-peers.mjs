@@ -1,11 +1,10 @@
-// Candidate-only: change declarations in a staged copy, never widen production peers.
+// Candidate and production consume exactly the same reviewed vendor manifests.
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { writeAtomic } from '../lib/atomic-write.mjs'
 import { readHarnessIdentity } from './harness-identity.mjs'
 
-import { candidateFramework, candidates, rc2 } from './harness-candidate.mjs'
+import { candidateFramework, candidates } from './harness-candidate.mjs'
 
 const packages = [
   ['dshmarketplace-plugin', '0.1.7', ['native-command', 'tools']],
@@ -39,8 +38,6 @@ export function prepareVendorPeers(candidateRoot) {
         section: 'peerDependencies', name: '@deepseek-ai/dsh-' + name, from: '^0.1.0-rc.6', to: target,
       })))) throw new Error('vendor preparation requires the exact staged DSH ' + target + ' contract and marketplace delta')
 
-  // Validate both inputs before writing either. Reruns can finish an interrupted candidate build.
-  const changes = []
   for (const [name, version, names] of packages) {
     const path = join(root, 'vendor', name, 'package.json')
     if (realpathSync(path) !== path) throw new Error('linked vendor manifest: ' + name)
@@ -48,14 +45,9 @@ export function prepareVendorPeers(candidateRoot) {
     if (manifest.name !== name || manifest.version !== version || manifest.engines?.dsh !== undefined) {
       throw new Error('unexpected vendor identity or DSH engine: ' + name)
     }
-    const next = peers(name, names, target)
-    if (isDeepStrictEqual(manifest.peerDependencies, next)) continue
-    if (!isDeepStrictEqual(manifest.peerDependencies, peers(name, names, rc2.version))) {
+    if (!isDeepStrictEqual(manifest.peerDependencies, peers(name, names, target))) {
       throw new Error('unexpected vendor peer set: ' + name)
     }
-    for (const key of Object.keys(next)) manifest.peerDependencies[key] = next[key]
-    changes.push({ path, manifest })
   }
-  for (const { path, manifest } of changes) writeAtomic(path, JSON.stringify(manifest, null, 2) + '\n')
-  return changes.map(({ manifest }) => manifest.name)
+  return []
 }

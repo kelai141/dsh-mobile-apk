@@ -10,7 +10,7 @@
 
 > grep 用法：`grep -n "门禁\|Fast\|abi" docs/AGENTS/build-and-env.md`。
 >
-> **当前 0.14.5 重构真值**：本轮目标、GitHub Issue 与用户反馈台账、构建/设备证据统一见[重构计划](../../../docs/REFACTOR-2026-10-05.md)。项目地图与更新协议见 `AGENTS.md`；本页只维护构建、验证和环境事实。
+> 引擎基线、构建输入与分支核验见[迁移清单](../adapt/harness-040rc1.md)。历史交接记录仅用于复盘。
 
 ## 2. 构建与验证命令
 
@@ -88,8 +88,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 - **为什么另起两条 workflow 而不给 `build-apk.yml` 加开关**：发布链的产物形态门禁要求「不得含 `application-debuggable`」，与调试包要的东西方向相反；塞进同一个 workflow 的同一组 `if` 里，最可能的结局是某次改动把发布链的形态门禁绕过去（0.14.9 的事故形态）。分成两条后发布链判据一行不用动。
 - **共享实现（不复制）**：快照构建 `build-snapshot-013.mjs`、插件注入与注入后门禁 `build-apk.mjs --emit-snapshot`（`--emit-snapshot` 在「注入后门禁全部通过」与 Gradle 之间交出快照，故两条链的插件树是同一份装配路径）、终端组装 `build-apk-engine.mjs` 的 `assembleApk()`、签名门禁 `check-apk-signatures.mjs`。调试链自己只负责「变体 + 版本号 + 产物名」这三件发布链刻意不做的事。
 - **ABI 不变量**：`elf-check.mjs` 判快照内 `usr/bin/node` 的 `e_machine` 与 `--abi` 一致；`-PnativeControlAbis` 由同一个 `--abi` 单点派生（arm64 → `arm64-v8a`），workflow yaml 不写第二份 ABI 表。rustc/NDK/rust target 版本一律经 `node scripts/build-apk-debug.mjs --abi <abi> --print-facts` 从 `native/phone-control-core/build-config.json` 读出（抄一份进 yaml 会表现为「runner 装了没人用的 target，真正要的那个缺席」）。
-- **快照来源两档**：`snapshot_source=release`（**默认**）= 取已发布 release 的快照（`--from-release`，按 MANIFEST.txt 核对 sha256），**不做**覆盖对账也不重复注入——已发布快照必然早于当前树的登记面（实测 v0.14.11 快照缺 `@dsh-android/dsh-android-phone-control` 目录），先跑该门禁只会恒红，脚本会打印这条例外及其等价保障。
-- **`snapshot_source=tree` 档当前不可用（既有门禁红，不是本链的问题）**：该档要跑发布链的 `build-apk.mjs --emit-snapshot` 拿到注入后的快照，而发布链门禁集里有 `check-gate-skips.mjs`，它要求 `check-script-tests.mjs` 结尾打印 `SKIP=n` 汇总 —— 而后者在 main 上**本来就有 23 个失败**（`失败数(23) != 已知失败清单长度(0)`，`KNOWN_FAIL` 为空）。两条既有红叠起来让 `tree` 档在注入阶段被判停。故默认档改成 `release`，`tree` 保留在选项里等那两条修好。判据一句话：**`tree` 档的健康度等于发布链门禁集的健康度**，它不该比发布链更宽松。
+- 调试包默认从当前源码构建快照（`snapshot_source=tree`）。显式选择 `release` 时仍须核验归档中的实际基线及 ABI。旧包不满足当前契约时须重新构建。
 - **产物名**：`dsh-mobile-apk-v<versionName>-<abi>.apk`（例 `dsh-mobile-apk-v0.15.0-x7K2mQ9z-dev-arm64.apk`）。多出 `-<段>-dev` 一段，而 `UpdateChecker.assetNameCandidates` 产出的是 `dsh-mobile-apk-v<tag>-<abi>.apk` ⇒ 应用内更新**不会**把调试包当成正式版推给任何设备。
 - **证据**：`node --test scripts/build-apk-debug.test.mjs`（25 例：随机段长度/字符集、versionCode +1 与「解析不到即抛」、versionName 组装与发布链同一套 `resolve-version-suffix`、产物名、ABI 交叉断言、产物形态正反控、MANIFEST 解析正反控、GITHUB_OUTPUT 形态）。云端实测两条 release 档全绿：arm64 `debug-apk-arm64-0.15.0-FNgFvi7K-dev`（168,971,063 B）、x86_64 `debug-apk-x86_64-0.15.0-3IQYBuUQ-dev`（165,518,639 B），均打印 `PASS 产物是 debuggable 变体，versionName=0.15.0-<8位>-dev versionCode=71`。本链**未做设备验证**（只产包不装设备）。
 
@@ -104,7 +103,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 **将来若需要快照专用产物，走这两条，不要再新建第三条。**
 **LFS 底座按需拉取**：`build-apk.yml` 与 `release.yml` 的快照 job 使用 `lfs: false`，缓存未命中时只拉当前 ABI 的 `base-usr` 和共用 `base-dsh`；缓存键取当前 pointer 文件哈希。Release 的 APK job 消费上游 job 的 snapshot artifact，不拉底座。`require-lfs-materialized.mjs` 拒绝用 pointer 文本冒充归档。
 旧版文档把 `lfs: true` 说成 `git lfs fetch --all` 并据历史对象估算下载量，此结论已于 2026-10-07 撤回：checkout v4 实际执行 `git lfs fetch origin <ref>`，普通 Git 的 `fetch-depth: 0` 不证明历史 LFS 全量下载。依据：[官方 command manager](https://github.com/actions/checkout/blob/v4/src/git-command-manager.ts#L352-L357)、[官方调用点](https://github.com/actions/checkout/blob/v4/src/git-source-provider.ts#L186-L193)。当前优化减少无用 ABI 与重复 job 的下载；实际流量收益应以 runner 日志核实。
-**云端构建（0.13.0 起，宿主=本仓库，自包含）**：`.github/workflows/build-apk.yml`（`workflow_dispatch` 手动，matrix arm64/x86_64）托管整套构建链并只操作本仓库——快照从源重建（`base/` 底座归档为输入，Git LFS）、按统一清单准备并构建插件、注入/门禁/gradle 全部云端完成，仅 `upload-artifact` 供本地下载 debug，不出 Release；**不依赖协调库**（私库，GITHUB_TOKEN 无法签出）。`build-apk.mjs` 以 `DSH_APK_DIR=$GITHUB_WORKSPACE` 指向本仓库（gradle 在此）。本地仍在协调库根跑 `pwsh scripts\build-apk-013.ps1`（`scripts/` 前缀）。
+**云端构建（0.13.0 起，宿主=本仓库，自包含）**：`.github/workflows/build-apk.yml`（`workflow_dispatch` 手动，matrix arm64/x86_64）托管整套构建链并只操作本仓库——快照从源重建（`base/` 底座归档为输入，Git LFS）、按统一清单准备并构建插件、注入/门禁/gradle 全部云端完成，仅 `upload-artifact` 供本地下载 debug，不出 Release；**不依赖协调库**（私库，GITHUB_TOKEN 无法签出）。`build-apk.mjs` 以 `DSH_APK_DIR=$GITHUB_WORKSPACE` 指向本仓库（gradle 在此）。本地从壳仓根目录执行 `pwsh scripts\build-apk-013.ps1`（`scripts/` 前缀）。
 
 **CI 权限与正式发布**：构建/PR workflow 的 `GITHUB_TOKEN` 明确只读，checkout 禁止持久化凭据；`release.yml` 的快照构建、APK 构建、测试和签名核验均在只读 job 完成并上传 `release-v<version>` artifact。独立 `publish` job 只下载同一 artifact 并创建 draft Release / 上传资产，写权限仅授予该 job。发布阶段不重新构建或重签资产。来源构建 workflow 的源码 Node 测试仍使用 `node --test scripts/source-build/*.test.mjs`，新增测试自动进入该测试集；本仓 PR static 不再运行来源链回归。
 
@@ -112,7 +111,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 
 **APK 根目录传递约定**：云端 workflow 与本地来源链都显式传 `DSH_APK_DIR`；`check-runtime-assets.mjs` 必须优先使用该绝对根目录，默认根为本仓。`--require` 仍严格要求该根下 `app/src/main/assets/patched`、快照和 registry 在场；缺件不得 SKIP 或自动生成。 `build-apk-013.ps1` 同样保留前置布局自检测得到的 `$apkDir`，不得在版本解析后重新硬编码 `Root\dsh-mobile-apk`。 发布链临时文件也不得假设 `$env:TEMP` 在所有 PowerShell runner 上存在；跨平台脚本使用 `[IO.Path]::GetTempPath()`。
 
-**来源审计构建（ARM64）**：固定官方Harness 639ed015397290b3745d163aafe02ffee4aa3f84 / 0.2.0-rc.2，workflow检查packageManager pnpm11.7.0及Node范围 ^22.19.0 || >=24.0.0（来源runner使用Node24）。不启用LFS、不读旧base快照；第一方产物由固定源码构建并记录manifest/commit/hash。Electron桌面bundle不属于Android CLI部署闭包，构建脚本临时排除并留provenance；Cordis依赖按本次官方源码，不回退旧版源码伪装新pin。Termux bootstrap固定SHA认证、官方InRelease验签与逐deb哈希仍执行；node-pty源码/NDK与上游原生二进制输入分别披露，不声称全部本地编译。固定debug签名与apksigner自证沿用，真实APK/hash/provenance待构建后记录；source后缀与artifact名不代表另一签名。
+**来源审计构建（ARM64）** 使用同一官方 `dsh-v0.4.0-rc.1`，提交 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。来源流程以 `scripts/source-build/check-build-pin.mjs` 校验 pnpm 11.28.5、Node 范围 `^24.22.3 || >=26.13.1` 和 pnpm 锁的 SHA-256。上游原始锁为 `88b40220178458517c960c51cecaa731983d906430e1f2ea82c61036cf7425e0`。来源构建从已验证的 Termux 材料、固定上游源码和登记的外部输入装配，独立保存来源记录。随包 Node 与宿主工具分别核验。
 
 **同工作区复跑**：两处源码 clone 可复用，但固定 commit 的 fetch/detach/assert 仍执行；bootstrap 与 NDK 只在固定哈希命中时复用，损坏/半包重下，解包前校验不省略。Harness 阶段从本次 `GITHUB_SHA` 恢复权威 overlay，先复位专用源码 checkout（保留 ignored 依赖），deploy 只清理验证过的专用目标。`source-chain-rerun.test.mjs` 使用本 workflow 的实际守卫和本地假输入覆盖 cache-hit/miss、下载中断、坏字节拒绝解包、依赖保留与清理边界；CI 与本地预检均调用。来源链两次完整运行的证据不得由局部守卫测试代替。
 
@@ -120,7 +119,7 @@ available for offline mode`，22s 即 break），且该行把 gradle 输出重�
 
 来源流程的 marketplace 用**固定 npm 发布产物**：`curl` 拉 `dshmarketplace-plugin-0.1.7.tgz` → `sha256sum --check` 对照钉在 workflow 里的哈希 → 解包进 `vendor/dshmarketplace-plugin`（**不再从其 `src/` 重建**，也不参与插件源码构建循环）。理由：仓库镜像与全部 market-* 补丁都按发布字节定义（`vendor/dshmarketplace-plugin/PATCHES.md`），重建会用不同工具链产出不同字节并把补丁锚空（0.1.5 时代就是这样，见坑 205；此前靠适配器里一段源码构建专用改写兜着，已随 0.1.7 退役）。随后运行 `node scripts/source-build/apply-source-marketplace-patches.mjs vendor --apply`：这一步**不修改共享补丁器**，适配器只把生成副本的 `HERE` 指回 `scripts/patches`，然后按原参数执行；共享 runner、生成 runner、registry、适配器自身及补丁后产物的哈希写入 `marketplace-patch-adapter.json`。锚点整体失配不需要适配器兜底——共享执行器对「check 为假且 apply 零改动」本就判红并拒报 ALL OK。已登记的移动端补丁（包括 `/api/dshmarketplace/*` 鉴权）先施加到解包产物，随后 API 路由门禁才能检查最终注入文件。artifact 的 `marketplace-source-provenance.json` 记录发布 tarball URL 与哈希、包版本、补丁 registry/实现哈希及补丁后 lib 哈希。
 
-Harness按固定0.2.0-rc.2源码完成全仓构建；prepare-harness-vendor-overrides保留来源登记接口但不再把五个旧Cordis源码覆盖新官方目标。reconcile-harness-vendor-lock只接受目标pin约束，不以旧importer规则掩盖依赖漂移；来源报告必须记录实际版本/lock。工作区链接仍禁止递归copytree跟随复制。
+第一方 CLI、Web 与部署依赖按上述提交构建。保持上游 checkout 只读，所有构建期适配在独立暂存目录中完成。Cordis 采用目标版本的官方依赖。来源报告记录原始与处理后的锁、供应商包和桌面组件排除范围。
 
 来源构建还会从本仓九个带 `package-lock.json` 的插件/组件目录执行 `npm ci`。`check-package-lock-roots.mjs` 在来源构建的早期步骤核对各目录 `package.json` 与锁文件根声明中的名称、版本及四类依赖，发现镜像后的旧声明就立即报错，避免完成 Harness 和 Termux 构建后才在插件安装阶段失败（坑 196）。锁文件更新后还应对受影响目录运行 `npm ci --dry-run --ignore-scripts --no-audit --no-fund`，因为根声明一致不能证明整份依赖图有效。
 
@@ -331,25 +330,16 @@ foreach ($d in $dirs) {
 **④ 上游引擎是独立输入**
 以 `scripts/contract.json` 中的 `upstream.tag`、`upstream.commit` 和 `upstream.adaptationSourceRepo` 为准。源码适配须保留上游的 Git 元数据以核对版本；不要复制旧协调仓的工作树。
 
-**⑤ 官方快照要校大小**
-`gh release download` 会静默截断（实测首轮下到 4.4MB / 2.9MB）。必须核对字节数：
+**⑤ 校验当前检出对应的已注入快照**
+
+优先从本次检出的代码重新构建。复用归档时，用同一产物清单校验 APK、快照、指纹和 `plugin-hard-manifest.json`，并核对目标 ABI 和实际引擎。已发布的历史归档可能仍对应上一代引擎。只比较文件名或大小无法确认可复用。
+
 ```powershell
-gh release download v<ver> -R kelai141/dsh-mobile-apk -p "snapshot-*.tar.xz" -D .deploy-tmp\snapdl --clobber
-# v0.14.10: arm64=157948528  x86_64=153914720
+python3 scripts/source-build/check-snapshot-pin.py --abi x86_64 --snapshot app/src/main/assets/snapshot.tar.xz
+node scripts/check-snapshot-packages.mjs --snapshot app/src/main/assets/snapshot.tar.xz
 ```
-放到位：`.deploy-tmp/snapshot-013/<abi>/snapshot.tar.xz`。**这样跑的是「打包链 + 门禁」，不是「快照构建链」**——快照来源是已发布资产，报告里要写清这个边界。
 
-#### 已知门禁倒挂（不是环境问题，别白折腾）
-
-装齐环境后 `check-gate-skips` 会报 3 项 FAIL，而净检出只报 1 项——**环境越完整越多红**：
-
-| FAIL | 真因 | 追踪 |
-|---|---|---|
-| `check-contract` 在 `--require` 下仍以 SKIP=1 结案 | 自包含树的合法缺席被门禁自己单方面豁免 | issue #1153 |
-| `check-runtime-assets` / `check-mcp-client-deps` 审计基线未复现 | 依赖装齐后缺口不再复现，销账规则要求删 `AUDIT_BASELINE` 登记 | issue #1154 |
-| `check-tool-output-schema` 有 SKIP 面却无判据行 | 净检出缺依赖走「校验器缺席」分支 | CI 有依赖即绿 |
-
-**在 #1153 / #1154 修复前，本地全链到 `check-gate-skips` 必然停住**；这不是配置能绕过的，别为此去改 `AUDIT_BASELINE`（那是让本地污染规范基线）。
+ARM64 使用 `--abi arm64`。验收记录中应区分重建与复用，并保留基线、来源提交、归档摘要和包检查结果。门禁出现 SKIP 时用 `node scripts/check-gate-skips.mjs` 核对当前遗漏，先排除缺依赖、缺上游 checkout 及缺构建产物。
 
 #### 跨平台完整性说明
 
@@ -406,9 +396,8 @@ Node 侧编译目标与此无关。注入前上游目录通过不等于 APK 内�
 
 - 为什么需要：dev-fast 构建复用仓内快照、不重建不注入；资产一旦落后，设备上表现为「引擎起得来但服务永远 pending」——缺 `@deepseek-ai/dsh-fs-patch` 时 `fs-sandbox` 导入失败，`sessionController` 随之不可用，新建会话直接 `service-unavailable`，而打包阶段毫无提示。
 - 用法：`node scripts/check-snapshot-packages.mjs`（默认查仓内资产）；`--snapshot <tar>` 查指定快照；`--json` 机器可读；`--self-test` 判别力自检（缺包与缺插件都必须判红）。退出码 0 通过 / 1 有缺失 / 2 前置缺失。
-- 实测：仓内 2026-10-28 资产判红（缺 `dsh-fs-patch` 与 `linux-bootstrap` 等）；同版本 release 附带的 `snapshot-x86_64.tar.xz` 判绿（378 个引擎包、11 个登记插件齐全）。
-- 接线状态（0.15.0 增补）：`build-apk-debug.mjs` 在**注入之后**对注入后的 tar 跑本门禁（`--snapshot <注入后快照>`）。顺序是硬约束：未注入的快照一个插件都没有，先跑必恒红，而红的是「还没轮到注入」这个事实。`snapshot_source=release` 档跳过本门禁（理由同上节）。
-- 接线状态：`build-apk-dev-fast.mjs` 在重打包前调用本脚本并**硬阻断**：检测到缺失/不一致即构建失败，并打印缺失条目与修复步骤（下载当前 Release 的快照覆盖本地资产后重跑）。作用范围仅限 dev-fast 这条实际消费本地快照的路径；release/Fast/CI/静态检查不经过它。
+- `build-apk-debug.mjs` 对已注入的快照执行包清单检查，复用发布归档同样检查，完成组装后对 APK 运行 `check-snapshot-pin.py`。
+- `build-apk-dev-fast.mjs` 复用已有资产，打包前核验包清单、硬清单、Node 和目标 ABI。验证失败时重新生成当前输入对应的整组资产，不混用另一构建的指纹或插件清单。
 
 **快照指纹门禁**：干净工作树缺少归档时，默认档打印具名 SKIP 和计数，严格档返回失败。有归档且三份指纹一致时，打印通过和 SKIP=0。覆盖了两档输出后，SKIP 审计不再为本门禁保留缺口登记。
 
@@ -444,7 +433,7 @@ WebView 83：快照与注入的最终 JS 以 `chrome83` 降级，保留原生可
 
 旧内核验收要同时核对真实 UA、主文档入口错误与界面。低于 Chromium 83 时仅凭版本号不会阻止启动。可用 Chromium 74 验证首页脚本解析失败且持续空白时出现中英文 WebView 更新提示，兼容设备仍应直接进入工作台。仅有 HTTP 成功或 `dsh-boot-ready` 不算工作台可用。现有 `syntax_floor_ok` 的 94 是历史诊断阈值。兼容性验收见 [AVD 冷启动检查](candidate-avd.md)。
 
-`scripts/lib/browser-runtime-compat.mjs` 在降级副本中兼容 RC2 聊天锚点的隐藏祖先过滤、右栏的动画查询及订阅徽标的旧定位 hook。只改对应的调用点，不改 vendor 原件和全局 DOM 原型。升级时核对上游实际包和注入后的 `lib/client.js`，运行 `node --test scripts/browser-runtime-compat.test.mjs`，旧、新内核均需复查菜单、聊天上翻、徽标及右栏。
+`scripts/lib/browser-runtime-compat.mjs` 在降级副本中兼容 聊天锚点的隐藏祖先过滤、右栏的动画查询及订阅徽标的旧定位 hook。只改对应的调用点，不改 vendor 原件和全局 DOM 原型。升级时核对上游实际包和注入后的 `lib/client.js`，运行 `node --test scripts/browser-runtime-compat.test.mjs`，旧、新内核均需复查菜单、聊天上翻、徽标及右栏。
 
 单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。
 
@@ -476,108 +465,32 @@ done
 
 当前默认基座已使用这组输入。候选脚本先查基座摘要、成员字节和 ELF 的依赖闭包，匹配时直接使用原归档。正式采用还需在两种主架构上实测冷启动、Node 模块 ABI 137、Intl、PTY、Koffi、已有会话与回滚。
 
-### 默认 Harness 与独立测试包
+### Harness 与构建渠道
 
-普通构建和未显式指定版本的候选脚本使用 `0.3.0-rc.2`。上游源码检出位置为 `.deploy-tmp/harness-030rc2`，提交与构建工具版本来自 `scripts/contract.json`。开发依赖按插件锁文件执行 `npm ci`。注入器只在内存中应用 `contract-pin-gaps.json` 明确登记的运行时 peer 差异，逐项核对来源、目标与安装包字节。上游仓和插件源码保持只读。
+唯一可装配引擎为 `0.4.0-rc.1`，上游标签 `dsh-v0.4.0-rc.1`，提交 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。壳的 versionName 和 versionCode 仍表示 Android 安装身份。渠道参数只能选择目标 ABI、签名、安装身份和功能组合。指定 `DSH_CANDIDATE_VERSION` 时其值必须等于契约版本。详见[迁移清单](../adapt/harness-040rc1.md)。
 
-生成器按上游包名固定发布清单的顺序。默认 overlay 中的 `vendorByAbi` 与检查脚本共用 ABI 选择逻辑。检查自定义路径的快照时向 `check-engine-overlay.mjs` 传入 `--abi arm64` 或 `--abi x86_64`。Android API 28 是两个默认绑定的共同下限。
+| 路径 | 输入和检查 |
+| --- | --- |
+| 本地、Fast、常规 Actions、发布 | 用当前树生成快照。核对 `scripts/contract.json`、`scripts/source-build/harness-040rc1.json`、完整 overlay、ABI 基座和补丁。Fast 的默认 ABI 仅为 x86_64。 |
+| 源码链 | 从已提交 HEAD 创建隔离检出，按精确提交验证上游和 pnpm 锁。预装件、来源证明和签名分别由对应门禁检查。 |
+| 本地开发与云端 debug | 复用快照仍要核对快照内的包名和版本。显式使用旧 release 时，身份不符必须重建。 |
+| 独立测试包 | `build-apk.yml` 中 `harness_040rc1` 选择独立装配。AVD 冒烟以 `0.15.0-preview-test2`、code 87 和同源证明为前提。托管 CUA 使用下文的 code 95。 |
 
-[采用门禁](../adapt/harness-evidence/README.md) 使用目标分支原样本计划。没有两种主 ABI、升级前后四份真实记录时，不得把源码检验视作采用完成。以下隔离测试包仍需显式选择，版本号和产物名独立。
+在 Linux 或 WSL 新建只读检出。已存在的上游树只读使用，如版本不符，另建隔离工作树。构建工具使用 Node 24.24.0、pnpm 11.28.5、Python 3.11+、JDK 17 和 Android SDK。NDK 和 Rust 以 `native/phone-control-core/build-config.json` 为准。
 
-**RC5 candidate** — Select only `harness_rc5=true` on `main` with code 87 and suffix `-test2`.
-For local preparation and verification, set `DSH_CANDIDATE_VERSION=0.3.0-rc.5` and use a fresh
-directory with `dsh-v0.3.0-rc.5` at `42235f1263a2e7bd2e07617d27f498dcbb77a261`.
-The RC5 pin keeps the RC4 framework and Android Node bases. Both ABI inventories and the vendor
-peer manifests are version-specific. Check the PowerShell tool and terminal card bundle against
-the reviewed package bytes in the npm cache and the finished APK. On a test device, verify the
-foreground-to-background status transition, workspace selection and provider submission.
-The standard phone-control profile remains active. RC2 virtual display options are incompatible.
-
-**RC4 candidate** — Dispatch on `main` with only `harness_rc4=true` and the test2 settings below.
-For a local build, export `DSH_CANDIDATE_VERSION=0.3.0-rc.4` before preparation and verification.
-Use `dsh-v0.3.0-rc.4` at `22a53e17f6b4c38096bfa655da76c46f2f9887b3` and a fresh output directory.
-The RC4 lock overlays the shared Android inputs with Cordis 4.2.1, Schemastery 3.20.1,
-Cosmokit 1.10.1 and the matching Cordis plugins. Candidate peer changes stay in the staged checkout.
-Verify the chat preset, Bash tool and framework packages in the APK. Exercise a new session, workspace
-selection and a Bash call on Android. Keep the standard phone controls. The optional Android CUA
-driver and preview-2 packaging remain specific to RC2.
-
-**官方 CUA 定向测试包（91）**：仅 `main`，ARM64、`0.15.0-preview-cua-test91`、固定自有虚拟屏 `virtual-1`；不授权真实屏幕、不改变日用配置、不创建 Release。专用 Actions “RC2 ARM64 官方 CUA 测试包 (91)” 在一次性请求文件首次合入时运行，核对实际检出的完整主干 SHA；如需手动重跑，填当前主干的 40 位 SHA。产物 `dsh-mobile-apk-arm64-cua-v91` 内有 APK、最终字节校验 `SHA256SUMS` 和含 CUA profile 校验值的 `rc1-proof.json`。包名、证书与日用包相同，**不要覆盖日用安装**；Android 多用户/工作资料也共享 APK 代码，请用没有安装日用包的备用设备或独立模拟器。测试包不证明真机行为已通过。
-
-**RC2 入口**：从 main 手动选 `harness_rc2=true`，`harness_rc1=false`，其余 ABI、安装号、后缀与下方相同。
-本地调用相同脚本前先 `export DSH_CANDIDATE_VERSION=0.3.0-rc.2`，上游改检出 `dsh-v0.3.0-rc.2`
-（`3c8592f5417a5cb74e52832ac656260f3a3b58ee`）。未指定版本时同样选 RC2。不同版本使用独立缓存和报告。
-`scripts/source-build/harness-rc2.json` 只登记 RC2 差异；`harness-candidate.mjs` 合并 RC1 的
-Android Node 双 ABI 基座、Bionilux、Pi 补丁和运行时文件摘要，不另建一套基座。只在候选目录
-同步本地插件精确 peer、lock 根及 file: 关联声明，不更新开发依赖。每个 ABI 对照 604 份 npm 归档的集合摘要。
-为兼容 AVD 消费端仍用 `rc1-proof.json` 文件名；以报告中的 `version` 与 `commit` 配对并复核 APK 内版本，不能靠文件名识别。
-
-未选择 CUA 变体的普通 RC2 构建用于升级验证，保留原 Android 手机控制。上游 web-app 的 `cua.patch.yml` 单独核对源码、发布包与成品；
-桌面入口在 Android 上仍由官方平台条件关闭。剔除旧的 `dsh-cua-bundle`，不删改用户 profile。
-上游 `plugins.item.control` 使槽位增至 130，主行面仍为 229。设备复测还应覆盖旧 `agent-loop.agents`
-这些检查不能由静态合同代替。测试包开关仅控制独立的版本标识和预览装配。
-这些检查不能由静态合同代替。本入口不实现新的 Android CUA 驱动，也不变更生产默认值。
-
-**RC1 入口**：
-
-从已合入的 main 手动运行 `build-apk`：选择目标 ABI、`harness_rc1=true`、`suffix=-test2`、`version_code=87`。
-不要同时打开 Node-only 或来源审计。产物 `dsh-mobile-apk-<abi>-preview-test2` 只包含一份 APK 和
-`rc1-proof.json`。重跑仍是 `0.15.0-preview-test2 (87)`，以 `source` 和 `apkSha256` 区分。
-Android 9/API 28 适用于默认构建和独立候选。测试 RC1 时显式设置 `DSH_CANDIDATE_VERSION=0.3.0-rc.1`。
-不签发正式版、不上传 Release、不切生产引擎。
-
-1. 独立目录从 Git HEAD 创建。生产合同为 0.3.0-rc.2。精确验证官方 tag、commit、
-   pnpm lock、Pi 1.9.0 补丁及两个 Android 基座。九个插件构建锁不重算；只允许登记的旧版开发依赖，
-   运行时仍逐条核对 peer。市场和订阅只变两份已核对的 package.json，改前改后都检查 provenance。
-2. `scripts/source-build/harness-rc1.json` 登记共享输入。生成器先核对默认行、槽位和组件版本，再核对所选版本的清单摘要。
-   通过既有生成器从官方树和 npm 重新列出第一方包，保留 Android 覆盖项，其他行沿用上游默认启停。
-   新 session 指向 session-store；两个执行入口改为 tool-registry；原本响应式行与 Android 行分开。
-   Koffi 3.2.1 由已审查的 Android 同版配套包提供，不用桌面二进制；Sharp 0.35.5 配套 WASM。
-   只在候选中裁掉两条已删除的设置行及 8 个已不可达的旧 AWS/Smithy 包，不加依赖缺失豁免。
-3. `check-rc1-assets.py` 先检查每个 ABI 的整个归档集合摘要（按文件名排序，逐行
-   `<filename> <sha256>\n` 再取 SHA-256）。核对实际发布包身份、base/web-app 与官方行面逐字节一致、
-   第一方传递闭包、前端与共享 React 资产。清单、上游源码、签名源或归档改变时，必须重审来源，
-   不能凭一次下载结果重写锁。准备完成只写 `.deploy-tmp/rc1-inputs.json`，不是 APK 成功证明。
-4. 从正式 Bionilux v0.10.13 取双 ABI loader 与清单。按候选锁中的提交和五份资产摘要验源；
-   通过 DSH_NATIVE_LINUX_LOADER_DIR 和 DSH_LINUX_PINNED_MANIFEST_DIR 注入，仅打入目标 ABI。
-   最终 APK 必须有同架构的手机控制、XZ、rootfs 校验和 Bionilux loader 四库。复核 loader、清单
-   与锁逐字节一致，四库及清单的摘要记入 rc1-proof.json 的 native。缺件、重复或混 ABI 不上传。
-5. 继续原 Kotlin、插件、快照、合同、引擎与签名门禁。Koffi 做静态核验。最终从 APK 读取版本、
-   Node 与库摘要、引擎身份、React 和前端实际资产；`engine` 为最终快照证据，
-   `upstreamAssets` 为语法降级前的 npm 资产，二者不可混用。设备验证单列：至少确认旧 WebView
-   是否能画出正文、插件是否实际启用、SQLite 与附件操作能否执行。编译通过不代表设备通过。
-
-For each ABI, run `verify-rc1-apk.py` from the same build root that generated
-`THIRD_PARTY_NOTICES.md`. The verifier compares each packaged notice and license
-text against that file and `LICENSES/*.txt`, independent of the Gradle staging
-directory. Missing, duplicate, empty or stale required assets block upload.
-`licenseAssets` in `rc1-proof.json` records the SHA-256 digest of each checked entry.
-
-本地复核（Linux，需要已物化两份 LFS 基座和 Git 仓库，`$work`、`$candidate` 均在仓外，后者不存在）：
-
-```sh
-set -eu
-node --test scripts/source-build/prepare-harness-rc1.test.mjs
-git clone --depth 1 --branch dsh-v0.3.0-rc.1 https://github.com/deepseek-ai/deepseek-harness.git "$work/upstream"
-for abi in arm64 x86_64; do
-  python3 scripts/source-build/android_node_candidate.py "$abi" "$work/$abi.json" --stage "$work/staged-$abi.tar.xz"
-done
-node scripts/source-build/prepare-harness-rc1.mjs --abi x86_64 --out "$candidate" --upstream "$work/upstream" --assets "$work/npm-x64" --bases "$work"
+```bash
+git clone --depth 1 --branch dsh-v0.4.0-rc.1 https://github.com/deepseek-ai/deepseek-harness.git .deploy-tmp/harness-040rc1
+node scripts/source-build/check-build-pin.mjs --upstream .deploy-tmp/harness-040rc1
+node --test scripts/source-build/prepare-harness-*.test.mjs
+python3 -B scripts/source-build/test_verify_rc1_apk.py
 ```
 
-`--assets` 缺席目录时从官方 npm 获取，不接受不完整的既有目录。可选 `--publication-map` 只接受
-登记摘要对应的生成器版本缓存。继续装配时按 workflow 将原始 base-dsh.tar.xz 放入候选，必须用
-候选检出作为工作目录和 DSH_APK_DIR，不能在普通工作树里执行候选覆盖。
+1. `prepare-harness-rc1.mjs` 复核 tag、commit、pnpm 锁、第一方包清单、默认行、槽位、Pi 补丁及两个 Android 基座。独立检出不得向上传播变更。市场和订阅组件使用提交的精确 peer，禁止安装时修补不一致的元数据。
+2. `check-rc1-assets.py` 将每个 ABI 的归档按文件名排序，逐行拼接文件名、空格、SHA-256 和换行，再计算集合摘要。核对第一方传递依赖、base/web-app 资产、前端与共享 React 产物。`.deploy-tmp/rc1-inputs.json` 只表示输入准备完毕。
+3. Bionilux v0.10.13 的 loader、清单和证明按锁中的提交及五份资产摘要核对。只装入目标架构的手机控制、XZ、rootfs 校验和 loader 四个库。Koffi 3.2.1 必须选中对应 Android 原生包，Sharp 0.35.5 使用配套 WASM。
+4. 运行 Kotlin 和插件构建与回归、快照、补丁夹具、合同、ABI、签名及成包复核。`build-hard-manifest.mjs` 在流式读归档时核对实际安装的引擎和依赖。Gradle 合并资产时复核该证明。`verify-rc1-apk.py` 读取 APK 和同源的输入证据，分别记录降级前的 `upstreamAssets` 与最终快照的 `engine`。不接受混架构、重复、空白或过期资产。
+5. 成包后再进行冷启动、存量配置和会话、系统输入法、插件激活、模型列表、SQLite 和附件验证。旧 WebView 必须确认实际 provider 及可见正文。设备交互、模拟服务和真机结论分列。
 
-### RC2 ARM64 managed CUA code92 候选
-
-仅在 main 通过专用 workflow 触发，首次添加 `ci/candidates/rc2-arm64-cua-v92.request`（固定内容 `rc2-arm64-managed-code92`）或提供实际完整 main SHA 手动重跑。code92 使用 `managed-rc2` 产品入口而非 code91 的隔离入口；保持旧版本构建路径与历史签名。产物门禁检查两个 profile、实际包入口与 RC2 官方依赖；这不代表真机升级/会话注册和交互已验收，需另测。仅上传候选 APK、证明和 SHA256SUMS，不发布。
-
-Code92 首次构建 [51576492538](https://github.com/kelai141/dsh-mobile-apk/actions/runs/51576492538) 在完整插件单测门禁发现旧四方法断言未涵盖私有只读 `cuaStatus`，未生成 APK。修复并合入以后，独立恢复入口仅接受新增一次 `ci/candidates/rc2-arm64-cua-v92-recovery-51576492538.request`（内容 `rc2-arm64-managed-code92-recovery-51576492538`），要求首次请求已经存在、当前 main 的触发提交只新增这个请求，禁止原请求重放；其余出包验证、历史签名、ABI、安装号不变。
-
-### RC2 ARM64 managed CUA code93 候选
-
-仅在最终 main 首次单独新增 `ci/candidates/rc2-arm64-cua-v93.request`（固定一行 `rc2-arm64-managed-code93`）时触发。前置检查必须在 LFS 之前确认实际 checkout SHA、main 推送、前一提交为第一父提交、无历史请求、无其他文件改动，且仅 Actions 第一次运行（拒绝 rerun）；拒绝其他安装号/后缀/ABI/引擎或混用 code91/92 参数，也不开放手动重放。本次使用 `0.15.0-preview-cua-test93` / code93 / ARM64、RC2 managed 入口及历史 v1/v2/v3 签名；最终 APK 验证真实 Manifest typed bool、两个打包 profile、实际包入口与官方依赖。仅上传 APK、证明、SHA256SUMS；不发 Release。包内证明不等价于 ARM64 真机验收。 若首次工作流在上传前失败或被取消，原请求仍被消耗；不得 rerun、删后重加或挪用 code92 的恢复入口。如确需出包，另经审批新增绑定修复后精确主干的独立一次性恢复请求。
 
 ### APK 依赖裁剪
 
@@ -593,7 +506,7 @@ Gradle 的 release 构建通过 R8 移除不可达的依赖代码。使用 `prog
 
 `scripts/snapshot_archive.py` 直接在 XZ 流之间复制，普通长 ASCII 文件名可无损拆分时使用标准 USTAR 前缀，其余扩展属性仍交给 PAX。读完输入 XZ 尾部、关闭输出后才以同目录临时文件原子替换目标。注入出错时不得继续消费上一轮产物。回归入口为 `node --test scripts/snapshot-storage.test.mjs scripts/check-snapshot-archive-exit-code.test.mjs`。发布前对最终快照运行 `node scripts/check-snapshot-decode.mjs --require --tar <文件>`。
 
-## 本地构建带原生手机控制的 RC2 测试包
+## 本地构建带原生手机控制的 0.4.0-rc.1 测试包
 
 在 Linux 或 WSL 的普通 Git 检出根目录执行。先将本次源码提交到本地分支。准备 Node 24、Python 3.11+、JDK 17、Linux Android SDK（`ANDROID_HOME`、API 36、Build Tools）、`native/phone-control-core/build-config.json` 指定的 NDK、Rust 和两种 Android target，并拉取 `base/*.tar.xz` 的 LFS 实体。
 
@@ -602,24 +515,25 @@ bash scripts/source-build/build-managed-cua-local.sh --work-dir /tmp/dsh-cua --a
 ```
 
 - `--abi` 也接受 `x86_64`、`arm64`。脚本从当前 HEAD 创建独立的 Linux 浅检出，每个 ABI 单独构建。工作目录放在仓外，路径避免空格与 shell 特殊字符，WSL 推荐使用 ext4。快照阶段在各自检出的 `.deploy-tmp/snapshot-013/<abi>/stage` 中执行，避免与同机其他构建共用解压目录。
-- 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与 RC2 锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
-- 专用测试身份为 `0.15.0-preview-cua-local94`、versionCode 94、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 managed-rc2，快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
-- 产物位于本次 `managed-local94.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。
+- 默认在工作目录下复用 `upstream/` 的只读 Harness 检出、`inputs/` 的双 ABI Node 基座及报告、`npm/` 的包缓存、`loaders/` 的 Bionilux 文件。缺项从固定来源获取，Bionilux 首次获取需要 `gh`。可用 `--upstream`、`--bases`、`--assets`、`--loaders` 指定已有目录。仅当完整发布映射与当前锁中摘要一致时才传 `--publication-map`。脚本复核基座、两种 ABI 各自的 npm 清单及 Bionilux 摘要。
+- 公开预览版 `0.15.0-preview-3` 由受保护的双 ABI 工作流在插件编译前装配同一套托管 CUA。通过标签和提交校验后，单独核对公开包名、版本、ABI、原生标记、引擎锁、托管入口与 `virtual-1`。首次安装时手机控制默认关闭，后续需要用户开启并授予控制通道权限。签名前检查见[发布流程](../../release/README.md)。
+- 专用测试身份为 `0.15.0-preview-cua-local95`、versionCode 95、minSdk 28。脚本显式设置 `DSH_RC2_CUA_LOCAL=true`，在插件编译前用 `stage.mjs --managed --screen virtual-1` 装配 `managed-rc2`（兼容配置名），快照构建时接入工具捕获前的状态刷新，并将 Gradle 的 `phoneControlCua` 设为 true。虚屏初始配置不授予屏幕访问权限，实际使用仍需在手机控制中选择屏幕范围、启用相应通道并遵守会话权限。
+- 产物位于本次 `managed-local95.*/out/<abi>/`，含 APK、`SHA256SUMS` 与 `rc1-proof.json`。沿用仓内测试签名和非 debuggable 的 release 构建类型。签名不同的已安装应用无法覆盖安装，验收请用隔离设备。验包会检查 Android 元数据、web/headless 两份配置、编译后的入口和本地依赖、官方运行时及其捕获顺序。设备验收需另行执行。此入口不上传产物，不改变普通构建或 GitHub 专用候选流程。
 
-### Code94 安装后的可用条件
+### Code95 安装后的可用条件
 
 本地与 Actions 生成的托管包共用以下规则。Code91 的隔离测试配置 `virtual-rc2` 仍只面向指定虚拟屏。
 
 1. 初装时打开「设置 → 手机控制」，开启「手机控制开关」，确认「屏幕访问范围」和通道连接。主开关默认关闭，范围默认「仅虚拟屏幕」。开关不会授权系统服务。普通会话无需更换 Agent 预设。
 2. Android 11 及以上（API 30+）可开启「无障碍通道」，或在「Shizuku 授权」中连接已授权的 shell 服务（UID 2000）。「仅虚拟屏幕」允许首次发现时准备 `virtual-1`。「仅真实屏幕」只允许 `real`（display 0）。「全部开放」可分别申请两个屏幕，仅枚举时不会创建虚拟屏，明确选择 `virtual-1` 才能触发自动建屏。
 3. Android 9 和 10（API 28/29）请选择「仅真实屏幕」并开启无障碍。「全部开放」保留设置，CUA 实际只提供真实屏。「仅虚拟屏幕」或只有 Shizuku 时不加载 CUA。这两个版本不支持 CUA 虚拟屏和截图。
-4. 工具加载后仍需逐屏获得会话授权。读取、节点操作与截图以目标屏的实测能力为准。切换范围后重新选屏，关闭主开关或失去最后一个可用通道后，下一步应移除 `cua`。关闭开关保留屏幕范围及系统授权。
+4. 工具加载后仍需逐屏获得会话授权，首次使用时按官方流程确认。读取、节点操作与截图以目标屏的实测能力为准。切换范围后重新选屏，关闭主开关或失去最后一个可用通道后，下一步应移除 `cua`。关闭开关保留屏幕范围及系统授权。
 5. 覆盖升级时核对原屏幕范围和用户配置。已禁用的插件保持禁用，自定义挂载不自动转换。旧版残缺预设的备份和恢复条件见 [持久化说明](PERSISTENT-DATA.md)。逐项验收见 [托管 CUA 检查表](../../plugins/dsh-android-phone-control/cua-rc2/README.md#on-device-acceptance-checklist)。
 
 ## 手动生成双 ABI 原生 CUA 测试包
 
-在主仓 `kelai141/dsh-mobile-apk` 合入后，进入 Actions → 原生 CUA 双 ABI 测试包（Code94）→ Run workflow。选 `main`，将当前主干提交的完整 40 位小写 SHA 填入 `expected_sha`。如主干已更新，核对新提交后重新手动触发。
+在主仓 `kelai141/dsh-mobile-apk` 合入后，进入 Actions → 原生 CUA 双 ABI 测试包（Code95）→ Run workflow。选 `main`，将当前主干提交的完整 40 位小写 SHA 填入 `expected_sha`。如主干已更新，核对新提交后重新手动触发。
 
-- `.github/workflows/candidate-rc2-managed-cua94.yml` 仅接受主仓主干的手动请求。拉取 LFS 前核对检出版本、远端主干、工作流提交和输入 SHA。两个 ABI 并行复用上述脚本，使用专用 `DSH_RC2_CUA94` 开关。本地开关在 Actions 中仍被拒绝。Code91、92、93 的请求规则不变。
-- 每个任务核验两份 Node 基座、当前 ABI 的锁定 npm 包和 Bionilux 文件，沿用仓内测试证书、安装号 94 和 `-cua-local94` 后缀。工作流仅有仓库读取权限，不推送、不发布 Release。
-- 在成功运行的 Artifacts 中，普通 ARM64 手机下载 `dsh-mobile-apk-arm64-cua-v94`，x86_64 设备下载 `dsh-mobile-apk-x86_64-cua-v94`。压缩包保留 14 天。解压后用 `SHA256SUMS` 核对 APK，在 `rc1-proof.json` 检查 `source`、`abi` 和 `dispatch`。安装后在手机控制中选择屏幕范围和通道。产物校验不包含设备验收。
+- `.github/workflows/candidate-040rc1-managed-cua95.yml` 仅接受主仓主干的手动请求。拉取 LFS 前核对检出版本、远端主干、工作流提交和输入 SHA。两个 ABI 并行复用上述脚本，使用专用 `DSH_RC2_CUA95` 开关。本地开关在 Actions 中仍被拒绝。Code91、92、93 的请求规则不变。
+- 每个任务核验两份 Node 基座、当前 ABI 的锁定 npm 包和 Bionilux 文件，沿用仓内测试证书、安装号 95 和 `-cua-local95` 后缀。工作流仅有仓库读取权限，不推送、不发布 Release。
+- 在成功运行的 Artifacts 中，普通 ARM64 手机下载 `dsh-mobile-apk-arm64-cua-v95`，x86_64 设备下载 `dsh-mobile-apk-x86_64-cua-v95`。压缩包保留 14 天。解压后用 `SHA256SUMS` 核对 APK，在 `rc1-proof.json` 检查 `source`、`abi` 和 `dispatch`。安装后在手机控制中选择屏幕范围和通道。产物校验不包含设备验收。

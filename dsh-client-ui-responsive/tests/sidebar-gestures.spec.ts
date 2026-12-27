@@ -433,6 +433,45 @@ describe('mobile sidebar content gestures', () => {
     expect(h.calls.openLeft).not.toHaveBeenCalled()
   })
 
+  it('rolls back a drag if a quote range appears between the last move and touchend', () => {
+    const h = setup()
+    const text = document.createElement('p')
+    text.textContent = 'Selectable conversation text'
+    const quote = document.createElement('button')
+    const clicked = vi.fn()
+    quote.addEventListener('click', clicked)
+    document.body.append(text, quote)
+
+    touch('touchstart', 80, 300, text)
+    touch('touchmove', 280, 300, text)
+    expect(h.shape()).toEqual(FULL_SHAPE)
+    expect(dragging()).toBe(true)
+    const selection = window.getSelection()!
+    selection.selectAllChildren(text)
+    const end = touch('touchend', 280, 300, text)
+    expect(end.defaultPrevented).toBe(false)
+    expect(h.collapsed()).toBe(true)
+    expect(h.preview.end).toBe(1)
+    expect(dragging()).toBe(false)
+    expect(selection.toString()).toBe(text.textContent)
+    quote.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    expect(clicked).toHaveBeenCalledOnce()
+    selection.removeAllRanges()
+  })
+
+  it('still commits when the selection at release is just a caret', () => {
+    const h = setup()
+    const text = document.createElement('p')
+    text.textContent = 'Conversation'
+    document.body.append(text)
+    touch('touchstart', 80, 300, text)
+    touch('touchmove', 280, 300, text)
+    window.getSelection()!.collapse(text, 0)
+    touch('touchend', 280, 300, text)
+    expect(h.collapsed()).toBe(false)
+    expect(dragging()).toBe(false)
+  })
+
   it('cancels a pending gesture when a second touch joins, even if one finger remains', () => {
     const h = setup()
     touch('touchstart', 200, 300, document.body, 1, [1])
@@ -1012,6 +1051,49 @@ describe('触点按下前的原生平移策略', () => {
     expect(surface.style.touchAction).toBe('manipulation')
     touch('touchend', 200, 300, surface)
     expect(surface.style.touchAction).toBe('manipulation')
+  })
+
+  it('ignores scrolling chrome and live vertical insets but still checks width changes', async () => {
+    vi.useFakeTimers()
+    const h = setup()
+    const read = vi.spyOn(window, 'getComputedStyle')
+    try {
+      h.drawer.innerHTML = '<div data-conversation-scroll><div data-chat-flow data-chat-motion>' +
+        '<div data-chat-flow-key><pre>code</pre></div></div><div data-chat-turn-spacer></div></div>' +
+        '<div data-dsh-chat-track><div></div></div>'
+      const scroll = h.drawer.firstElementChild as HTMLElement
+      const thumb = h.drawer.lastElementChild!.firstElementChild as HTMLElement
+      await vi.runAllTimersAsync()
+      read.mockClear()
+      scroll.style.setProperty('--dsh-composer-height', '145px')
+      scroll.style.setProperty('--dsh-conversation-viewport-height', '600px')
+      thumb.style.height = '40px'
+      thumb.style.transform = 'translateY(36px)'
+      const row = scroll.querySelector<HTMLElement>('[data-chat-flow-key]')!
+      const spacer = scroll.lastElementChild as HTMLElement
+      row.style.overflow = 'hidden'
+      for (const height of [84, 60, 10]) {
+        spacer.style.height = (100 - height) + 'px'
+        row.style.height = height + 'px'
+        row.style.marginTop = '3px'
+        row.style.opacity = String(height / 100)
+        await vi.runAllTimersAsync()
+      }
+      row.removeAttribute('style')
+      await vi.runAllTimersAsync()
+      expect(read).not.toHaveBeenCalled()
+      row.style.width = '300px'
+      await vi.runAllTimersAsync()
+      expect(read.mock.calls.map(([node]) => node)).toContain(row.firstElementChild)
+      read.mockClear()
+      scroll.style.width = '300px'
+      await vi.runAllTimersAsync()
+      expect(read.mock.calls.map(([node]) => node)).toContain(scroll.firstElementChild)
+    } finally {
+      h.gestures.detach()
+      read.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it('limits long history scans and rechecks only the loaded image row', async () => {

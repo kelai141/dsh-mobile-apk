@@ -6,17 +6,13 @@ import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
 import * as marketplace from './vendor/dshmarketplace-plugin/lib/index.js'
 import * as subscriptions from './vendor/dsh-plugin-subscriptions/lib/index.js'
 
-const [version, production] = process.argv.slice(2)
-assert.ok(production, 'missing production version')
+const [version] = process.argv.slice(2)
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const installed = name => read('./node_modules/' + name + '/package.json').version
 assert.equal(installed('@deepseek-ai/dsh'), version)
-const usesProjection = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'].includes(version)
 for (const name of ['dshmarketplace-plugin', 'dsh-plugin-subscriptions']) {
   const path = './vendor/' + name + '/package.json'
   const manifest = read(path)
-  // Only a staged conversion has a pre-conversion manifest to reject.
-  if (version !== production) assert.equal(evaluatePluginCompatibility(read(path + '.before'), {}, version)?.exempted, false)
   assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined)
   for (const [peer, spec] of Object.entries(manifest.peerDependencies)) {
     if (peer.startsWith('@deepseek-ai/')) assert.equal(installed(peer), spec, peer)
@@ -35,12 +31,10 @@ try {
   // Register HTTP handlers without opening a port or making a real OAuth request.
   const routes = []
   ctx.provide('webServer', { register(route) { routes.push(route.path); return () => {} }, port: 18321, host: '127.0.0.1' })
-  if (usesProjection) {
-    await mount('session-data-persisted')
-    await mount('session-projection')
-  }
+  await mount('session-data-persisted')
+  await mount('session-projection')
   for (const name of ['client-connection', 'system-prompt', 'tools', 'commands', 'skill', 'llm', 'web']) await mount(name)
-  if (usesProjection) await mount('tool-registry-native')
+  await mount('tool-registry-native')
   const market = await mount(marketplace)
   assert.deepEqual(await ctx.commands.find({}, 'store').handler({ rawInput: ' test ' }), { kind: 'success', query: 'test' })
   for (const action of ['search', 'install']) {

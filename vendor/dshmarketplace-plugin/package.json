@@ -57,8 +57,8 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-native-command": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.2"
+    "@deepseek-ai/dsh-native-command": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

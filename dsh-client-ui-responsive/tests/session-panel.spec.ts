@@ -423,6 +423,15 @@ it('does not dismiss an unrelated portal through a tablet overlay', async () => 
   expect(target).toBe(document.body)
 })
 
+it('positions only the Environment portal with physical edges when inset is unavailable', () => {
+  const selector = 'body > [role="menu"][data-context-menu][data-dsh-env-menu]'
+  const declarations = SESSION_PANEL_CSS.split(selector + ' {')[1].split('}')[0]
+  expect(declarations).toContain('top: var(--dsh-env-top, auto);')
+  expect(declarations).toContain('bottom: var(--dsh-env-bottom, auto);')
+  expect(declarations).toContain('left: var(--dsh-env-left);')
+  expect(declarations).toContain('right: auto;')
+})
+
 it('follows only the open Environment button, flips above the composer and releases the portal', async () => {
   const { menu, trigger, read } = openEnvironment()
   await frame()

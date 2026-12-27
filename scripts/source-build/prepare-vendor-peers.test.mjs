@@ -5,15 +5,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { prepareVendorPeers } from './prepare-vendor-peers.mjs'
-import { candidateFramework, rc4, rc5 } from './harness-candidate.mjs'
+import { current } from './harness-candidate.mjs'
 
 const source = resolve(import.meta.dirname, '../..')
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const write = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 const names = ['dshmarketplace-plugin', 'dsh-plugin-subscriptions']
 const production = read(join(source, 'scripts/contract.json')).baseline
-const candidate = '0.3.0-rc.1'
-const target = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
 
 function fixture(t, full = false) {
   const root = mkdtempSync(join(tmpdir(), 'vendor-host-'))
@@ -30,41 +28,30 @@ function fixture(t, full = false) {
     return join(root, 'vendor', name, 'package.json')
   })
   write(path, contract)
-  function stage({ version, commit } = { version: candidate, commit: target }) {
-    Object.assign(contract, { baseline: version, ...candidateFramework(version) })
-    Object.assign(contract.upstream, { rootVersion: version, tag: 'dsh-v' + version, commit })
-    delta.targetSourceCommit = commit
-    for (const field of delta.fields) field.to = version
-    write(path, contract)
-  }
-  return { root, path, contract, manifests, stage }
+  return { root, path, contract, manifests }
 }
 
-test('exact peers only: production untouched, staged conversion idempotent', t => {
-  const { root, manifests, stage, contract } = fixture(t)
-  const before = manifests.map(read)
-  assert.equal(contract.baseline, production)
+test('the exact current vendor pair is verified without rewriting either manifest', t => {
+  const { root, manifests, contract } = fixture(t)
+  const before = manifests.map(path => readFileSync(path))
+  assert.equal(contract.baseline, current.version)
   assert.deepEqual(prepareVendorPeers(root), [])
-  stage()
-  assert.deepEqual(prepareVendorPeers(root), names)
-  assert.deepEqual(prepareVendorPeers(root), [])
-  const after = manifests.map(read)
-  for (const [index, manifest] of after.entries()) {
+  assert.deepEqual(manifests.map(path => readFileSync(path)), before)
+  for (const manifest of manifests.map(read)) {
     for (const [key, spec] of Object.entries(manifest.peerDependencies)) {
-      const expected = { '@deepseek-ai/cordis': '4.2.0', '@deepseek-ai/schemastery': '3.20.0', undici: '>=8.11.2' }
-      assert.equal(spec, expected[key] ?? candidate)
+      const expected = { '@deepseek-ai/cordis': '4.3.0', '@deepseek-ai/schemastery': '3.21.0', undici: '>=8.11.2' }
+      assert.equal(spec, expected[key] ?? current.version)
     }
-    assert.deepEqual({ ...manifest, peerDependencies: before[index].peerDependencies }, before[index])
   }
 })
 
 test('reject target or vendor drift before writing even the first package', t => {
-  const { root, stage, manifests, contract, path } = fixture(t)
-  stage()
+  const { root, manifests, contract, path } = fixture(t)
   contract.upstream.commit = 'f'.repeat(40)
   write(path, contract)
   assert.throws(() => prepareVendorPeers(root), /exact staged/)
-  stage()
+  contract.upstream.commit = current.commit
+  write(path, contract)
   const first = readFileSync(manifests[0])
   const original = read(manifests[1])
   write(manifests[1], { ...original, version: '0.10.0' })
@@ -75,23 +62,14 @@ test('reject target or vendor drift before writing even the first package', t =>
   assert.deepEqual(readFileSync(manifests[0]), first)
 })
 
-for (const [version, env] of [
-  [production, 'DSH_VENDOR_BASE'], [candidate, 'DSH_VENDOR_CANDIDATE'], [rc4.version, 'DSH_VENDOR_RC4'],
-  [rc5.version, 'DSH_VENDOR_RC5'],
-]) {
-  test('real DSH host registration and disposal: ' + version, { skip: !process.env[env] }, t => {
-    const { root, stage, contract, manifests } = fixture(t, true)
-    assert.equal(contract.baseline, production, 'run the host probes from the production tree')
-    if (version !== production) {
-      for (const manifest of manifests) cpSync(manifest, manifest + '.before')
-      stage([rc4, rc5].find(pin => pin.version === version))
-      prepareVendorPeers(root)
-    }
-    symlinkSync(resolve(process.env[env], 'node_modules'), join(root, 'node_modules'), 'junction')
-    cpSync(join(import.meta.dirname, 'vendor-host-probe.mjs'), join(root, 'probe.mjs'))
-    execFileSync(process.execPath, ['probe.mjs', version, production], {
-      cwd: root, stdio: 'inherit', timeout: 30_000,
-      env: { HOME: root, USERPROFILE: root, DSH_HOME: root, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-    })
+test('real DSH host registration and disposal: ' + production, { skip: !process.env.DSH_VENDOR_BASE }, t => {
+  const { root, contract } = fixture(t, true)
+  assert.equal(contract.baseline, current.version)
+  prepareVendorPeers(root)
+  symlinkSync(resolve(process.env.DSH_VENDOR_BASE, 'node_modules'), join(root, 'node_modules'), 'junction')
+  cpSync(join(import.meta.dirname, 'vendor-host-probe.mjs'), join(root, 'probe.mjs'))
+  execFileSync(process.execPath, ['probe.mjs', production], {
+    cwd: root, stdio: 'inherit', timeout: 30_000,
+    env: { HOME: root, USERPROFILE: root, DSH_HOME: root, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
   })
-}
+})

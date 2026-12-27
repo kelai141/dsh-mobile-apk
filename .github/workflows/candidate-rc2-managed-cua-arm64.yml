@@ -1,4 +1,4 @@
-name: RC2 ARM64 官方 CUA 测试包 (92)
+name: 0.4 RC1 ARM64 官方 CUA 测试包 (92)
 on:
   push:
     branches: [main]
@@ -21,5 +21,5 @@ jobs:
       abi: arm64
       suffix: '-cua-test92'
       version_code: '92'
-      harness_rc2: true
+      harness_040rc1: true
       cua92_expected_sha: ${{ github.event_name == 'push' && github.sha || inputs.expected_main_sha }}

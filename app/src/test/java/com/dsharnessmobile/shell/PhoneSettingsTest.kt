@@ -203,12 +203,12 @@ class PhoneSettingsTest {
     assertNull(sample.copy(enabled = false, restricted = null).state(8, false, false, 21))
   }
 
-  @Test fun managedOperationsRequireATreeAndNodeEvidenceOnThatDisplay() {
-    assertTrue(managedReaderOperations(listOf("nodeText", "click", "screenshot")).isEmpty())
-    assertEquals(listOf("snapshot"), managedReaderOperations(listOf("snapshot", "click", "setText", "keyEvent")))
-    val supported = listOf("snapshot", "click", "setText", "nodeText", "screenshot")
-    val legacy = listOf("vdLaunch", "launchApp", "readRegion", "longClick", "scroll", "swipe", "global")
-    assertEquals(supported, managedReaderOperations(supported + legacy))
+  @Test fun managedNodeActionsRequireTreeEvidenceButCaptureAndInputAreIndependent() {
+    assertEquals(listOf("screenshot"), managedReaderOperations(listOf("nodeText", "click", "screenshot")))
+    assertEquals(listOf("snapshot", "keyEvent"), managedReaderOperations(listOf("snapshot", "click", "setText", "keyEvent")))
+    val supported = listOf("snapshot", "click", "setText", "nodeText", "screenshot", "longClick", "scroll")
+    val inputs = listOf("swipe", "global", "launchApp", "vdLaunchApp")
+    assertEquals(supported + inputs, managedReaderOperations(supported + inputs + listOf("vdLaunch", "readRegion")))
     val facts = NativeShizukuFacts(clock = { 10L })
     refreshBoundCua(facts, facts.tokenAt(1), { true }, { true }, { true }, { true }, { true }, { 2000 },
       { mapOf(3 to DisplayCapabilities("virtual-1", 14, 7L)) })

@@ -187,4 +187,18 @@ class UpdateCheckerSuffixTest {
     assertTrue(UpdateChecker.isNewer("v1.0.0-sn.1", "1.0.0-rc.1"))
     assertTrue(UpdateChecker.isNewer("v1.0.0-sn.1", "1.0.0-preview.1"))
   }
+
+  @Test
+  fun managedPreviewUsesItsOwnInstallationSequenceWithinThePublicPreviewLine() {
+    val current = "0.15.0-preview-cua-local95"
+    assertFalse(UpdateChecker.isNewer("v0.15.0-preview-2", current))
+    assertFalse(UpdateChecker.isNewer("v$current", current))
+    assertTrue(UpdateChecker.isNewer("v$current", "0.15.0-preview-cua-local94"))
+    assertTrue(UpdateChecker.isNewer("v$current", "0.15.0-preview-cua-test93"))
+    assertTrue(UpdateChecker.isNewer("v0.15.0-preview-3", "$current+build.7"))
+    assertTrue(UpdateChecker.isNewer("v0.15.0", current))
+    assertFalse(UpdateChecker.isNewer("v$current", "0.15.0"))
+    assertFalse(UpdateChecker.isNewer("v0.15.0", "0.15.0-custom95"))
+    assertEquals(current, UpdateChecker.displayVersion(current))
+  }
 }

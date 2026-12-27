@@ -1,9 +1,16 @@
 import { replaceOnce } from '../lib/replace-once.mjs'
 
-// Keep the RC2 page, wire record, projection and follow contracts. The mobile
+// Keep the upstream page, wire record, projection and follow contracts. The mobile
 // client asks for a turn window and pages backwards from its first event's seq.
 // Unwindowed Session API consumers retain the original message-only semantics.
 const marker = 'dsh-mobile history page budget'
+// The bundler can rename module locals without changing the paginate signature.
+const bindings = [
+  'const MESSAGE_TYPES = new Set(["user/message", "assistant/message"]);',
+  'if (!MESSAGE_TYPES.has(event.type) || !isAppendSurfaceEvent(event)) continue;',
+  'function entryFor(event) {',
+]
+const intact = source => bindings.every(site => source.split(site).length === 2)
 const declaration = 'function paginate(events, beforeSeq, maxMessages, throughSeq, turnWindow) {'
 const originalReturn = '\treturn {\n\t\tevents: events.slice(cut, end),\n\t\thasMore: cut > 0\n\t};'
 const limitedReturn = '\tif (turnWindow !== void 0) cut = SessionLogOffset(dshMobileHistoryCut(events, cut, end, end === throughSeq + 1));\n' + originalReturn
@@ -89,7 +96,7 @@ function dshMobileHistorySplit(events, first, end, recordLimit, bytesLeft, sourc
 		}
 		if (index > sourceFloor || calls.size) continue;
 		if (type === "turn/start") turnCut = index;
-		else if (MESSAGE_TYPES$1.has(type) && isAppendSurfaceEvent(event)) messageCut = index;
+		else if (MESSAGE_TYPES.has(type) && isAppendSurfaceEvent(event)) messageCut = index;
 		else continue;
 		if (oversized) {
 			// Keep the leading structural markers with the only oversized group.
@@ -106,13 +113,14 @@ export const historyPageBudget = {
   file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js',
   scope: 'engine',
   check(source) {
-    return [marker, declaration, patchedDeclaration, originalReturn, limitedReturn].every(site => source.split(site).length === 2)
+    return intact(source) && [marker, declaration, patchedDeclaration, originalReturn, limitedReturn].every(site => source.split(site).length === 2)
   },
   apply(source) {
     if (historyPageBudget.check(source)) return source
     if (source.includes(marker) || source.includes('dshMobileHistoryCut')) {
       throw new Error('history-page-budget: partial patch')
     }
+    if (!intact(source)) throw new Error('history-page-budget: pagination bindings drift')
     const withHelper = replaceOnce(source, declaration, patchedDeclaration)
     return replaceOnce(withHelper, originalReturn, limitedReturn)
   },

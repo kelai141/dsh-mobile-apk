@@ -244,7 +244,7 @@ JS interface count is checked from source by `scripts/check-bridge-symmetry.mjs`
 | 方向 | 方法/通道 | 位置 | 说明 |
 |---|---|---|---|
 | 页面 → 壳 | `getScreenScope()` / `setScreenScope(scope)` | AndroidBridge → MainActivity → `ScreenScopePrefs` | 用户在「设置 → 手机控制 → 屏幕访问范围」选择「仅虚拟屏幕」`virtual-only`、「仅真实屏幕」`real-only` 或「全部开放」`all`。默认值和未知值均按 `virtual-only` 处理。模型工具没有写入入口。 |
-| 页面 → 壳 | `getPhoneControlStatus()` / `setPhoneControlStatus(enabled)` | AndroidBridge → MainActivity → `PhoneControlCua` | 可信设置页读写主开关。`managed`、`enabled`、`connectorReady`、`accessibility`、`shell` 表示安装与连接状态。新壳另给 `supportsReal=true` 与 `scope`，创建虚拟屏前须与 `getScreenScope()` 再次核对，旧壳仅支持 `virtual-only`。API 低于 30 时 `realAccessibilityOnly=true`，此时 `scope` 保留用户选择，`connectorReady` 要求范围包含真实屏幕并且无障碍已连接。不会代用户授予无障碍或 Shizuku 权限。 |
+| 页面 → 壳 | `getPhoneControlStatus()` / `setPhoneControlStatus(enabled)` | AndroidBridge → MainActivity → `PhoneControlCua` | 可信设置页读写主开关。`managed`、`enabled`、`connectorReady`、`accessibility`、`shell` 表示安装与连接状态。新壳另给 `supportsReal=true` 与 `scope`，创建虚拟屏前须与 `getScreenScope()` 再次核对，旧壳仅支持 `virtual-only`。API 低于 30 时 `realAccessibilityOnly=true`，此时 `scope` 保留用户选择，`connectorReady` 要求范围包含真实屏幕并且无障碍已连接。没有已授权的 Shizuku shell 时隐藏虚拟屏入口，已选全部屏幕的用户只能访问真实屏幕。仅授权虚拟屏时须由用户主动选择真实屏幕。 |
 | 页面 → 壳 | `browserHostStatus/show/hide/reload/bounds/viewport/close/identity` | AndroidBridge → MainActivity → `BrowserHost` | Files 右栏的可信页面把 CSS stage bounds 与视口预设传给壳；第二 WebView 只覆盖该 stage（letterbox rect，不做 CSS 缩放），不挂 JavaScript bridge。`browserHostBounds` 可见挂载1000ms续租、4000ms过期隐藏；hidden/detach停止续租，普通几何消息仍去重。`browserHostStatus` 自 0.14.10 起带 `isolationTier`（`profile-api` = WebView 114+ 会话级隔离 / `process-suffix` = 旧 WebView 走 `:browser` 独立进程 + 数据目录后缀共享档案 / `unavailable`），`available` 与 `profileIsolation/profileName` 均按档位判定；tier-2 下会话共享一个 `dsh-browser-v1` 档案（与引擎 cookie/存储隔离），页签与控制语义不变。`profileIsolation` 取值域 = `isolated`（tier-1，会话级隔离）/ `process-shared`（tier-2，档案全 app 共享，**会话之间没有隔离**，issue #1575）/ `not-created`（档位可用但尚未 attach）/ `unavailable`；`browser_caps` 用同一判据。 |
 | 页面 → 壳 | `vdisplayStatus/create/destroy/select/bounds/attachViewerSurface/forceDestroy` | AndroidBridge → MainActivity → `VdisplayController`/`VdisplayHost` | 建屏/销毁/选择/舞台几何与 viewer Surface 交接；`vdisplayLaunchSettingsProbe` 与 `backProbe` 不存在。模型侧 vd 工具已移入 phone-control，面板仍走这条桥。 |
 | 页面 → 壳 | `dismissWebIme()` | AndroidBridge → MainActivity | 当前受信、前台 WebView 请求收起 Android 输入法。保持编辑器焦点，让上游菜单继续提交。壳侧在主线程核对当前页面再调用已有输入法控制器。 |
@@ -310,7 +310,7 @@ Shizuku UserService v4 保留既有事务编号；增加可选事务 `nativeInpu
 
 托管 CUA 通过私有 `cuaStatus` 获取不含屏幕内容的连接状态与生命周期版本。API 28/29 只接受无障碍读取真实屏，`all` 在执行时收窄为 `real-only`，`virtual-only` 不加载工具。API 30 起，`cuaPrepareVirtual` 可以在 `virtual-only` 首次发现或明确选中获准的 `virtual-1` 时准备应用自有屏。`all` 下仅枚举不会触发建屏。建屏不授予屏幕内容访问权。节点操作和 PNG 截图须匹配当前范围、reader、生命周期、Rust revision、epoch、屏幕及其 generation。原生最终派发同时校验别名和 displayId，`real` 要求 display 0，`virtual-1` 要求当前正 displayId。点击与文本写入必须指定当前树节点，禁止坐标及焦点回落。
 
-Shizuku UserService v6 追加可选事务 `cuaRealCapabilities(deadlineMs)`（25），仅对已验证的服务 owner 和 UID 2000 生效。它只测量 display 0 的窗口、节点和捕获能力。虚拟屏按分配单独测量。旧服务缺失事务、读数过期或通道失效时不开放对应能力，不以另一屏或传统坐标、焦点输入的能力代替。
+Shizuku UserService v6 追加可选事务 `cuaRealCapabilities(deadlineMs)`（25），仅对已验证的服务 owner 和 UID 2000 生效。它在 display 0 分别报告窗口树、节点操作、截图、坐标输入和启动器可用性。探测本身不执行输入和启动。虚拟屏按分配单独测量。旧服务缺失事务、读数过期或通道失效时不开放对应能力，不以另一屏或传统坐标、焦点输入的能力代替。
 
 
 ### 浏览器控制回执

@@ -71,6 +71,56 @@ test('旧 WebView 的 throwIfAborted 保持正常路径、原始取消原因和 
   assert.throws(() => runInContext('new AbortSignal(true).throwIfAborted()', context), { name: 'AbortError' })
   assert.equal(runInContext('Object.keys(AbortSignal.prototype).includes("throwIfAborted")', context), false)
 })
+
+// rc.1 Cordis reads AbortSignal.abort() for an inactive fiber. Use a private
+// constructor for the missing static so the test never patches Node's built-ins.
+test('AbortSignal.abort returns a fresh stopped signal, preserving native cancellation reasons', () => {
+  const context = createContext({ AbortController, DOMException })
+  runInContext('class AbortSignal {}', context)
+  assert.throws(() => runInContext('AbortSignal.abort()', context), { name: 'TypeError' })
+  runInContext(BODY, context)
+  const abort = runInContext('AbortSignal.abort', context)
+  const first = abort()
+  assert.ok(first instanceof AbortSignal)
+  assert.equal(first.aborted, true)
+  assert.equal(first.reason.name, 'AbortError')
+  assert.notEqual(abort(), first)
+  for (const reason of [new Error('disposed'), 0, null, false]) {
+    const signal = abort(reason)
+    assert.equal(signal.reason, reason)
+    assert.throws(() => signal.throwIfAborted(), e => e === reason)
+  }
+  runInContext(BODY, context)
+  assert.equal(runInContext('AbortSignal.abort', context), abort)
+  const native = createContext({ AbortSignal, AbortController, DOMException })
+  const before = AbortSignal.abort
+  runInContext(BODY, native)
+  assert.equal(runInContext('AbortSignal.abort', native), before)
+})
+
+test('legacy abort without signal.reason keeps the cause on just the returned instance', () => {
+  const context = createContext({ DOMException })
+  runInContext(`
+    class AbortSignal { constructor() { this.aborted = false } }
+    class AbortController {
+      constructor() { this.signal = new AbortSignal() }
+      abort() { this.signal.aborted = true }
+    }
+  `, context)
+  runInContext(BODY, context)
+  const abort = runInContext('AbortSignal.abort', context)
+  const cause = {}
+  const signal = abort(cause)
+  assert.equal(signal.aborted, true)
+  assert.equal(signal.reason, cause)
+  assert.throws(() => signal.throwIfAborted(), e => e === cause)
+  assert.equal(abort(null).reason, null)
+  assert.equal(abort(undefined).reason.name, 'AbortError')
+  assert.equal(runInContext('"reason" in new AbortSignal()', context), false)
+  runInContext('AbortController = class { abort() { throw new Error("controller failure") } }', context)
+  assert.throws(abort, /controller failure/)
+})
+
 const THEME_BODY = themeBridgeBody()
 
 /** 归一化：跨 realm 的值不可直接比较，读数一律在各自 realm 内折成字符串。 */

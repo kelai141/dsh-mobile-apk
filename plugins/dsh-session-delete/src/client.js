@@ -1,12 +1,9 @@
 /**
  * Client half: a "Delete conversation" item in the session row menu.
  *
- * The engine has no delete action (issue #493), so the item asks the host route
- * (`POST /api/session-delete`) to remove the stored session. The host unloads the
- * session from its live set first (so sidebar/search/history drop it through the
- * engine's own `api-session/removed`) and only then deletes the files. Deletion is
- * irreversible and always confirmed in a modal — never `window.confirm`, which the
- * Android shell auto-approves.
+ * The dialog names the full deletion scope before POST /api/session-delete.
+ * An older pending single-session request cannot authorize descendants.
+ * Use an in-page dialog because the Android shell auto-approves window.confirm.
  */
 ;(function () {
   try {
@@ -100,7 +97,7 @@
               error.name = 'AbortError'
               reject(error)
             }
-            xhr.send(JSON.stringify(action === undefined ? { sessionId: sessionId } : { sessionId: sessionId, action: action }))
+            xhr.send(JSON.stringify(action === undefined ? { sessionId: sessionId, scope: 'conversation-tree' } : { sessionId: sessionId, action: action }))
           })
         }
 
@@ -111,7 +108,9 @@
         function resumeText(code, fallback) {
           var english = (navigator.language || 'zh').toLowerCase().indexOf('zh') !== 0
           var dict = english ? en : zh
-          var key = code === 'session-active' ? 'error.active'
+          var key = code === 'delete-conflict' ? 'error.conflict'
+            : code === 'registry-delete-failed' ? 'error.registry'
+            : code === 'session-active' ? 'error.active'
             : code === 'activity-unknown' ? 'error.unknown'
               : code === 'unload-failed' ? 'error.unload'
                 : code === 'not-found' ? 'error.gone'
@@ -168,7 +167,9 @@
          * @returns {string} user-facing text.
          */
         function errorText(t, code, fallback) {
-          var key = code === 'session-active' ? 'error.active'
+          var key = code === 'delete-conflict' ? 'error.conflict'
+            : code === 'registry-delete-failed' ? 'error.registry'
+            : code === 'session-active' ? 'error.active'
             : code === 'activity-unknown' ? 'error.unknown'
               : code === 'unload-failed' ? 'error.unload'
                 : code === 'not-found' ? 'error.gone'
@@ -222,11 +223,13 @@
         var zh = {
           'menu.delete': '删除对话',
           'confirm.title': '删除对话',
-          'confirm.desc': '「{title}」将从磁盘永久删除，无法恢复。',
+          'confirm.desc': '将永久删除「{title}」及其子代理和分支对话。相关任务会停止，删除后无法恢复。',
           'cancel': '取消',
           'delete': '删除',
           'deleting': '正在删除…',
           'error': '删除失败：{message}',
+          'error.conflict': '工作区无法删除这条对话。请刷新后确认对话归属和占用状态。',
+          'error.registry': '工作区未能完成删除。部分对话可能已移除，请刷新后核对。',
           'error.active': '这条对话正在运行，请先停止再删除。',
           'error.unknown': '无法确认这条对话是否空闲，已拒绝删除。',
           'error.unload': '无法从内存卸载这条对话，未删除任何文件。请稍后重试。',
@@ -246,11 +249,13 @@
         var en = {
           'menu.delete': 'Delete conversation',
           'confirm.title': 'Delete conversation',
-          'confirm.desc': '"{title}" will be permanently deleted from disk. This cannot be undone.',
+          'confirm.desc': 'Permanently delete "{title}" and its subagent and side conversations? Related tasks will stop. This cannot be undone.',
           'cancel': 'Cancel',
           'delete': 'Delete',
           'deleting': 'Deleting…',
           'error': 'Delete failed: {message}',
+          'error.conflict': 'The workspace cannot delete this conversation. Refresh and check ownership and active tasks.',
+          'error.registry': 'Deletion was incomplete. Refresh to see which conversations remain.',
           'error.active': 'This conversation is running. Stop it before deleting.',
           'error.unknown': 'Could not confirm the conversation is idle, so it was not deleted.',
           'error.unload': 'Could not unload this conversation from memory, so nothing was deleted. Try again later.',
@@ -349,7 +354,7 @@
         /** @param {string} sessionId - 待办会话。 */
         function savePending(sessionId) {
           try {
-            window.localStorage.setItem(PENDING_KEY, JSON.stringify({ sessionId: sessionId, at: Date.now() }))
+            window.localStorage.setItem(PENDING_KEY, JSON.stringify({ sessionId: sessionId, at: Date.now(), scope: 'conversation-tree' }))
           } catch (_) { /* ignore */ }
         }
 
@@ -360,7 +365,7 @@
             if (raw === null) return null
             var value = JSON.parse(raw)
             if (value === null || typeof value !== 'object' || typeof value.sessionId !== 'string') return null
-            if (!Number.isFinite(Number(value.at)) || Date.now() - Number(value.at) > 120000) {
+            if (value.scope !== 'conversation-tree' || !Number.isFinite(value.at) || value.at > Date.now() || Date.now() - value.at > 120000) {
               window.localStorage.removeItem(PENDING_KEY)
               return null
             }

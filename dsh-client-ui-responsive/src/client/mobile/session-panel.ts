@@ -2,7 +2,7 @@ import { sessionHeaderMenu } from './header-popups.ts'
 import { visibleViewport } from '../composer-popup-guard.ts'
 
 /**
- * DSH 0.3.0-rc.1 owns both components, their shared visibility and all row
+ * DSH 0.4.0-rc.1 owns the toggle, panel, shared visibility and row
  * actions. Position its *actual* button over the right end of the tab row.
  * Never reparent React nodes or maintain a second copy of the Session state.
  */
@@ -144,7 +144,7 @@ export class MobileSessionPanel {
     if (panel) this.positionEnvironmentMenu(panel, bounds(), false)
   }
 
-  /** True only for an actual 0.3 button on a phone, with its own tab row. */
+  /** Use only the upstream session toggle paired with its own tab row. */
   sync(header: HTMLElement | null): boolean {
     const button = header?.querySelector<HTMLElement>(TOGGLE)
     const tabs = header?.querySelector<HTMLElement>(TABS)

@@ -204,6 +204,7 @@ export const MOBILE_FORM_CSS: string = `
   html[data-dsh-drawer-dragging] [data-sidebar-right-panel='fullscreen'] [data-dockkit-empty],
   html[data-dsh-drawer-dragging] [data-sidebar-right-panel='fullscreen'] [data-dockkit-divider],
   html[data-dsh-drawer-dragging] [data-sidebar-right-panel='fullscreen'] > [data-dsh-bubble-nav] {
+    will-change: transform;
     transition: none !important;
   }
 }

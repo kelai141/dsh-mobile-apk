@@ -1,4 +1,4 @@
-/** Only the 0.3 phone header is marked. Keep the original slot tree and focus targets intact. */
+/** Keep the upstream session header slot tree and focus targets intact. */
 export const SESSION_PANEL_CSS = `
 [data-dsh-panel-title] {
   position: relative;
@@ -227,7 +227,11 @@ aside[data-session-panel="overlay"][data-dsh-phone-panel] {
 
 /* Legacy WebView: retain the upstream card, its actions and scroll container. */
 body > [role="menu"][data-context-menu][data-dsh-env-menu] {
-  inset: var(--dsh-env-top, auto) auto var(--dsh-env-bottom, auto) var(--dsh-env-left);
+  /* WebView 83 ignores inset. Reset the unused edges of the upstream portal. */
+  top: var(--dsh-env-top, auto);
+  right: auto;
+  bottom: var(--dsh-env-bottom, auto);
+  left: var(--dsh-env-left);
   min-width: min(144px, var(--dsh-env-max-width));
   max-width: min(360px, var(--dsh-env-max-width));
   max-height: var(--dsh-env-height);

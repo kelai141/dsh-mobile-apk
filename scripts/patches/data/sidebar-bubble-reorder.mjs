@@ -17,7 +17,11 @@ reorderIn(sessionId, tabId, beforeId) {
 	return true;
 }`
 
-/* 锚点：SidebarRight 控制器的 focus(tabId) 方法（全树只允许命中一种形态、合计恰好 1 处）。
+// 0.4 forwards reveal explicitly. Keep the upstream method intact and only
+// insert reorderIn after a single reviewed focus implementation.
+const REVEAL_FOCUS = /focus\(tabId,options\)\{const\{sessionId,actions\}=this\.require\(\);if\(this\.mountedSurface\(\)\?\.layout\.tabs\[tabId\]===void 0\)return;actions\.focusTab\(sessionId,tabId,options\?\.reveal===true\)\}/g
+
+/* 历史形态：SidebarRight 控制器的 focus(tabId) 方法。
  *
  * 为什么这里同时留三份形态（2026-11 追版 0.2.2-rc.3 重锚）：0.2.2-rc.2 起上游把客户端 bundle 压成
  * 「紧凑单行」——换行与缩进被整段抹掉，标识符一个都没改名。所以判据没失效，失效的是按行书写的锚点。
@@ -30,9 +34,10 @@ const FOCUS = /^([ \t]*)focus\(tabId\) \{\r?\n\1\tconst \{ sessionId, actions \}
 const MOBILE_FOCUS = /^(      )focus\(tabId2\) \{\r?\n\1  var _a2;\r?\n\1  const \{ sessionId, actions \} = this\.require\(\);\r?\n\1  if \(\(\(_a2 = this\.mountedSurface\(\)\) == null \? void 0 : _a2\.layout\.tabs\[tabId2\]\) === void 0\) return;\r?\n\1  actions\.focusTab\(sessionId, tabId2\);\r?\n\1\}/gm
 const indented = indent => SIDEBAR_REORDER_METHOD.split('\n').map(line => indent + line).join('\n')
 
-/** 三份形态各自的命中位置与缩进；紧凑形态没有行首缩进，故 indent 取空串。 */
+/** 各形态的命中位置与缩进；紧凑形态没有行首缩进，故 indent 取空串。 */
 function focusAnchors(source) {
   const found = []
+  for (const match of source.matchAll(REVEAL_FOCUS)) found.push({ end: match.index + match[0].length, indent: '' })
   for (const match of source.matchAll(COMPACT_FOCUS)) found.push({ end: match.index + match[0].length, indent: '' })
   for (const match of source.matchAll(FOCUS)) found.push({ end: match.index + match[0].length, indent: match[1] })
   for (const match of source.matchAll(MOBILE_FOCUS)) found.push({ end: match.index + match[0].length, indent: match[1] })

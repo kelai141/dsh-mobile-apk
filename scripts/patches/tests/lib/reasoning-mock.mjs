@@ -26,6 +26,14 @@ export function assertReplay(body, wire, assert, { blankChat = false, copilotSeg
     assert.deepEqual(assistant.content[1], { type: 'thinking', thinking: '', signature: SIG + '2', display: 'omitted' })
     assert.deepEqual(assistant.content[2], { type: 'redacted_thinking', data: CIPHER })
     assert.equal(assistant.content[3].type, 'tool_use')
+  } else if (wire === 'gemini') {
+    const assistant = body.messages.find(item => item.role === 'assistant')
+    assert.equal(assistant.tool_calls.length, 1)
+    const [call] = assistant.tool_calls
+    assert.equal(call.function.name, 'inspect')
+    assert.deepEqual(JSON.parse(call.function.arguments), { path: 'README.md' })
+    assert.equal(call.extra_content.google.thought_signature, SIG)
+    assert.equal(body.messages.at(-1).tool_call_id, call.id)
   } else {
     const parts = body.messages.filter(item => item.role === 'assistant' && Object.hasOwn(item, 'reasoning_opaque'))
     assert.equal(parts.length, copilotSegments)
@@ -52,7 +60,7 @@ export function fieldInventory(value, path = '', fields = new Set()) {
   return [...fields].sort()
 }
 
-export async function reasoningMock(assert, { wire, terminalOnly = false, summary = false, opaqueChat = false, thinkingDelayMs = 0, terminalSummary = false, duplicateDone = false, blankChat = false, copilotSegments = 1 } = {}) {
+export async function reasoningMock(assert, { wire, terminalOnly = false, summary = false, opaqueChat = false, thinkingDelayMs = 0, terminalSummary = false, duplicateDone = false, unindexed = false, blankChat = false, copilotSegments = 1 } = {}) {
   const requests = []
   const failures = []
   const inventory = new Set()
@@ -79,10 +87,11 @@ export async function reasoningMock(assert, { wire, terminalOnly = false, summar
         emit({ type: 'response.created', response: { id: 'resp_test', status: 'in_progress' } })
         emit({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_test', summary: [] } })
         const until = Date.now() + thinkingDelayMs
-        while (Date.now() < until) {
+        while (!res.destroyed && Date.now() < until) {
           await new Promise(resolve => setTimeout(resolve, 10))
           emit({ type: 'response.in_progress', response: { id: 'resp_test', status: 'in_progress' } })
         }
+        if (res.destroyed) return
         if (summary) emit({ type: 'response.reasoning_summary_text.delta', output_index: 0, delta: DISPLAY })
         if (!terminalOnly) {
           emit({ type: 'response.output_item.done', output_index: 0, item: reasoning })
@@ -112,6 +121,18 @@ export async function reasoningMock(assert, { wire, terminalOnly = false, summar
         }
         emit({ type: 'message_delta', delta: { stop_reason: second ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 20 } })
         emit({ type: 'message_stop' })
+      } else if (wire === 'gemini') {
+        const chunk = (delta, finish_reason = null) => emit({
+          id: 'chat_test', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }],
+        })
+        if (second) chunk({ content: 'Workspace checked.' })
+        else {
+          chunk({ tool_calls: [{ index: 0, id: 'call_test', type: 'function', function: { name: 'inspect', arguments: '{"path":' },
+            extra_content: { google: { thought_signature: SIG } } }] })
+          chunk({ tool_calls: [{ ...(unindexed ? {} : { index: 0 }), function: { arguments: '"README.md"}' } }] })
+        }
+        chunk({}, second ? 'stop' : 'tool_calls')
+        res.write('data: [DONE]\n\n')
       } else {
         for (let index = 0; index < (second ? 1 : copilotSegments); index++) {
           const delta = second ? { content: 'Workspace checked.' } : {

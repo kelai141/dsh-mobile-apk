@@ -3,11 +3,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { mergeFirstPartyPins } from './restore-overlay-pins.mjs'
+import { mergeFirstPartyPins, verifySourceOverlay } from './restore-overlay-pins.mjs'
 
 const omitted = [
   { name: '@deepseek-ai/dsh-app-boot', version: '0.1.7-rc.2' },
@@ -56,24 +57,57 @@ test('钉形态不合法判红', () => {
   assert.throws(() => mergeFirstPartyPins({ packages: {} }, [{ name: '@deepseek-ai/x' }]), /形态不合法/)
 })
 
-test('CLI 落地：文件被改写且 policy 记下还原 provenance', () => {
-  const root = mkdtempSync(join(tmpdir(), 'restore-pins-'))
-  try {
-    const overlayPath = join(root, 'engine-overlay.json')
-    const policyPath = join(root, 'source-build-policy.json')
-    writeFileSync(overlayPath, JSON.stringify({ engineVersion: '0.1.7-rc.2', packages: {} }, null, 2) + '\n')
-    writeFileSync(policyPath, JSON.stringify({ omittedFirstPartyPackageOverlays: omitted }, null, 2) + '\n')
-    const stdout = execFileSync(process.execPath, ['scripts/source-build/restore-overlay-pins.mjs', overlayPath, policyPath], { encoding: 'utf8' })
-    assert.match(stdout, /restored 2 first-party overlay pins/)
-    const overlay = JSON.parse(readFileSync(overlayPath, 'utf8'))
-    assert.equal(overlay.packages['@deepseek-ai/dsh-app-boot'], '0.1.7-rc.2')
-    const policy = JSON.parse(readFileSync(policyPath, 'utf8'))
-    assert.equal(policy.contractOverlayRestoration.packages, 2)
-    assert.deepEqual(policy.contractOverlayRestoration.packagesRestored, [
-      '@deepseek-ai/dsh-app-boot@0.1.7-rc.2',
-      '@deepseek-ai/dsh-agent-default-model@0.1.7-rc.2',
-    ])
-  } finally {
-    rmSync(root, { recursive: true, force: true })
+function sourceFixture() {
+  const original = readFileSync(join(import.meta.dirname, '../snapshot-config/engine-overlay.json'))
+  const effective = JSON.parse(original)
+  const omitted = Object.entries(effective.packages).filter(([key]) => key.startsWith('@deepseek-ai/'))
+    .map(([name, version]) => ({ name, version }))
+  const policy = {
+    omittedFirstPartyPackageOverlays: omitted,
+    firstPartySourceInjection: { packageCount: omitted.length },
+    sourceOnlyVendorTop: {
+      baseOverlaySha256: createHash('sha256').update(original).digest('hex'),
+      packages: { 'partial-json': '0.1.7' },
+    },
+    omittedLegacyKeepUnpublished: effective.keepUnpublished,
   }
+  for (const { name } of omitted) delete effective.packages[name]
+  Object.assign(effective.vendorTop, policy.sourceOnlyVendorTop.packages)
+  effective.keepUnpublished = []
+  return { original, effective, policy }
+}
+
+test('源码装配前后拒绝未登记的差异和不完整的注入证据', () => {
+  for (const change of [
+    (_, p) => p.omittedFirstPartyPackageOverlays.pop(),
+    (_, p) => { p.firstPartySourceInjection.packageCount-- },
+    (_, p) => { p.sourceOnlyVendorTop.baseOverlaySha256 = '0'.repeat(64) },
+    m => { m.packages['@deepseek-ai/dsh-app-boot'] = m.engineVersion },
+    m => { m.vendorTop['partial-json'] = '0.1.6' },
+    m => { m.keepUnpublished.push('unknown') },
+    m => { m.engineVersion = '0.4.0' },
+    m => { m.nested.extra = { unwanted: '1.0.0' } },
+  ]) {
+    const { original, effective, policy } = sourceFixture()
+    change(effective, policy)
+    assert.throws(() => verifySourceOverlay(original, effective, policy), assert.AssertionError)
+  }
+})
+
+test('CLI 预检不改写输入，归还时逐字节恢复原始清单并记录其摘要', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'restore-pins-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { original, effective, policy } = sourceFixture()
+  const files = ['overlay.json', 'policy.json', 'original.json'].map(f => join(dir, f))
+  const inputs = [JSON.stringify(effective), JSON.stringify(policy), original]
+  for (const [i, file] of files.entries()) writeFileSync(file, inputs[i])
+  const run = (...args) => execFileSync(process.execPath,
+    [join(import.meta.dirname, 'restore-overlay-pins.mjs'), ...files, ...args], { encoding: 'utf8' })
+  run('--check')
+  for (const [i, file] of files.entries()) assert.deepEqual(readFileSync(file), Buffer.from(inputs[i]))
+  assert.match(run(), /restored 450 first-party overlay pins/)
+  assert.deepEqual(readFileSync(files[0]), original)
+  const restored = JSON.parse(readFileSync(files[1])).contractOverlayRestoration
+  assert.equal(restored.sha256, policy.sourceOnlyVendorTop.baseOverlaySha256)
+  assert.deepEqual(restored.packagesRestored, policy.omittedFirstPartyPackageOverlays.map(x => x.name + '@' + x.version))
 })

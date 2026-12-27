@@ -53,7 +53,7 @@ import { SnapshotPanelsObserver } from './snapshot-panels-observer.ts'
 import { SNAPSHOT_PANELS_CSS } from './snapshot-panels.css.ts'
 import { ComposerPopupGuard } from './composer-popup-guard.ts'
 import { SESSION_LOG_DIALOG_HIDE_CSS, SHELL_OUTCOME_ATTR } from './session-log-dialog.css.ts'
-import { SessionLogDialogObserver } from './session-log-dialog-observer.ts'
+import { MobileDialogs } from './mobile/dialogs.ts'
 import { openSessionForNotify, type SessionOpenFace } from './mobile/notify-landing.ts'
 import { createElement, lazy, Suspense, type Attributes, type ComponentProps, type ReactElement } from 'react'
 import { IconCodeOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -376,21 +376,21 @@ export function apply(ctx: ClientContext): void {
     }, PreviewExternalAction)), 'ui-responsive: unsupported preview external action')
   })
 
-  // Trajectory local details panel (issue apk#67): on narrow screens the
-  // upstream panel is confined between the timeline bar and the composer seat.
-  // Overlay it full-viewport so it has real reading space (fixed escapes the
-  // ledger; the panel's own body scrolls).
+  // Keep scroll ownership and history anchoring in ChatView.
+  ctx.effect(() => injectStyle('mobile-chat', MOBILE_CHAT_CSS), 'ui-responsive: phone chat spacing')
+  ctx.effect(() => injectStyle('chat-scrollbar', CHAT_SCROLLBAR_CSS), 'ui-responsive: chat scrollbar styles')
+  ctx.effect(installChatScrollbar, 'ui-responsive: chat scroll position')
+
+  // The virtualized ledger may appear after startup or be replaced by a new session.
   ctx.effect(() => {
     const disposeStyle = injectStyle('trajectory-details', TRAJECTORY_DETAILS_CSS)
-    // 旧 WebView 不认 :has()（#17 回归，MIUI12/Chromium 83）：class 降级路径兜底。
-    const ledger = document.querySelector<HTMLElement>('[class*="ledger"]')
-    const observer = new TrajectoryPanelsObserver(ledger)
+    const observer = new TrajectoryPanelsObserver()
     observer.attach()
     return () => {
       observer.detach()
       disposeStyle()
     }
-  }, 'ui-responsive: trajectory details full-viewport overlay + :has() fallback')
+  }, 'ui-responsive: trajectory details full-viewport overlay')
 
   // 手机端终端卡片排版（社区截图）：banner 里的状态胶囊与复制按钮不可收缩，把命令挤进
   // 窄列——长命令放不下、右侧留下大片空白，输出区还会横滑。折行走两个可重绑自定义属性：
@@ -601,12 +601,12 @@ export function apply(ctx: ClientContext): void {
   // via window.__dshExportResult). Hide the upstream preparing/success/error
   // modal so two dialogs never stack on Android.
   ctx.effect(() => injectStyle('session-log-dialog', SESSION_LOG_DIALOG_HIDE_CSS), 'ui-responsive: hide upstream session-log dialog')
-  // ST-14：:has() 是主路径；旧内核把整条规则当语法错误丢弃（#17 同形态）→ class 降级路径兜底。
+  // One dialog index for swipes and the legacy export fallback (#919).
+  const dialogs = new MobileDialogs()
   ctx.effect(() => {
-    const observer = new SessionLogDialogObserver()
-    observer.attach()
-    return () => { observer.detach() }
-  }, 'ui-responsive: session-log dialog :has() fallback')
+    dialogs.attach()
+    return () => { dialogs.detach() }
+  }, 'ui-responsive: mobile dialogs and session-log fallback')
 
   // ── Native "open with" wiring ───────────────────────────────────────────
 
@@ -864,6 +864,20 @@ export function apply(ctx: ClientContext): void {
     // 0.14.7 实时跟手：手势源只上报展开度，屏幕位移由这个消费方落点。它自己管理内联
     // transform 的写入与清理，并在松手后交还给 CSS 过渡（见 sidebar-drag-preview.ts）。
     const preview = new SidebarDragPreview()
+    // Keep gesture decisions synchronous and batch visual writes per WebView frame.
+    let frameId: number | undefined
+    let pendingSide: 'left' | 'right' = 'left'
+    let distance = 0
+    const paint = (side: 'left' | 'right', value: number) => {
+      pendingSide = side
+      distance = value
+      if (frameId !== undefined) return
+      frameId = requestAnimationFrame(() => {
+        frameId = undefined
+        if (pendingSide === 'left') preview.previewLeft(distance)
+        else preview.previewRight(distance)
+      })
+    }
     const gestures = new MobileSidebarGestures({
       mobileForm: () => document.documentElement.hasAttribute('data-dsh-mobile-form'),
       leftOpen: () => {
@@ -897,15 +911,20 @@ export function apply(ctx: ClientContext): void {
         }
         const root = frame()
         if (root !== null && !root.hasAttribute('data-sidebar-collapsed')) ctx.layout.toggleSidebar()
-        ctx.layout.selectPanel(null)
+        if (ctx.layout.panelInfo.getSnapshot().activePanelId !== null) ctx.layout.selectPanel(null)
       },
       openRight: () => { if (right !== undefined && !right.isExpanded()) right.toggleExpanded() },
       closeRight: () => { if (right?.isExpanded()) right.toggleExpanded() },
-      previewLeft: preview.previewLeft,
-      previewRight: preview.previewRight,
+      previewLeft: value => paint('left', value),
+      previewRight: value => paint('right', value),
       // 手势源保证顺序是「先提交开合状态、后调 endPreview」，所以这里只撤内联位移，
       // 不改状态：清空后 CSS transition 从手指停留的位置平滑收敛到刚提交的状态。
-      endPreview: preview.endPreview,
+      endPreview: () => {
+        if (frameId !== undefined) cancelAnimationFrame(frameId)
+        frameId = undefined
+        preview.endPreview()
+      },
+      dialogs: () => dialogs.current(),
     })
     gestures.attach()
     return () => { gestures.detach() }
@@ -926,11 +945,10 @@ export function apply(ctx: ClientContext): void {
     const disposeStyle = injectStyle('lightbox-zoom', LIGHTBOX_ZOOM_CSS)
     const zoom = new LightboxZoom()
     zoom.attach()
-    // 标记当前预览图片，让上面的样式表命中（属性由本模块维护，样式表只认属性）。
-    // 两种上游形态都要认：扁平（backdrop > mask + img + 关闭键）与带 stage
-    // （backdrop > stage > mask + img + 关闭键）——只按祖先链写选择器会漏掉另一种。
+    // 从弹窗索引定位预览图，同时覆盖扁平和带 stage 两种结构。
     const mark = (): void => {
-      for (const dialog of document.querySelectorAll('[role="dialog"][aria-modal="true"]')) {
+      for (const dialog of dialogs.current()) {
+        if (dialog.getAttribute('aria-modal') !== 'true') continue
         const image = dialog.querySelector<HTMLElement>(':scope > img') ?? dialog.querySelector<HTMLElement>('img')
         if (image === null) continue
         if (!dialog.hasAttribute(ZOOM_SURFACE_ATTR)) dialog.setAttribute(ZOOM_SURFACE_ATTR, '')
@@ -1168,11 +1186,9 @@ export function apply(ctx: ClientContext): void {
       delete (window as unknown as Record<string, unknown>).__dshOpenSession
     }
   }, 'ui-responsive: notification landing (openSession)')
-  // issue #960 文案止损：自定义模型提供商卡片上的两行提示。
-  //
-  // 挂上游**官方扩展位** `settings.models.provider-card`（keyed slot，按 settingsNs 分发）：
-  // 自定义 provider 的 ns 是 `llm-pi-ai`，所以只有它命中；官方 provider（llm-deepseek 等）不会出现本提示。
-  // 不改上游源码、也不做 DOM 注入 —— 这是上游声明给外部插件用的座位。
+  ctx.effect(() => installModelMenu(), 'ui-responsive: model menu')
+
+  // RC 按 adapterNs 分发 provider-card，目录卡片与已保存的 pi-ai 路由共享提示。
   ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register({
     name: 'settings.models.provider-card',
     id: 'android-custom-provider-hint',
@@ -1205,6 +1221,10 @@ export function apply(ctx: ClientContext): void {
 // 放这里可以让上面所有既有符号锚点行号一个都不动（插在 import 区会让 `export function apply` 整体下移，
 // check-code-map 判 bad-anchor-content）。
 import { CustomProviderHint, CUSTOM_PROVIDER_NS, LOCALE_NS as providerHintNS, zh as providerHintZh, en as providerHintEn } from './models/provider-hint.tsx'
+import { installModelMenu } from './models/model-menu.ts'
+import { CHAT_SCROLLBAR_CSS } from './mobile/chat-scrollbar.css.ts'
+import { installChatScrollbar } from './mobile/chat-scrollbar.ts'
+import { MOBILE_CHAT_CSS } from './mobile/mobile-chat.css.ts'
 import { sessionCwd } from './mobile/session-cwd.ts'
 import { SidebarFileActionMenu, resolveFileTabPath } from './mobile/sidebar-file-actions.ts'
 import { SIDEBAR_FILE_ACTIONS_CSS } from './mobile/sidebar-file-actions.css.ts'

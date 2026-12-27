@@ -45,13 +45,18 @@ function slideTargets(side: 'left' | 'right'): HTMLElement[] {
     const drawer = document.querySelector<HTMLElement>(DRAWER_SELECTOR)
     return drawer === null ? [] : [drawer]
   }
-  return Array.from(document.querySelectorAll<HTMLElement>(RIGHT_SLIDE_SELECTOR))
+  return Array.from(document.querySelector<HTMLElement>(RIGHT_PANEL_SELECTOR)?.querySelectorAll<HTMLElement>(RIGHT_SLIDE_SELECTOR) ?? [])
 }
 
 /** 右栏收起的行程：与上游 `translateX(var(--dsh-sidebar-width))` 同一参照（fullscreen 为
  * 面板宽度 = 100vw，push 为列宽）。不能再用百分比：split 下每个 host 只有面板一半宽、
  * 气泡头更是与 host 同宽不同，百分比会让同一帧里各元素位移各不相同。 */
 function rightSlideDistance(panel: HTMLElement | null): number {
+  const viewport = document.documentElement.clientWidth || window.innerWidth || 0
+  const raw = panel ? getComputedStyle(panel).getPropertyValue('--dsh-sidebar-width').trim() : ''
+  const amount = Number.parseFloat(raw)
+  if (amount > 0 && raw.endsWith('vw')) return viewport * amount / 100
+  if (amount > 0 && raw.endsWith('px')) return amount
   const measured = panel?.getBoundingClientRect().width ?? 0
   return measured > 0 ? measured : document.documentElement.clientWidth || window.innerWidth || 0
 }
@@ -89,6 +94,7 @@ export class SidebarDragPreview {
   private panel: HTMLElement | null = null
   private observer: MutationObserver | null = null
   private dirty = false
+  private repaint?: number
   private progress = 0
 
   readonly previewLeft = (progress: number): void => {
@@ -116,7 +122,11 @@ export class SidebarDragPreview {
       if (panel) {
         this.observer ??= new MutationObserver(() => {
           this.dirty = true
-          this.previewRight(this.progress)
+          if (this.repaint !== undefined) return
+          this.repaint = requestAnimationFrame(() => {
+            this.repaint = undefined
+            if (this.dirty) this.previewRight(this.progress)
+          })
         })
         this.observer.observe(panel, { childList: true, subtree: true, attributes: true,
           attributeFilter: ['data-dockkit-host', 'data-dockkit-empty', 'data-dockkit-divider', 'data-dsh-bubble-nav'] })
@@ -127,6 +137,9 @@ export class SidebarDragPreview {
 
   readonly endPreview = (): void => {
     this.observer?.disconnect()
+    if (this.repaint !== undefined) cancelAnimationFrame(this.repaint)
+    this.repaint = undefined
+    this.dirty = false
     this.panel = null
     this.width = 0
     for (const element of this.left) element.style.transform = ''

@@ -427,14 +427,11 @@ function OverlaySettings() {
 
   return (
     <div className="dsh-dev-notify" data-plugin="dev-notify-settings">
-      {/* 0.13.2 W7：悬浮球（实时工具流 + 停止）。
-          P5-6：与「手机控制」页的虚拟屏浮窗去混淆——旧文案两处都只说「浮窗/浮球」，
-          用户分不清哪个是任务面板入口、哪个是虚拟屏画面。此处点名各自是什么。 */}
       <div className="dsh-gs-row">
         <div className="dsh-gs-text">
           <div className="dsh-gs-title">{tr('悬浮球（任务面板入口）', 'Floating ball (task panel)')}</div>
           <div className="dsh-gs-desc">
-            {tr('点开可看工具调用并随时停止；它不是手机控制页的虚拟屏浮窗。', 'Tap it to watch tool calls and stop them. It is not the virtual screen window in Phone control.')}
+            {tr('点开可看工具调用并随时停止。', 'Tap to view tool calls and stop them at any time.')}
           </div>
         </div>
         <div className="dsh-gs-control">

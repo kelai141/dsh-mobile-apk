@@ -367,12 +367,13 @@ interface HostSessions {
 /** workspaceRegistry minimum face (registers the temporary workspace for navigation). */
 interface HostWorkspace {
   id: unknown
-  path: string
+  path?: string
   title?: string
   sessionIds?: readonly unknown[]
 }
 interface HostWorkspaceRegistry {
   create(path: string, title?: string): Promise<unknown>
+  findByMainDirectory?(path: string): Promise<readonly HostWorkspace[]>
   list?(): HostWorkspace[]
   delete?(id: unknown): Promise<boolean>
 }
@@ -629,22 +630,24 @@ function sessionControllerOf(): HostSessionController | undefined {
   return serviceOf<HostSessionController>('sessionController')
 }
 
-let workspacePromise: { key: string; value: Promise<string | undefined> } | undefined
-
-/**
- * R2：解析「临时工作区」登记条目，返回**可 attach** 的条目 id。
- *
- * 上游 attachSession（workspace/workspace/src/entity.ts:124-143）把会话 header 的 cwd
- * 做 realpath 后与登记 path **字符串**比较；登记 path 非 canonical（设备上的
- * /data/user/0 形态）时该比较必然失败（HTTP 200 + body ok:false 的静默失败）。
- * 因此：优先复用「path 自身即 canonical」的条目；否则删除同目录 + sessionIds 为空 +
- * 标题匹配的历史残留，再以 canonical 形态重建（IX-TW-01：该标题下只剩 1 条可用条目）。
- * @returns 条目 id；注册面缺失或失败时 undefined（调用方省略 workspaceId，会话仍能建但未分组）。
- */
+/** V3 按默认环境的主目录查找，不把其他资源目录当工作区根，也不改动其他登记。 */
 async function resolveIncomingWorkspace(): Promise<string | undefined> {
   const registry = serviceOf<HostWorkspaceRegistry>('workspaceRegistry')
-  if (!registry?.list) return undefined
+  if (!registry) return undefined
   const canonical = canonicalPath(tmpWorkspace())
+  if (registry.findByMainDirectory) {
+    try {
+      const matches = await registry.findByMainDirectory(canonical)
+      const entry = matches.find(w => w.title === INCOMING_TITLE) ?? matches[0]
+        ?? await registry.create(canonical, INCOMING_TITLE) as HostWorkspace | undefined
+      return entry?.id == null ? undefined : String(entry.id)
+    } catch (e) {
+      ctxLogger?.('dsh-android-file-open')?.warn?.('临时工作区主目录解析失败: ' + String((e as Error).message))
+      return undefined
+    }
+  }
+  // 兼容旧注入面。仅清理同目录、无会话、同名且有显式非规范 path 的旧条目。
+  if (!registry.list) return undefined
   let entries: HostWorkspace[]
   try {
     entries = registry.list()
@@ -655,7 +658,8 @@ async function resolveIncomingWorkspace(): Promise<string | undefined> {
   // 每个条目的 canonical 形态只在遍历时解析一次，随条目一起带着走：旧写法在 filter / find /
   // for 里各解析一次，同一条目每轮最多 3 次 realpath 系统调用（设备上这是每轮启动的高频路径）。
   // 判定谓词与遍历顺序保持不变，因此结论与逐个重复解析完全等价。
-  const resolved = entries.map((entry) => ({ entry, real: canonicalPath(entry.path) }))
+  const resolved = entries.flatMap((entry) => typeof entry.path === 'string' && entry.path.length > 0
+    ? [{ entry, real: canonicalPath(entry.path) }] : [])
   const sameDir = resolved.filter((r) => r.real === canonical)
   const usable = sameDir.find((r) => r.entry.path === r.real)
   // 自愈（IX-TW-01：该标题下必须只剩 1 条且 path == realpath(path)）：删除同目录 + 标题匹配 +
@@ -686,22 +690,6 @@ async function resolveIncomingWorkspace(): Promise<string | undefined> {
   }
 }
 
-/**
- * 解析结果的单次缓存（**按解析出的工作区路径为键**：DSH_HOME 变化/换工作区不得沿用旧条目；
- * 解析失败不缓存，允许后续重试）。
- */
-function incomingWorkspaceId(): Promise<string | undefined> {
-  const key = canonicalPath(tmpWorkspace())
-  if (workspacePromise === undefined || workspacePromise.key !== key) {
-    const value = resolveIncomingWorkspace().then((id) => {
-      if (id === undefined && workspacePromise?.key === key) workspacePromise = undefined
-      return id
-    })
-    workspacePromise = { key, value }
-  }
-  return workspacePromise.value
-}
-
 let ensureChain: Promise<number> = Promise.resolve(0)
 
 /**
@@ -723,7 +711,7 @@ function ensureSessions(): Promise<number> {
 async function ensureSessionsOnce(): Promise<number> {
   const sessions = ctxServices.sessions
   if (!sessions) return 0
-  const workspaceId = await incomingWorkspaceId()
+  const workspaceId = await resolveIncomingWorkspace()
   const controller = sessionControllerOf()
   let created = 0
   for (const item of readItems()) {
@@ -877,7 +865,7 @@ export function apply(ctx: Context, _config: Record<string, unknown> = {}) {
   } catch { /* 工作区由入队路径兜底创建 */ }
   // Register the temporary workspace before a browser creates its blank Session. The browser-side
   // Session controller is the only creator because its create() result is locally addressable.
-  void incomingWorkspaceId().catch(() => { /* a later GET retries workspace registration */ })
+  void resolveIncomingWorkspace().catch(() => { /* 服务未就绪时不阻断装配 */ })
   const wsvc = (ctx as unknown as { webServer?: { register(r: unknown): () => void } }).webServer
   if (wsvc) {
     // FX-205.1：鉴权依赖实时求值——令牌随壳侧 prefs 变化（重装/清数据后自愈）。

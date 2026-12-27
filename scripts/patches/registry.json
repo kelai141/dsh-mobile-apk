@@ -290,20 +290,16 @@
       "summary": "Android 无预编译 flock 绑定 → 按上游 browser-worker 先例 stub 为立即成功（单进程宿主，进程内写声明已排除写者）；Landlock 无替代（Android 走 shell-termux 写面栅栏）",
       "provenance": "0.13.7 追上游 0.1.5；0.1.5 新增 node-addon-system/flock 依赖（模拟器实测：缺包导致整树 boot 失败）",
       "marker": "dsh-mobile flock fallback (F3)",
-      "test": null,
-      "reason": "补丁只把上游缺失的 node-addon-system/flock 依赖登记进注入面（packaging 面），无可断言的运行期行为；现有测试无该包夹具。",
-      "since": "2026-11-04"
+      "test": "scripts/patches/tests/engine-owner-behavior.test.mjs"
     },
     {
       "id": "attach-durable-F2",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js",
       "scope": "engine",
-      "summary": "附件持久化 Android 三件套：① 祖先 fsync 在应用私有路径（/data/user/0）EACCES 即止步（原实现一路 sync 到文件系统根 → 所有图片上传被 api-proxy 兜底成 session/agent-busy）；② publishImmutableAlias.source 与 publishStagedObject.staged.path 两处 link(2) 在 EACCES/EPERM/ENOTSUP 时回退 rename（Android SELinux 拒 hardlink）；③ publishStagedObject 的 unlink(staged.path) 容忍 ENOENT（回退 rename 已消费 staged 文件）",
+      "summary": "Android 附件持久化：遇不可读祖先时停止向上 fsync，硬链接受限时将暂存对象 rename 至正式路径，别名写入只读 .dsh-alias.json，保留原始 CAS 对象。",
       "provenance": "① 2026-09-10 实测（模拟器 16416：上传图片发送 → prompt rejected (session/agent-busy)，details.reason=EACCES open '/data/user/0'；同一根因解释 read_image 读任意路径都报同一 EACCES）；② ③ 2026-09-14 review C1（此前只在运行时 asset：资产↔快照逐字节同源判据落地时快照侧补齐）",
       "marker": "dsh-mobile durable-walk guard",
-      "test": null,
-      "reason": "与 fs-local-link-F8 / spj-migration-link-F5 同一 sepolicy 限制的第 3 个站点，但目标包 dsh-attachment-local 无独立行为夹具（现测试只覆盖 image 相关补丁的字节变换）。",
-      "since": "2026-11-04"
+      "test": "scripts/patches/tests/engine-owner-behavior.test.mjs"
     },
     {
       "id": "spj-migration-link-F5",
@@ -491,13 +487,11 @@
       "summary": "移动形态（html[data-dsh-mobile-form]）下目录行的落定动作改为下钻：点行体进子目录而不是把文件夹变成引用；桌面行为不变",
       "provenance": "2026-09-11 apk #163（用户拍板交互）；上游把「下钻」只绑在行尾 chevron/Tab 上，手机上点不到",
       "marker": "dsh-mobile mobile-folder-drill (F6)",
-      "test": null,
-      "reason": "目标文件是 dsh-client-ui-reference 的 client bundle，判据是「点行体是否下钻」的交互行为，需渲染环境；当前无该包 client 渲染基线。",
-      "since": "2026-11-04"
+      "test": "scripts/patches/tests/engine-owner-behavior.test.mjs"
     },
     {
       "id": "terminal-inspector-android-D1",
-      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-B2zsQ1Dz.js",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-2f_K_dxk.js",
       "scope": "engine",
       "summary": "Android 平台进程检查器：Node 在 Android 上把 process.platform 报成 android，createProcessInspector 只映射 linux/darwin/win32 而直接 throw（新建终端报 terminal inspection is unsupported on platform android）——把 android 归入既有 Linux 分支；不放松其它平台的 throw",
       "provenance": "2026-09-26 设备实测（16416）：侧边栏新建终端 → subprocess-local: terminal inspection is unsupported on platform android；Android 即 Linux 内核，/proc 与 syscall 表（x64/arm64）一致",
@@ -510,24 +504,15 @@
           "terminal inspection is unsupported on platform"
         ]
       },
-      "test": null,
-      "reason": "判据是 Android 上 terminal inspection 的可用性分支，需在真机/模拟器跑 subprocess-local；脚本层只能断言字节，不构成回归。",
-      "since": "2026-11-04"
+      "test": "scripts/patches/tests/engine-owner-behavior.test.mjs"
     },
     {
       "id": "pi-upstream-streaming-020",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js",
-      "additionalTargets": [
-        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js",
-        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/bedrock-converse-stream.js",
-        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/mistral-conversations.js",
-        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js",
-        "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/pi-messages.js"
-      ],
       "scope": "engine",
-      "summary": "保留官方0.2.0-rc.2的pi-ai0.87.1六个provider streaming补丁，raw overlay之后严格恢复",
-      "provenance": "Official639ed015 patches/@earendil-works__pi-ai@0.87.1.patch SHA256 b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f; exact context/idempotent, no fuzzy matching",
-      "marker": "official pi-ai0.87.1 six-file streaming state checked by exact pinned contexts",
+      "summary": "在 npm 原包上恢复上游 Gemini 工具调用签名的流式接收与回传，核对其余 provider 的原生增量处理",
+      "provenance": "dsh-v0.4.0-rc.1 a27af8b2 patches/@earendil-works__pi-ai@1.11.0.patch SHA256 ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
+      "marker": "official pi-ai streaming state checked by exact pinned contexts",
       "verifier": "pi-upstream-streaming-020",
       "test": "scripts/patches/tests/reasoning-envelope-1304.integration.mjs"
     },
@@ -577,9 +562,7 @@
       "requires": [
         "pi-upstream-streaming-020"
       ],
-      "test": null,
-      "reason": "判据是网关续块缺 index/id 时补空名块的行为，需真实网关响应序列；现有 pi-ai 夹具覆盖 reasoning 信封而非 tool_call 续块形态。",
-      "since": "2026-11-04"
+      "test": "scripts/patches/tests/reasoning-envelope-1304.integration.mjs"
     },
     {
       "id": "fs-local-digest-guard-B",
@@ -722,11 +705,12 @@
       "id": "android-quote-placement",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
       "scope": "engine",
-      "summary": "Android WebView 把官方引用按钮移到选区附近留有避让空间的位置，保留系统选择工具栏和原有引用行为",
+      "summary": "Android WebView 接续系统长按选区并把官方引用按钮移到选区附近留有避让空间的位置，保留系统选择工具栏和原有引用行为",
       "provenance": "#2145 在安卓选择会话文本时系统工具栏遮挡官方引用按钮",
       "marker": "dsh-mobile Android quote placement",
       "requiredMarkers": [
-        "const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;"
+        "const nativeFlippedBelow = nativeAbove < clearance && viewportBottom - selection.bottom > nativeAbove;",
+        "const androidSelectionHandoff = view.androidBridge !== void 0 && event?.type === \"pointercancel\" && event.pointerType === \"touch\";"
       ],
       "test": "scripts/patches/tests/android-quote-placement.test.mjs"
     },
@@ -758,6 +742,15 @@
       "test": "scripts/patches/tests/chat-navigation-reuse.test.mjs"
     },
     {
+      "id": "chat-flow-window",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
+      "scope": "engine",
+      "summary": "按完整轮次挂载视口及附近的正文，保留流式尾部、选区、阅读锚点和轮次跳转",
+      "provenance": "0.4.0-rc.1 的导航条已有虚拟化，正文每次翻页仍累积挂载全部已加载的 React 行",
+      "marker": "dsh-mobile chat flow window",
+      "test": "scripts/patches/tests/chat-flow-window.test.mjs"
+    },
+    {
       "id": "history-page-budget",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js",
       "scope": "engine",
@@ -768,7 +761,7 @@
     },
     {
       "id": "draft-persistence",
-      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js",
       "scope": "engine",
       "summary": "仅合并会话草稿的持久化写入，所有状态更新和非草稿写入仍同步可见",
       "provenance": "0.3.0-rc.2 WebView 入口内联了 store 持久化实现，长草稿逐键重复序列化",
@@ -802,6 +795,15 @@
       "provenance": "0.3.0-rc.2 的 ConversationContent 逐次订阅完整输入状态并重复构造会话视图和尺寸控件",
       "marker": "dsh-mobile conversation input dock",
       "test": "scripts/patches/tests/conversation-input-dock.test.mjs"
+    },
+    {
+      "id": "conversation-partial-stop",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
+      "scope": "engine",
+      "summary": "长轮次起点落在首屏历史之外时保留当前轮次的停止入口",
+      "provenance": "RC1 首次分页只含 500 条消息时，仍在运行的单轮可能缺少 turn/start",
+      "marker": "dsh-mobile partial turn stop",
+      "test": "scripts/patches/tests/conversation-partial-stop.test.mjs"
     },
     {
       "id": "session-delete-staging",
@@ -878,6 +880,44 @@
     }
   ],
   "fixtureCompanions": [
+    {
+      "package": "@deepseek-ai/dsh-base",
+      "files": ["cordis.patch.yml"],
+      "patchIds": ["boot-third-party-isolation-G3"],
+      "reason": "G3 启动隔离依赖上游装配清单，以区分内置插件和用户安装的插件。"
+    },
+    {
+      "package": "@deepseek-ai/dsh-web-app",
+      "files": ["cordis.patch.yml"],
+      "patchIds": ["boot-third-party-isolation-G3"],
+      "reason": "G3 启动隔离依赖上游装配清单，以区分内置插件和用户安装的插件。"
+    },
+    {
+      "package": "@earendil-works/pi-ai",
+      "files": [
+        "dist/api/anthropic-messages.js",
+        "dist/api/bedrock-converse-stream.js",
+        "dist/api/mistral-conversations.js",
+        "dist/api/openai-responses-shared.js",
+        "dist/api/pi-messages.js"
+      ],
+      "patchIds": [
+        "pi-upstream-streaming-020"
+      ],
+      "reason": "上游 1.11.0 只补 openai-completions，另外五个 provider 直接核验 npm 原生流式处理。"
+    },
+    {
+      "package": "@deepseek-ai/dsh-message-quotes",
+      "files": ["lib/client.js", "package.json"],
+      "patchIds": ["android-quote-placement"],
+      "reason": "#2145 选区操作栏由 message-quotes 创建，定位由 ui-chat 负责。"
+    },
+    {
+      "package": "@deepseek-ai/dsh-ptc-runtime-node",
+      "files": ["src/environment.ts", "src/worker.ts", "src/process.ts"],
+      "patchIds": ["ptc-android-native-A1"],
+      "reason": "核验 --source 模式与发布产物共用的 ProgramWorker 启动与隔离路径。"
+    },
     {
       "package": "@deepseek-ai/dsh-compaction-image-offload",
       "files": [

@@ -31,5 +31,14 @@ export function readHarnessIdentity(contractPath = CONTRACT_PATH) {
   if (typeof enginesNode !== 'string' || !enginesNode.trim()) {
     throw new Error('contract.upstream.enginesNode must be declared')
   }
+  // Explicit paths are used by the read-only adoption comparison. The build
+  // scripts always read the default contract and must match the reviewed pin.
+  if (contractPath === CONTRACT_PATH) {
+    const pin = JSON.parse(readFileSync(resolve(import.meta.dirname, 'harness-040rc1.json'), 'utf8'))
+    if (version !== pin.version || commit !== pin.commit || packageManager !== pin.packageManager ||
+        enginesNode !== pin.enginesNode || (process.env.DSH_CANDIDATE_VERSION ?? version) !== version) {
+      throw new Error('contract or build override disagrees with the reviewed Harness pin')
+    }
+  }
   return { contract, commit, version, packageManager, enginesNode }
 }

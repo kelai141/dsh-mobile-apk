@@ -11,6 +11,7 @@
 //
 // 被测对象是**上游原始字节**（补丁夹具，与快照引擎树逐字节同源）施加本仓补丁后的产物。
 import { readFileSync } from 'node:fs'
+import { loadBundle } from './published-client.ts'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 // @vitest-environment jsdom
@@ -30,34 +31,10 @@ const UPSTREAM = join(REPO, 'scripts', 'patches', 'tests', 'fixtures',
 
 // 当前合同的原始产物必须在场，不能靠跳过整个表单回归放行。
 const upstream = readFileSync(UPSTREAM, 'utf8')
-const validatesOnSubmit = ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'].includes(BASELINE)
+if (BASELINE !== '0.4.0-rc.1') throw new Error('Unexpected settings-models fixture ' + BASELINE)
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 afterAll(() => vi.unstubAllGlobals())
-
-/** 把 IIFE bundle 装进假模块加载器，取出它的导出。 */
-function loadBundle(source: string): any {
-  let captured: any
-  const g = globalThis as any
-  g.window = g.window ?? globalThis
-  g.window.__ModuleLoader__ = { load: (mod: any) => { captured = mod } }
-  const jsx = require('react/jsx-runtime')
-  const req = (id: string) => {
-    if (id === 'react') return React
-    if (id === 'react/jsx-runtime') return jsx
-    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
-    if (id === '@deepseek-ai/dsh-client-store') return store
-    // 0.3 的客户端入口多了 /client。测试依赖仍是 0.2；只替换装饰性的拖动图标，
-    // 页签、对话框和表单控件都必须真实渲染，不能再让未知模块静默返回空组件。
-    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') {
-      return { ...primitives, IconDragDotsFillRegular: primitives.IconDragHandleOutlineRegular }
-    }
-    throw new Error('未注册的 settings-models 依赖：' + id)
-  }
-  const doc = { head: { appendChild() {} }, createElement: () => ({ dataset: {}, appendChild() {} }), querySelector: () => null }
-  new Function('window', 'require', 'document', source)(g.window, req, doc)
-  return captured.factory(req)
-}
 
 /** 设置 schema 替身：只回答卡片真正问的那几件事。 */
 const schema = {
@@ -99,10 +76,13 @@ interface Measured {
  * 目录型 provider 与自定义卡片同属 llm-pi-ai，与 issue 里的形状一致：切换页签时
  * 目录面板只是 hidden，节点仍挂在 DOM 里——三个同名 section 就是这么来的。
  * @param source 待测的 settings-models bundle
- * @param adoptCandidates 是否从空列表重试、采纳并创建
+ * @param flow 初始校验、从空列表重试或搜索并重新打开候选对话框
  */
-async function measure(source: string, adoptCandidates = false): Promise<Measured> {
-  const bundle = loadBundle(source)
+async function measure(source: string, flow: 'manual' | 'adopt' | 'search' = 'manual'): Promise<Measured> {
+  const bundle = loadBundle(source, {
+    '@deepseek-ai/dsh-client-ui-primitives': primitives,
+    '@deepseek-ai/dsh-client-ui-primitives/client': primitives,
+  })
   let section: any
   const ctx: any = {
     effect: (fn: any) => { const dispose = fn(); return () => (typeof dispose === 'function' ? dispose() : undefined) },
@@ -110,6 +90,11 @@ async function measure(source: string, adoptCandidates = false): Promise<Measure
     remote: { $on: () => () => {}, llm: {}, credentials: {}, settings: {}, session: {} },
     on: () => () => {},
     get: () => undefined,
+    inject: (names: string[], fn: (scope: unknown) => void) => {
+      expect(names).toEqual(['modelDirectories'])
+      fn(ctx)
+    },
+    modelDirectories: { catalogState: store.createSnapshotStore({ status: 'ready', value: { groups: [], failures: [] } }) },
     settingsSchema: {},
     configForms: { describe: () => ({}), get: () => ({}) },
     slots: {
@@ -117,7 +102,7 @@ async function measure(source: string, adoptCandidates = false): Promise<Measure
       register: (declaration: any, component: any) => { if (declaration.id === 'models') section = component; return () => {} },
     },
   }
-  bundle.apply(ctx)
+  bundle.apply(ctx, { credentialOnboarding: { get: () => false, subscribe: () => () => {} } })
 
   const namespaces = new Map<string, any>()
   namespaces.set('llm-deepseek', { ns: 'llm-deepseek', schema: {}, value: {}, user: {}, base: {}, revision: 1 })
@@ -126,17 +111,27 @@ async function measure(source: string, adoptCandidates = false): Promise<Measure
     { entry: { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: ['providers', 'deepseek-official'], active: true, declared: true }, configured: false, removable: false, credential: void 0 },
     { entry: { provider: 'amazon-bedrock', displayName: 'Amazon Bedrock', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'amazon-bedrock'], active: false, declared: false }, configured: false, removable: false, credential: void 0 },
   ]
+  for (const row of rows) Object.assign(row, { adapterNs: row.entry.settingsNs })
   const snapshot = { status: 'ready', error: null, rows, namespaces, writable: true, credentialError: null }
   const storeFace = { getSnapshot: () => snapshot, subscribe: () => () => {}, update: () => {} }
   let createdModels: any[] | undefined
-  let fetches = 0
+  const endpoint = { id: 'endpoint-model', name: 'Endpoint model' }
+  const answer = { kind: 'found', models: [endpoint, { id: 'alt', name: 'Other' }, endpoint] }
+  let respond!: (value: typeof answer) => void
+  const discoverModels = vi.fn(async () => ({ kind: 'found', models: [endpoint] }))
+    .mockResolvedValueOnce({ kind: 'found', models: [] })
+  if (flow === 'search') {
+    discoverModels.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+    discoverModels.mockResolvedValueOnce(answer)
+  }
+  const writeSettings = vi.fn(async (_namespace: string, ops: any[]) => {
+    createdModels = ops[0].value.models
+    return { kind: 'written' }
+  })
   const props = {
     controller: { store: storeFace, load: () => {} },
     useSnapshot: (select: any) => select(snapshot),
-    operations: {
-      discoverModels: async () => ({ kind: 'found', models: ++fetches === 1 ? [] : [{ id: 'endpoint-model', name: 'Endpoint model' }] }),
-      writeSettings: async (_namespace: string, ops: any[]) => { createdModels = ops[0].value.models; return { kind: 'written' } },
-    },
+    operations: { discoverModels, writeSettings },
     schema,
     t: (key: string) => key,
     renderSlot: () => null,
@@ -167,26 +162,59 @@ async function measure(source: string, adoptCandidates = false): Promise<Measure
   }
   await React.act(async () => { type(input('customRoute'), 'd1api') })
   await React.act(async () => { type(input('baseUrl'), 'https://provider.invalid/v1') })
-  if (adoptCandidates) {
+  if (flow !== 'manual') {
     await click(button(panel, 'fetchModels'))
     expect(panel.textContent).toContain('fetchEmpty')
     expect(createdModels).toBeUndefined()
     await click(button(panel, 'fetchModels'))
+    if (flow === 'search') {
+      expect(discoverModels).toHaveBeenLastCalledWith('llm-pi-ai', {
+        baseURL: 'https://provider.invalid/v1', api: 'openai-completions',
+      })
+      const busy = button(panel, 'fetching')
+      expect(busy.disabled).toBe(true)
+      await React.act(async () => { busy.click() })
+      expect(discoverModels).toHaveBeenCalledTimes(2)
+      await React.act(async () => { respond(answer) })
+      const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+      const search = () => dialog().querySelector<HTMLInputElement>('input[type="search"]')!
+      const picked = () => [...dialog().querySelectorAll<HTMLInputElement>('li input[type="checkbox"]')]
+        .map(box => box.checked)
+      expect(picked()).toEqual([true, true])
+      await React.act(async () => { type(search(), 'no-such-model') })
+      expect(dialog().textContent).toContain('fetchNoMatches')
+      await click(button(dialog(), 'cancel'))
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      await click(button(panel, 'fetchModels'))
+      expect(discoverModels).toHaveBeenCalledTimes(3)
+      expect(search().value).toBe('')
+      expect(picked()).toEqual([true, true])
+      await React.act(async () => { type(search(), 'Other') })
+      expect(picked()).toEqual([true])
+      await click(button(dialog(), 'fetchDeselectAll'))
+      await React.act(async () => { type(search(), '') })
+      expect(picked()).toEqual([true, false])
+    }
     await click(button(document, 'fetchAdopt'))
     expect(panel.textContent).not.toContain('fetchEmpty')
   }
-  // 0.3 默认显示摘要。只点开已经存在的行，绝不点「添加模型」补行。
-  if (validatesOnSubmit) {
-    for (const toggle of panel.querySelectorAll<HTMLButtonElement>('button[aria-label^="modelAdvanced "][aria-expanded="false"]')) {
-      await click(toggle)
-    }
+  // 只展开已经存在的行，不能通过「添加模型」补行。
+  for (const toggle of panel.querySelectorAll<HTMLButtonElement>('button[aria-label^="modelAdvanced "][aria-expanded="false"]')) {
+    await click(toggle)
   }
   const modelIds = [...panel.querySelectorAll<HTMLInputElement>('input[aria-label^="modelId "]')]
     .filter(el => !el.disabled && !el.closest('[hidden], [aria-hidden="true"]')).map(el => el.value)
   const createButton = button(panel, 'create')
   const createEnabled = !createButton.disabled
-  // 0.2 提前禁用无效提交，0.3 点击后才报告缺失项。先读行，再点击，以免创建成功后表单被移除。
+  // 点击提交后才报告缺失项。先读行，再点击，以免创建成功后表单被移除。
   if (createEnabled) await click(createButton)
+  if (flow === 'search') {
+    expect(writeSettings).toHaveBeenCalledTimes(1)
+    expect(writeSettings).toHaveBeenCalledWith('llm-pi-ai', [{
+      op: 'set', path: ['providers', 'd1api'],
+      value: expect.objectContaining({ api: 'openai-completions', baseURL: 'https://provider.invalid/v1' }),
+    }], 1)
+  }
   const measured: Measured = {
     modelInputs: modelIds.length,
     modelIds,
@@ -251,7 +279,7 @@ describe('issue #960 自定义 provider 表单', () => {
 
     const fixed = await measure(patched())
     expect(fixed.modelIds).toEqual([''])
-    expect(fixed.createEnabled).toBe(validatesOnSubmit)
+    expect(fixed.createEnabled).toBe(true)
     expect(fixed.createdModels).toBeUndefined()
     expect(fixed.hints.join(' ')).toContain('modelIdRequired')
     expect(hintMatchesRows(fixed)).toBe(true)
@@ -268,9 +296,15 @@ describe('issue #960 自定义 provider 表单', () => {
   })
 
   it('B: 获取并采纳模型后移除空占位，直接创建提供商', async () => {
-    const fixed = await measure(patched(), true)
+    const fixed = await measure(patched(), 'adopt')
     expect(fixed.modelIds).toEqual(['endpoint-model'])
     expect(fixed.createEnabled).toBe(true)
+    expect(fixed.createdModels?.map(model => model.id)).toEqual(['endpoint-model'])
+  })
+
+  it('端点迟到时禁止重复请求，候选去重，取消再开清空搜索，批量选择只影响可见行', async () => {
+    const fixed = await measure(patched(), 'search')
+    expect(fixed.modelIds).toEqual(['endpoint-model'])
     expect(fixed.createdModels?.map(model => model.id)).toEqual(['endpoint-model'])
   })
 
@@ -282,9 +316,9 @@ describe('issue #960 自定义 provider 表单', () => {
       'if(id.trim().length===0||listed.has(id)&&!isPicked(id))',
     ], 'if (listed.has(id) && !isPicked(id))', 'B 负控')
     expect(negative).not.toBe(patched())
-    const broken = await measure(negative, true)
+    const broken = await measure(negative, 'adopt')
     expect(broken.modelIds).toEqual(['', 'endpoint-model'])
-    expect(broken.createEnabled).toBe(validatesOnSubmit)
+    expect(broken.createEnabled).toBe(true)
     expect(broken.hints.join(' ')).toContain('modelIdRequired')
     expect(broken.createdModels).toBeUndefined()
   })

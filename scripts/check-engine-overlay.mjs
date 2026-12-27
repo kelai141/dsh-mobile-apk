@@ -1,13 +1,6 @@
 #!/usr/bin/env node
-// check-engine-overlay.mjs — 引擎 overlay 快照抽验门禁（0.13.3 W1）
-// 对 snapshot.tar.xz 单遍流式扫描，断言 engine-overlay.json 登记表在快照内全量落位：
-//   1. 根包 @deepseek-ai/dsh 版本 == engineVersion
-//   2. packages 逐包在场且版本精确一致（220 包）
-//   3. vendorTop / pins / nested 同上
-//   4. keepUnpublished 包仍在树内（任意版本）
-//   5. 内置预设载体非空：agent-preset 的 skills/ 与 web-app 的 presets/（0.14.2 起，见 CARRIERS）
-// 退出 0 = PASS；1 = FAIL（拒绝打包）。双仓同版（雷点 10）。
-//
+// 扫描快照中的引擎、内置插件和原生依赖，核对版本、许可、补丁及运行时依赖。
+// 按安装路径检查每个 DSH 副本，包括嵌套依赖和别名。退役包由 slim.json 逐项反查。
 // 用法：node scripts/check-engine-overlay.mjs <snapshot.tar.xz> [--abi arm64|x86_64] [--manifest scripts/snapshot-config/engine-overlay.json]
 import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { overlayForAbi } from './lib/overlay-abi.mjs'
@@ -20,7 +13,6 @@ import { planPatch as planPtcAndroid } from './patches/ptc-android-native-A1.mjs
 import { planMimoThinking } from './patches/mimo-thinking-toggle-056.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const ROOT = dirname(HERE)
 const snap = process.argv[2]
 let manArg = null
 {
@@ -32,9 +24,9 @@ if (!snap) { console.error('用法: node scripts/check-engine-overlay.mjs <snaps
 const abiArg = process.argv.indexOf('--abi')
 const M = overlayForAbi(JSON.parse(readFileSync(manifestPath, 'utf8')),
   abiArg < 0 ? basename(dirname(snap)) : process.argv[abiArg + 1])
-// W8 合规核验：overlay 新引 npm 依赖的许可证登记（非 copyleft 面，漂移即拒）
+// vendor、pin 和 nested 依赖的许可证须与登记一致。
 const LICENSES = JSON.parse(readFileSync(join(HERE, 'snapshot-config', 'engine-overlay-licenses.json'), 'utf8')).licenses
-// 引擎树补丁登记表（marker 抽验来源，0.13.5 起）
+// 引擎树补丁和精确校验器的登记表。
 const PATCH_REGISTRY = JSON.parse(readFileSync(join(HERE, 'patches', 'registry.json'), 'utf8'))
 
 const NM = 'usr/lib/node_modules/@deepseek-ai/dsh/'
@@ -48,48 +40,30 @@ for (const [h, children] of Object.entries(M.nested ?? {})) {
   for (const [n, v] of Object.entries(children)) put(`node_modules/${h}/node_modules/${n}/package.json`, 'nested', n, v)
 }
 for (const entry of M.keepUnpublished ?? []) {
-  const name = entry.replace(/ \(.+\)$/, '')
-  put(`node_modules/${name}/package.json`, 'keep', name, null)
+  const match = /^(\S+) \(([^()\s]+)\)$/.exec(entry)
+  if (!match) throw Error('未登记原生依赖的精确版本: ' + entry)
+  put(`node_modules/${match[1]}/package.json`, 'keep', match[1], match[2])
 }
-/* 内置预设载体（0.14.2 追版重锚）。旧断言盯 `@deepseek-ai/dsh-agent-presets/presets/`，该包在
- * 0.1.7 被拆成 agent-preset + agent-preset-registry（gen-engine-overlay 的孤儿段实测删除），
- * 载体形态也变了——0.1.7-rc.1 的 tarball 实测：agent-preset 出 `skills/`（15 项），
- * web-app 出 `presets/*.patch.yml`（4 项：cordis/minimal/ptc/standard）。
- * 两条都继续断言：只断「包在场」会被 overlay 覆盖（冗余），断「目录非空」才挡得住
- * 「发布了包但内容没打进去」（files 漏项 = 上游发布回归）。 */
+// 只验证 package.json 会漏掉发布物缺少内置技能或预设文件的情况。
 const CARRIERS = [
   { label: 'agent-preset skills/', prefix: NM + 'node_modules/@deepseek-ai/dsh-agent-preset/skills/' },
   { label: 'web-app presets/', prefix: NM + 'node_modules/@deepseek-ai/dsh-web-app/presets/' },
 ]
-/* 行面来源文件（**从快照里读**，不读工作树）：三个 cordis.patch.yml 决定「哪些包真的会被 import」。
- * 正向闭包只对这张行面问责——不在行面上的包（一堆 experimental provider、test-only 面）
- * 缺依赖不会影响 boot，对它们判红是假红（本轮实测 66 条里只有 3 条真影响 boot）。
- * 用**解析器**读 id/name/disabled，不用 grep 判存在性（PLAN §1.1 的 grep 误判教训）。 */
+// 从快照读取基础、Web、桌面 CUA 和 Android profile 层。条件行保守纳入依赖检查。
 const ROW_FILES = [
   NM + 'node_modules/@deepseek-ai/dsh-base/cordis.patch.yml',
   NM + 'node_modules/@deepseek-ai/dsh-web-app/cordis.patch.yml',
+  NM + 'node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml',
   'home/.dsh/profiles/web/cordis.patch.yml',
 ]
-/** 从一份 cordis.patch.yml 抽出「会被挂载且未 disabled」的行名：Set<name>。
- *
- * 手写行式状态机（本仓无 yaml 依赖）。**不用 grep 判 id 存在性**——PLAN §1.1 记过一次
- * grep 把注释里的 id 与另一个序列混起来的误判；这里的规则是够用的最小状态机：
- *   - 以 `- ` 开头的行开启一个**新的序列项**（无论缩进，因为 patch 文件是被 patch 的片段序列，
- *     项的嵌套全部通过 `insert:` 的序列表达）；
- *   - 其余 `key: value` 行归当前项；
- *   - 项结束时结算：有 name 且 disabled 非 none/false ⇒ 计入挂载集。
- * 注释行（`#`）与空行跳过；`!!js` 表达式原样当字符串（只判「有没有值」，不判语义）。
- * 自证：`--self-test` 用合成 patch 验 disabled/insert 嵌套/注释四个分支。 */
+// 按 YAML 序列项收集引用的包，忽略注释。导出子路径由所属包提供。
 function mountedRowNames(text) {
   const out = new Set()
   const finish = (item) => {
     if (item === null || item.name === null) return
-    // 只有**字面 true** 才算禁用。`disabled: !!js "<表达式>"` 是条件禁用：我们是 profile 启动器
-    // （存在 profileContext），故 base 里 `!ctx.get('profileContext')` 这类表达式的行实际是**挂载**的
-    // ——这正是 PLAN §1.1 A-6 的发现（hmr / plugin-manager / tool-plugin-manager 三行）。
-    // 把条件行当禁用会漏掉它们的依赖（实测：漏掉 execa，正是本轮 boot 崩的一条）。
+    // 条件表达式取决于设备环境，只有字面 true 能静态排除。
     if (item.disabled === true) return
-    out.add(item.name)
+    out.add(item.name.split('/').slice(0, item.name.startsWith('@') ? 2 : 1).join('/'))
   }
   let item = null
   for (const raw of text.split(/\r?\n/)) {
@@ -111,43 +85,19 @@ function mountedRowNames(text) {
     const mDis = /^disabled:\s*(.+)$/.exec(line)
     if (mDis) {
       const v = mDis[1].trim()
-      // 字面 true 才禁用；`!!js <expr>` / false 一律视为挂载（见 finish() 的理由）
       item.disabled = (v === 'true') ? true : null
     }
   }
   finish(item)
   return out
 }
-/* 正向闭包豁免：上游声明了运行时依赖、但**故意**不进 overlay 的名字。
- * 空集是目标态——每加一条必须在注释里写清为什么不需要覆盖（平台可选 / 宿主既有 / 由 profile 提供）。
- * 不许用「没看见」代替裁决。 */
-const RUNTIME_MISSING_OK = new Set([
-  /* @deepseek-ai/libreoffice-kit：**只登记豁免，不代表本仓禁用任何行**（0.2.2-rc.3 追版后复核）。
-   *
-   * 历史（0.14.2 / rc.1 代）：当时 web-app bundle 挂的是 `office-to-pdf`
-   * （@deepseek-ai/dsh-office-to-pdf），它 `import { createConverter } from '@deepseek-ai/libreoffice-kit'`
-   * 是**静态 import**；而 libreoffice-kit 的 platformTarget() 只认 darwin/win32/linux-glibc，
-   * Android 下 process.platform === 'android' ⇒ resolveEngine() 落到
-   * `if (platform !== 'linux') throw new Error('Unsupported LibreOfficeKit host: android-x64')`
-   * ——无条件抛（152 MB 的 -wasm 引擎也救不了）。静态 import 即使不调用也会解析模块 ⇒ boot 崩。
-   * 当时因此**在 profile 里禁掉该行**，并在此豁免该依赖（两处同进同出）。
-   *
-   * 0.2.2-rc.3 现状（逐字节实测）：上游删掉 office-to-pdf 包与行，改挂 `office-kit`
-   * （@deepseek-ai/dsh-office-kit）。后者对 libreoffice-kit 只有 `import type` 与**延迟解析**
-   * （loadKit() → resolveKitModule(`() => import.meta.resolve('@deepseek-ai/libreoffice-kit')`)，
-   * 仅首次转换请求才跑，missing 分支降级成 OfficeKitError('unavailable')）⇒ boot 不再解析它。
-   * 因此 profile 的禁用行**已删除**（见 scripts/profile-web.cordis.patch.yml 的「Office（0.2.2-rc.3 追版复核）」段）。
-   *
-   * 那这里为什么还留着豁免：office-kit 的行仍在行面上，正向闭包仍会把 libreoffice-kit 算进来，
-   * 而它**确实不进快照**（152 MB 且本平台跑不起来）。豁免的含义是「该缺口已有裁决」，
-   * 不是「该行被禁用」。撤销豁免的**唯一**条件：出现 Android 上真能跑的引擎实现，
-   * 那时它应当进 overlay，本豁免随之删除。 */
-  '@deepseek-ai/libreoffice-kit',
+/* 正向闭包豁免仅限指定引用方。web-app 挂载的 dsh-office-kit 在需要使用 Kit 时才
+ * 通过 import.meta.resolve 加载转换器或编辑器，缺失时报告 unavailable。
+ * Android 快照不包含 LibreOffice Kit，其他包新增对它的依赖仍须审查。 */
+const RUNTIME_MISSING_OK = new Map([
+  ['@deepseek-ai/libreoffice-kit', '@deepseek-ai/dsh-office-kit'],
 ])
-let presetsEntries = 0
-// 引擎树补丁 marker 随门禁抽验（0.13.5 起登记表驱动）：scripts/patches/registry.json
-// 内每个 scope=engine 补丁，其 target 文件必须带该补丁的 marker——防「补丁未施加/版本漂移」
-// 的静默半成品（新增补丁自动纳入，无需再手改本文件）。
+// 每个启用的 engine 补丁都须提供 marker 或精确校验器。
 for (const patch of PATCH_REGISTRY.patches.filter((p) => p.scope === 'engine' && p.overlayCheck !== false)) {
   for (const path of [patch.target, ...(patch.additionalTargets ?? [])]) {
     const marker = String(patch.targetMarkers?.[path] ?? patch.marker ?? '').replace(/（.*$/, '').trim()
@@ -210,7 +160,7 @@ function exactRuntimeDependencyGaps(present, roots) {
 // Exact dependency resolution ends.
 
 const py = `
-import tarfile, json, sys
+import tarfile, json, sys, re
 want = set(json.loads(open(sys.argv[2], 'r', encoding='utf-8').read()))
 discoveries = json.loads(open(sys.argv[6], 'r', encoding='utf-8').read())  # 发现式目标（目录 + 文件名前缀）
 nm = sys.argv[3]
@@ -234,16 +184,15 @@ with tarfile.open(sys.argv[1], 'r|xz') as t:
         if n in mounts:
             rowFiles[n] = t.extractfile(m).read().decode('utf-8', 'replace')
             continue
-        # 关键（0.13.8-b 实锤回归）：want 里既有 package.json，也有 .js/.ts 目标（patch-marker）——
-        # 一律要取回内容。曾经这里只放行 package.json，导致 7 个 .js marker 永远「缺失」→ 假红拒打包。
-        # want 是「目标路径」的集合；discovery 另用一张表（discovery 是目录+文件名前缀的**发现式**目标，
-        # 精确文件名随上游构建哈希变化，不能钉死 —— 见 resolve-engine-patch-target.mjs）。
+        # 同时读取清单、补丁目标和根据文件名前缀定位的构建产物。
         need_hit = n in want or any(
             n.startswith(d['directory'] + '/')
             and '/' not in n[len(d['directory']) + 1:]
             and n.rsplit('/', 1)[-1].startswith(d['filenamePrefix']) and n.endswith('.js')
             for d in discoveries)
-        need_present = n.endswith('/package.json') and n.startswith(nm)
+        # 也读取引擎目录外的安装包元数据，避免别名掩盖旧 DSH 副本。
+        need_present = n.endswith('/package.json') and (
+            n.startswith(nm) or re.search(r'(?:^|/)node_modules/(?:@[^/]+/)?[^/]+/package[.]json$', n))
         if not (need_hit or need_present):
             continue
         txt = t.extractfile(m).read().decode('utf-8', 'replace')
@@ -255,7 +204,11 @@ with tarfile.open(sys.argv[1], 'r|xz') as t:
         # 反向面：快照内每个包的 (version, deps) —— 供依赖闭包判定「未登记且无来源」
         try:
             j = json.loads(txt)
-        except Exception:
+        except (ValueError, TypeError):
+            j = {}
+        if not isinstance(j, dict):
+            j = {}
+        if not n.startswith(nm) and '/node_modules/@deepseek-ai/dsh' not in '/' + n and not str(j.get('name')).startswith('@deepseek-ai/dsh'):
             continue
         present[n] = {'name': j.get('name'), 'version': j.get('version'), 'dir': nm,
                       'deps': list((j.get('dependencies') or {}).keys())
@@ -295,7 +248,28 @@ try {
   process.exit(1)
 }
 
-const fails = []
+// Check each installed copy before the reverse closure deduplicates names.
+// Package exports and source fixtures can also have a package.json. Only a
+// node_modules installation (including a package alias) is a runtime copy.
+function engineVersionIssues(present, manifest) {
+  const problems = []
+  const dsh = /^@deepseek-ai\/dsh(?:-|$)/
+  for (const spec of manifest.keepUnpublished ?? []) {
+    if (dsh.test(spec.split(' ')[0])) problems.push('[engine] 不得沿用旧版 DSH 包: ' + spec)
+  }
+  for (const [path, pkg] of Object.entries(present)) {
+    const dir = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\/package\.json$/.exec(path)?.[1]
+    if (!dir) continue
+    if (dsh.test(dir) && pkg.name !== dir) {
+      problems.push('[engine] 包名与安装目录不符: ' + path + ' -> ' + pkg.name)
+    } else if (dsh.test(pkg.name) && pkg.version !== manifest.engineVersion) {
+      problems.push('[engine] ' + path + ' 期望 ' + manifest.engineVersion + ' 实得 ' + pkg.version)
+    }
+  }
+  return problems
+}
+
+const fails = engineVersionIssues(res.present, M)
 let checked = 0
 for (const patch of PATCH_REGISTRY.patches.filter(p => p.scope === 'engine' && p.overlayCheck !== false)) {
   try {
@@ -325,8 +299,7 @@ for (const patch of PATCH_REGISTRY.patches.filter(p => p.scope === 'engine' && p
     }
   } catch (error) { fails.push('[exact-patch] ' + patch.id + ': ' + error.message) }
 }
-// 防回归自检（0.13.8-b）：want 含非 package.json 目标（patch-marker 的 .js/.ts）时，扫描器必须真的
-// 取回过这类目标——否则「marker 面」会整体失效而无人知（本轮 7 项假红即此形态）。
+// 非清单目标必须被扫描器读到，否则无法验证补丁。
 {
   const nonPkgWant = [...want.keys()].filter((p) => !p.endsWith('/package.json')).length
   const looked = res.lookedNonPkg ?? 0
@@ -342,9 +315,17 @@ for (const [path, meta] of want) {
     continue
   }
   if (meta.version) {
-    let ver = null
-    try { ver = JSON.parse(content).version } catch { /* 保留 null */ }
+    let pkg
+    try { pkg = JSON.parse(content) } catch { /* 下面按缺失字段拒绝 */ }
+    if (pkg?.name !== meta.name) fails.push('[' + meta.kind + '] 包名不符: ' + meta.name + ' 实得 ' + pkg?.name)
+    const ver = pkg?.version
     if (ver !== meta.version) fails.push(`[${meta.kind}] 版本不符: ${meta.name} 期望 ${meta.version} 实得 ${ver}`)
+    if (['vendor', 'nested', 'pin'].includes(meta.kind)) {
+      const expected = LICENSES[meta.name]
+      if (!expected || pkg?.license !== expected) {
+        fails.push('[license] ' + meta.name + ' 登记 ' + expected + ' 实得 ' + pkg?.license + '，需复核许可声明')
+      }
+    }
     checked++
   } else if (meta.kind === 'patch-marker') {
     if (!meta.verifier && !content.includes(meta.marker)) fails.push(`[patch-marker] ${meta.name} 标记「${meta.marker}」缺席（快照早于本代码集的补丁集，或补丁未施加；engine 补丁在构建快照时施加，官方 release 快照只含它发布那一刻的补丁集 —— 请用 node scripts/build-snapshot-013.mjs <abi> 按当前代码集重建快照后再打包）`)
@@ -352,23 +333,9 @@ for (const [path, meta] of want) {
       if (!content.includes(marker)) fails.push(`[patch-marker] ${meta.name} 必需标记「${marker}」缺席（快照来自旧补丁集）`)
     }
     checked++
-  } else if (meta.kind === 'vendor' || meta.kind === 'nested' || meta.kind === 'pin') {
-    // W8：登记清单内的包顺带核验 license 字段（比对 engine-overlay-licenses.json）
-    const expected = LICENSES[meta.name]
-    if (expected !== undefined) {
-      let license = null
-      try { license = JSON.parse(content).license } catch { /* 保留 null */ }
-      if (typeof license !== 'string' || !license.toUpperCase().includes(expected.toUpperCase())) {
-        fails.push(`[license] ${meta.name} 登记 ${expected} 实得 ${license}——上游许可变更，人工核对后更新登记`)
-      }
-    }
-    checked++
   } else checked++
 }
-// ── 反向面（0.13.8-b ST-17）：快照里出现的包必须「已登记」或「可由已登记包经依赖闭包到达」──
-// 单向门禁只证「登记的都在」，证不了「在的都登记/有来源」——未登记且无来源的包 = 幽灵面（可能是上游新增
-// 依赖、也可能是被塞进来的包）。传递依赖不逐个登记（npm 提升会产生数百条、每次上游 bump 都变），
-// 而是用快照自身的 dependencies 做闭包，闭包外的一律判红。
+// 顶层安装的包必须经过登记或能从登记项的声明依赖到达。
 {
   const present = res.present ?? {}
   const declared = new Set()
@@ -382,7 +349,7 @@ for (const [path, meta] of want) {
   // 更深层的 package.json 是嵌套副本；name 与目录名不一致的是 exports 子路径等非包目录（跳过）。
   const byName = new Map()
   for (const [path, meta] of Object.entries(present)) {
-    if (!meta || !meta.name) continue
+    if (!meta?.name || !path.startsWith(NM + 'node_modules/')) continue
     const rel = path.slice(NM.length + 'node_modules/'.length)
     const parts = rel.split('/')
     const dirName = parts[0].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
@@ -405,23 +372,7 @@ for (const [path, meta] of want) {
   }
   const unaccounted = [...byName.keys()].filter((n) => !declared.has(n) && !reached.has(n)).sort()
 
-  /* ── 正向闭包完备性（0.14.2 设备实锤缺口，G-2 同族）────────────────────────────
-   * 上面那条是**反向**判据（在的都登记/有来源）。它挡不住本轮实锤的三类静默缺席，
-   * 因为那三类恰好都"有来源"或"根本不在树里"：
-   *   ① 上游新增的**非 @deepseek-ai 运行时依赖**（实锤：dsh-plugin-manager 要 execa@^10.0.0）——
-   *      快照里根本没有这个包，反向面看不见"缺席"；
-   *   ② **住 packages/ 之外、却被 packages/ 内包依赖**的 @deepseek-ai 包（实锤：dsh-office-to-pdf
-   *      要 @deepseek-ai/libreoffice-kit）——同样是不在场；
-   *   ③ vendorTop 的**版本**没跟上游抬（实锤：@deepseek-ai/cosmokit 钉 1.8.3，rc.1 要 createVolatile
-   *      ⇒ 必须 1.8.4+）——包在场、版本也"登记一致"，但依赖方要的符号不存在。
-   * 三类的设备后果都是 boot 阶段硬崩（ERR_MODULE_NOT_FOUND / missing export），
-   * 而**本地门禁全绿**：所有判据都只读登记表，没人读"上游声明的依赖有没有被满足"。
-   *
-   * 判据：快照内每个**上游包**（@deepseek-ai/* 与登记过的 vendor）声明的**运行时 dependencies**
-   * 必须能在快照内解析到（或在运行时豁免表里显式登记）。缺口逐条列出**引用者**，
-   * 逼一次显式裁决——不许再靠"没看见"通过。
-   */
-  // 行面：从快照里的三份 cordis.patch.yml 解析出「真会被 import」的包名
+  // 从配置中的挂载点出发，沿 dependencies 检查传递依赖。
   const mounted = new Set()
   const rowSources = res.rowFiles ?? {}
   let mountFilesRead = 0
@@ -435,21 +386,7 @@ for (const [path, meta] of want) {
   if (mountFilesRead !== ROW_FILES.length) {
     fails.push('行面文件未全部取到（' + mountFilesRead + '/' + ROW_FILES.length + '）——正向闭包判据会空转')
   }
-  /* 行面来源（0.14.6 实测）：mounted 取自 ROW_FILES 三份 cordis.patch.yml（dsh-base / dsh-web-app / profile web）。
-   * 下一个人若要**离线**复算引用链，注意真实链可能与手推不符：实测 regexpp 的真实链是
-   * `@deepseek-ai/dsh-plugin-manager -> @deepseek-ai/dsh-app-boot -> @eslint-community/regexpp`
-   * （引进来的是 dsh-plugin-manager 这条挂载行，不是 dsh-web-app），以本门禁打印的链为准。
-   *
-   * 0.14.6（otel 设备实锤）：本判据原为**一层**——只断言挂载包自己声明的直接运行时依赖在场。
-   * 一层判据挡不住「本体的传递依赖缺席」：got 本体已登记并在场，got 自己的 12 条 dependencies
-   * 全部不在树里 ⇒ 一层判据恒绿。设备后果：dsh-otel 顶部静态 import got 在
-   * got/dist/source/create.js 处 ERR_MODULE_NOT_FOUND ⇒ dsh-otel 整条 failed to import ⇒
-   * session-telemetry-otel pending(waiting for service: otel) ⇒ engine.log "2 entries did not activate"，
-   * 而本地门禁 412 条断言**全绿**（重构前实测：正向闭包缺口 0 但 PASSED）。
-   * 现改为**传递闭包（BFS）**：从行面出发逐层要求在场，缺口逐条列出**完整引用链**
-   * （行面 -> … -> 缺的包），逼一次显式裁决。引用链是本改造的全部价值：它把「谁把这条依赖引进来的」
-   * 直接写在失败输出里，排障者不必再手推闭包。 */
-  // Telemetry uses exact experimental SDK versions; package presence is insufficient.
+  // 遥测 SDK 额外检查精确版本与嵌套解析顺序。
   const telemetryRoots = ['@deepseek-ai/dsh-otel', '@deepseek-ai/dsh-session-telemetry-otel']
     .filter(name => mounted.has(name))
     .map(name => NM + 'node_modules/' + name + '/package.json')
@@ -476,7 +413,7 @@ for (const [path, meta] of want) {
           queue.push({ name: dep, chain: next })
           continue
         }
-        if (RUNTIME_MISSING_OK.has(dep)) continue
+        if (RUNTIME_MISSING_OK.get(dep) === name) continue
         if (!runtimeGaps.has(dep)) runtimeGaps.set(dep, [])
         // 每条链都记下来（同一条缺席依赖可能由多条行面路径引入）；显示面有界，故封顶 4 条。
         const chains = runtimeGaps.get(dep)
@@ -486,8 +423,7 @@ for (const [path, meta] of want) {
   }
   console.log('  正向闭包：行面 ' + mountFilesRead + ' 文件 / 挂载点 ' + mounted.size + ' 个'
     + ' / 传递可达 ' + closureReached.size + ' / 运行时依赖缺口 ' + runtimeGaps.size)
-  // 自证（0.14.6 防判据空转）：传递闭包必须真的**往下走过层**——可达集不大于挂载点就说明
-  // 快照包元数据或行面解析退化了，本判据在空转。空转比判红更危险：它会安静地放过同一形态的下一次。
+  // 若没有访问任何传递依赖，检查行解析和快照清单是否完整。
   if (closureReached.size <= mounted.size) {
     fails.push('正向闭包判据疑似空转：传递可达 ' + closureReached.size + ' 不大于挂载点 ' + mounted.size
       + '——快照包元数据（runtimeDeps）或行面解析已退化，本判据没有真正走传递层')
@@ -498,12 +434,8 @@ for (const [path, meta] of want) {
     }
     fails.push('行面（会被挂载的包）的**传递**运行时依赖在快照内不可解析 ' + runtimeGaps.size + ' 条（见上方引用链）'
       + '——登记进 engine-overlay.json 的 packages/vendorTop（含全部传递依赖），'
-      + '或在 check-engine-overlay.mjs 的 RUNTIME_MISSING_OK 里显式豁免并给理由。'
-      + '历史教训：execa / @deepseek-ai/libreoffice-kit / cosmokit@1.8.3 都是这么漏的，'
-      + '0.14.6 又添一例（got 本体在场、12 条传递依赖全缺 ⇒ 设备 dsh-otel failed to import 而门禁全绿）。'
-      + '（未挂载的实验性 provider 不在本判据内——它们缺依赖不影响 boot，对它们判红是假红。）')
+      + '仅经核实的平台例外可在 RUNTIME_MISSING_OK 里按引用包登记。')
   }
-  checked += 0
   console.log('  反向面：快照内 ' + byName.size + ' 包 / 登记 ' + declared.size + ' / 依赖闭包可达 ' + reached.size
     + ' / 无来源 ' + unaccounted.length)
   // 根安装集断言（防「删登记项靠闭包兜住」）：dsh 根 package.json 的每个直接依赖都必须**逐条登记**
@@ -543,9 +475,7 @@ CARRIERS.forEach((c, idx) => {
   else console.log(`  预设载体 ${c.label}: ${count} 项`)
 })
 
-// ── 基座残留剔除的反向断言（0.14.2）：slim.json 声明「已剔掉」的包必须真的不在树里 ──
-// 与构建期的剔除步互为镜像：清单说了不算，产物说了算。剔除步失效（基座换代 / 路径变更）时
-// 这里判红，而不是让死代码悄悄回流每个快照。
+// 在构建后的安装树中反查 slim.json 登记的每个退役包。
 {
   const stale = (JSON.parse(readFileSync(join(HERE, 'snapshot-config', 'slim.json'), 'utf8')).engineStalePackages ?? [])
   const present = res.present ?? {}

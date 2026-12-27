@@ -1,6 +1,7 @@
 """Exercise the candidate APK inventories without an Android SDK."""
 from hashlib import sha256
 import io
+import lzma
 import json
 import os
 import subprocess
@@ -11,11 +12,33 @@ import runpy
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
 verifier = runpy.run_path(str(Path(__file__).with_name("verify-rc1-apk.py")))
 check_engine = verifier["check_engine"]
+
+
+# AAPT2 2.19-12006047: compiled manifest from link, then dump xmltree.
+MANAGED_XML = ('N: android=http://schemas.android.com/apk/res/android (line=1)\n'
+               '  E: manifest (line=1)\n'
+               '    A: package="com.dsharnessmobile.shell" (Raw: "com.dsharnessmobile.shell")\n'
+               '      E: application (line=1)\n'
+               '          E: meta-data (line=1)\n'
+               '            A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.dsharnessmobile.shell.PHONE_CONTROL_CUA" (Raw: "com.dsharnessmobile.shell.PHONE_CONTROL_CUA")\n'
+               '            A: http://schemas.android.com/apk/res/android:value(0x01010024)=true\n')
+
+
+def preview3_inputs(abi, lock):
+    identity = dict(versionName="0.15.0-preview-3", versionCode=95)
+    env = dict(ANDROID_HOME="sdk", DSH_PREVIEW_3="true", DSH_CUA_EXPECTED_SCREEN="virtual-1",
+               DSH_CUA_EXPECTED_TIMINGS="false", ORG_GRADLE_PROJECT_phoneControlCua="true")
+    inputs = dict(stage="inputs-only", **identity, source="a" * 40, abi=abi, version=lock["version"],
+                  commit=lock["commit"], overlay="b" * 64, contract="b" * 64, bases=lock["nodeBases"],
+                  lock=lock["lockSha256"], assets=lock["assetsSha256"][abi])
+    return inputs, env
+
 
 def apk(entries):
     buf = io.BytesIO()
@@ -37,21 +60,31 @@ class CandidateIdentityTest(unittest.TestCase):
                      "contract": root / "scripts/contract.json"}
             for key, path in files.items():
                 path.write_bytes(json.dumps({key: True}).encode())
-            for release in ("rc2", "rc5"):
-                pin = json.loads(script.with_name(f"harness-{release}.json").read_text(encoding="utf-8"))
-                proof = dict(source="a" * 40, abi="arm64", version=pin["version"], commit=pin["commit"])
-                proof.update({k: sha256(p.read_bytes()).hexdigest() for k, p in files.items()})
-                for changed in files:
-                    with self.subTest(release=release, changed=changed):
-                        (root / ".deploy-tmp/rc1-inputs.json").write_text(
-                            json.dumps({**proof, changed: "0" * 64}), encoding="utf-8")
-                        result = subprocess.run(
-                            [sys.executable, "-B", str(script), "unused.apk", "arm64", proof["source"], "out"],
-                            cwd=root, env={**os.environ, "DSH_CANDIDATE_VERSION": pin["version"]},
-                            capture_output=True, text=True, timeout=15)
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("ValueError: inputs changed after verification", result.stderr)
-                        self.assertFalse((root / "out").exists())
+            pin = json.loads(script.with_name("harness-040rc1.json").read_bytes())
+            proof = dict(stage="inputs-only", source="a" * 40, abi="arm64", version=pin["version"],
+                         commit=pin["commit"], lock=pin["lockSha256"], bases=pin["nodeBases"],
+                         assets=pin["assetsSha256"]["arm64"])
+            proof.update({k: sha256(p.read_bytes()).hexdigest() for k, p in files.items()})
+            for changed, expected in {
+                "stage": "expected prepared inputs",
+                "version": "stale candidate provenance",
+                "commit": "stale candidate provenance",
+                "overlay": "inputs changed after verification",
+                "contract": "inputs changed after verification",
+                "lock": "unreviewed source, bases or npm inputs",
+                "bases": "unreviewed source, bases or npm inputs",
+                "assets": "unreviewed source, bases or npm inputs",
+            }.items():
+                with self.subTest(changed=changed):
+                    (root / ".deploy-tmp/rc1-inputs.json").write_text(
+                        json.dumps({**proof, changed: "0" * 64}), encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(script), "unused.apk", "arm64", proof["source"], "out"],
+                        cwd=root, env={**os.environ, "DSH_CANDIDATE_VERSION": pin["version"]},
+                        capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("ValueError: " + expected, result.stderr)
+                    self.assertFalse((root / "out").exists())
 
     def test_local_dual_abi_cache_adds_only_the_missing_package_and_rechecks_existing_bytes(self):
         assets = runpy.run_path(str(Path(__file__).with_name("check-rc1-assets.py")))
@@ -88,38 +121,31 @@ class CandidateIdentityTest(unittest.TestCase):
         env = dict(DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
         check = verifier["check_local_cua_source"]
         for abi in ("arm64", "x86_64"):
-            check(abi, "0.3.0-rc.2", source, source, env)
+            check(abi, "0.4.0-rc.1", source, source, env)
         for abi, version, head, overrides in [
-            ("x64", "0.3.0-rc.2", source, {}), ("arm64", "0.3.0-rc.4", source, {}),
-            ("arm64", "0.3.0-rc.2", "b" * 40, {}), ("x86_64", "0.3.0-rc.2", source, {"GITHUB_ACTIONS": "true"}),
-            ("arm64", "0.3.0-rc.2", source, {"DSH_CUA_EXPECTED_SCREEN": "real"}),
-            ("arm64", "0.3.0-rc.2", source, {"DSH_CUA_EXPECTED_TIMINGS": "true"}),
+            ("x64", "0.4.0-rc.1", source, {}), ("arm64", "0.3.0-rc.4", source, {}),
+            ("arm64", "0.4.0-rc.1", "b" * 40, {}), ("x86_64", "0.4.0-rc.1", source, {"GITHUB_ACTIONS": "true"}),
+            ("arm64", "0.4.0-rc.1", source, {"DSH_CUA_EXPECTED_SCREEN": "real"}),
+            ("arm64", "0.4.0-rc.1", source, {"DSH_CUA_EXPECTED_TIMINGS": "true"}),
         ]:
             with self.subTest(abi=abi, version=version, head=head, overrides=overrides), self.assertRaises(ValueError):
                 check(abi, version, source, head, env | overrides)
-        text = ("package: name='com.dsharnessmobile.shell' versionCode='94' "
-                "versionName='0.15.0-preview-cua-local94'\nminSdkVersion:'28'\n")
+        text = ("package: name='com.dsharnessmobile.shell' versionCode='95' "
+                "versionName='0.15.0-preview-cua-local95'\nminSdkVersion:'28'\n")
         manifest = verifier["check_manifest"]
-        self.assertEqual(manifest(text, local_cua=True), (94, "0.15.0-preview-cua-local94"))
+        self.assertEqual(manifest(text, local_cua=True), (95, "0.15.0-preview-cua-local95"))
         with self.assertRaises(ValueError):
             manifest(text)
-        for key in ["preview2", "cua91", "cua92", "cua93"]:
+        for key in ["preview3", "cua91", "cua92", "cua93"]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "mixed candidate"):
                 manifest(text, local_cua=True, **{key: True})
-        for bad in [text.replace("94'", "93'"), text.replace("local94", "test93"), text.replace("'28'", "'26'"),
+        for bad in [text.replace("95'", "94'"), text.replace("local95", "test93"), text.replace("'28'", "'26'"),
                     text + "application-debuggable\n"]:
             with self.subTest(text=bad), self.assertRaises(ValueError):
                 manifest(bad, local_cua=True)
 
     def test_managed_flag_is_a_compiled_boolean_attribute(self):
-        # AAPT2 2.19-12006047: compiled manifest from link, then dump xmltree.
-        xml = ('N: android=http://schemas.android.com/apk/res/android (line=1)\n'
-               '  E: manifest (line=1)\n'
-               '    A: package="org.example.cuatest" (Raw: "org.example.cuatest")\n'
-               '      E: application (line=1)\n'
-               '          E: meta-data (line=1)\n'
-               '            A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.dsharnessmobile.shell.PHONE_CONTROL_CUA" (Raw: "com.dsharnessmobile.shell.PHONE_CONTROL_CUA")\n'
-               '            A: http://schemas.android.com/apk/res/android:value(0x01010024)=true\n')
+        xml = MANAGED_XML
         check = verifier["check_managed_manifest"]
         check(xml)
         block = xml[xml.index("          E: meta-data"):]
@@ -134,8 +160,37 @@ class CandidateIdentityTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check(bad)
 
+    def test_preview3_pins_inputs_and_refuses_test_switches(self):
+        inputs, env = preview3_inputs("x86_64", verifier["candidate_lock"](None))
+        check = verifier["check_preview3_source"]
+        with mock.patch.object(subprocess, "run") as release:
+            for field, wrong in (("DSH_PREVIEW_3", "false"), ("DSH_CUA_EXPECTED_SCREEN", ""),
+                                 ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true"),
+                                 ("DSH_CUA_EXPECTED_TIMINGS", "False"), ("ORG_GRADLE_PROJECT_phoneControlCua", "false"),
+                                 ("ORG_GRADLE_PROJECT_phoneControlCua", "1")):
+                for invalid in ({k: v for k, v in env.items() if k != field}, env | {field: wrong}):
+                    with self.subTest(env=invalid), self.assertRaisesRegex(ValueError, "invalid preview-3"):
+                        check(inputs, invalid)
+            for flag in ("PREVIEW_2", "CUA91", "CUA92", "CUA93", "CUA94", "CUA95", "CUA_LOCAL"):
+                with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "mixed preview-3"):
+                    check(inputs, env | {"DSH_RC2_" + flag: "true"})
+            for invalid in (dict(abi="x64"), dict(version="0.3.0-rc.2"), dict(versionCode=96),
+                            dict(versionCode=95.0), dict(versionName="0.15.0-preview-cua-local95"), dict(stage="device-tested"),
+                            dict(dispatch={}), dict(managedAndroidFlag=True), dict(deviceTested=True)):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "preview-3"):
+                    check(inputs | invalid, env)
+            release.assert_not_called()
+
+    def test_preview3_tag_gate_failure_is_fatal(self):
+        inputs, env = preview3_inputs("arm64", verifier["candidate_lock"](None))
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "node")) as release:
+            with self.assertRaises(subprocess.CalledProcessError):
+                verifier["check_preview3_source"](inputs, env)
+        release.assert_called_once_with(["node", Path(__file__).with_name("shell-identity.mjs"),
+                                         "--release", inputs["source"]], env=env, check=True)
+
     def test_distinct_preview_versions(self):
-        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 90, "0.15.0-preview-2")]:
+        for mode, code, name in [(False, 87, "0.15.0-preview-test2"), (True, 95, "0.15.0-preview-3")]:
             text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
                     f"versionName='{name}'\nminSdkVersion:'28'\n")
             self.assertEqual(verifier["check_manifest"](text, mode), (code, name))
@@ -143,10 +198,17 @@ class CandidateIdentityTest(unittest.TestCase):
                 verifier["check_manifest"](text, not mode)
 
 
+    def test_retired_or_double_suffix_is_never_a_release(self):
+        for code, name in [(90, "0.15.0-preview-2"), (95, "0.15.0-preview-3-3"), (96, "0.15.0-preview-3"), (95, "0.15.0-preview-cua-local95")]:
+            text = (f"package: name='com.dsharnessmobile.shell' versionCode='{code}' "
+                    f"versionName='{name}'\nminSdkVersion:'28'\n")
+            with self.assertRaisesRegex(ValueError, "wrong APK identity"):
+                verifier["check_manifest"](text, preview3=True)
+
     def test_official_cua91_manifest_disjoint(self):
         text = "package: name='com.dsharnessmobile.shell' versionCode='91' versionName='0.15.0-preview-cua-test91'\nminSdkVersion:'28'\n"
         self.assertEqual(verifier["check_manifest"](text, cua91=True), (91, "0.15.0-preview-cua-test91"))
-        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua91": True}):
+        for kwargs in ({}, {"preview3": True}, {"preview3": True, "cua91": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 verifier["check_manifest"](text, **kwargs)
         for bad in (text.replace("'91'", "'87'"), text.replace("cua-test91", "2"), text.replace("'28'", "'26'")):
@@ -158,21 +220,21 @@ class CandidateIdentityTest(unittest.TestCase):
         env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_SHA=source,
                    DSH_CUA91_EXPECTED_SHA=source, DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
         check = verifier["check_cua91_source"]
-        check("arm64", "0.3.0-rc.2", source, env)
-        check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
+        check("arm64", "0.4.0-rc.1", source, env)
+        check("arm64", "0.4.0-rc.1", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
         for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
                            ("GITHUB_SHA", "b" * 40), ("DSH_CUA91_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
-                check("arm64", "0.3.0-rc.2", source, {**env, key: value})
-        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
+                check("arm64", "0.4.0-rc.1", source, {**env, key: value})
+        for abi, version in [("x86_64", "0.4.0-rc.1"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
             with self.assertRaises(ValueError):
                 check(abi, version, source, env)
 
     def test_official_cua92_manifest_disjoint(self):
         text = "package: name='com.dsharnessmobile.shell' versionCode='92' versionName='0.15.0-preview-cua-test92'\nminSdkVersion:'28'\n"
         self.assertEqual(verifier["check_manifest"](text, cua92=True), (92, "0.15.0-preview-cua-test92"))
-        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua92": True}):
+        for kwargs in ({}, {"preview3": True}, {"preview3": True, "cua92": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 verifier["check_manifest"](text, **kwargs)
         for bad in (text.replace("'92'", "'87'"), text.replace("cua-test92", "2"), text.replace("'28'", "'26'")):
@@ -184,14 +246,14 @@ class CandidateIdentityTest(unittest.TestCase):
         env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_SHA=source,
                    DSH_CUA92_EXPECTED_SHA=source, DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
         check = verifier["check_cua92_source"]
-        check("arm64", "0.3.0-rc.2", source, env)
-        check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
+        check("arm64", "0.4.0-rc.1", source, env)
+        check("arm64", "0.4.0-rc.1", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
         for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
                            ("GITHUB_SHA", "b" * 40), ("DSH_CUA92_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
-                check("arm64", "0.3.0-rc.2", source, {**env, key: value})
-        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
+                check("arm64", "0.4.0-rc.1", source, {**env, key: value})
+        for abi, version in [("x86_64", "0.4.0-rc.1"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
             with self.assertRaises(ValueError):
                 check(abi, version, source, env)
 
@@ -199,7 +261,7 @@ class CandidateIdentityTest(unittest.TestCase):
     def test_official_cua93_manifest_disjoint(self):
         text = "package: name='com.dsharnessmobile.shell' versionCode='93' versionName='0.15.0-preview-cua-test93'\nminSdkVersion:'28'\n"
         self.assertEqual(verifier["check_manifest"](text, cua93=True), (93, "0.15.0-preview-cua-test93"))
-        for kwargs in ({}, {"preview2": True}, {"preview2": True, "cua93": True}, {"cua92": True, "cua93": True}, {"cua91": True, "cua93": True}):
+        for kwargs in ({}, {"preview3": True}, {"preview3": True, "cua93": True}, {"cua92": True, "cua93": True}, {"cua91": True, "cua93": True}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 verifier["check_manifest"](text, **kwargs)
         for bad in (text.replace("'93'", "'87'"), text.replace("cua-test93", "2"), text.replace("'28'", "'26'")):
@@ -211,15 +273,15 @@ class CandidateIdentityTest(unittest.TestCase):
         env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_SHA=source,
                    DSH_CUA93_EXPECTED_SHA=source, DSH_CUA_EXPECTED_SCREEN="virtual-1", DSH_CUA_EXPECTED_TIMINGS="false")
         check = verifier["check_cua93_source"]
-        check("arm64", "0.3.0-rc.2", source, env)
+        check("arm64", "0.4.0-rc.1", source, env)
         with self.assertRaises(ValueError):
-            check("arm64", "0.3.0-rc.2", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
+            check("arm64", "0.4.0-rc.1", source, dict(env, GITHUB_EVENT_NAME="workflow_dispatch"))
         for key, value in [("GITHUB_REF", "refs/tags/v0.15.0-preview-2"), ("GITHUB_EVENT_NAME", "pull_request"),
                            ("GITHUB_SHA", "b" * 40), ("DSH_CUA93_EXPECTED_SHA", ""), ("DSH_CUA_EXPECTED_SCREEN", ""),
                            ("DSH_CUA_EXPECTED_SCREEN", "virtual-2"), ("DSH_CUA_EXPECTED_TIMINGS", "true")]:
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
-                check("arm64", "0.3.0-rc.2", source, {**env, key: value})
-        for abi, version in [("x86_64", "0.3.0-rc.2"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
+                check("arm64", "0.4.0-rc.1", source, {**env, key: value})
+        for abi, version in [("x86_64", "0.4.0-rc.1"), ("arm64", "0.3.0-rc.4"), ("arm64", "0.3.0-rc.5")]:
             with self.assertRaises(ValueError):
                 check(abi, version, source, env)
 
@@ -527,27 +589,105 @@ class NativeInventoryTest(unittest.TestCase):
                     self.check(entries)
 
 
+class ReplayAssetTest(unittest.TestCase):
+    def test_original_bytes_and_inventory_must_match_locked_archives(self):
+        lock = verifier["candidate_lock"](None)
+        index = b"assets/main.js assets/style.css"
+        paths = verifier["raw_asset_paths"](lock, index)
+        raw = {path: key.encode() for key, path in paths.items()}
+        raw[verifier["LOOP"]] = b"loop"
+        raw[verifier["DSH"] + "web-frontend/dist/index.html"] = index
+        assets = {"assets": {key: sha256(raw[path]).hexdigest() for key, path in paths.items()}, "sha256": {}}
+        packages = {}
+        for path, data in raw.items():
+            _, scope, name, member = path.split("/", 3)
+            packages.setdefault(scope + "/" + name, {})[member] = data
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / ".deploy-tmp/engine-overlay"
+            cache.mkdir(parents=True)
+            (root / "scripts/patches").mkdir(parents=True)
+            (root / "scripts/patches/registry.json").write_text('{"patches":[]}')
+            (root / "scripts/snapshot-config").mkdir()
+            overlay = {"packages": dict.fromkeys(packages, lock["version"]), "pins": {}}
+            (root / "scripts/snapshot-config/engine-overlay.json").write_text(json.dumps(overlay))
+            for name, files in {**packages, "@deepseek-ai/dsh": {}}.items():
+                filename = name[1:].replace("/", "-") + "-" + lock["version"] + ".tgz"
+                with tarfile.open(cache / filename, "w:gz") as archive:
+                    for member, data in files.items():
+                        entry = tarfile.TarInfo("package/" + member)
+                        entry.size = len(data)
+                        archive.addfile(entry, io.BytesIO(data))
+                assets["sha256"][filename] = verifier["digest"](cache / filename)
+            restore = verifier["restore_sources"]
+            sources, actual = restore(root, root / "valid", lock, assets)
+            self.assertEqual(actual, paths)
+            self.assertEqual(set(sources), set(raw))
+            for key in ["client-ui-tool/lib/client.js", "package/lib/client.react-dom-client.js", "assets/main.js"]:
+                for change in ["missing", "forged"]:
+                    other = assets["assets"].copy()
+                    if change == "missing":
+                        del other[key]
+                    else:
+                        other[key] = sha256(b"rewritten").hexdigest()
+                    with self.subTest(key=key, change=change), self.assertRaisesRegex(ValueError, "upstream asset"):
+                        restore(root, root / (change + key.replace("/", "-")), lock, {**assets, "assets": other})
+            archive = next(cache.glob("deepseek-ai-dsh-client-ui-tool-*.tgz"))
+            archive.write_bytes(b"wrong archive")
+            with self.assertRaisesRegex(ValueError, "wrong npm archive"):
+                restore(root, root / "bad", lock, assets)
+
+    def test_stage_must_match_replay_and_required_transforms_cannot_be_noops(self):
+        check = verifier["check_replay"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage, engine = root / "stage", root / "replay"
+            stage.mkdir()
+            engine.mkdir()
+            raw = {"file": sha256(b"raw").hexdigest()}
+            patched = {"file": sha256(b"patched").hexdigest()}
+            for key, patch, data in [("client-ui-tool/lib/client.js", raw, b"lowered"),
+                                     ("package/lib/client.react-dom-client.js", raw, b"lowered"),
+                                     ("assets/main.js", patched, b"patched then lowered"),
+                                     ("tool-pwsh/lib/index.js", raw, b"raw")]:
+                paths = {key: "file"}
+                (engine / "file").write_bytes(data)
+                with self.subTest(key=key, case="missing"), self.assertRaisesRegex(ValueError, "missing staged"):
+                    check(engine, stage, raw, patch, paths)
+                (stage / "file").write_bytes(b"tampered")
+                with self.subTest(key=key, case="altered"), self.assertRaisesRegex(ValueError, "wrong staged"):
+                    check(engine, stage, raw, patch, paths)
+                (stage / "file").write_bytes(data)
+                result = check(engine, stage, raw, patch, paths)
+                self.assertEqual(result["file"]["replayed"], sha256(data).hexdigest())
+                wrong = b"raw" if data != b"raw" else b"unreviewed"
+                (stage / "file").write_bytes(wrong)
+                (engine / "file").write_bytes(wrong)
+                with self.subTest(key=key, case="no-op or extra"), self.assertRaisesRegex(ValueError, "transformation"):
+                    check(engine, stage, raw, raw, paths)
+                (stage / "file").unlink()
+
+
 class CuaInventoryTest(unittest.TestCase):
-    def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False,
-              bad_exports=False, bad_impl=False, version="0.3.0-rc.2", stale="", managed=False, packaged_managed=False,
-              bad_capture="", omit="", stale_runtime="", wrong_row=False):
+    def inventory(self, abi, version, managed, packaged, timings, bad_peer=False, bad_main=False, bad_exports=False,
+                  bad_impl=False, stale="", packaged_managed=False, bad_capture="", omit="", stale_runtime="",
+                  wrong_row=False, legacy_profile=False):
+        arch = {"arm64": "arm64", "x86_64": "x64"}[abi]
         base = "usr/lib/node_modules/@deepseek-ai/dsh/"
         home = "home/.dsh/profiles/"
         package_names = ["dsh-client-ui-react", "dsh-session-store", "dsh-web-frontend",
                          "dsh-web-app", "dsh-computer-use", "dsh-cua", "dsh-agent-loop",
                          "dsh-client-ui-session-panel"]
-        if version in ("0.3.0-rc.4", "0.3.0-rc.5"):
-            package_names.extend(["dsh-tool-bash", "dsh-working-directory-context", "dsh-tool-registry-native"])
-        if version == "0.3.0-rc.5":
-            package_names.extend(["dsh-tool-pwsh", "dsh-client-ui-tool"])
+        package_names.extend(["dsh-tool-bash", "dsh-working-directory-context", "dsh-tool-registry-native",
+                              "dsh-tool-pwsh", "dsh-client-ui-tool", "dsh-session"])
         pkgs = {f"@deepseek-ai/{p}": version for p in package_names}
-        if version in ("0.3.0-rc.4", "0.3.0-rc.5"):
-            pkgs.update({"@deepseek-ai/cordis": "4.2.1", "@deepseek-ai/schemastery": "3.20.1",
-                         "@deepseek-ai/cosmokit": "1.10.1", "@deepseek-ai/cordis-plugin-timer": "1.3.1"})
-            for plugin in ("group", "hmr", "include", "loader"):
-                pkgs["@deepseek-ai/cordis-plugin-" + plugin] = "1.2.1"
-        pkgs |= {"@earendil-works/pi-ai": "1.9.0", "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5",
-                 "koffi": "3.2.1", "@koromix/koffi-android-arm64": "3.2.1"}
+        pkgs.update({"@deepseek-ai/cordis": "4.3.0", "@deepseek-ai/schemastery": "3.21.0",
+                     "@deepseek-ai/cosmokit": "1.11.0", "@deepseek-ai/cordis-plugin-timer": "1.4.0"})
+        for plugin in ("group", "hmr", "include", "loader"):
+            pkgs["@deepseek-ai/cordis-plugin-" + plugin] = "1.3.0"
+        pkgs |= {"@earendil-works/pi-ai": "1.11.0", "@earendil-works/pi-telemetry": "1.11.0",
+                 "@earendil-works/pi-schema": "1.11.0", "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5",
+                 "koffi": "3.2.1", f"@koromix/koffi-android-{arch}": "3.2.1"}
         def manifest(name, v):
             return json.dumps({"name": name, "version": v}).encode()
         compiled = {}
@@ -565,12 +705,11 @@ class CuaInventoryTest(unittest.TestCase):
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
-        assets = {"cua.patch.yml": sha256(b"upstream").hexdigest()}
-        files = ["@koromix/koffi-android-arm64/android_arm64/koffi.node",
+        lock = verifier["candidate_lock"](version)
+        paths = verifier["raw_asset_paths"](lock, b"assets/main.js assets/style.css")
+        expected = {}
+        files = [f"@koromix/koffi-android-{arch}/android_{arch}/koffi.node",
                  "@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm"]
-        for i in range(7):
-            assets[f"assets/{i}.js"] = "f" * 64
-            files.append(f"@deepseek-ai/dsh-web-frontend/dist/assets/{i}.js")
         bytes_ = io.BytesIO()
         with tarfile.open(fileobj=bytes_, mode="w") as tar:
             add(tar, base + "package.json", manifest("@deepseek-ai/dsh", version))
@@ -578,29 +717,29 @@ class CuaInventoryTest(unittest.TestCase):
                 add(tar, f"{base}node_modules/{pkg}/package.json", manifest(pkg, "0.3.0-rc.2" if stale == pkg else v))
             for path in files:
                 add(tar, f"{base}node_modules/{path}", b"fixture")
-            add(tar, base + "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml", b"upstream")
+            for key, path in paths.items():
+                data = ("replayed " + key).encode()
+                expected[path] = sha256(data).hexdigest()
+                add(tar, base + path, b"stale" if stale == key else data)
+            if managed:
+                expected[verifier["LOOP"]] = sha256(b"unpatched").hexdigest()
             if packaged_managed and bad_capture != "missing":
                 code = (b'async preStep(target, position) {\n'
-                        b'// dsh-mobile managed CUA before tool capture (RC2)\n'
+                        b'// dsh-mobile managed CUA before tool capture (0.4.0-rc.1)\n'
                         b'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();\n'
                         b'signal.throwIfAborted();\n'
                         b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);\n'
                         b'const assembly = await this.loopCtx.systemPrompt.assemble({});\n'
                         b'this.dispatch.waterfall("agent/pre-step", {}); }')
+                expected[verifier["LOOP"]] = sha256(code).hexdigest()
+                if bad_capture == "changed":
+                    code += b"// unreviewed edit outside the hook"
+                if bad_capture == "stale":
+                    code = code.replace(b"(0.4.0-rc.1)", b"(RC2)")
                 if bad_capture == "late":
                     before, tail = code.split(b'const toolStep', 1)
                     code = before.split(b'// dsh-mobile managed')[0] + b'const toolStep' + tail + before[before.index(b'// dsh-mobile managed'):]
                 add(tar, base + "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js", code)
-            if version in ("0.3.0-rc.4", "0.3.0-rc.5"):
-                entries = [("web-app", "presets/chat.patch.yml", "presets/chat.patch.yml"),
-                           ("tool-bash", "lib/index.js", "tool-bash/lib/index.js")]
-                if version == "0.3.0-rc.5":
-                    entries.extend([("tool-pwsh", "lib/index.js", "tool-pwsh/lib/index.js"),
-                                    ("client-ui-tool", "lib/client.js", "client-ui-tool/lib/client.js")])
-                for package, path, key in entries:
-                    assets[key] = sha256(b"reviewed").hexdigest()
-                    add(tar, base + "node_modules/@deepseek-ai/dsh-" + package + "/" + path,
-                        b"stale" if key == stale else b"reviewed")
             for profile in ("web", "headless"):
                 config = ("- insert:\n    - id: android-phone-control\n"
                           "      name: '@dsh-android/dsh-android-phone-control'\n      config:\n")
@@ -615,7 +754,8 @@ class CuaInventoryTest(unittest.TestCase):
                 add(tar, plugin + "package.json", json.dumps(pkg).encode())
                 add(tar, plugin + "lib/index.js", b"export * from './legacy.js'")
                 if packaged:
-                    config += f"        androidCuaProfile: {'managed-rc2' if packaged_managed else 'virtual-rc2'}\n        screenId: {packaged}\n"
+                    mode = "managed-rc2" if packaged_managed and not legacy_profile else "virtual-rc2"
+                    config += f"        androidCuaProfile: {mode}\n        screenId: {packaged}\n"
                     if timings:
                         config += "        traceTimings: true\n"
                     config += "- id: ui-cua\n  disabled: true\n- id: cua-runtime\n  disabled: true\n"
@@ -638,25 +778,118 @@ class CuaInventoryTest(unittest.TestCase):
                     if bad_peer:
                         entry.linkname = "/wrong"
                     tar.addfile(entry)
-        bytes_.seek(0)
-        with tarfile.open(fileobj=bytes_, mode="r|") as tar:
-            return check_engine(tar, "arm64", version, assets, target, timings, managed=managed, compiled=compiled)
+        return bytes_.getvalue(), expected, compiled
 
-    def test_rc5_checks_terminal_code_and_rejects_mixed_packages_and_cua(self):
-        args = dict(version="0.3.0-rc.5", target="", packaged="", timings=False)
+    def check(self, target="virtual-4", packaged="virtual-4", timings=True, version="0.4.0-rc.1",
+              managed=False, abi="arm64", **options):
+        data, expected, compiled = self.inventory(abi, version, managed, packaged, timings, **options)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|") as tar:
+            return check_engine(tar, abi, version, expected, target, timings, managed=managed, compiled=compiled)
+
+    def preview3(self, abi, *, xml=MANAGED_XML, package_abi=None, name="0.15.0-preview-3", timings=False, **inventory):
+        # Exercise main's real mode selection, AAPT parsers, streamed engine scan
+        # and proof output. No SDK, real CI credentials, APK or disk writes.
+        lock = verifier["candidate_lock"](None)
+        lock.update(assetsSha256={abi: sha256(b"").hexdigest()}, runtimeAssets={})
+        inputs, env = preview3_inputs(abi, lock)
+        source, digest = inputs["source"], inputs["overlay"]
+        identity = {k: inputs[k] for k in ("versionName", "versionCode")}
+        assets = {"base": lock["basePatchSha256"], "web-app": lock["webPatchSha256"],
+                  "cua.patch.yml": lock["cuaPatchSha256"], "presets/chat.patch.yml": lock["chatPatchSha256"],
+                  "tool-bash/lib/index.js": lock["bashToolSha256"], **lock["terminalAssets"]}
+        files = {"rc1-inputs.json": inputs, "rc1-assets.json": dict(assets=assets, sha256={}),
+                 "node-candidate.json": dict(apkSha256=digest, version="24.24.0", abi=abi)}
+        data, expected, compiled = self.inventory(package_abi or abi, lock["version"], True, "virtual-1",
+                                                  timings, **(dict(packaged_managed=True) | inventory))
+        replay = mock.Mock(return_value=({p: {"replayed": h} for p, h in expected.items()}, {}))
+        compiled_inputs = mock.Mock(return_value=compiled)
+        archive = mock.MagicMock()
+        archive.__enter__.return_value = archive
+        archive.namelist.return_value = ["assets/snapshot.tar.xz"]
+        archive.open.return_value = io.BytesIO(lzma.compress(data, preset=0))
+        aapt = Path("sdk/build-tools/35.0.0/aapt2")
+        badging = (f"package: name='com.dsharnessmobile.shell' versionCode='95' versionName='{name}'\n"
+                   "minSdkVersion:'28'\n")
+        cli = verifier["main"]
+        written = {}
+        with (
+            mock.patch.object(os, "environ", env),
+            mock.patch.object(sys, "argv", ["verify", "fixture.apk", abi, source, "out"]),
+            mock.patch.object(subprocess, "run") as release,
+            mock.patch.object(subprocess, "check_output", side_effect=[badging, json.dumps(identity), xml]) as dump,
+            mock.patch.object(Path, "glob", return_value=[aapt]),
+            mock.patch.object(Path, "read_text", lambda p: json.dumps(files[p.name])),
+            mock.patch.object(Path, "mkdir"),
+            mock.patch.object(Path, "write_text", lambda p, text: written.update({p.name: text})),
+            mock.patch.object(zipfile, "ZipFile", return_value=archive),
+            mock.patch.dict(cli.__globals__, candidate_lock=lambda version: lock, digest=lambda p: digest,
+                            replay_assets=replay, managed_inputs=compiled_inputs, shutil=mock.Mock(),
+                            check_native=mock.Mock(return_value={}), check_licenses=mock.Mock(return_value={})),
+        ):
+            cli()
+        release.assert_called_once_with(["node", Path(__file__).with_name("shell-identity.mjs"), "--release", source],
+                                        env=env, check=True)
+        dump.assert_called_with([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", Path("fixture.apk")], text=True)
+        replay.assert_called_once_with(Path.cwd(), abi, lock, files["rc1-assets.json"], True)
+        compiled_inputs.assert_called_once_with(Path.cwd())
+        self.assertEqual(written["SHA256SUMS"], f"{digest}  fixture.apk\n")
+        return json.loads(written["rc1-proof.json"])
+
+    def test_preview3_proof_requires_managed_cua_on_both_abis(self):
+        for abi in ("arm64", "x86_64"):
+            with self.subTest(abi=abi):
+                proof = self.preview3(abi)
+                self.assertEqual((proof["abi"], proof["versionName"], proof["versionCode"]),
+                                 (abi, "0.15.0-preview-3", 95))
+                self.assertEqual(proof["stage"], "apk-not-device-tested")
+                self.assertNotIn("dispatch", proof)
+                self.assertIs(proof["managedAndroidFlag"], True)
+                cua = proof["engine"]["androidCua"]
+                self.assertEqual((cua["mode"], cua["screenId"]), ("managed-rc2", "virtual-1"))
+                self.assertIs(cua["traceTimings"], False)
+                self.assertEqual(set(cua["compiled"]), set(verifier["MANAGED_RUNTIME"]) | {"cordis.patch.yml"})
+                self.assertEqual(cua["profiles"], {f"home/.dsh/profiles/{p}/cordis.patch.yml":
+                                                  cua["compiled"]["cordis.patch.yml"] for p in ("web", "headless")})
+
+    def test_preview3_rejects_test_identity_disabled_flag_or_wrong_payload(self):
+        for abi, other in (("arm64", "x86_64"), ("x86_64", "arm64")):
+            for invalid, error in [
+                (dict(name="0.15.0-preview-cua-local95"), "wrong APK identity"),
+                (dict(name="0.15.0-preview-3' versionName='0.15.0-preview-cua-local95"), "wrong APK identity"),
+                (dict(xml=""), "missing or duplicate managed CUA"),
+                (dict(xml=MANAGED_XML.replace("=true", "=false")), "Android flag is not true"),
+                (dict(package_abi=other), "incomplete engine"),
+                (dict(packaged_managed=False), "missing managed build inputs"),
+                (dict(legacy_profile=True), "unexpected Android CUA profile"),
+                (dict(timings=True), "wrong Android CUA screen or timing"),
+                (dict(omit="cordis.patch.yml"), "missing Android CUA profile"),
+                (dict(stale_runtime="lib/android-cua-production.mjs"), "stale managed"),
+                (dict(bad_exports=True), "wrong active Android provider"),
+                (dict(bad_capture="missing"), "incomplete engine"),
+            ]:
+                with self.subTest(abi=abi, case=error), self.assertRaisesRegex(ValueError, error):
+                    self.preview3(abi, **invalid)
+
+    def test_engine_rejects_unknown_abi(self):
+        with self.assertRaisesRegex(ValueError, "unsupported APK ABI"):
+            check_engine([], "x64", verifier["CURRENT_VERSION"], {})
+
+    def test_current_terminal_code_and_mixed_packages(self):
+        args = dict(target="", packaged="", timings=False)
         self.assertNotIn("androidCua", self.check(**args))
-        for key in ("tool-pwsh/lib/index.js", "client-ui-tool/lib/client.js",
-                    "presets/chat.patch.yml", "tool-bash/lib/index.js"):
+        paths = verifier["raw_asset_paths"](verifier["candidate_lock"](None), b"assets/main.js assets/style.css")
+        self.assertEqual(len(paths), 16)
+        for key in paths:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong embedded"):
                 self.check(**args, stale=key)
-        for key in ("cordis", "dsh-client-ui-tool", "dsh-tool-pwsh", "dsh-agent-loop"):
+        for key in ("cordis", "dsh-client-ui-tool", "dsh-tool-pwsh", "dsh-agent-loop", "dsh-session"):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong package"):
                 self.check(**args, stale="@deepseek-ai/" + key)
-        with self.assertRaisesRegex(ValueError, "invalid Android CUA candidate"):
+        with self.assertRaisesRegex(ValueError, "unsupported candidate"):
             self.check(version="0.3.0-rc.5")
 
-    def test_rc4_requires_bash_and_chat_assets_with_standard_phone_control(self):
-        args = dict(version="0.3.0-rc.4", target="", packaged="", timings=False)
+    def test_current_framework_and_tools_with_standard_phone_control(self):
+        args = dict(target="", packaged="", timings=False)
         self.assertNotIn("androidCua", self.check(**args))
         for key in ("presets/chat.patch.yml", "tool-bash/lib/index.js"):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong embedded"):
@@ -667,7 +900,7 @@ class CuaInventoryTest(unittest.TestCase):
         for key in ("tool-bash", "tool-registry-native", "working-directory-context", "cua"):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong package"):
                 self.check(**args, stale="@deepseek-ai/dsh-" + key)
-        with self.assertRaisesRegex(ValueError, "invalid Android CUA candidate"):
+        with self.assertRaisesRegex(ValueError, "unsupported candidate"):
             self.check(version="0.3.0-rc.4")
 
     def test_explicit_cua_keeps_both_profile_proofs(self):
@@ -687,7 +920,7 @@ class CuaInventoryTest(unittest.TestCase):
     def test_managed_profile_distinct_from_isolated_candidate(self):
         args = dict(target="virtual-1", packaged="virtual-1", timings=False)
         self.assertEqual(self.check(**args, managed=True, packaged_managed=True)["androidCua"]["mode"], "managed-rc2")
-        for invalid in ("missing", "late"):
+        for invalid in ("missing", "late", "stale", "changed"):
             with self.subTest(bad_capture=invalid), self.assertRaises(ValueError):
                 self.check(**args, managed=True, packaged_managed=True, bad_capture=invalid)
         for modes in (dict(managed=True), dict(packaged_managed=True)):

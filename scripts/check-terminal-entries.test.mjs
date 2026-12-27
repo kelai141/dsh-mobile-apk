@@ -10,7 +10,7 @@
 // 而现场两个入口同时激活 —— 那道 !!js 判据没兜住。本仓当时的兜底是在 profile 层用**字面量**
 // `disabled: true` 定向关掉 pwsh 入口（profile 层在所有 bundle 层之后应用，不依赖任何求值）。
 //
-// **0.2.2-rc.3 上游重排了这个组**（逐字节实测，见下三份内联副本）：
+// 0.4.0-rc.1 的终端入口在以下两份清单中：
 //   · experimental-terminal-bundle 里 bash / pwsh 两个入口**都删了**，该组只剩
 //     optional-terminal-registry(dsh-terminal) / optional-terminal-panel(dsh-terminal-panel) /
 //     optional-tool-terminal(dsh-tool-terminal)，共 518 字节；
@@ -30,7 +30,8 @@
 //   ④ 负控：把 pwsh 行的 !!js 判据去掉（模拟上游回退），合成结果立刻变成两个同名后端 ⇒ 判红。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 /**
  * 最小行解析器（只认本判据要的属性）：`- id:` 起一个条目，其下更缩进的
  * `name:` / `disabled:` 归该条目。刻意独立于 check-contract.mjs 的实现——那个脚本是
@@ -67,9 +68,7 @@ function parseCordisRows(text, label) {
 const ROOT = new URL('../', import.meta.url)
 const PROFILE_PATCH = readFileSync(new URL('scripts/profile-web.cordis.patch.yml', ROOT), 'utf8')
 
-/** 上游 @deepseek-ai/dsh-experimental-terminal-bundle@0.2.2-rc.3/cordis.patch.yml 的逐字副本
- *  （518 字节；rc.2 与 rc.3 的这份不同——rc.1 的 646 字节版本还带 bash/pwsh 两个入口）。
- *  放在这里是为了不依赖协调仓 checkout 也能判「上游形态到底是什么」。 */
+// 上游 experimental/terminal-bundle/cordis.patch.yml 的完整内容，518 字节。
 const UPSTREAM_TERMINAL_BUNDLE = "- insert:\n    - id: optional-persistent-terminals\n      name: cordis:group\n      group: true\n      isolate:\n        terminals: true\n      config:\n        - id: optional-terminal-registry\n          name: '@deepseek-ai/dsh-terminal'\n        - id: optional-terminal-panel\n          name: '@deepseek-ai/dsh-terminal-panel'\n          config:\n            preferredShells: !!js \"process.platform === 'win32' ? ['pwsh', 'powershell'] : []\"\n        - id: optional-tool-terminal\n          name: '@deepseek-ai/dsh-tool-terminal'\n"
 
 /** 上游 packages/bundle/web-app/presets/minimal.patch.yml 里 persistent-shell 组的逐字副本
@@ -77,9 +76,11 @@ const UPSTREAM_TERMINAL_BUNDLE = "- insert:\n    - id: optional-persistent-termi
 const UPSTREAM_PRESET_SHELL = [
   '- insert:',
   '    - id: preset-minimal',
-  '      name: cordis:group',
-  '      group: true',
+  "      name: '@deepseek-ai/dsh-agent-preset'",
   '      config:',
+  '        id: minimal',
+  '        order: 4',
+  '        plugins:',
   '          - id: persistent-shell',
   '            name: cordis:group',
   '            group: true',
@@ -102,7 +103,22 @@ const UPSTREAM_PRESET_SHELL = [
   '',
 ].join('\n')
 
+const upstream = JSON.parse(readFileSync(new URL('scripts/contract.json', ROOT))).upstream
+const tree = new URL(upstream.adaptationSourceRepo + '/', ROOT)
 const rows = (text, label) => parseCordisRows(text, label)
+
+// 通用测试可离线运行。构建检出存在时还要复核两份完整来源和实际入口。
+test('#1344 终端夹具与锁定版本的上游清单一致', () => {
+  assert.equal(upstream.rootVersion, '0.4.0-rc.1')
+  if (!existsSync(tree)) return
+  const read = path => readFileSync(new URL('packages/' + path, tree), 'utf8').replaceAll('\r\n', '\n')
+  assert.equal(read('experimental/terminal-bundle/cordis.patch.yml'), UPSTREAM_TERMINAL_BUNDLE)
+  const preset = read('bundle/web-app/presets/minimal.patch.yml')
+  assert.equal(createHash('sha256').update(preset).digest('hex'), 'fe16a3f788cda556b6c03029e4310a01e666ba749a26eca657911a1e3a71afc2')
+  const shells = text => rows(text, 'minimal').filter(row => row.name === '@deepseek-ai/dsh-terminal-bash')
+  assert.deepEqual(shells(preset), shells(UPSTREAM_PRESET_SHELL))
+  assert.doesNotMatch(preset, /backendType/)
+})
 
 /** 按给定 process.platform 求值 `!!js` 表达式。只支持本判据出现的两种形态——
  *  刻意不 eval 任意代码：判据要证的是「这两条表达式互反」，不是实现一个 JS 解释器。 */
@@ -126,7 +142,7 @@ test('#1344 上游形态：preset 里两个 dsh-terminal-bash 入口仍都不覆
   const bundleShells = rows(UPSTREAM_TERMINAL_BUNDLE, 'upstream experimental-terminal bundle')
     .filter((r) => r.name === '@deepseek-ai/dsh-terminal-bash')
   assert.equal(bundleShells.length, 0,
-    'experimental-terminal bundle 里不该再有 dsh-terminal-bash 入口（0.2.2-rc.3 已搬去 preset 层）: '
+    'experimental-terminal bundle 里不该再有 dsh-terminal-bash 入口（入口在 preset 层）: '
     + bundleShells.map((r) => r.id).join(', '))
 })
 
@@ -143,9 +159,9 @@ test('#1344 互斥性：非 win32（Android）下恰好一个 dsh-terminal-bash 
 
 test('#1344 profile 不再针对已消失的 terminal 行做禁用（旧兜底随本代下线）', () => {
   // 全量「禁用目标必须在上游存在」由 check-contract §8 守（它扫 base+web-app 全部行 id）。
-  // 本测试只判与 #1344 相关的那一条：rc.3 上游已无 optional-terminal-pwsh 行。
+  // 本测试只判与 #1344 相关的那一条：上游已无 optional-terminal-pwsh 行。
   assert.ok(!PROFILE_PATCH.includes('- id: optional-terminal-pwsh'),
-    'rc.3 上游已无 optional-terminal-pwsh 行，profile 不该再保留针对它的禁用条目')
+    '上游已无 optional-terminal-pwsh 行，profile 不该再保留针对它的禁用条目')
   // 取而代之的是「preset 层互斥」这条判据——它必须在，否则等于本代把风险判断整段丢了。
   const shellRows = rows(UPSTREAM_PRESET_SHELL, 'preset').filter((r) => r.name === '@deepseek-ai/dsh-terminal-bash')
   assert.equal(shellRows.length, 2, 'preset 层两个入口必须在场，才能谈互斥')

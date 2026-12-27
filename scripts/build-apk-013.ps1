@@ -1,23 +1,18 @@
 # build-apk-013.ps1 — 0.13.0 双 ABI APK 本地构建编排（插件注入 → 门禁 → gradle 双 ABI）
 # 前置：scripts/build-snapshot-013.mjs 已产出 .deploy-tmp/snapshot-013/<abi>/snapshot.tar.xz
-# 用法：pwsh build-apk-013.ps1 [-Suffix ""] [-SkipInject] [-OnlyAbi arm64] [-VersionCode 81]
+# 用法：pwsh build-apk-013.ps1 [-Suffix ""] [-SkipInject] [-OnlyAbi arm64] [-VersionCode 97]
 param(
     [string]$Suffix = "-SN-1-13",          # 快照测试后缀；正式版传 ""
     [string]$OnlyAbi = "",
     [switch]$SkipInject,
     [switch]$ExportSnapshots,              # 0.13.2 增补：导出注入后快照资产 + 一致性门禁（见第 4 步）
     [string]$ForceRejectAbi = "",          # 自检钩子（仅供 check-build-chain-abort --self-test）：强制某 ABI 走拒绝路径，验证整链非 0
-    # issue #1705：glibc loader 源目录（arm64-v8a/ 与 x86_64/ 各一份 libbionilux-loader.so，
-    # 或 bionilux Release 的 bionilux-loader-<arch>.so）。缺省取环境变量
-    # DSH_NATIVE_LINUX_LOADER_DIR；两者都不给时构建参数与产物和改动前完全一致。
-    # 为什么做成显式参数：issue #1705 的「可选改进」——手工 export 环境变量最容易漏，
-    # 而漏掉的表现是「构建全绿、MIUI 上仍 EACCES」，失败点离原因最远。
+    # Bionilux 固定输入目录，默认取环境变量。未配置则从锁定的正式发布下载。
+    # 目录须含双 ABI loader、BUILD_INFO.json、SHA256SUMS 和 linux-release.json。
     [string]$NativeLinuxLoaderDir = $env:DSH_NATIVE_LINUX_LOADER_DIR,
-    # versionCode 覆盖值（缺省空 = 沿用 Gradle 默认值，构建与改动前完全一致）。
-    # 用途：同一版本线连出多个测试包（-dev-pre / -dev-pre-1 …）时，后出的包必须带更大的
-    # versionCode 才能覆盖安装前一个，而 Gradle 默认值只跟版本线走。
+    # 默认读 Gradle 公开版本，固定测试身份从 shell-test-profiles.json 取值。
     [string]$VersionCode = "",
-[switch]$Fast                          # 2c 快速档（2026-09-05）：单 ABI（缺省 x86_64=MuMu 开发目标）+ 注入链 preset 1
+    [switch]$Fast                      # 2c 快速档（2026-09-05）：单 ABI（缺省 x86_64=MuMu 开发目标）+ 注入链 preset 1
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -28,6 +23,11 @@ if ($Fast) {
     Write-Host "== Fast 档：OnlyAbi=$OnlyAbi，DSH_INJECT_PRESET=1（产物体积增大，禁止用于发布资产）=="
 }
 $apkDir = $Root
+$identity = & node (Join-Path $Root "scripts\source-build\shell-identity.mjs") "--suffix=$Suffix" "--code=$VersionCode"
+if ($LASTEXITCODE -ne 0) { throw "版本后缀或安装号不匹配" }
+$identity = $identity | ConvertFrom-Json
+$VersionCode = [string]$identity.versionCode
+$linuxInputs = $null
 Write-Host "== APK scheme / version suffix regression tests =="
 node --test (Join-Path $Root "scripts\check-apk-signatures.test.mjs") (Join-Path $Root "scripts\resolve-version-suffix.test.mjs") (Join-Path $Root "scripts\build-apk-engine.test.mjs") (Join-Path $Root "scripts\check-third-party.test.mjs")
 if ($LASTEXITCODE -ne 0) { throw "APK scheme/version regression tests failed" }
@@ -266,11 +266,11 @@ if (Test-Path $overlayManifest) {
     }
 }
 
-# 版本单一来源：build.gradle.kts（0.13.1 踩坑：硬编码 out\v0.13.0 与 $ver 会让纯净版产物错误命名旧版本）
-$GradleVer = (Select-String -Path (Join-Path $apkDir "app\build.gradle.kts") -Pattern 'versionName = "([^"]+)"').Matches[0].Groups[1].Value
-$Out = Join-Path $Root ("out\v" + $GradleVer)
-# Keep the layout-resolved path from the root self-detection above.
-# Overwriting it here breaks self-contained APK checkouts by targeting Root\dsh-mobile-apk.
+$ver = $identity.versionName
+# 每个身份使用自己的交付目录。按 ABI 清理时不要移除另一个验证入口的产物。
+# 文件名和目录都使用同一个解析结果，不再二次追加后缀。
+Write-Host "== $ver / versionCode $VersionCode =="
+$Out = Join-Path $Root ("out\v" + $ver)
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 # This directory contains generated deliverables. Remove old APKs before the dual-ABI run so a
 # stale or extra package cannot pass the final directory-wide signature scan as this build's output.
@@ -611,7 +611,7 @@ foreach ($abi in @('arm64', 'x86_64')) {
     # 3. Shared per-ABI terminal engine: snapshot/fingerprint -> Gradle -> named artifact.
     # The ABI-specific gates/injection above and multi-ABI rejection accounting remain local.
     Write-Host "== 构建 APK（$abi, suffix=$Suffix）=="
-    $ver = "$GradleVer$Suffix"
+    Write-Host "== 校验装配输入及 APK（$ver）=="
     $engineArgs = @(
         (Join-Path $Root "scripts\build-apk-engine.mjs"), "assemble",
         "--snapshot", $snapIn,
@@ -623,28 +623,28 @@ foreach ($abi in @('arm64', 'x86_64')) {
     # Windows PowerShell drops an empty native argument during splatting. Omitting an empty
     # suffix avoids shifting --clean into the suffix value (and producing versionName 0.14.5--clean).
     if (-not [string]::IsNullOrEmpty($Suffix)) { $engineArgs += @("--suffix", $Suffix) }
-    # versionCode 覆盖：只有显式给了才传，否则引擎沿用 Gradle 默认值（与改动前逐字节同参数）。
-    if (-not [string]::IsNullOrEmpty($VersionCode)) { $engineArgs += @("--version-code", $VersionCode) }
+    $engineArgs += @("--version-code", $VersionCode)
     # issue #1705：把 ABI 与 loader 源目录交给终端引擎。ABI 显式传（本地链的循环变量就是它），
     # 让引擎按 ABI 分档后再交给 Gradle —— 本仓 Gradle 没有 abiFilters/splits，直接把含两个
     # ABI 子目录的 loader 目录交过去会让两个 APK 都带上两种 ABI 的 loader。
     $engineArgs += @("--abi", $abi)
-    # issue #1705 输入档：在**出包之前**判本 ABI 的 loader 在场且架构正确。
-    # 引擎在分档时也会跑同一判据（同一份脚本、同一组判定），这里显式跑的理由有二：
-    #   ① 与其余门禁同形（本链的门禁都是可独立复跑的一行命令），排障时能单独执行；
-    #   ② 「没配 loader 目录」是一条**必须被看见**的事实时，本链打印 SKIP 并计数，
-    #      而不是静默跳过（正式发版前由发布链带 --require 判红）。
-    if ($NativeLinuxLoaderDir) {
-        if (-not (Test-Path $NativeLinuxLoaderDir)) { Deny-Abi $abi "loader 源目录不在场：$NativeLinuxLoaderDir（issue #1705）"; continue }
-        Write-Host "== glibc loader 输入档（$abi）=="
-        node (Join-Path $Root "scripts/check-native-linux-loader.mjs") --source $NativeLinuxLoaderDir --abi $abi
-        if ($LASTEXITCODE -ne 0) { Deny-Abi $abi "glibc loader 源目录里没有架构匹配的 $abi loader（issue #1705）"; continue }
-        $engineArgs += @("--native-linux-loader-dir", $NativeLinuxLoaderDir)
-    } else {
-        Write-Host "== glibc loader 输入档（$abi）：未配置，本次产物不带 loader（MIUI 上 Linux 环境仍会 EACCES）=="
+    if (-not $linuxInputs) {
+        $linuxArgs = @((Join-Path $Root "scripts\source-build\prepare-bionilux.mjs"))
+        if ($NativeLinuxLoaderDir) { $linuxArgs += @("--source", $NativeLinuxLoaderDir) }
+        $linuxInputs = & node @linuxArgs
+        if ($LASTEXITCODE -ne 0) { throw "Bionilux loader 或清单未通过锁定校验" }
+        $linuxInputs = $linuxInputs | ConvertFrom-Json
+        $env:DSH_LINUX_PINNED_MANIFEST_DIR = $linuxInputs.manifestDir
     }
+    node (Join-Path $Root "scripts/check-native-linux-loader.mjs") --source $linuxInputs.loaderDir --abi $abi
+    if ($LASTEXITCODE -ne 0) { Deny-Abi $abi "glibc loader 架构不匹配"; continue }
+    $engineArgs += @("--native-linux-loader-dir", $linuxInputs.loaderDir)
     node @engineArgs
     if ($LASTEXITCODE -ne 0) { throw "APK build engine failed ($abi)" }
+    # 最终检查读取 APK 内的真实快照和库，不能用构建目录中的副本代替。
+    $apkOut = Join-Path $Out "dsh-mobile-apk-v$ver-$abi.apk"
+    python (Join-Path $Root "scripts\source-build\check-snapshot-pin.py") --abi $abi --apk $apkOut
+    if ($LASTEXITCODE -ne 0) { Deny-Abi $abi "APK 引擎、Node 或 Bionilux 与锁不符"; continue }
     # 内嵌快照「真的能解压」门禁（0.14.7 / task-9 D-4）。**必须紧跟 assemble**：
     #   · 在此之前 assets/snapshot.tar.xz 还是上一次构建的残留（甚至不存在），跑它验的不是本次产物；
     #   · 在此之后它正是**刚被复制进 APK 的那份字节**（build-apk-engine.mjs 的 copyFileSync，
@@ -688,7 +688,7 @@ if ($ExportSnapshots) {
         #
         # 现在：没有 APK 就没有可校验的对象，直接判红；只有校验通过才写发布目录。
         # 这样「发布目录里存在 snapshot-<abi>.tar.xz」就等价于「它已被校验与 APK 内嵌一致」。
-        $apkOut = Join-Path $Out ("dsh-mobile-apk-v" + $GradleVer + $Suffix + "-" + $abi + ".apk")
+        $apkOut = Join-Path $Out ("dsh-mobile-apk-v" + $ver + "-" + $abi + ".apk")
         if (-not (Test-Path $apkOut)) { Deny-Abi $abi "缺 APK $apkOut —— 无校验对象，拒绝导出未校验的快照资产（#1080）"; continue }
         & (Join-Path $PSScriptRoot "check-snapshot-asset.ps1") -ApkPath $apkOut -SnapshotPath $snapIn
         if ($LASTEXITCODE -ne 0) { Deny-Abi $abi "快照资产与 APK 内嵌不一致（拒绝发布组装）"; continue }

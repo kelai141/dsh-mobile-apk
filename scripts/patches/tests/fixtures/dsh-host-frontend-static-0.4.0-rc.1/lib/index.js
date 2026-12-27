@@ -1,0 +1,122 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
+import z from "@deepseek-ai/schemastery";
+//#region lib/types/index.js
+/**
+* Serves public assets with conditional caching. Render the index for the admitted Peer without caching
+* it. HTTP requests require browser authentication and in-process callers supply the Peer.
+* @see [What the server enforces](../README.md#what-the-server-enforces)
+* @module @deepseek-ai/dsh-host-frontend-static
+*/
+/** Stable Cordis plugin name. */
+const name = "frontend-static";
+/** Services required before the authenticated fallback seat can be claimed. */
+const inject = ["webServer", "connection"];
+const Config = z.object({ distIndex: z.string().required() });
+const HTML_MIME = "text/html; charset=utf-8";
+const MIME = {
+	".html": HTML_MIME,
+	".js": "text/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".png": "image/png",
+	".svg": "image/svg+xml",
+	".json": "application/json",
+	".map": "application/json",
+	".webmanifest": "application/manifest+json",
+	".gz": "application/gzip"
+};
+const STATIC_MISS_CODES = new Set([
+	"ENOENT",
+	"EISDIR",
+	"ENOTDIR"
+]);
+/** A Response body that is `bytes` itself, without the copy a buffer body gets. */
+function bytesBody(bytes) {
+	return new ReadableStream({ start(controller) {
+		controller.enqueue(bytes);
+		controller.close();
+	} });
+}
+/**
+* Answer one GET or HEAD dist request; the webserver answers any other method
+* with 405 before a resource runs. A malformed percent-escape or a filesystem
+* failure other than a missing or non-file target rejects.
+* @param request - the request; only its method and URL path are read.
+* @param distRoot - absolute dist root directory (resolved by the caller).
+* @param distIndex - absolute path of index.html inside distRoot.
+* @param renderIndex - present for index requests to turn the raw index.html
+* into the served document; omitted for ordinary static files.
+* @returns the dist response; a HEAD response carries the GET status and
+* headers without a body. A file other than the index carries
+* `cache-control: no-cache` and a weak ETag from a SHA-1 of its bytes, and a
+* request whose `If-None-Match` equals that ETag receives an empty 304.
+*/
+async function serveStatic(request, distRoot, distIndex, renderIndex) {
+	const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))));
+	if (target !== distRoot && !target.startsWith(distRoot + sep)) return new Response(null, { status: 403 });
+	let body;
+	let headers;
+	try {
+		if (renderIndex !== void 0) {
+			const html = await readFile(distIndex, "utf8");
+			request.signal.throwIfAborted();
+			body = renderIndex(html);
+			headers = { "content-type": HTML_MIME };
+		} else {
+			body = await readFile(target);
+			const cache = {
+				"cache-control": "no-cache",
+				etag: `W/"${createHash("sha1").update(body).digest("base64url")}"`
+			};
+			if (request.headers.get("if-none-match") === cache.etag) return new Response(null, {
+				status: 304,
+				headers: cache
+			});
+			headers = {
+				"content-type": MIME[extname(target)] ?? "application/octet-stream",
+				...cache
+			};
+		}
+	} catch (error) {
+		if (!STATIC_MISS_CODES.has(error.code)) throw error;
+		return new Response(null, { status: 404 });
+	}
+	if (request.method === "HEAD") return new Response(null, {
+		status: 200,
+		headers
+	});
+	return new Response(typeof body === "string" ? body : bytesBody(body), {
+		status: 200,
+		headers
+	});
+}
+/**
+* Claim the webserver fallback seat with a resource serving the dist.
+* @param ctx - plugin context carrying the webServer and connection services.
+* @param config - validated {@link Config}.
+*/
+function apply(ctx, config) {
+	const distIndex = config.distIndex;
+	const distRoot = dirname(distIndex);
+	ctx.effect(() => ctx.webServer.registerFallback({
+		auth: (request) => {
+			const target = resolve(normalize(join(distRoot, decodeURIComponent(request.url.pathname))));
+			return target === distRoot || target === distIndex ? "required" : "anonymous";
+		},
+		resource: (request, peer) => {
+			request.signal.throwIfAborted();
+			const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))));
+			if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex);
+			const pagePeer = peer;
+			const render = (html) => {
+				request.signal.throwIfAborted();
+				pagePeer.signal.throwIfAborted();
+				return ctx.webServer.renderIndex(html, pagePeer).replace(/<head(?:\s[^>]*)?>/i, (open) => `${open}<base href="./">`);
+			};
+			return serveStatic(request, distRoot, distIndex, render);
+		}
+	}), "frontend-static: fallback seat");
+}
+//#endregion
+export { Config, apply, inject, name };

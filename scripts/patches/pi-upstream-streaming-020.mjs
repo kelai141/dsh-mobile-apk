@@ -16,6 +16,10 @@ const patches = new Map([
       'dist/api/openai-responses-shared.js', 'dist/api/pi-messages.js',
     ],
   }],
+  ['1.11.0', {
+    sha256: 'ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da',
+    files: ['dist/api/openai-completions.js'],
+  }],
   ['1.9.0', {
     sha256: 'ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da',
     files: ['dist/api/openai-completions.js'],

@@ -2,7 +2,7 @@
 
 > 职责：设备端完整覆盖资产与构建期补丁登记。活动构建期清单由 `scripts/patches/registry.json` 生成；运行 `node scripts/check-maintenance-docs.mjs --write` 更新，省略 `--write` 检查。§2 的尺寸/hash 按各行实测日期登记（夹具复算 + 现产物对账）；历史重出章节里的数字是当时批次记录；当前产物同源性与验收状态见对应版本阶段交接和最终产物证据。
 >
-> 默认引擎采用官方预发布版本 `dsh-v0.3.0-rc.2`，提交 `3c8592f5417a5cb74e52832ac656260f3a3b58ee`。构建输入见 `scripts/contract.json` 和 `scripts/snapshot-config/engine-overlay.json`。
+> 默认引擎采用官方预发布版本 `dsh-v0.4.0-rc.1`，提交 `a27af8b2726eccfcbdbffc1c79b5100248bb81bc`。构建输入见 `scripts/contract.json` 和 `scripts/snapshot-config/engine-overlay.json`。
 
 ## 1. 机制（EngineManager.kt）
 
@@ -16,13 +16,13 @@
 
 ## 2. 文件逐项登记
 
-下表为 RC2 工厂输入。目标根为快照内的 `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai`。构建时按目标 ABI 对每个快照逐字节复检，旧版重锚记录保留在后文。
+下表为 0.4.0-rc.1 的目标资产，尺寸和摘要来自对 npm 原始文件按 registry 顺序施加全部引擎补丁后的结果。集成时须同步出厂资产，再与最终快照核对。目标根为快照内的 `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai`。构建时按目标 ABI 对每个快照逐字节复检，旧版重锚记录保留在后文。
 
 | asset 文件（字节） | 目标快照路径（注册行） | 状态 | 作用 / 来源线索 |
 |---|---|---|---|
-| attachment-local-index.js（**52,676**，SHA-256 `6e4ed898e2c5501aa0fa2ee8197c3fa3023341974777d87a7f2c4191756b36a5`，`0.3.0-rc.2`） | dsh-attachment-local/lib/index.js（applyRuntimePatches） | 生效 | F2持久化保护继续保留；P1取消请求原字节透传，E1增加主动访问时间及手动清理兼容声明。与构建期快照逐字节同源，避免启动时回退旧实现。本地归一化默认像素预算2048²、最长边8192，与请求预览长边1600是两层不同策略。验证记录见 `docs/contrib/kelai141/2026-11-01-image-preview-and-manual-reclaim.md` |
-| session-persistence-jsonl-index.js（**160,542**，SHA-256 `129371b53a606568826da81e901a119f92414c27959bf912389202b8e83ce5f7`，`0.3.0-rc.2`） | dsh-session-persistence-jsonl/lib/index.js（applyRuntimePatches） | 生效 | 0.13.7 重出 + 0.13.8-b 追加 F5/F7（与构建期同源）+ 0.14.2 随引擎 0.1.7-rc.1 换代重建（§7.4）：两处 link(2) 站点带 EACCES/EPERM/ENOTSUP → rename 回退，发布独占语义由模块级 `dshMobileClaimExclusive/ReleaseClaim` 恢复（O_EXCL 占位 + 失败回收）。**0.14.0 review C1 实锤**：v0.14.0-preview 资产曾是「内联占位 + helper 占位」双占位坏版本（恒 EEXIST 恒 false，旧会话迁移永久失败并留 0 字节毒文件）——修复 = F7 补丁增加 v1→v2 收敛分支 + 本资产从快照重出 + 门禁升级为逐字节比对。行为回归 `scripts/patches/tests/{spj-migration-link-f5,publish-exclusive-reclaim}.test.mjs`（后者支持 `--asset` 直测资产本体） Discovery excludes timestamped delete bins and same-project tombstones whose original path matches the decoded header. Direct reads still validate the full identity. See `scripts/patches/tests/session-delete-staging.test.mjs`. |
-| fs-local-index.js（**22,205**，SHA-256 `ce5673416dd02aa9ee6189750c3b19c02511ae6ebcb718faf14b0fede4bd274f`，`0.3.0-rc.2`） | dsh-fs-local/lib/index.js（applyRuntimePatches） | 生效 | **0.14.1 重新入册**（apk issue #246）：`writeFileAtomic` 的 `createIfAbsent` 发布站点是全包唯一的 `link(2)` 调用，且该分支失败即抛、无任何回退 → Android 应用域恒拒 hardlink ⇒ 真机上 `write` 工具建不了任何新文件（覆盖已存在文件走 `rename`，正常）。与构建期 `fs-local-link-F8` 逐字节同源。**本资产是 0.13.3 退役资产的重新入册**——当年退役理由「上游 0.1.2-rc.1 已原生覆盖 rename 回退」对 `createIfAbsent` 站点不成立（0.1.5-rc.1 实测：全文仅此一处 `link` 调用，`EACCES`/`EPERM`/`ENOTSUP` 无任何处理）。补丁判定走内容指纹而非内嵌标记。行为回归 `scripts/patches/tests/fs-local-link-f8.test.mjs`（支持 `--asset` 直测资产本体） | **0.14.2 追加 `fs-local-digest-guard-B`**（版本守卫摘要 CAS 兜底）：资产必须同时含 F8+B 两个 marker，否则引擎启动时会把 B 覆盖回「只有 F8」的旧字节 ⇒ 真机上 B 等于没修（实测踩到：旧资产 43,405 B 与当时快照逐字节一致，门禁因快照陈旧而不响）。重建方式 = 取出厂态 fixture 按 registry 顺序施加该文件全部 engine 补丁（0.14.2 批产物 47,793 B；当前实现产出 47,826 B），**禁止手改**；门禁见 §7.5 |
+| attachment-local-index.js（**52,718**，SHA-256 `4961c13f421ff89d2dc6920177d5fa7add766f2bfc047adf0e0c1d5e5d871bdd`，`0.4.0-rc.1`） | dsh-attachment-local/lib/index.js（applyRuntimePatches） | 生效 | F2持久化保护继续保留；P1取消请求原字节透传，E1增加主动访问时间及手动清理兼容声明。与构建期快照逐字节同源，避免启动时回退旧实现。本地归一化默认像素预算2048²、最长边8192，与请求预览长边1600是两层不同策略。验证记录见 `docs/contrib/kelai141/2026-11-01-image-preview-and-manual-reclaim.md` |
+| session-persistence-jsonl-index.js（**169,334**，SHA-256 `d6f22eb6b92433b07dc7f77f849e11a5957e1b559e648cc811ab4d46c707652b`，`0.4.0-rc.1`） | dsh-session-persistence-jsonl/lib/index.js（applyRuntimePatches） | 生效 | 0.13.7 重出 + 0.13.8-b 追加 F5/F7（与构建期同源）+ 0.14.2 随引擎 0.1.7-rc.1 换代重建（§7.4）：两处 link(2) 站点带 EACCES/EPERM/ENOTSUP → rename 回退，发布独占语义由模块级 `dshMobileClaimExclusive/ReleaseClaim` 恢复（O_EXCL 占位 + 失败回收）。**0.14.0 review C1 实锤**：v0.14.0-preview 资产曾是「内联占位 + helper 占位」双占位坏版本（恒 EEXIST 恒 false，旧会话迁移永久失败并留 0 字节毒文件）——修复 = F7 补丁增加 v1→v2 收敛分支 + 本资产从快照重出 + 门禁升级为逐字节比对。行为回归 `scripts/patches/tests/{spj-migration-link-f5,publish-exclusive-reclaim}.test.mjs`（后者支持 `--asset` 直测资产本体） Discovery excludes timestamped delete bins and same-project tombstones whose original path matches the decoded header. Direct reads still validate the full identity. See `scripts/patches/tests/session-delete-staging.test.mjs`. |
+| fs-local-index.js（**22,205**，SHA-256 `ce5673416dd02aa9ee6189750c3b19c02511ae6ebcb718faf14b0fede4bd274f`，`0.4.0-rc.1`） | dsh-fs-local/lib/index.js（applyRuntimePatches） | 生效 | **0.14.1 重新入册**（apk issue #246）：`writeFileAtomic` 的 `createIfAbsent` 发布站点是全包唯一的 `link(2)` 调用，且该分支失败即抛、无任何回退 → Android 应用域恒拒 hardlink ⇒ 真机上 `write` 工具建不了任何新文件（覆盖已存在文件走 `rename`，正常）。与构建期 `fs-local-link-F8` 逐字节同源。**本资产是 0.13.3 退役资产的重新入册**——当年退役理由「上游 0.1.2-rc.1 已原生覆盖 rename 回退」对 `createIfAbsent` 站点不成立（0.1.5-rc.1 实测：全文仅此一处 `link` 调用，`EACCES`/`EPERM`/`ENOTSUP` 无任何处理）。补丁判定走内容指纹而非内嵌标记。行为回归 `scripts/patches/tests/fs-local-link-f8.test.mjs`（支持 `--asset` 直测资产本体） | **0.14.2 追加 `fs-local-digest-guard-B`**（版本守卫摘要 CAS 兜底）：资产必须同时含 F8+B 两个 marker，否则引擎启动时会把 B 覆盖回「只有 F8」的旧字节 ⇒ 真机上 B 等于没修（实测踩到：旧资产 43,405 B 与当时快照逐字节一致，门禁因快照陈旧而不响）。重建方式 = 取出厂态 fixture 按 registry 顺序施加该文件全部 engine 补丁（0.14.2 批产物 47,793 B，后续批次为 47,826 B），**禁止手改**；门禁见 §7.5 |
 
 已退役资产（不在 `assets/patched/`，`applyAssetPatch` 注册行同步移除，勿再引用）：`primitives-index.js`、`fs-local-index.js`（0.13.3 批退役，d377abc——link(2) 回退族改由构建期补丁承担；**0.14.1 已重新入册，见 §2 的 fs-local-index.js 行与 §7.1 的 `fs-local-link-F8`**——退役时该回退并未真正落到构建期补丁，`createIfAbsent` 站点成了覆盖空洞）；`web-frontend-index.html`（0.13.7fx-1 退役，§8）；`llm-deepseek-index.js`（rc.2 起遗留死资产，随重出批删除）。
 
@@ -117,8 +117,8 @@
 | `external-draft-conversation-seam-J1` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `arkweb-resource-protocol-H1` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-resources/lib/client.js` |
 | `reference-drill-F6` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-reference/lib/client.js` |
-| `terminal-inspector-android-D1` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-B2zsQ1Dz.js` |
-| `pi-upstream-streaming-020` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/bedrock-converse-stream.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/mistral-conversations.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/pi-messages.js` |
+| `terminal-inspector-android-D1` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-subprocess-local/lib/runner-launch-2f_K_dxk.js` |
+| `pi-upstream-streaming-020` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js` |
 | `sealed-reasoning-1304` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/models.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/transform-messages.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `mimo-thinking-toggle-056` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-llm-pi-ai/lib/index.js`<br>`usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js` |
 | `pi-toolcall-G2` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js` |
@@ -140,10 +140,12 @@
 | `chat-tail-metrics` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `streaming-markdown-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/client.js` |
 | `chat-navigation-reuse` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
+| `chat-flow-window` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `history-page-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js` |
-| `draft-persistence` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-DhwETCdw.js` |
+| `draft-persistence` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js` |
 | `draft-persistence-lifecycle` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `conversation-input-dock` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
+| `conversation-partial-stop` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `session-delete-staging` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js` |
 | `incoming-workspace-delete-host` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/index.js` |
 | `incoming-workspace-delete-menu` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js` |
@@ -161,23 +163,44 @@
 
 S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectInstallationScopePackages` 与 `dependencyClosure` 各自创建上下文，并把同一对象传给本次扫描的 `realModuleDirectory` / `packageDirFromAnchor` 调用。源码中不保留模块级缓存，因此下一轮扫描和并发扫描都不继承旧结果；非扫描路径仍直接 realpath，符号链接仍走完整 realpath。回归断言同时检查无模块级变量、两个入口各有局部上下文，以及两处调用各出现两次。[生命周期说明与实现](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L21-L24>)、[入口上下文](<scripts/patches/data/appboot-scope-fastpath-S1.mjs#L90-L116>)、[回归](<scripts/patches/tests/appboot-scope-fastpath-s1.test.mjs#L65-L79>)。
 
+### 6.3 引擎 0.4.0-rc.1 的补丁与验证
+
+当前夹具取自 45 个 npm 发布包中的 104 份未修改文件。保存 tarball、文件、登记表和 overlay 的 SHA-256，并在 `manifest.json` 中标明来源。旧版夹具留作历史对照。运行 `node scripts/probe-engine-anchors.mjs --fixtures` 会重新采集并按登记顺序实际施加引擎补丁。`--capture-only` 只采集，不能用作施加成功的证据。
+
+- G3 启动隔离读取 `dsh-base` 和 `dsh-web-app` 的 `cordis.patch.yml`。两份清单都以伴随夹具提供，使探针能验证真实装配成员。缺失装配信息时保留原有保守判定。
+- 终端检查器和草稿存储分别在 `dsh-subprocess-local/lib/runner-launch-*.js`、`dsh-web-frontend/dist/assets/index-*.js` 中。探针、夹具门禁和实际施加共用 `resolveEnginePatchTarget`。限定包、目录、文件前缀和内容锚点，必须唯一命中。本次产物为 `runner-launch-2f_K_dxk.js` 和 `index-BhM5BQUM.js`。
+- PI 依据上游 `patches/@earendil-works__pi-ai@1.11.0.patch`，只修改 `openai-completions.js`。其余五个 provider 作为伴随夹具核验原有增量解析。先施加官方补丁，再处理推理信封和 G2。用 `tests/reasoning-envelope-1304.integration.mjs` 的本机 HTTP/SSE 服务核对流式工具参数、Gemini 签名及持久化回放。对已施加全套补丁的隔离安装设置 `DSH_REASONING_PREPARED=1`、`DSH_REASONING_RUNTIME`（pi-ai 包目录）和 `DSH_REASONING_ADAPTER`（dsh-llm-pi-ai 的 lib/index.js）可再验缺少 index 和 id 的续块。
+- 来件工作区使用默认环境的主目录。首次列表、增量投影、串行删除时都通过环境注册表读取，删除时重新判断规范路径。会话扫描保留上游对 `.dsh-mkdir-` 临时目录的过滤，同时排除旧版删除暂存目录。历史分页使用本版本实际的 `MESSAGE_TYPES` 绑定，避免只在触发长会话分页时才暴露未定义变量。
+- PTC 的源码入口为 `src/worker.ts`，产物入口仍在 `lib/index.js`。两条路径均核验 ProgramWorker、启动参数和隔离策略，缺少关键锚点就停止。附件持久化在硬链接受限时只移动暂存文件，别名改写只读元数据，保留原始对象。目录同步遇到普通存储错误仍须失败。
+- 客户端组合验证先执行全部引擎补丁，再跑 Chrome 83 语法降级并复扫。实际浏览器启动测试要使用宿主兼容插件，分别检查匿名请求、授权入口、模块加载和横竖窗口的工作区。桌面浏览器结果不能代替 Android WebView 与用户操作验收。
+
 ### Android 引用浮条的快照校验
 
-`android-quote-placement` 的 `requiredMarkers` 核对完整的 `nativeFlippedBelow` 条件。补丁写入时沿用 Chrome 83 语法降级后的空格格式，使原始文件和降级后的 `dsh-client-ui-chat/lib/client.js` 都能逐字核验。改动此条件时同时检查降级后的真实产物，并验证只按聊天区剩余空间判断的旧实现仍会被拒绝。
+`android-quote-placement` 保留上游选择方向和非 Android 定位逻辑。#2145 的选区操作由 `dsh-message-quotes` 创建，位置由 `dsh-client-ui-chat` 计算。流式 Markdown 组件必须保留 `textInteractionSource` 与完成态传递，跨消息选择继续交给上游处理。Android 将长按移交系统时可能只发出 `contextmenu` 和 `pointercancel`。仅在同一触摸选区接续上游的 `updateSelection`，保留已认领的菜单、键盘和其他平台的取消行为。`requiredMarkers` 核对完整的 `nativeFlippedBelow` 和 `androidSelectionHandoff` 条件。补丁写入时沿用 Chrome 83 语法降级后的空格格式，使原始文件和降级后的 `dsh-client-ui-chat/lib/client.js` 都能逐字核验。改动此条件时同时检查降级后的真实产物，并验证只按聊天区剩余空间判断的旧实现仍会被拒绝。
 
-### RC2 长会话的计算与交付边界
+### 长会话的计算与交付边界
 
 | 位置 | 可省略的工作 | 一致性条件 |
 |---|---|---|
+| 长轮次 `conversation-partial-stop` | 当历史窗口已满且只剩同一未结束轮次的片段时，从已加载步骤识别轮次 ID | 保留运行状态、交互等待、子会话、移除状态和停止范围检查。起点重新载入后由正常状态判断 |
 | 输入区 `conversation-input-dock` | 把输入订阅下放到实际使用者，输入不再使会话父级和宽度计算跟着执行 | 原有渲染槽仍收到每次更新。会话切换继续走上游的订阅清理 |
 | 流式正文 `streaming-markdown-budget` | 以同一渲染器最近收到的文本判断连续追加。活跃尾部达到 2,048 个 UTF-16 单元时最小间隔 64 ms，8,192 起 120 ms | 待显示的尾部被改写、回退时立即更新，回到已渲染文本时取消等待。短消息、未闭合代码块保持原路径。标签变化和结束态立即处理，卸载取消定时器。连续追加不延后首次确定的期限 |
 | 轮次导航 `chat-navigation-reuse` | 轮次顺序不变时只重算受影响的预览，包括移动前后和删除的轮次 | 顺序变更走完整重建。真实预览变化仍会复制有序索引 |
+| 聊天正文 `chat-flow-window` | 内置 `ChatFlow` 只为可见轮次和最近使用的轮次挂载正文。正文追加且分组未变时复用索引 | 保留完整的会话数据、分组、渲染槽参数和导航索引。滚动接近占位区时按原顺序恢复整轮。选区、焦点、展开中的控件和分页交界可临时超出预算 |
 | 历史读取 `history-page-budget` | 只对带 turnWindow 的分页请求增加 1,024 条记录、512 KiB 的软上限，缩小首屏传输和投影 | 截至 `throughSeq` 的首屏保留上游窗口内进行中轮次的 `turn/start`，使客户端能识别并停止该轮。已结束、向前翻页或没有起始标记时沿用原分组切分。进行中的轮次和不可拆的工具、事件引用组可超限 |
 | 草稿 `draft-persistence` | 只合并前台、非空、仅草稿变化的同步存储，第一笔起 200 ms 内按最新值写入 | 清空、发送、切换和页面生命周期边界主动提交。删除持久化记录时立即取消待写并释放当前写入者。普通卸载保留同一存储的重挂能力。支持 `FinalizationRegistry` 时，废弃写入者被回收后按身份清理索引，不影响同名新实例。系统强行终止进程时仍可能损失尚未提交的编辑 |
 
-六个补丁共用 RC2 的真实发布夹具，草稿的存储和生命周期入口是一对。多条补丁作用于同一个文件时，`check-engine-overlay.mjs` 对每条补丁的标记取并集，精确验证器独立执行。仅保留输入区标记且缺少草稿生命周期标记的会话文件会被拒绝。回退时同步移除对应实现登记、测试、夹具记录和生成的活动清单并重建快照。无需修改用户数据格式。升级上游时先运行 `node scripts/probe-engine-anchors.mjs` 和 `node --test --test-concurrency=1 "scripts/patches/tests/*.test.mjs"`，再用实际快照核对补丁命中。
+七个补丁共用 0.4.0-rc.1 的真实发布夹具，草稿的存储和生命周期入口是一对。多条补丁作用于同一个文件时，`check-engine-overlay.mjs` 对每条补丁的标记取并集，精确验证器独立执行。仅保留输入区标记且缺少草稿生命周期标记的会话文件会被拒绝。回退时同步移除对应实现登记、测试、夹具记录和生成的活动清单并重建快照。无需修改用户数据格式。升级上游时先运行 `node scripts/probe-engine-anchors.mjs` 和 `node --test --test-concurrency=1 "scripts/patches/tests/*.test.mjs"`，再用实际快照核对补丁命中。
 
 `streaming-markdown-budget.test.mjs` 以发布版解析器和可控时钟检查 256 次、每次 64 字符的追加，要求流式稳定后及完成态语法树与原实现一致，累计解析量低于原来的四分之一。只统计解析器输入，设备帧率和真实会话延迟须另外测量。
+
+#### 长会话正文的挂载与回读
+
+上游按页读取历史，导航条已有独立的可视窗口，正文却会持续挂载每个已加载的分组。补丁只改变内置正文的挂载范围。10 轮以内沿用原列表。更长的会话首开保留末尾 4 轮，再按视口补齐。通常保留最近使用的 10 轮，含尾部。未结束的轮次、非连续分组、会话级行、选区覆盖的行和当前交互所需的行优先保留。一次选择很多轮或单轮很长时，节点数量仍可增加。
+
+尚未挂载的连续区间共用占位元素，初值每轮 480 CSS 像素。移出视口时记录实际高度与顶部间距。滚动时按需恢复原有行，并按可见锚点的剩余位移校正滚动位置。单帧位移超过一个可读视口时，先挂载覆盖面积最大的轮次，下一帧按最新位置补齐边缘。选区内、接近历史顶部和普通速度滚动时一次补齐。已加载的远端目标先挂载再交给原导航逻辑。向前翻页和等待加载的跳转在提交新列表时保留交界行与目标。回底、跟随、折叠及持久化继续由上游处理。浏览器页内查找和无障碍树只覆盖当前挂载的正文，离屏轮次可通过滚动或轮次导航进入。
+
+运行 `node --test scripts/patches/tests/chat-flow-window.test.mjs` 检查真实发布文件的锚点、组合施加和挂载行为。浏览器和 WebView 另验连续向前翻页、手动加载时原行位置、跨轮选择后滚动、跳到已加载及待加载轮次、转屏和回底。以会话事件源核对全部消息的顺序和内容，分别记录已加载与已挂载轮数。性能判据见 [长会话基准](../adapt/long-chat-benchmark.md)。
 
 ## 7. 0.13.7 重出（引擎 0.1.5-rc.1，2026-09-10）
 

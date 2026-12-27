@@ -175,11 +175,11 @@ class NativeControlDispatcherTest {
         val platform = CuaPlatform(api)
         val status = platform.status(true, "7", scope, a11y, shell)
         val real = scope != ScreenScope.VIRTUAL_ONLY && (a11y || api >= 30 && shell)
-        val virtual = scope != ScreenScope.REAL_ONLY && api >= 30 && (a11y || shell)
+        val virtual = scope != ScreenScope.REAL_ONLY && api >= 30 && shell
         assertEquals(label, real || virtual, status.response().getBoolean("connectorReady"))
         assertEquals(label, real, status.allows("real"))
         assertEquals(label, virtual, status.allows("virtual-1"))
-        assertEquals(label, if (api < 30 && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope, status.scope)
+        assertEquals(label, if ((api < 30 || !shell) && scope == ScreenScope.ALL) ScreenScope.REAL_ONLY else scope, status.scope)
         assertFalse(label, status.allows("virtual-2"))
         val f = Fixture()
         var created = false
@@ -305,9 +305,10 @@ class NativeControlDispatcherTest {
     assertTrue(windows.contains("window.id == expectedWindowId"))
   }
 
-  @Test fun managedMixedReaderDoesNotAdvertiseA11yCaptureWithoutItsOwnTree() {
-    assertEquals(emptyList<String>(), a11yOperations(true,true,true,false,false))
-    assertEquals(listOf("screenshot","readRegion","snapshot","click","longClick","scroll","setText","nodeText"),
+  @Test fun managedMixedReaderKeepsVerifiedA11yCaptureWithoutATree() {
+    val visual = listOf("click","longClick","scroll","swipe","screenshot","readRegion")
+    assertEquals(visual, a11yOperations(true,true,true,false,false))
+    assertEquals(visual + listOf("snapshot","setText","nodeText"),
       a11yOperations(true,true,true,false,true))
     // Legacy adapters retain standalone screenshot support.
     assertTrue("screenshot" in a11yOperations(false,false,true,false,false))

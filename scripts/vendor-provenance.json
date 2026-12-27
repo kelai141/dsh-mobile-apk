@@ -9,8 +9,8 @@
           "bytes": 1071
         },
         "PATCHES.md": {
-          "sha256": "ebd383be3a15f69961e449f36ea62179986f03c8c753d5fd232c592d35568677",
-          "bytes": 8531
+          "sha256": "1558ecffcc38193cfba2f2d33766dfd2f611e5fdd66f58072e39adc837c598a8",
+          "bytes": 8509
         },
         "README.md": {
           "sha256": "c3f35f75f83be22788c11791b2fa26335cb3b333f2c892f701e2e50e103f2c8c",
@@ -33,7 +33,7 @@
           "bytes": 13006
         },
         "package.json": {
-          "sha256": "915009a4f67afa24e983a6964454afa4a154f655304b430effa0ebd743ab1622",
+          "sha256": "7bad3a118132134ec26bf2849b57c3034ca08dd3b5f2aa99f2b2572da66d7a06",
           "bytes": 1730
         },
         "skills/dsh-plugin-store/SKILL.md": {
@@ -313,7 +313,7 @@
           "bytes": 10025
         },
         "package.json": {
-          "sha256": "bba7b1284ef9da53e3fc781d86c77b0e83529d22680fd4e3f17a7a3868eda5d5",
+          "sha256": "bf12d90bc4a210ce080fd366617146dd577643890e9080ceb339fcc39698bca6",
           "bytes": 1553
         },
         "test/catalog-refresh-defer.test.mjs": {
@@ -605,7 +605,7 @@
       "bytes": 10025
     },
     "package.json": {
-      "sha256": "bba7b1284ef9da53e3fc781d86c77b0e83529d22680fd4e3f17a7a3868eda5d5",
+      "sha256": "bf12d90bc4a210ce080fd366617146dd577643890e9080ceb339fcc39698bca6",
       "bytes": 1553
     },
     "test/catalog-refresh-defer.test.mjs": {

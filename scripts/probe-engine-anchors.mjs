@@ -20,6 +20,7 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { resolveEnginePatchTarget } from './patches/resolve-engine-patch-target.mjs'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { spawnSync } from 'node:child_process'
@@ -37,7 +38,7 @@ if (badFlag.length) {
 }
 const onlyIdx = args.indexOf('--only')
 const only = onlyIdx >= 0 ? (args[onlyIdx + 1] ?? '').split(',').map((s) => s.trim()).filter(Boolean) : null
-if (onlyIdx >= 0 && !args[onlyIdx + 1]) { console.error('--only 需要逗号分隔的补丁 id'); process.exit(2) }
+if (only && (!only.length || args[onlyIdx + 1].startsWith('--'))) { console.error('--only 需要逗号分隔的补丁 id'); process.exit(2) }
 const value = flag => {
   const index = args.indexOf(flag)
   if (index < 0) return null
@@ -167,14 +168,17 @@ const enginePatches = registry.patches.filter((p) => (p.scope ?? 'vendor') === '
  * 它的 check 只能 ENOENT，于是依赖补丁被报成「前提补丁未打 / check 抛错」，而这跟锚点漂移毫无关系。
  * 实锤（0.2.2-rc.3 追版）：sealed-reasoning-1304 requires pi-upstream-streaming-020，而后者有 6 个
  * additionalTargets；只选 sealed 时探针根里根本没有那 6 个文件。
- * 闭包只用于**物化**（写进探针根），施加仍严格按 --only：前提补丁的 marker 若不在这批 --only 里，
- * apply-patches 会如实报「前提补丁未打」，那是真实结论，不是这里要掩盖的东西。 */
+ * 物化、伴随夹具和实际施加共用同一闭包，施加顺序遵从 registry。 */
 function withRequiredClosure(selectedIds) {
   if (!selectedIds) return null
   const byId = new Map(enginePatches.map((p) => [p.id, p]))
   const out = new Set()
   const visit = (id) => {
-    if (out.has(id) || !byId.has(id)) return
+    if (out.has(id)) return
+    if (!byId.has(id)) {
+      console.error('未知引擎补丁或前置依赖: ' + id)
+      process.exit(2)
+    }
     out.add(id)
     for (const dep of byId.get(id).requires ?? []) visit(dep)
   }
@@ -210,24 +214,29 @@ function materialize(target, patchId) {
     materialized.set(key, rec)
   }
 }
-/** D1's bundled chunk hash is build output, not source metadata. Discover exactly one real chunk. */
+/** Match the same unique owner as the stage runner, including Vite's hashed entry. */
 function patchTargets(patch) {
-  if (patch.id !== 'terminal-inspector-android-D1') return [patch.target, ...(patch.additionalTargets ?? [])]
+  if (!patch.targetDiscovery) return [patch.target, ...(patch.additionalTargets ?? [])]
   const owner = ownerOf(patch.target.slice(NM_PREFIX.length))
-  if (!owner || owner.own.name !== '@deepseek-ai/dsh-subprocess-local') throw new Error('D1 package ownership drift')
-  const cacheFile = join(CACHE, tgzName(owner.own.name, owner.own.version))
-  const archive = readTgz(cacheFile, owner.own)
-  const anchor = 'function createProcessInspector(platform = process.platform, arch = process.arch, internals = DEFAULT_INTERNALS) {'
-  const candidates = [...archive.files].filter(([inner, bytes]) => /^lib\/runner-launch-[^/]+\.js$/.test(inner)
-    && bytes.toString('utf8').includes(anchor)
-    && bytes.toString('utf8').includes('terminal inspection is unsupported on platform'))
-  if (candidates.length !== 1) throw new Error('D1 exact chunk discovery requires one inspector, found ' + candidates.length)
-  const target = NM_PREFIX + owner.dir + '/' + candidates[0][0]
+  const expected = {
+    'terminal-inspector-android-D1': '@deepseek-ai/dsh-subprocess-local',
+    'draft-persistence': '@deepseek-ai/dsh-web-frontend',
+  }[patch.id]
+  if (!owner || owner.own.name !== expected) throw new Error('chunk package ownership drift: ' + patch.id)
+  const archive = readTgz(join(CACHE, tgzName(owner.own.name, owner.own.version)), owner.own)
+  const prefix = NM_PREFIX + owner.dir + '/'
+  const entries = [...archive.files].filter(([inner]) => inner.endsWith('.js'))
+    .map(([inner, bytes]) => [prefix + inner, bytes.toString('utf8')])
+  const target = resolveEnginePatchTarget(patch, entries)
+  if (patch.id === 'terminal-inspector-android-D1') {
+    const anchor = 'function createProcessInspector(platform = process.platform, arch = process.arch, internals = DEFAULT_INTERNALS) {'
+    if (!archive.files.get(target.slice(prefix.length)).toString('utf8').includes(anchor)) throw new Error('D1 inspector signature drift')
+  }
   discoveredTargets[patch.id] = [target]
   return [target, ...(patch.additionalTargets ?? [])]
 }
 for (const p of [...targets, ...retiredTargets]) {
-  // targets 已按 --only 的 requires 闭包过滤过；退役条目仍只在被显式点名时物化。
+  // 退役补丁仅在完整采集时保留其上游行为回归夹具。
   if (only && !onlyClosure.has(p.id)) continue
   try {
     for (const target of patchTargets(p)) materialize(target, p.id)
@@ -244,13 +253,15 @@ for (const p of [...targets, ...retiredTargets]) {
  * 归属解析、tgz 缓存与哈希校验，因此不会引入第二套口径。 */
 const companions = Array.isArray(registry.fixtureCompanions) ? registry.fixtureCompanions : []
 for (const c of companions) {
-  if (only && !(c.patchIds ?? []).some((id) => only.includes(id))) continue
+  if (only && !(c.patchIds ?? []).some((id) => onlyClosure.has(id))) continue
   try {
     if (typeof c.package !== 'string' || !c.package.startsWith('@')) throw new Error('fixtureCompanions.package 必须是包名')
     const files = Array.isArray(c.files) && c.files.length ? c.files : ['lib/index.js', 'package.json']
     const own = owners.get('node_modules/' + c.package)
     if (!own) throw new Error('fixtureCompanions 的包不在本次 overlay 里: ' + c.package)
-    for (const inner of files) materialize(NM_PREFIX + 'node_modules/' + c.package + '/' + inner, (c.patchIds ?? [])[0] ?? 'fixture-companion')
+    for (const inner of files) {
+      for (const id of c.patchIds) materialize(NM_PREFIX + 'node_modules/' + c.package + '/' + inner, id)
+    }
   } catch (error) { problems.push('fixtureCompanions ' + (c.package ?? '?') + ': ' + error.message) }
 }
 

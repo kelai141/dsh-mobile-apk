@@ -18,17 +18,16 @@ on:
       cua93_expected_sha: {type: string, default: ''}
       cua92_expected_sha: {type: string, default: ''}
       cua91_expected_sha: {type: string, default: ''}
+      preview_3: {type: boolean, default: false}
+      approved_preview3_no_tests: {type: boolean, default: false}
       node_candidate: {type: boolean, default: false}
-      harness_rc1: {type: boolean, default: false}
       source_audit: {type: boolean, default: false}
       android_cua_screen: {type: string, default: ''}
       android_cua_timings: {type: boolean, default: false}
       abi: {type: string, required: true}
       suffix: {type: string, required: true}
       version_code: {type: string, required: true}
-      harness_rc2: {type: boolean, required: true}
-      harness_rc4: {type: boolean, default: false}
-      harness_rc5: {type: boolean, default: false}
+      harness_040rc1: {type: boolean, required: true}
   workflow_dispatch:
     inputs:
       abi:
@@ -48,24 +47,12 @@ on:
         description: '仅验证 Android Node 24.24.0（须选 both，后缀 -node24-test；不发布）'
         type: boolean
         default: false
-      harness_rc1:
-        description: '仅验证完整 DSH 0.3.0-rc.1（main，安装号 87，后缀 -test2，Android 9+；不发布）'
-        type: boolean
-        default: false
-      harness_rc2:
-        description: '仅验证完整 DSH 0.3.0-rc.2（main：87/-test2，或 both 90/-2 旧手机控制；Android 9+；不发布）'
-        type: boolean
-        default: false
-      harness_rc4:
-        description: 'DSH 0.3.0-rc.4 test only (main, 87/-test2, Android 9+, standard phone control)'
-        type: boolean
-        default: false
-      harness_rc5:
-        description: 'DSH 0.3.0-rc.5 test only (main, 87/-test2, Android 9+, standard phone control)'
+      harness_040rc1:
+        description: '独立验证 DSH 0.4.0-rc.1（main，87/-test2，正式预览版由 release 调用，Android 9+）'
         type: boolean
         default: false
       android_cua_screen:
-        description: '仅 RC2 测试包：显式指定已授权虚拟屏 virtual-N；空值保留现用手机控制'
+        description: '仅 0.4 RC1 测试包：显式指定已授权虚拟屏 virtual-N；空值保留现用手机控制'
         type: string
         default: ''
       android_cua_timings:
@@ -88,11 +75,11 @@ permissions:
 
 jobs:
   source-audit:
-    if: ${{ inputs.source_audit && inputs.cua93_expected_sha == '' && inputs.suffix != '-cua-test93' && !inputs.node_candidate && !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && !inputs.harness_rc5 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+    if: ${{ inputs.source_audit && inputs.cua93_expected_sha == '' && inputs.suffix != '-cua-test93' && !inputs.node_candidate && !inputs.harness_040rc1 && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
     uses: ./.github/workflows/build-apk-source.yml
 
   build:
-    if: ${{ !inputs.source_audit || inputs.cua93_expected_sha != '' || inputs.suffix == '-cua-test93' || inputs.node_candidate || inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.harness_rc5 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
+    if: ${{ !inputs.source_audit || inputs.cua93_expected_sha != '' || inputs.suffix == '-cua-test93' || inputs.node_candidate || inputs.harness_040rc1 || inputs.android_cua_screen != '' || inputs.android_cua_timings }}
     runs-on: ubuntu-latest
     # 实测：build job 历史最长 23 分 47 秒（2026-08-27 run 33098313385 / 33146339496），
     # 取 60 分钟，约 2.5 倍余量。原先是平台默认 360 分钟，卡死一次会白烧 6 小时 runner。
@@ -104,20 +91,20 @@ jobs:
     env:
       # build-apk.mjs 依赖本仓库顶层 scripts/plugins/vendor/base；apk 仓库 = $GITHUB_WORKSPACE
       DSH_APK_DIR: ${{ github.workspace }}
-      DSH_RC2_CUA91: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua91_expected_sha != '' && inputs.cua91_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.harness_rc5 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test91' && inputs.version_code == '91' && inputs.android_cua_screen == 'virtual-1' && !inputs.android_cua_timings }}
-      DSH_RC2_CUA93: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.cua93_expected_sha != '' && inputs.cua92_expected_sha == '' && inputs.cua91_expected_sha == '' && inputs.cua93_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.harness_rc5 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test93' && inputs.version_code == '93' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+      DSH_RC2_CUA91: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua91_expected_sha != '' && inputs.cua91_expected_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test91' && inputs.version_code == '91' && inputs.android_cua_screen == 'virtual-1' && !inputs.android_cua_timings }}
+      DSH_RC2_CUA93: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.cua93_expected_sha != '' && inputs.cua92_expected_sha == '' && inputs.cua91_expected_sha == '' && inputs.cua93_expected_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test93' && inputs.version_code == '93' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CUA93_EXPECTED_SHA: ${{ inputs.cua93_expected_sha }}
-      DSH_RC2_CUA92: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua92_expected_sha != '' && inputs.cua92_expected_sha == github.sha && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.harness_rc5 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test92' && inputs.version_code == '92' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
+      DSH_RC2_CUA92: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && inputs.cua92_expected_sha != '' && inputs.cua92_expected_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'arm64' && inputs.suffix == '-cua-test92' && inputs.version_code == '92' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
       DSH_CUA92_EXPECTED_SHA: ${{ inputs.cua92_expected_sha }}
       DSH_CUA91_EXPECTED_SHA: ${{ inputs.cua91_expected_sha }}
-      DSH_RC2_PREVIEW_2: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v0.15.0-preview-2') && inputs.harness_rc2 && !inputs.harness_rc1 && !inputs.harness_rc4 && !inputs.harness_rc5 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '-2' && inputs.version_code == '90' && inputs.android_cua_screen == '' && !inputs.android_cua_timings }}
-      DSH_CANDIDATE_VERSION: ${{ inputs.harness_rc5 && '0.3.0-rc.5' || inputs.harness_rc4 && '0.3.0-rc.4' || inputs.harness_rc1 && '0.3.0-rc.1' || '0.3.0-rc.2' }}
+      DSH_PREVIEW3_NO_TESTS: ${{ inputs.approved_preview3_no_tests && inputs.preview_3 && github.ref == 'refs/tags/v0.15.0-preview-3' }}
+      DSH_PREVIEW_3: ${{ inputs.preview_3 && github.event_name == 'workflow_dispatch' && github.repository == 'kelai141/dsh-mobile-apk' && github.ref == 'refs/tags/v0.15.0-preview-3' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && github.workflow_sha == github.sha && inputs.harness_040rc1 && !inputs.source_audit && !inputs.node_candidate && inputs.abi == 'both' && inputs.suffix == '' && inputs.version_code == '' && inputs.android_cua_screen == '' && !inputs.android_cua_timings && inputs.cua91_expected_sha == '' && inputs.cua92_expected_sha == '' && inputs.cua93_expected_sha == '' }}
     steps:
-      - name: 限定完整候选来源及版本（仅正式主干构建，不发布）
-        if: ${{ inputs.harness_rc1 && (github.ref != 'refs/heads/main' || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+      - name: 拒绝旧发布号、重复预览后缀及错误的正式来源
+        if: ${{ inputs.suffix == '-2' || inputs.suffix == '-3' || inputs.version_code == '90' || github.ref == 'refs/tags/v0.15.0-preview-2' || ((inputs.preview_3 || github.ref == 'refs/tags/v0.15.0-preview-3') && env.DSH_PREVIEW_3 != 'true') }}
         run: exit 1
-      - name: 禁止其他引擎、来源或 CUA 使用 preview-2
-        if: ${{ (inputs.suffix == '-2' || github.ref == 'refs/tags/v0.15.0-preview-2') && env.DSH_RC2_PREVIEW_2 != 'true' }}
+      - name: 固定验证身份只允许使用对应的候选入口
+        if: ${{ inputs.suffix == '-cua-local95' || (inputs.suffix == '-test2' && !inputs.harness_040rc1) }}
         run: exit 1
       - name: 拒绝不匹配的 CUA91 专用参数
         if: ${{ (inputs.cua91_expected_sha != '' || inputs.suffix == '-cua-test91') && env.DSH_RC2_CUA91 != 'true' }}
@@ -128,14 +115,11 @@ jobs:
       - name: 拒绝不匹配的 CUA93 专用参数
         if: ${{ (inputs.cua93_expected_sha != '' || inputs.suffix == '-cua-test93') && env.DSH_RC2_CUA93 != 'true' }}
         run: exit 1
-      - name: 限定 RC2 来源及版本，禁止混用候选
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA93 != 'true' && inputs.harness_rc2 && (github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
+      - name: 限定 0.4 RC1 来源及版本，禁止混用候选
+        if: ${{ env.DSH_PREVIEW_3 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA93 != 'true' && inputs.harness_040rc1 && (github.ref != 'refs/heads/main' || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87') }}
         run: exit 1
-      - name: Validate the isolated RC4 or RC5 test target
-        if: ${{ (inputs.harness_rc4 || inputs.harness_rc5) && ((inputs.harness_rc4 && inputs.harness_rc5) || github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' || inputs.harness_rc1 || inputs.harness_rc2 || inputs.node_candidate || inputs.source_audit || inputs.suffix != '-test2' || inputs.version_code != '87' || inputs.android_cua_screen != '' || inputs.android_cua_timings) }}
-        run: exit 1
-      - name: 仅在明确选择 RC2 候选时允许 CUA 测试选项
-        if: ${{ (inputs.android_cua_screen != '' && !inputs.harness_rc2) || (inputs.android_cua_timings && inputs.android_cua_screen == '') }}
+      - name: 仅在明确选择 0.4 RC1 候选时允许 CUA 测试选项
+        if: ${{ (inputs.android_cua_screen != '' && !inputs.harness_040rc1) || (inputs.android_cua_timings && inputs.android_cua_screen == '') }}
         run: exit 1
       - name: 限定候选验证为双 ABI、非发布路径
         if: ${{ inputs.node_candidate && (inputs.abi != 'both' || inputs.source_audit || inputs.suffix != '-node24-test') }}
@@ -168,7 +152,7 @@ jobs:
         run: bash scripts/source-build/check-cua93-request.sh
       - name: 缓存底座归档（命中则跳过 LFS 拉取）
         id: lfs-base
-        if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && !inputs.harness_rc5 }}
+        if: ${{ !inputs.harness_040rc1 }}
         uses: actions/cache@v4
         with:
           path: base
@@ -194,24 +178,31 @@ jobs:
       - name: 准备运行时（node；dsh-client-ui-responsive 的 tsdown 要求 node ^22.18 || >=24.11）
         uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: 核对正式工作流、标签及源码提交
+        if: env.DSH_PREVIEW_3 == 'true'
+        run: node scripts/source-build/shell-identity.mjs --release "$(git rev-parse HEAD)"
+      - name: 核对唯一的 Harness 构建锁
+        run: |
+          set -euo pipefail
+          version=$(node scripts/source-build/check-build-pin.mjs --version)
+          echo "DSH_CANDIDATE_VERSION=$version" >> "$GITHUB_ENV"
       - name: python -> python3（脚本用 `python`）
         run: |
           sudo apt-get update -y
           sudo apt-get install -y python3 python-is-python3 || sudo ln -sf /usr/bin/python3 /usr/bin/python
           python --version
-      - name: 生成独立的完整 0.3 候选检出并验证两份 Node 基座、引擎资产和插件声明
-        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.harness_rc5 }}
+      - name: 生成独立的完整 0.4 候选检出并验证两份 Node 基座、引擎资产和插件声明
+        if: ${{ inputs.harness_040rc1 }}
         id: rc1
         shell: bash
         env:
           ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
-          DSH_CANDIDATE_VERSION=0.3.0-rc.1 node --test scripts/source-build/prepare-harness-rc1.test.mjs
-          DSH_CANDIDATE_VERSION=0.3.0-rc.2 node --test scripts/source-build/prepare-harness-rc2.test.mjs
-          DSH_CANDIDATE_VERSION=0.3.0-rc.4 node --test scripts/source-build/prepare-harness-rc4.test.mjs
-          DSH_CANDIDATE_VERSION=0.3.0-rc.5 node --test scripts/source-build/prepare-harness-rc5.test.mjs
-          python3 scripts/source-build/test_verify_rc1_apk.py
+          if [[ "$DSH_PREVIEW3_NO_TESTS" != true ]]; then
+            node --test scripts/source-build/prepare-harness-*.test.mjs scripts/source-build/distribution.test.mjs scripts/source-build/preview-managed-workflow.test.mjs
+            python3 scripts/source-build/test_verify_rc1_apk.py
+          fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           folder=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-XXXXXXXX")
           git clone --single-branch --depth=1 --branch "dsh-v$DSH_CANDIDATE_VERSION" \
@@ -233,8 +224,8 @@ jobs:
           node scripts/check-dead-tokens.mjs --require
           echo "tree=$PWD" >> "$GITHUB_OUTPUT"
           echo "DSH_APK_DIR=$PWD" >> "$GITHUB_ENV"
-      - name: 装配显式指定的 RC2 虚拟屏 CUA 测试配置
-        if: ${{ inputs.harness_rc2 && (inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') }}
+      - name: 为正式 preview-3 或专用测试入口装配 0.4 RC1 CUA
+        if: ${{ inputs.harness_040rc1 && (env.DSH_PREVIEW_3 == 'true' || inputs.android_cua_screen != '' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -243,32 +234,44 @@ jobs:
         run: |
           set -euo pipefail
           plugin=plugins/dsh-android-phone-control
-          # provider.test imports the built parent; stage.mjs requires uncompiled inputs.
-          test_root=$(mktemp -d "$RUNNER_TEMP/cua-test.XXXXXXXX")
-          cp -R --parents "$plugin" native/phone-control-core scripts/profile-web.cordis.patch.yml "$test_root"
-          (
-            cd "$test_root"
-            node "$GITHUB_WORKSPACE/scripts/source-build/install-project-dependencies.mjs" "$plugin" "$OLDPWD/.deploy-tmp/source-build/cua-profile-test-install.json"
-            npm --prefix "$plugin" run build
-            # Exercise legacy and private client contracts before expensive APK packaging.
-            node --test "$plugin"/test/*.test.mjs
-            export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
-            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-            cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
-            cd "$plugin/cua-rc2"
-            npm ci --ignore-scripts
-            CUA_NATIVE_FIXTURE=1 npm test
-          )
+          if [[ "$DSH_PREVIEW3_NO_TESTS" != true ]]; then
+            # provider.test imports the built parent; stage.mjs requires uncompiled inputs.
+            test_root=$(mktemp -d "$RUNNER_TEMP/cua-test.XXXXXXXX")
+            cp -R --parents "$plugin" native/phone-control-core scripts/profile-web.cordis.patch.yml "$test_root"
+            (
+              cd "$test_root"
+              node "$GITHUB_WORKSPACE/scripts/source-build/install-project-dependencies.mjs" "$plugin" "$OLDPWD/.deploy-tmp/source-build/cua-profile-test-install.json"
+              npm --prefix "$plugin" run build
+              # Exercise legacy and private client contracts before expensive APK packaging.
+              node --test "$plugin"/test/*.test.mjs
+              export RUSTUP_TOOLCHAIN=$(node -p 'require("./native/phone-control-core/build-config.json").compiler.rustc')
+              rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+              cargo fetch --locked --manifest-path native/phone-control-core/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+              cd "$plugin/cua-rc2"
+              npm ci --ignore-scripts
+              CUA_NATIVE_FIXTURE=1 npm test
+            )
+          fi
           opts=()
-          [[ "$CUA_TIMINGS" != true ]] || opts+=(--trace-timings)
-          if [[ "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA93" == true ]]; then
+          if [[ "$DSH_PREVIEW_3" == true || "$DSH_RC2_CUA92" == true || "$DSH_RC2_CUA93" == true ]]; then
+            [[ -z "$CUA_SCREEN" && "$CUA_TIMINGS" == false ]]
             opts+=(--managed)
             CUA_SCREEN=virtual-1
-            printf 'ORG_GRADLE_PROJECT_phoneControlCua=true\n' >> "$GITHUB_ENV"
+            # 正式身份已在准备输入前验证。只在装配后为同一 ABI 的后续步骤启用托管编译。
+            {
+              if [[ "$DSH_PREVIEW_3" == true ]]; then
+                echo 'DSH_PREVIEW_3=true'
+                echo 'DSH_CUA_EXPECTED_SCREEN=virtual-1'
+                echo 'DSH_CUA_EXPECTED_TIMINGS=false'
+              fi
+              echo 'ORG_GRADLE_PROJECT_phoneControlCua=true'
+            } >> "$GITHUB_ENV"
+          elif [[ "$CUA_TIMINGS" == true ]]; then
+            opts+=(--trace-timings)
           fi
           node "$GITHUB_WORKSPACE/$plugin/cua-rc2/stage.mjs" --out "$PWD" --screen "$CUA_SCREEN" "${opts[@]}"
       - name: 检出合同钉定的上游源码供打包门禁核对
-        if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && !inputs.harness_rc5 }}
+        if: ${{ !inputs.harness_040rc1 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -279,6 +282,7 @@ jobs:
           git clone --filter=blob:none --single-branch --branch "$TAG" --depth=1 \
             https://github.com/deepseek-ai/deepseek-harness.git "$UPSTREAM"
           test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$COMMIT"
+          node scripts/source-build/check-build-pin.mjs --upstream "$UPSTREAM"
           node scripts/check-dead-tokens.mjs --require
       - name: 准备 Java（gradle 需要）
         uses: actions/setup-java@v4
@@ -310,7 +314,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+          if [[ "$DSH_PREVIEW3_NO_TESTS" != true ]]; then ./gradlew :app:testDebugUnitTest --no-daemon --console=plain; fi
 
       - name: 准备并构建插件（统一清单、锁解析与单次构建）
         working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
@@ -364,7 +368,7 @@ jobs:
           set -euo pipefail
           node scripts/build-snapshot-013.mjs "$ABI"
       - name: 验证候选运行时、插件合同及 Koffi
-        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.harness_rc5 }}
+        if: ${{ inputs.harness_040rc1 }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         shell: bash
         env:
@@ -377,44 +381,11 @@ jobs:
           node scripts/source-build/check-koffi-candidate.cjs \
             --usr ".deploy-tmp/snapshot-013/$ABI/stage/root/usr" --abi "$ABI" --api 28 --cache .deploy-tmp/engine-overlay
 
-      - name: 0.3 候选使用正式 Bionilux 清单与双 ABI loader（不改变常规构建）
-        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.harness_rc5 }}
-        working-directory: ${{ steps.rc1.outputs.tree }}
-        shell: bash
+      - name: 按当前锁校验 Bionilux 正式清单与双 ABI loader
+        working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          repo=kelai141/dsh-bionilux
-          lock=scripts/source-build/harness-rc1.json
-          tag=$(jq -er '.bionilux.tag' "$lock")
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')" = true
-          source_sha=$(gh api "repos/$repo/commits/$tag" --jq .sha)
-          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
-          test "$source_sha" = "$(jq -er '.bionilux.source' "$lock")"
-          loader_dir=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-loaders.XXXXXX")
-          gh release download "$tag" --repo "$repo" --dir "$loader_dir" \
-            --pattern 'bionilux-loader-aarch64.so' --pattern 'bionilux-loader-x86_64.so' \
-            --pattern 'SHA256SUMS' --pattern 'BUILD_INFO.json' --pattern 'linux-release.json'
-          for asset in BUILD_INFO.json linux-release.json SHA256SUMS bionilux-loader-{aarch64,x86_64}.so; do
-            sha=$(jq -er --arg name "$asset" '.bionilux.sha256[$name]' "$lock")
-            printf '%s  %s\n' "$sha" "$asset" | (cd "$loader_dir" && sha256sum --check --strict -)
-            if [[ "$asset" == *.so ]]; then
-              test "$sha" = "$(awk -v file="$asset" '$2 == file { print $1 }' "$loader_dir/SHA256SUMS")"
-            fi
-          done
-          jq -e --arg version "${tag#v}" \
-            '.version == $version and ([.runtimes[].architecture] | unique) == ["arm64","x64"]' "$loader_dir/linux-release.json"
-          jq -e --arg tag "$tag" --arg source "$source_sha" \
-            '.tag == $tag and .source_sha == $source and .mode == "release"' "$loader_dir/BUILD_INFO.json"
-          for abi in arm64 x86_64; do
-            node scripts/check-native-linux-loader.mjs --source "$loader_dir" --abi "$abi"
-          done
-          manifest_dir=$(mktemp -d "$RUNNER_TEMP/dsh-rc1-manifest.XXXXXX")
-          cp "$loader_dir/linux-release.json" "$manifest_dir/"
-          echo "DSH_NATIVE_LINUX_LOADER_DIR=$loader_dir" >> "$GITHUB_ENV"
-          echo "DSH_LINUX_PINNED_MANIFEST_DIR=$manifest_dir" >> "$GITHUB_ENV"
+        run: node scripts/source-build/prepare-bionilux.mjs --github-env
 
       - name: 构建 APK ${abi}（注入插件 + 门禁 + gradle + 产物）
         working-directory: ${{ steps.rc1.outputs.tree || github.workspace }}
@@ -437,6 +408,7 @@ jobs:
           node scripts/check-apk-signatures.mjs --self-test
           mapfile -t apks < <(find out -type f -name '*.apk' | sort)
           [ "${#apks[@]}" -eq 1 ] || { echo "::error::当前 ABI 产物数不是 1: ${#apks[@]}"; exit 1; }
+          python3 scripts/source-build/check-snapshot-pin.py --abi "${{ matrix.abi }}" --apk "${apks[0]}"
           # keystore 凭据必须显式声明（issue #1031）：门禁不再回落到 androiddebugkey/android。
           # 这里是仓库那份 keystore/debug.keystore 的公开凭据，与 app/build.gradle.kts 的 repoDebug 同源。
           node scripts/check-apk-signatures.mjs --apk "${apks[0]}" --keystore keystore/debug.keystore \
@@ -464,11 +436,11 @@ jobs:
           if-no-files-found: error
 
       - name: Verify the selected Harness candidate in the final APK
-        if: ${{ inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.harness_rc5 }}
+        if: ${{ inputs.harness_040rc1 }}
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
-          DSH_CUA_EXPECTED_SCREEN: ${{ (env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') && 'virtual-1' || inputs.android_cua_screen }}
+          DSH_CUA_EXPECTED_SCREEN: ${{ (env.DSH_PREVIEW_3 == 'true' || env.DSH_RC2_CUA92 == 'true' || env.DSH_RC2_CUA93 == 'true') && 'virtual-1' || inputs.android_cua_screen }}
           DSH_CUA_EXPECTED_TIMINGS: ${{ inputs.android_cua_timings }}
         shell: bash
         run: |
@@ -480,8 +452,8 @@ jobs:
             --check-apk "${apks[0]}"
           node scripts/check-native-linux-loader.mjs --apk "${apks[0]}" --abi "$ABI" --require
           python3 scripts/source-build/verify-rc1-apk.py "${apks[0]}" "$ABI" "$GITHUB_SHA" "$GITHUB_WORKSPACE/rc1-upload"
-      - name: 归集 preview-2 签名前材料（不接触发布密钥）
-        if: env.DSH_RC2_PREVIEW_2 == 'true'
+      - name: 归集 preview-3 签名前材料（不接触发布密钥）
+        if: env.DSH_PREVIEW_3 == 'true'
         working-directory: ${{ steps.rc1.outputs.tree }}
         env:
           ABI: ${{ matrix.abi }}
@@ -498,14 +470,14 @@ jobs:
             done
           fi
       - uses: actions/upload-artifact@v4
-        if: env.DSH_RC2_PREVIEW_2 == 'true'
+        if: env.DSH_PREVIEW_3 == 'true'
         with:
-          name: preview-2-input-${{ matrix.abi }}
+          name: preview-3-input-${{ matrix.abi }}
           path: rc1-upload/
           if-no-files-found: error
           retention-days: 7
       - name: 上传完整 DSH 测试包和核对记录
-        if: ${{ env.DSH_RC2_PREVIEW_2 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA93 != 'true' && (inputs.harness_rc1 || inputs.harness_rc2 || inputs.harness_rc4 || inputs.harness_rc5) }}
+        if: ${{ env.DSH_PREVIEW_3 != 'true' && env.DSH_RC2_CUA91 != 'true' && env.DSH_RC2_CUA92 != 'true' && env.DSH_RC2_CUA93 != 'true' && inputs.harness_040rc1 }}
         uses: actions/upload-artifact@v4
         with:
           name: dsh-mobile-apk-${{ matrix.abi }}-preview-test2${{ inputs.android_cua_screen != '' && '-cua' || '' }}
@@ -537,7 +509,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: 上传 APK 产物（本地下载 debug；不出 Release）
-        if: ${{ !inputs.harness_rc1 && !inputs.harness_rc2 && !inputs.harness_rc4 && !inputs.harness_rc5 }}
+        if: ${{ !inputs.harness_040rc1 }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.node_candidate && 'node-candidate-apk' || 'dsh-mobile-apk' }}-${{ matrix.abi }}${{ github.event.inputs.suffix }}

@@ -78,7 +78,8 @@ test('shared terminal engine installs snapshot and fingerprint, builds, then cop
   //  assembleApk 里 selfTest=false —— 调用方三路各自跑过 --self-test，这里不重复。）
   assert.equal(calls.length, 6)
   assert.equal(calls[0].args[0].endsWith('build-hard-manifest.mjs'), true)
-  assert.equal(calls[0].args[calls[0].args.indexOf('--snapshot') + 1], resolve(f.snapshot))
+  assert.equal(calls[0].args[calls[0].args.indexOf('--snapshot') + 1], join(f.apkDir, 'app', 'src', 'main', 'assets', 'snapshot.tar.xz'))
+  assert.equal(calls[0].args.includes('--abi'), false)
   assert.equal(calls[0].args[calls[0].args.indexOf('--out') + 1], join(f.apkDir, 'app', 'src', 'main', 'assets', 'plugin-hard-manifest.json'))
   assert.equal(calls[0].options.cwd, resolve(fileURLToPath(new URL('.', import.meta.url))))
   assert.equal(calls[0].options.shell, false, 'Node build hooks execute directly on Windows')
@@ -716,5 +717,27 @@ test('inherited DSH_NATIVE_LINUX_LOADER_DIR and DSH_TARGET_ABI do not leak into 
       if (v === undefined) delete process.env[k]
       else process.env[k] = v
     }
+  }
+})
+
+test('terminal engine binds the embedded snapshot to the selected ABI before Gradle for both variants', t => {
+  const f = fixture(t)
+  process.env.DSH_TARGET_ABI = 'x64'
+  for (const [abi, buildType, expected] of [
+    ['arm64-v8a', 'release', 'arm64'], ['aarch64', 'debug', 'arm64'], [undefined, 'debug', 'x86_64'],
+  ]) {
+    const calls = []
+    assert.throws(() => assembleApk({ ...f, abi, buildType, artifactName: 'fixture.apk', log() {} },
+      (command, args) => {
+        calls.push(args)
+        return { status: 1 }
+      }), /build-hard-manifest.*failed/)
+    assert.equal(calls.length, 1)
+    const args = calls[0]
+    assert.deepEqual(args.slice(-2), ['--abi', expected])
+    assert.equal(args[args.indexOf('--snapshot') + 1], join(f.apkDir, 'app', 'src', 'main', 'assets', 'snapshot.tar.xz'))
+  }
+  for (const args of [['--abi'], ['--abi', 'constructor'], ['--abi', 'arm64', '--abi', 'x86_64']]) {
+    assert.throws(() => parseArgs(['assemble', ...args]), /one valid --abi/)
   }
 })

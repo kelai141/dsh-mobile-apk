@@ -14,7 +14,7 @@ function part(bundle, start, end) {
   return bundle.slice(a, b)
 }
 
-// Use the published RC2 GFM parser and incremental state machine. Only the DOM
+// Use the published GFM parser and incremental state machine. Only the DOM
 // entity decoder, React commit loop, clock and leaf element creation are fakes.
 const parser = runInNewContext(
   part(source, 'var __create=Object.create', 'var __copyProps=') +
@@ -27,7 +27,7 @@ const parser = runInNewContext(
 function mount(bundle) {
   const timers = new Map()
   let now = 1, seq = 0, slot = 0, render, props, tree, cleanup
-  let parsed = 0, calls = 0
+  let parsed = 0, calls = 0, settledSource
   const hooks = []
   const changed = (a, b) => !a || a.length !== b.length || b.some((v, i) => !Object.is(v, a[i]))
   const react = {
@@ -61,7 +61,10 @@ function mount(bundle) {
       clsx: () => '', MarkdownText_module_css_default: {},
       IncrementalMarkdownParser: parser.IncrementalMarkdownParser,
       parseGfm(text) { calls++; parsed += text.length; return parser.parseGfm(text) },
-      renderSettled: text => parser.parseGfmWithMath(text).children,
+      renderSettled(text, labels, mentions, images, omitHtml, textInteractionSource) {
+        settledSource = textInteractionSource
+        return parser.parseGfmWithMath(text).children
+      },
       createReferenceTargets: () => ({ definitions: new Map(), footnotes: new Map() }),
       collectReferenceTargets: () => {},
       renderBlocks: blocks => blocks.map(b => b.node),
@@ -87,6 +90,7 @@ function mount(bundle) {
     },
     get stats() { return { parsed, calls, timers: timers.size } },
     get children() { return tree.children },
+    get source() { return { attr: tree['data-text-interaction-source'], settledSource } },
     unmount() { cleanup?.() },
   }
 }
@@ -196,6 +200,20 @@ test('settle, nonappend replacement, localization and unmount do not replay an o
   assert.ok(patched.includes('copyKatexAsTex(event.nativeEvent,event.currentTarget)'))
 })
 
+test('settling a queued tail forwards quote-source ownership, even for a props-only change', () => {
+  const m = mount(patched)
+  const text = 'important '.repeat(1000)
+  m.show(text)
+  m.show(text + 'final')
+  assert.equal(m.stats.timers, 1)
+  m.show(text + 'final', false, { textInteractionSource: true })
+  assert.equal(m.stats.timers, 0)
+  assert.deepEqual(m.source, { attr: '', settledSource: true })
+  m.show(text + 'final', false, { textInteractionSource: false })
+  m.advance(125)
+  assert.deepEqual(m.source, { attr: undefined, settledSource: false })
+})
+
 test('already incremental open code fences and short messages stay immediate', () => {
   const m = mount(patched)
   const code = '~~~js\n' + 'let v = 1;\n'.repeat(320)
@@ -208,7 +226,7 @@ test('already incremental open code fences and short messages stay immediate', (
   assert.equal(short.stats.calls, 3)
 })
 
-test('a 16 KiB stream keeps the final RC2 tree and bounds total parser input', () => {
+test('a 16 KiB stream keeps the final upstream tree and bounds total parser input', () => {
   for (const gap of [8, 16]) {
     const before = mount(source)
     const after = mount(patched)

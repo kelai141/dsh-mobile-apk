@@ -1,0 +1,22 @@
+{
+  "-test2": {
+    "versionName": "0.15.0-preview-test2",
+    "versionCode": 87
+  },
+  "-cua-test91": {
+    "versionName": "0.15.0-preview-cua-test91",
+    "versionCode": 91
+  },
+  "-cua-test92": {
+    "versionName": "0.15.0-preview-cua-test92",
+    "versionCode": 92
+  },
+  "-cua-test93": {
+    "versionName": "0.15.0-preview-cua-test93",
+    "versionCode": 93
+  },
+  "-cua-local95": {
+    "versionName": "0.15.0-preview-cua-local95",
+    "versionCode": 95
+  }
+}

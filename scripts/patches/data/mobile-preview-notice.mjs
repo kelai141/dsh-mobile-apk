@@ -7,7 +7,7 @@ const notices = new Map([
     settings: 'You can enable advanced developer features in settings',
   }],
   ['预览版说明', {
-    original: 'DeepSeek Harness 目前的 0.2 版本',
+    original: 'DeepSeek Harness 目前的版本',
     product: 'DeepSeek Harness Android 版',
     desktop: '现在，新的桌面端面向广泛用户，开发者相关的进阶功能可在配置中开启使用',
     settings: '你可以在设置中开启面向开发者的进阶功能',
@@ -32,9 +32,9 @@ const notices = new Map([
     desktop: 'Die neue Desktop-App richtet sich nun an ein breites Nutzerspektrum, während entwicklerbezogene erweiterte Funktionen in den Einstellungen aktiviert werden können',
     settings: 'Erweiterte Entwicklerfunktionen können in den Einstellungen aktiviert werden',
   }],
-  ['Уведомление о предварительном просмотре', {
+  ['Уведомление о предварительной версии', {
     product: 'DeepSeek Harness для Android',
-    desktop: 'Новое настольное приложение теперь ориентировано на широкий круг пользователей, а расширенные функции, связанные с разработчиком, можно включить в настройках',
+    desktop: 'Новое настольное приложение теперь ориентировано на широкий круг пользователей, а расширенные функции для разработчиков можно включить в настройках',
     settings: 'В настройках можно включить расширенные функции для разработчиков',
   }],
   ['Aviso de visualização', {
@@ -54,10 +54,11 @@ function matches(source, patched) {
     const notice = remaining.get(title)
     if (!notice) return false
     remaining.delete(title)
-    const { original = 'DeepSeek Harness 0.2', product, desktop, settings } = notice
+    const { original = 'DeepSeek Harness', product, desktop, settings } = notice
+    if (/^DeepSeek Harness (?:目前的 )?\d+\.\d+/.test(body)) return false
     if (patched) {
-      if (!body.startsWith(product) || body.includes(original) || body.includes(desktop) || !body.includes(settings)) return false
-    } else if (!body.startsWith(original) || body.split(desktop).length !== 2) {
+      if (!body.startsWith(product) || body.includes(desktop) || body.split(settings).length !== 2) return false
+    } else if (!body.startsWith(original) || body.startsWith(product) || body.split(desktop).length !== 2 || body.replace(desktop, '').includes(settings)) {
       return false
     }
   }
@@ -69,12 +70,12 @@ export function hasMobilePreviewNotice(source) {
   return matches(source, true)
 }
 
-/** Replace only the platform and settings clauses in the versioned welcome step. */
+/** Replace only the platform and settings clauses in the welcome step. */
 export function patchMobilePreviewNotice(source) {
   if (hasMobilePreviewNotice(source)) return source
   if (!matches(source, false)) throw new Error('mobile-preview-notice: unexpected or partially patched translations')
   const result = source.replace(entry, (_, prefix, title, body) => {
-    const { original = 'DeepSeek Harness 0.2', product, desktop, settings } = notices.get(title)
+    const { original = 'DeepSeek Harness', product, desktop, settings } = notices.get(title)
     return prefix + product + body.slice(original.length).replace(desktop, settings) + '`'
   })
   if (!hasMobilePreviewNotice(result)) throw new Error('mobile-preview-notice: incomplete result')

@@ -4,7 +4,7 @@ param(
   [string]$Gradle = "gradle",          # gradle command (accepts a GRADLE_USER_HOME-aware wrapper)
   [switch]$SkipGitCheck,                # skip the git dirty-state gate (emergency releases only)
   [switch]$GatesOnly,                   # 只跑到门禁段（0.13.8-b：验收/本地核验用，不做插件构建与打包）
-  # issue #1705：glibc loader 源目录。缺省取 DSH_NATIVE_LINUX_LOADER_DIR；不给时行为同改动前。
+  # Bionilux 正式发布五件套，缺省按候选锁获取。
   [string]$NativeLinuxLoaderDir = $env:DSH_NATIVE_LINUX_LOADER_DIR
 )
 # build-release.ps1 v2.1 - dual-ABI release build (release/v<v>/{apk,snapshot,plugins}/ + gates)
@@ -33,11 +33,7 @@ $gateAgg = Join-Path $root "scripts\check-release-gates.mjs"
 Write-Output "== 发布门禁接线断言（唯一接线面聚合入口）=="
 node $gateAgg
 if ($LASTEXITCODE -ne 0) { throw "发布门禁接线断言失败，中止组装" }
-# G.0 ① 净冗余消除（0.14.2-fx-2，用户裁定「裁剪掉无意义校验」）：**发布路径不再在注入前输入上复跑整套门禁**。
-# 真因（实测）：这两个输入 tar 由 build-apk-013.ps1 产出，而它**已经**对它们跑过自己的内联门禁集；
-# 本脚本第 2f) 段还会对**真正的发布物**（注入后 tar）再跑一次同一套 `--run --require`。
-# 原先这里（第 60 行）再跑一遍 = 同一批门禁在三种输入上各跑一次，而本段输入既不是发布物、也不是唯一输入面 ⇒ 净冗余。
-# 不可裁面：门禁集本身仍在发布关键路径上（2f 对发布物逐 ABI 跑，--require 严格档），本段只是去掉它的副本。
+# 常规组装在 2f 对注入后的发布快照执行完整检查。仅门禁模式在这里执行。
 if ($GatesOnly) {
   # -GatesOnly 是「只跑门禁、不打包」的验收档，此时 2f) 不会执行，故本档仍需在此跑一次。
   Write-Output "== 发布门禁集执行（-GatesOnly 档，与打包同源）=="
@@ -56,6 +52,10 @@ if ($LASTEXITCODE -ne 0) { throw "版本参数必须基于 Gradle versionName；
 $versionResolution = ($versionResolution -join "`n") | ConvertFrom-Json
 $Version = $versionResolution.version
 $VersionSuffix = $versionResolution.suffix
+$identity = & node (Join-Path $root "scripts\source-build\shell-identity.mjs") "--suffix=$VersionSuffix"
+if ($LASTEXITCODE -ne 0) { throw "发布身份无效" }
+$identity = $identity | ConvertFrom-Json
+if ($identity.versionName -cne $Version) { throw "隔离测试身份不能用于发布" }
 node --test (Join-Path $root "scripts\check-apk-signatures.test.mjs") (Join-Path $root "scripts\resolve-version-suffix.test.mjs") (Join-Path $root "scripts\build-apk-engine.test.mjs")
 if ($LASTEXITCODE -ne 0) { throw "APK scheme/version regression tests failed" }
 $outDir = Join-Path $relRoot ("v" + $Version)
@@ -216,8 +216,14 @@ node (Join-Path $root "scripts\check-third-party.mjs") x --tar $x86Snap 2>&1 | S
 if ($LASTEXITCODE -ne 0) { throw "注入后第三方合规校验失败（x86_64）" }
 Write-Output "  注入后产物门禁全部通过"
 
+$linuxArgs = @((Join-Path $root "scripts\source-build\prepare-bionilux.mjs"))
+if ($NativeLinuxLoaderDir) { $linuxArgs += @("--source", $NativeLinuxLoaderDir) }
+$linuxInputs = & node @linuxArgs
+if ($LASTEXITCODE -ne 0) { throw "Bionilux loader 或清单未通过锁定校验" }
+$linuxInputs = $linuxInputs | ConvertFrom-Json
+$env:DSH_LINUX_PINNED_MANIFEST_DIR = $linuxInputs.manifestDir
 # 3) Dual-ABI APK build (swap snapshot in assets, build twice)
-foreach ($abi in @(@{n='arm64-v8a'; f=$armSnap}, @{n='x86_64'; f=$x86Snap})) {
+foreach ($abi in @(@{n='arm64'; f=$armSnap}, @{n='x86_64'; f=$x86Snap})) {
   Write-Output ("== build APK " + $abi.n)
   # The release assembler shares the terminal build engine but keeps its
   # release snapshot/plugin gates and release/v<version>/apk artifact layout.
@@ -230,21 +236,20 @@ foreach ($abi in @(@{n='arm64-v8a'; f=$armSnap}, @{n='x86_64'; f=$x86Snap})) {
     "--apk-dir", $root,
     "--output-dir", $apkDir,
     "--artifact-name", ("dsh-mobile-apk-v" + $Version + "-" + $abi.n + ".apk"),
+    "--version-code", [string]$identity.versionCode,
     "--gradle", $gradleCommand
   )
   # Empty native arguments are dropped by Windows PowerShell and would shift the following
   # option into the suffix value. The engine defaults to an empty suffix when omitted.
   if (-not [string]::IsNullOrEmpty($VersionSuffix)) { $engineArgs += @("--suffix", $VersionSuffix) }
-  # issue #1705：ABI 与 loader 源目录。本循环的 $abi.n 是 APK 口径（arm64-v8a / x86_64），
-  # 引擎的 normalizeLoaderAbi 认这种写法；分档与产物断言都在引擎里，本脚本不重复实现。
+  # 交付文件与快照使用同一 ABI 名，终端引擎负责转换成 JNI 目录名。
   $engineArgs += @("--abi", $abi.n)
-  if ($NativeLinuxLoaderDir) {
-    if (-not (Test-Path $NativeLinuxLoaderDir)) { throw ("loader 源目录不在场: " + $NativeLinuxLoaderDir + "（issue #1705）") }
-    $engineArgs += @("--native-linux-loader-dir", $NativeLinuxLoaderDir)
-    Write-Output ("== glibc loader (" + $abi.n + "): " + $NativeLinuxLoaderDir)
-  }
+  $engineArgs += @("--native-linux-loader-dir", $linuxInputs.loaderDir)
   node @engineArgs
   if ($LASTEXITCODE -ne 0) { throw ("APK build engine failed (" + $abi.n + ")") }
+  $apk = Join-Path $apkDir ("dsh-mobile-apk-v" + $Version + "-" + $abi.n + ".apk")
+  python (Join-Path $root "scripts\source-build\check-snapshot-pin.py") --abi $abi.n --apk $apk
+  if ($LASTEXITCODE -ne 0) { throw "发布 APK 与引擎、Node 或 Bionilux 锁不符" }
 }
 
 # Verify the exact APK files in the final release directory before MANIFEST/upload assembly.

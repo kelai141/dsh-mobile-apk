@@ -12,11 +12,9 @@ import zipfile
 REPO = 'kelai141/dsh-mobile-apk'
 ARTIFACT = 'dsh-mobile-apk-x86_64-preview-test2'
 VERSION = '0.15.0-preview-test2'
-COMMIT = 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87'
-RC2 = json.loads((Path(__file__).resolve().parents[1] / 'source-build/harness-rc2.json').read_text())
-RC4 = json.loads((Path(__file__).resolve().parents[1] / 'source-build/harness-rc4.json').read_text())
-RC5 = json.loads((Path(__file__).resolve().parents[1] / 'source-build/harness-rc5.json').read_text())
-CANDIDATES = {'0.3.0-rc.1': COMMIT, **{pin['version']: pin['commit'] for pin in (RC2, RC4, RC5)}}
+CONTRACT = json.loads((Path(__file__).resolve().parents[1] / 'contract.json').read_text(encoding='utf-8'))
+ENGINE = CONTRACT['baseline']
+COMMIT = CONTRACT['upstream']['commit']
 PKG = 'com.dsharnessmobile.shell'
 LOCK = Path(__file__).resolve().parents[1] / 'source-build/android-node-candidate.json'
 
@@ -81,14 +79,12 @@ def validate_source(run, art, sha, build_id, artifact_id):
 
 
 def verify_proof(proof, sha, digest):
-    version = proof.get('version')
-    check(version in CANDIDATES, 'wrong candidate proof')
-    required = dict(source=sha, apkSha256=digest, abi='x86_64', version=version,
-                    commit=CANDIDATES[version], nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
+    required = dict(source=sha, apkSha256=digest, abi='x86_64', version=ENGINE,
+                    commit=COMMIT, nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
     check(all(proof.get(k) == v for k, v in required.items()), 'wrong candidate proof')
 
 
-def check_runtime(apk, version='0.3.0-rc.1'):
+def check_runtime(apk):
     expected = json.loads(LOCK.read_text())['runtime']['x86_64']
     engine = 'usr/lib/node_modules/@deepseek-ai/dsh/package.json'
     wanted = set(expected) | {engine}
@@ -104,7 +100,7 @@ def check_runtime(apk, version='0.3.0-rc.1'):
                 data = tar.extractfile(member).read()
                 if path == engine:
                     value = json.loads(data)
-                    check(value['name'] == '@deepseek-ai/dsh' and value['version'] == version,
+                    check(value['name'] == '@deepseek-ai/dsh' and value['version'] == ENGINE,
                           'wrong embedded DSH')
                 else:
                     check(hashlib.sha256(data).hexdigest() == expected[path], 'wrong Android runtime')
@@ -152,7 +148,7 @@ def main():
     badging = subprocess.check_output(['aapt2', 'dump', 'badging', apk], text=True)
     check(f"package: name='{PKG}' versionCode='87' versionName='{VERSION}'" in badging
           and 'application-debuggable' not in badging, 'wrong install identity or variant')
-    check_runtime(apk, candidate['version'])
+    check_runtime(apk)
     output = folder / 'evidence'
     output.mkdir()
     (output / 'identity.json').write_text(json.dumps(dict(**identity, run=build, artifact=artifact,

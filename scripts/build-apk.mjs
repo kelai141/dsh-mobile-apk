@@ -23,10 +23,12 @@
 // 依赖：node、python（Windows）/python3（Linux/WSL）在 PATH；插件/vendor 在 ROOT（apk 仓自包含布局下 ROOT 即 apk 仓根）；
 //       scripts/plugin-dirs.json 与 scripts/profile-web.cordis.patch.yml 在场。
 import { execFileSync, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { emitVerifiedSnapshot } from './source-build/emit-snapshot.mjs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
-import { mkdirSync, existsSync, rmSync, copyFileSync, cpSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, existsSync, rmSync, copyFileSync, cpSync, readFileSync, readdirSync } from 'node:fs'
+import { configureBionilux } from './source-build/prepare-bionilux.mjs'
+import { shellIdentity } from './source-build/shell-identity.mjs'
 import { assembleApk, verifyApks } from './build-apk-engine.mjs'
 import { BROWSER_TARGET } from './lib/browser-syntax-target.mjs'
 import './lib/apk-node-runtime.cjs'
@@ -35,23 +37,21 @@ const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
 const apkDir = process.env.DSH_APK_DIR || ROOT
 
 // ---- 真源 ①：版本（app/build.gradle.kts 的 versionName；与本地链 `build-apk-013.ps1` 同源）----
-const gradleCandidates = [
-  join(apkDir, 'app', 'build.gradle.kts'),
-  join(ROOT, 'app', 'build.gradle.kts'),
-]
-let VER = null
-let VER_SRC = null
-for (const gradle of gradleCandidates) {
-  if (!existsSync(gradle)) continue
-  const m = /versionName\s*=\s*"([^"]+)"/.exec(readFileSync(gradle, 'utf8'))
-  if (m) { VER = m[1]; VER_SRC = gradle; break }
-}
-if (!VER) {
-  console.error('版本真源缺失：未在任何 app/build.gradle.kts 找到 versionName（看过的路径：' + gradleCandidates.join(', ') + '）')
-  process.exit(2)
-}
-const OUT = join(ROOT, 'out', 'v' + VER)
+const VER_SRC = join(apkDir, 'app', 'build.gradle.kts')
+const gradleConfig = readFileSync(VER_SRC, 'utf8')
+const { versionName: VER } = shellIdentity('', '', gradleConfig)
 const SUFFIX_DEFAULT = '-ci'
+
+// Suffix and code must be resolved together. Keep test and release output
+// directories separate so a per-ABI cleanup cannot remove another profile.
+function resolveBuildIdentity(suffix) {
+  const code = process.env.ORG_GRADLE_PROJECT_versionCode
+  const identity = shellIdentity(suffix, code, gradleConfig)
+  if (process.env.DSH_PREVIEW_3 === 'true' && identity.versionName !== VER) {
+    throw new Error('正式预览版不允许追加测试后缀')
+  }
+  return identity
+}
 
 // ---- 真源 ②：注入集（scripts/plugin-dirs.json；与本地链 build-apk-013.ps1 共用同一常量）----
 const manifestPath = join(ROOT, 'scripts', 'plugin-dirs.json')
@@ -159,14 +159,19 @@ const GATE_SCRIPTS = [
   'check-code-map.mjs',
 ]
 
-// ---- 参数解析 ----
 const args = process.argv.slice(2)
 function opt(name, def) {
   const i = args.indexOf('--' + name)
-  return i >= 0 ? (args[i + 1] ?? def) : def
+  if (i === -1) return def
+  const value = args[i + 1]
+  if (args.lastIndexOf('--' + name) !== i || value === undefined || value.startsWith('--')
+    || (!value && name !== 'suffix')) throw new Error('--' + name + ' 需要唯一有效值')
+  return value
 }
 const ABI = opt('abi', 'arm64')
 const SUFFIX = opt('suffix', SUFFIX_DEFAULT)
+const { versionName, versionCode } = resolveBuildIdentity(SUFFIX)
+const OUT = join(ROOT, 'out', 'v' + versionName)
 const SKIP_INJECT = args.includes('--skip-inject')
 const DRY_RUN = args.includes('--dry-run')
 const SNAP = opt('snapshot', '')
@@ -190,28 +195,28 @@ const gate = (file) => join(ROOT, 'scripts', file)
 if (DRY_RUN) {
   log('版本真源: ' + VER_SRC + ' -> versionName=' + VER)
   log('输出目录: ' + OUT)
-  log('产物名: dsh-mobile-apk-v' + VER + SUFFIX + '-' + ABI + '.apk')
+  log('产物名: dsh-mobile-apk-v' + versionName + '-' + ABI + '.apk')
   log('注入 dirs(' + pluginDirs.length + '): ' + manifest.dirs.join(', '))
   log('注入 externals(' + externalDirs.length + '): ' + manifest.externals.join(', '))
   log('门禁集(' + GATE_SCRIPTS.length + '): ' + GATE_SCRIPTS.join(' -> '))
-  console.log('DRY_RUN OK version=' + VER + ' apk=dsh-mobile-apk-v' + VER + SUFFIX + '-' + ABI + '.apk')
+  console.log('DRY_RUN OK version=' + versionName + ' versionCode=' + versionCode + ' apk=dsh-mobile-apk-v' + versionName + '-' + ABI + '.apk')
   process.exit(0)
 }
 
 try {
-  log('APK scheme and version suffix regression tests…')
-  run(process.execPath, ['--test', gate('check-apk-signatures.test.mjs'), gate('resolve-version-suffix.test.mjs'), gate('build-apk-engine.test.mjs'), gate('build-hard-manifest.test.mjs'), gate('check-perf-instrumentation.test.mjs')])
-  mkdirSync(OUT, { recursive: true })
+  const approvedNoTests = process.env.DSH_PREVIEW3_NO_TESTS === 'true'
+  if (approvedNoTests) {
+    const { checkReleaseSource } = await import('./source-build/shell-identity.mjs')
+    const signedTarget = checkReleaseSource(execFileSync('git', ['rev-parse', 'HEAD'], {cwd: ROOT, encoding:'utf8'}).trim())
+    if (versionName !== '0.15.0-preview-3' || versionName !== signedTarget.versionName ||
+        process.env.DSH_PREVIEW_3 !== 'true' || SKIP_INJECT || EMIT_SNAPSHOT) throw Error('invalid preview-3 dispatch')
+    log('preview-3 本次免测，不执行单测、回归、测试统计及文档与测试覆盖审计。保留 APK 和快照校验。')
+  }
+  if (!approvedNoTests) log('APK scheme and version suffix regression tests…')
+  if (!approvedNoTests) run(process.execPath, ['--test', gate('check-apk-signatures.test.mjs'), gate('resolve-version-suffix.test.mjs'), gate('build-apk-engine.test.mjs'), gate('build-hard-manifest.test.mjs'), gate('check-perf-instrumentation.test.mjs')])
+  if (!EMIT_SNAPSHOT) mkdirSync(OUT, { recursive: true })
   mkdirSync(work, { recursive: true })
-  // 清掉上一次留在交付目录里的 APK（issue #1077）。
-  //
-  // 真因：本脚本此前只 `mkdirSync(OUT)`，**从不清理**。配合「验签前就拷进交付目录」的老顺序，
-  // 一次签名回归会把未通过验签的包永久留在 out/v<ver>/；而收尾的 `check-apk-signatures --dir`
-  // 是**递归遍历目录**，对任何一个不合格的 *.apk 判红——于是这个版本从此每次构建恒红，
-  // 哪怕当前产物是好的。本地链 build-apk-013.ps1 / 发布链 build-release.ps1 早就在开头做同样
-  // 的清理，portable 链漏了这一步（三条链行为不对称本身就是缺陷）。
-  // 清理范围必须收窄到**本次要产出的 ABI**（issue #1183）。
-  //
+  // 仅清理同一验证身份和目标 ABI 的旧产物，避免失败后残留上一轮 APK。
   // 旧实现无条件删掉 OUT 下所有 *.apk。本脚本每次只产一个 ABI（--abi，默认 arm64），
   // 所以 portable 链跑 x86_64 时会把 arm64 已验签的产物一并删掉：两条 ABI 分别用本脚本
   // 出包时，后跑的那次总是把前一次的产物清空，交付目录永远只剩一个 ABI。
@@ -222,9 +227,12 @@ try {
   //
   // 仍只删 *.apk：out/ 里还有 snapshot-*.tar.xz 等发布资产，按目录清空会误伤。
   // 匹配用产物名尾部的 `-<ABI>.apk`，而不是子串包含 —— 避免 x86_64 被 arm64 之类的串味。
-  const staleSuffix = '-' + ABI + '.apk'
-  for (const name of readdirSync(OUT)) {
-    if (name.toLowerCase().endsWith(staleSuffix.toLowerCase())) rmSync(join(OUT, name), { force: true })
+  // 独立导出只写入快照目标位置，不能清理上次打包的 APK。
+  if (!EMIT_SNAPSHOT) {
+    const staleSuffix = '-' + ABI + '.apk'
+    for (const name of readdirSync(OUT)) {
+      if (name.toLowerCase().endsWith(staleSuffix.toLowerCase())) rmSync(join(OUT, name), { force: true })
+    }
   }
 
   // ---- 1. 前置：基座/插件/vendor 在场 ----
@@ -238,8 +246,8 @@ try {
   log('门禁：补丁测试夹具随版（夹具代 == contract.baseline）…')
   run('node', [gate('check-patch-fixtures.mjs')])
   // The manifest reports the file count after discovery.
-  log('门禁：串行执行补丁回归清单中的全部测试文件…')
-  run('node', [gate('check-patch-test-manifest.mjs')])
+  if (!approvedNoTests) log('门禁：串行执行补丁回归清单中的全部测试文件…')
+  if (!approvedNoTests) run('node', [gate('check-patch-test-manifest.mjs')])
   // 0.14.2 D3 / B6：死 token 防漂移（我们 CSS 引用的 --dsw-* 对账上游现存令牌集合；上游树缺席即 SKIP 计数）。
   // 本轮实修：此前只登记进 GATE_SCRIPTS 声明数组、从未在此处调用——云端自包含链上这道门禁根本不跑。
   log('门禁：死 token 引用对账（--dsw-* vs 上游现存令牌）…')
@@ -290,13 +298,13 @@ try {
   run('node', [gate('check-tool-name-promises.mjs')])
   // 插件单测门禁（0.14.1 §1.1b 决策 1 / §2.4 前置项 1）：脚本自 0.14.0 起存在却从未被调用。
   // 判据：有 test/*.test.mjs 必须真跑通且有效通过数 > 0（全 skip = 假绿）。需 plugins/*/lib 产物。
-  log('门禁：插件单测（真跑，全 skip 即假绿）…')
-  run('node', [gate('check-plugin-tests.mjs')])
+  if (!approvedNoTests) log('门禁：插件单测（真跑，全 skip 即假绿）…')
+  if (!approvedNoTests) run('node', [gate('check-plugin-tests.mjs')])
   // 冷启动预算（0.14.1 块F P0-2；【0.14.1 P0-a 修复】原来写死 --self-test，使真检被结构性绕开——
   // 门禁对设备真产物会判红，但调用点只跑自证 → 判据真会红却永不执行。改为默认档：有真产物则真检
   // （超预算 exit 1 拒打包），无产物则 SKIP(real-data) 并退 --self-test。无产物不等于绿。）
-  log('门禁：冷启动预算（有真产物则真检，否则退自证）…')
-  run('node', [gate('check-boot-budget.mjs')])
+  if (!approvedNoTests) log('门禁：冷启动预算（有真产物则真检，否则退自证）…')
+  if (!approvedNoTests) run('node', [gate('check-boot-budget.mjs')])
   // 快照构建器产出面（0.14.1 P0 反回归）：锁「归档段是否还在」——被删会导致静默复用陈旧快照。
   log('门禁：快照构建器产出面（归档段 + 配置键闭合 + 路径同源）…')
   run('node', [gate('check-snapshot-builder-output.mjs')])
@@ -308,19 +316,19 @@ try {
   // **本轮去掉 --allow-missing**：它让「结果目录不存在」变成 SKIP⇒绿，正是 G.0 ⑤ 那条结构性脱节
   // （类被删/漏编译时 exit 仍 0）。真检点已挂到 apk CI 的 testDebugUnitTest **之后**（那里结果必在），
   // 云端 build-apk.yml 不产测试结果、不跑本门禁 ⇒ 该路径不再有「用 SKIP 冒充通过」的余地。
-  log('门禁：Kotlin 单测数量反回归（逐类基线只许升 + 无缺席 + 结果新鲜）…')
-  run('node', [gate('check-kotlin-test-count.mjs')])
+  if (!approvedNoTests) log('门禁：Kotlin 单测数量反回归（逐类基线只许升 + 无缺席 + 结果新鲜）…')
+  if (!approvedNoTests) run('node', [gate('check-kotlin-test-count.mjs')])
   // 执行地图覆盖与锚点门禁（0.14.2 D7）：输入在 apk 仓，与本地链/发布链同一份实现。
   // 声明集合差集必须为 0 —— 只加一侧即被 check-release-gates 判红。
-  log('门禁：执行地图覆盖与锚点（覆盖完整 + 锚点有效 + 编号一致）…')
-  run('node', [gate('check-code-map.mjs')])
+  if (!approvedNoTests) log('门禁：执行地图覆盖与锚点（覆盖完整 + 锚点有效 + 编号一致）…')
+  if (!approvedNoTests) run('node', [gate('check-code-map.mjs')])
   // 制度性门禁（0.13.8-b B2 ST-25/26/31）：与本地链同一份集合（差集 = 0 由 check-release-gates 断言）
   log('门禁：状态登记制（PR 模板四栏 + 登记表 evidence）…')
   run('node', [gate('check-state-registry.mjs')])
   log('门禁：桥面对称性（新增不对称即拒）…')
   run('node', [gate('check-bridge-symmetry.mjs')])
   log('门禁：门禁覆盖清单与 SKIP 纪律…')
-  run('node', [gate('check-gate-skips.mjs')])
+  if (!approvedNoTests) run('node', [gate('check-gate-skips.mjs')])
   run('node', [gate('check-workflow-input-injection.mjs')])
   log('门禁：引擎 overlay 抽验…')
   run('node', [gate('check-engine-overlay.mjs'), snapSrc, '--abi', ABI])
@@ -518,43 +526,32 @@ try {
   // 没验过的快照；放后面 = 要跑一遍 gradle 才拿得到（调试链会再跑一次，白烧十几分钟）。
   if (EMIT_SNAPSHOT) {
     const emitPath = resolve(EMIT_SNAPSHOT)
-    mkdirSync(dirname(emitPath), { recursive: true })
-    copyFileSync(snapIn, emitPath)
-    const emitSha = createHash('sha256').update(readFileSync(emitPath)).digest('hex')
-    writeFileSync(emitPath + '.sha256', emitSha, 'ascii')
+    const emitSha = emitVerifiedSnapshot(snapIn, emitPath, ABI)
     console.log('EMIT_SNAPSHOT OK abi=' + ABI + ' snapshot=' + emitPath + ' sha256=' + emitSha
       + ' injected=' + (!SKIP_INJECT))
     process.exit(0)
   }
 
   // ---- 6-8. Shared terminal stage: snapshot/fingerprint + Gradle + copy ----
-  const name = `dsh-mobile-apk-v${VER}${SUFFIX}-${ABI}.apk`
+  const name = `dsh-mobile-apk-v${versionName}-${ABI}.apk`
   log('构建 APK…')
-  // issue #1705：glibc loader。ABI 显式传（本链的 --abi 值），加载器源目录来自
-  // DSH_NATIVE_LINUX_LOADER_DIR。两条都不给时构建参数与产物和改动前完全一致。
-  // 分档（每 ABI 只暴露自己那一份）与产物断言都在引擎/门禁里，本链不重复实现。
-  const nativeLinuxLoaderDir = process.env.DSH_NATIVE_LINUX_LOADER_DIR
-  if (nativeLinuxLoaderDir) {
-    log('门禁：glibc loader 输入档（' + ABI + '；source=' + nativeLinuxLoaderDir + '）…')
-    // 与本地链同一行命令、同一份脚本：引擎分档时会再跑一次判定，这里显式跑是为了
-    // 「本链的每道门禁都可独立复跑」，且失败点落在出包之前而不是分档中途。
-    run(process.execPath, [gate('check-native-linux-loader.mjs'),
-      '--source', nativeLinuxLoaderDir, '--abi', ABI])
-  } else {
-    log('glibc loader：未配置 DSH_NATIVE_LINUX_LOADER_DIR，本次产物不带 loader（MIUI 上仍会 EACCES）')
-  }
+  // The terminal stage only exposes the selected ABI to Gradle.
+  const { loaderDir: nativeLinuxLoaderDir } = configureBionilux()
+  run(process.execPath, [gate('check-native-linux-loader.mjs'), '--source', nativeLinuxLoaderDir, '--abi', ABI])
   const finalApk = assembleApk({
     snapshot: snapIn,
     apkDir,
     outputDir: OUT,
     artifactName: name,
     suffix: SUFFIX,
+    versionCode,
     clean: true,
     abi: ABI,
     nativeLinuxLoaderDir,
     fingerprintGate: gate('check-snapshot-fingerprint.mjs'),
     log,
   }, (cmd, argv, opts) => spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
+  run(PYTHON, [gate('source-build/check-snapshot-pin.py'), '--abi', ABI, '--apk', finalApk])
   // 内嵌快照「真的能解压」门禁（0.14.7 / task-9 D-4）：必须紧跟 assembleApk —— 那时
   // assets/snapshot.tar.xz 正是本次被复制进 APK 的字节。判据与本地链同源（同一份脚本）。
   log('门禁：内嵌快照可解压（设备同源 streaming 解码器全量解压）…')

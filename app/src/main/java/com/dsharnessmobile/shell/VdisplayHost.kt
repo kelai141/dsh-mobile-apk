@@ -105,7 +105,7 @@ internal class VdisplayHost(
     const val REBIND_BACKOFF_MS = 30_000L
     const val FULLSCREEN_BUTTON_WIDTH_DP = 64
     const val FULLSCREEN_BUTTON_HEIGHT_DP = 28
-    /** 半透明深色圆角（同 VdisplayFloat 把手的低饱和深色系）。 */
+    /** 半透明深色圆角。 */
     val FULLSCREEN_BUTTON_COLOR = 0x99000000.toInt()
   }
 
@@ -159,7 +159,7 @@ internal class VdisplayHost(
     }
   }
 
-  /** 退后台：交出 Surface 给浮窗，但保留视图与几何（回前台可原样恢复）。 */
+  /** 退后台：释放侧栏 Surface，但保留视图与几何（回前台可原样恢复）。 */
   fun detachForBackground() {
     onMain {
       releaseSurface()

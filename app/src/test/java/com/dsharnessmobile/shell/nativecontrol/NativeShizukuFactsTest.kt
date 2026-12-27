@@ -349,7 +349,8 @@ class NativeShizukuFactsTest {
 
   @Test fun passiveProbeAdvertisesOnlyRealKnownCapabilitiesAndNarrowLegacyFallback() {
     assertEquals(14,cuaPassiveDisplayBits(2 or 4 or 8))
-    assertEquals(14,cuaPassiveDisplayBits(1 or 2 or 4 or 8 or 16))
+    assertEquals(30,cuaPassiveDisplayBits(1 or 2 or 4 or 8 or 16))
+    assertEquals(48,cuaPassiveDisplayBits(16 or 32))
     assertEquals(8,cuaPassiveDisplayBits(4 or 8)) // no rooted tree means no node action
     assertEquals(0,cuaPassiveDisplayBits(-1))
     var oldCalls = 0
@@ -364,7 +365,7 @@ class NativeShizukuFactsTest {
     assertEquals(2,oldCalls)
   }
 
-  @Test fun realMetadataStaysSeparateFromVirtualAndNeverAuthorizesFocusedOrPointInput() {
+  @Test fun realMetadataRequiresExplicitPointCapabilityAndNeverAuthorizesFocusedInput() {
     val token = healthy()
     facts.onRealTapCapability(token,true)
     facts.onRealTextCapability(token,true)
@@ -372,7 +373,7 @@ class NativeShizukuFactsTest {
     facts.onNativeFeatures(token,63)
     assertTrue(facts.snapshot().getJSONObject("displayOperations").has("0"))
     assertFalse(facts.snapshotForAllocations(emptyMap()).has("displayOperations"))
-    facts.onCuaRealCapabilities(token,31)
+    facts.onCuaRealCapabilities(token,15)
     assertTrue(facts.snapshotForAllocations(emptyMap()).getJSONObject("displayOperations").has("0"))
     assertFalse(facts.permitsRealTap(token))
     assertFalse(facts.permitsRealText(token))
@@ -388,8 +389,13 @@ class NativeShizukuFactsTest {
     assertTrue(facts.permitsDisplay(token,42,"virtual-1","snapshot"))
     assertFalse(facts.permitsDisplay(token,42,"virtual-1","click"))
     assertTrue(facts.permitsDisplay(token,0,"real","click"))
+    facts.onCuaRealCapabilities(token,16)
+    assertTrue(facts.permitsRealTap(token))
+    assertTrue(facts.permitsCoordinateGesture(token,0,"real"))
+    assertFalse(facts.permitsFeature(token,32))
     facts.onCuaRealCapabilities(token,8)
-    assertFalse(facts.permitsFeature(token,8))
+    assertFalse(facts.permitsRealTap(token))
+    assertTrue(facts.permitsFeature(token,8))
     assertFalse(facts.permitsDisplay(token,0,"real","snapshot"))
     assertTrue(facts.permitsDisplay(token,42,"virtual-1","snapshot"))
     facts.forgetCuaDisplays()

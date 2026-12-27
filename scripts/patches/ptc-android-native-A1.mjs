@@ -119,8 +119,8 @@ function helper(source) {
  * 而不是写死一份——否则会把上游新加的守卫与新参数顺手丢掉。
  */
 function launchShape(block) {
-  const signal = /(?:undefined|void 0), ([^)]+)\);/.exec(block)
-  const guard = /if \(this\.closed\) return;|if \(settled\) return await result\.promise;?/.exec(block)
+  const signal = /(?:undefined|void 0), (signal|this\.controller\.signal)\);?$/m.exec(block)
+  const guard = /(?:if \(this\.closed\) return|if \(settled\) return await result\.promise);?$/m.exec(block)
   const bootstrap = /(\.\.\.bootstrapArgs\([^\n]*?\))/.exec(block)
   if (!signal || !guard || !bootstrap) fail('launch block shape not recognized')
   return { signal: signal[1], guard: guard[0], bootstrap: bootstrap[1] }
@@ -145,7 +145,13 @@ function launchBlock(indent, source, shape) {
 /** Replace the reviewed launch block, including the old L1 guard if it was applied first. */
 export function patchRuntimeIndex(text, source = false) {
   assertPolicyGate(text)
+  // Both temporary and retained evaluations now run through ProgramWorker.
+  const owner = source ? /^export class ProgramWorker \{$/m : /^var ProgramWorker = class \{$/m
+  const pathImport = "import { isAbsolute } from 'node:path'"
+  if (!source) oneMatch(text, /^import \{ dirname, isAbsolute, resolve \} from "node:path";$/m, 'isAbsolute binding')
   if (text.includes(LAUNCH_MARKER)) {
+    oneMatch(text, owner, 'module helper insertion')
+    if (source && text.split(pathImport).length !== 2) fail('missing or duplicate isAbsolute binding')
     if (!text.includes(helper(source)) || text.split(LAUNCH_MARKER).length !== 2) fail('incomplete or modified launch helper')
     const launch = oneMatch(text, /^([\t ]*)const executable = await this\.ctx\.subprocess\.resolveExecutable\(this\.config\.launch\.executable,[\s\S]*?\n\1const argv = \[\.\.\.launchPrefix,[^\n]*\];/m, 'patched launch block')
     if (launch[0] !== launchBlock(launch[1], source, launchShape(launch[0]))) fail('modified native launch block')
@@ -178,7 +184,12 @@ export function patchRuntimeIndex(text, source = false) {
       + nested[1] + '  env.NODE_OPTIONS = ' + packagedValue + ';\n'
       + nested[1] + '}')
   } else if (!/env\.NODE_OPTIONS = heapFlag;/.test(text)) fail('owned heap flag anchor absent')
-  const insertion = oneMatch(text, /^const STRIP_PREFIX\s*=/m, 'module helper insertion')
+  if (source) {
+    const imports = oneMatch(text, /^import \{ randomUUID \} from 'node:crypto'$/m, 'worker imports')
+    if (/^import .*\bisAbsolute\b/m.test(text)) fail('unexpected isAbsolute binding')
+    text = replaceMatch(text, imports, imports[0] + '\n' + pathImport)
+  }
+  const insertion = oneMatch(text, owner, 'module helper insertion')
   text = text.slice(0, insertion.index) + helper(source) + '\n' + text.slice(insertion.index)
   assertPolicyGate(text)
   return patchRuntimeIndex(text, source)
@@ -200,13 +211,13 @@ function rejectReadonlyCheckout(root) {
 export function planPatch(packageRoot, source = false, read = name => readFileSync(resolve(packageRoot, name), 'utf8')) {
   const manifest = JSON.parse(read('package.json'))
   if (manifest.name !== PACKAGE_NAME || manifest.version !== PACKAGE_VERSION) fail('requires ' + PACKAGE_NAME + '@' + PACKAGE_VERSION)
-  const names = source ? ['src/environment.ts', 'src/index.ts', 'src/process.ts'] : ['lib/index.js', 'lib/process.js']
+  const names = source ? ['src/environment.ts', 'src/worker.ts', 'src/process.ts'] : ['lib/index.js', 'lib/process.js']
   const originals = new Map(names.map(name => [name, read(name)]))
   const outputs = new Map(originals)
   if (source) {
     assertChildClearing(originals.get('src/process.ts'), true)
     outputs.set('src/environment.ts', patchEnvironment(originals.get('src/environment.ts'), true))
-    outputs.set('src/index.ts', patchRuntimeIndex(originals.get('src/index.ts'), true))
+    outputs.set('src/worker.ts', patchRuntimeIndex(originals.get('src/worker.ts'), true))
   } else {
     assertChildClearing(originals.get('lib/process.js'))
     outputs.set('lib/index.js', patchRuntimeIndex(patchEnvironment(originals.get('lib/index.js'))))

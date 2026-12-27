@@ -66,6 +66,12 @@ function useBadgePosition({ open, anchorRef, panelRef, gap, margin }) {
 }
 
 const query = /\b(this\.elements\??\.list|row|list)\.querySelector(All)?\((`\[data-(?:chat-|step-process-content)[^`$]*:not\(\[hidden\] \*\)`)\)/g
+// Only rc.1's inline HoverCard focus handler invokes the pseudo-class as a
+// DOM selector. Unsupported CSS rules can be discarded, matches() would throw.
+const primitives = 'window.__ModuleLoader__.load({id:`@deepseek-ai/dsh-client-ui-primitives`,deps:['
+const focusHandler = 'onFocus:inline?event=>{if(!disabled&&'
+const focusMatch = 'event.target.matches(`:focus-visible`))'
+const guardedFocus = focusHandler + 'globalThis.CSS?.supports?.("selector(:focus-visible)")&&' + focusMatch
 const animations = 'panelRef.current.getAnimations({subtree:true}).filter('
 const badge = '(0, __deepseek_ai_dsh_client_ui_primitives.useAnchoredPosition)('
 
@@ -79,6 +85,13 @@ export function lowerBrowserRuntime(rel, text) {
       if (text.split(factory).length !== 2) throw new Error('Review chat factory: ' + rel)
       text = next.replace(factory, () => factory + dshVisibleChatRows.toString() + '\n')
     }
+  }
+  if (text.includes(primitives)) {
+    const focus = focusHandler + focusMatch
+    const hits = text.split(focus).length - 1
+    const guarded = text.split(guardedFocus).length - 1
+    if (hits + guarded !== 1) throw new Error('Review primitives HoverCard focus handler: ' + rel)
+    if (hits) text = text.replace(focus, guardedFocus)
   }
   if (text.includes('@deepseek-ai/dsh-client-ui-sidebar-right') && text.includes(animations)) {
     text = text.replace(animations, '(panelRef.current.getAnimations?.({subtree:true}) ?? []).filter(')

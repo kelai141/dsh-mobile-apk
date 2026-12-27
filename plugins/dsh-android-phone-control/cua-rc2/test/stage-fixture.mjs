@@ -4,13 +4,11 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { parse } from 'yaml'
-import { stage } from '../stage.mjs'
+import { stage, commit, version } from '../stage.mjs'
 
 export const here = resolve(import.meta.dirname, '..')
 const phone = resolve(here, '..')
 const sourceProfile = resolve(phone, '../../scripts/profile-web.cordis.patch.yml')
-const commit = '3c8592f5417a5cb74e52832ac656260f3a3b58ee'
-const version = '0.3.0-rc.2'
 const read = file => readFileSync(file, 'utf8')
 
 export function temporary(t, parent) {
@@ -33,8 +31,10 @@ export function build(t, traceTimings = false, managed = false) {
   copyFileSync(sourceProfile, profile)
   writeFileSync(join(root, 'scripts/contract.json'), JSON.stringify({ baseline: version, upstream: { commit } }))
   const inputs = join(root, '.deploy-tmp/rc1-inputs.json')
-  writeFileSync(inputs, JSON.stringify({ stage: 'inputs-only', version: '0.3.0-rc.1', commit }))
-  assert.throws(() => stage(root, 'virtual-1'), /wrong RC2 stage/)
+  for (const rejected of [{ version: '0.3.0-rc.2', commit }, { version: '0.4.0', commit }, { version, commit: '0'.repeat(40) }]) {
+    writeFileSync(inputs, JSON.stringify({ stage: 'inputs-only', ...rejected }))
+    assert.throws(() => stage(root, 'virtual-1'), /wrong Harness stage/)
+  }
   assert.equal(read(profile), read(sourceProfile))
   writeFileSync(inputs, JSON.stringify({ stage: 'inputs-only', version, commit }))
   assert.throws(() => stage(root, 'real'), /virtual-N/)

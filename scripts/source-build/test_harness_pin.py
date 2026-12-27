@@ -22,35 +22,30 @@ BASE = {
 
 
 class HarnessPinTest(unittest.TestCase):
-    def test_rc4_framework_overrides_preserve_shared_dependencies(self):
-        lock = candidate_lock("0.3.0-rc.4")
+    def test_current_framework_matches_upstream(self):
+        lock = candidate_lock("0.4.0-rc.1")
+        self.assertEqual(lock, candidate_lock(None))
+        self.assertEqual(lock["commit"], "a27af8b2726eccfcbdbffc1c79b5100248bb81bc")
+        self.assertEqual(lock["piAi"], "1.11.0")
         self.assertEqual(lock["components"]["node-addon-require-builtin"], "0.1.10")
-        self.assertEqual(lock["vendor"]["undici"], "8.12.4")
         self.assertEqual(framework_packages(lock), {
-            "@deepseek-ai/cordis": "4.2.1", "@deepseek-ai/schemastery": "3.20.1",
-            "@deepseek-ai/cosmokit": "1.10.1", "@deepseek-ai/cordis-plugin-timer": "1.3.1",
-            **{"@deepseek-ai/cordis-plugin-" + name: "1.2.1" for name in ("group", "hmr", "include", "loader")},
+            "@deepseek-ai/cordis": "4.3.0", "@deepseek-ai/schemastery": "3.21.0",
+            "@deepseek-ai/cosmokit": "1.11.0", "@deepseek-ai/cordis-plugin-timer": "1.4.0",
+            **{"@deepseek-ai/cordis-plugin-" + name: "1.3.0" for name in ("group", "hmr", "include", "loader")},
         })
+        self.assertEqual(set(lock["terminalAssets"]), {"tool-pwsh/lib/index.js", "client-ui-tool/lib/client.js"})
 
-    def test_only_reviewed_candidates_share_the_android_base(self) -> None:
-        default = candidate_lock(None)
-        self.assertEqual(default["version"], read_harness_identity().version)
-        self.assertEqual(default["commit"], read_harness_identity().commit)
-        self.assertEqual(candidate_lock("0.3.0-rc.1")["version"], "0.3.0-rc.1")
-        rc2 = candidate_lock("0.3.0-rc.2")
-        rc4 = candidate_lock("0.3.0-rc.4")
-        self.assertEqual(rc4["commit"], "22a53e17f6b4c38096bfa655da76c46f2f9887b3")
-        self.assertEqual(rc4["nodeBases"], default["nodeBases"])
-        for abi in ("arm64", "x86_64"):
-            self.assertNotEqual(rc4["assetsSha256"][abi], rc2["assetsSha256"][abi])
-        rc5 = candidate_lock("0.3.0-rc.5")
-        self.assertEqual(rc5["commit"], "42235f1263a2e7bd2e07617d27f498dcbb77a261")
-        self.assertEqual(rc5["nodeBases"], default["nodeBases"])
-        self.assertEqual(framework_packages(rc5), framework_packages(rc4))
-        self.assertEqual(set(rc5["terminalAssets"]), {"tool-pwsh/lib/index.js", "client-ui-tool/lib/client.js"})
-        for abi in ("arm64", "x86_64"):
-            self.assertNotEqual(rc5["assetsSha256"][abi], rc4["assetsSha256"][abi])
-        for version in ("", "latest", "0.3.0-rc.3", "../harness-rc4.json"):
+    def test_archived_pins_are_evidence_only(self):
+        current = candidate_lock(None)
+        self.assertEqual(current["version"], read_harness_identity().version)
+        self.assertEqual(current["commit"], read_harness_identity().commit)
+        for code in (1, 2, 4, 5):
+            archived = json.loads(pathlib.Path(__file__).with_name(f"harness-rc{code}.json").read_bytes())
+            self.assertEqual(archived["version"], f"0.3.0-rc.{code}")
+            self.assertNotEqual(archived["commit"], current["commit"])
+            with self.assertRaisesRegex(ValueError, "unsupported candidate"):
+                candidate_lock(archived["version"])
+        for version in ("", "latest", "0.4.0", "0.4.0-rc.2", "0.3.0-rc.3", "../harness-rc4.json"):
             with self.assertRaisesRegex(ValueError, "unsupported candidate"):
                 candidate_lock(version)
 

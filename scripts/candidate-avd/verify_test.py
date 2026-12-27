@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 import unittest
 from zipfile import ZipFile
-from verify import ARTIFACT, REPO, COMMIT, VERSION, check_runtime, validate_source, verify_proof, verify_lineage
+from verify import ARTIFACT, REPO, VERSION, check_runtime, validate_source, verify_proof, verify_lineage
 
 sha, digest = 'c' * 40, 'e' * 64
 repo = dict(full_name=REPO, id=123)
@@ -85,42 +85,20 @@ class Origin(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_source(run, art | change, sha, 100, 200)
 
-    def test_no_node_only_or_other_preview(self):
-        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.1',
-                     commit=COMMIT, nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
+    def test_only_pinned_rc_with_the_exact_commit_and_shell_identity(self):
+        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.4.0-rc.1',
+                     commit='a27af8b2726eccfcbdbffc1c79b5100248bb81bc',
+                     nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
         verify_proof(proof, sha, digest)
         for field in proof:
-            with self.assertRaises(ValueError):
+            with self.subTest(field=field), self.assertRaises(ValueError):
                 verify_proof(proof | {field: 'wrong'}, sha, digest)
-
-    def test_rc2_version_and_commit_must_travel_together(self):
-        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.2',
-                     commit='3c8592f5417a5cb74e52832ac656260f3a3b58ee',
-                     nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
-        verify_proof(proof, sha, digest)
-        for change in [dict(version='0.3.0-rc.1'), dict(commit=COMMIT), dict(version='latest'),
-                       dict(nodeVersion='24.23.0'), dict(nodeVersion='24.24.0-1')]:
-            with self.assertRaises(ValueError):
-                verify_proof(proof | change, sha, digest)
-
-    def test_rc4_rejects_an_rc2_proof_or_a_preview_release(self):
-        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.4',
-                     commit='22a53e17f6b4c38096bfa655da76c46f2f9887b3',
-                     nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
-        verify_proof(proof, sha, digest)
-        for change in [dict(version='0.3.0-rc.2'), dict(commit='3c8592f5417a5cb74e52832ac656260f3a3b58ee'),
-                       dict(versionCode=90), dict(versionName='0.15.0-preview-2')]:
-            with self.assertRaises(ValueError):
-                verify_proof(proof | change, sha, digest)
-
-    def test_rc5_requires_its_own_source_and_test_package(self):
-        proof = dict(source=sha, apkSha256=digest, abi='x86_64', version='0.3.0-rc.5',
-                     commit='42235f1263a2e7bd2e07617d27f498dcbb77a261',
-                     nodeVersion='24.24.0', versionName=VERSION, versionCode=87)
-        verify_proof(proof, sha, digest)
-        for change in [dict(version='0.3.0-rc.4'), dict(commit='22a53e17f6b4c38096bfa655da76c46f2f9887b3'),
-                       dict(versionCode=93), dict(versionName='0.15.0-preview-2')]:
-            with self.assertRaises(ValueError):
+        for change in [dict(version=v) for v in ('0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4',
+                       '0.3.0-rc.5', '0.4.0-rc1', '0.4.0', 'latest')] + [
+                dict(commit='3c8592f5417a5cb74e52832ac656260f3a3b58ee'),
+                dict(nodeVersion='24.23.0'), dict(nodeVersion='24.24.0-1'),
+                dict(versionCode=95), dict(versionName='0.15.0-preview-2')]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
                 verify_proof(proof | change, sha, digest)
 
     def test_old_embedded_engine_rejected_even_with_correct_proof(self):

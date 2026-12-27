@@ -67,7 +67,8 @@ const LOADER_ABI_ALIASES = Object.freeze({
  */
 export function normalizeLoaderAbi(abi) {
   if (typeof abi !== 'string' || abi === '') return null
-  return LOADER_ABI_ALIASES[abi.trim().toLowerCase()] ?? null
+  const key = abi.trim().toLowerCase()
+  return Object.hasOwn(LOADER_ABI_ALIASES, key) ? LOADER_ABI_ALIASES[key] : null
 }
 
 /**
@@ -156,6 +157,9 @@ export function assembleApk(options, runner = spawnSync) {
   if (!snapshot || !apkDir || !outputDir || !artifactName) {
     throw new Error('assemble requires snapshot, apkDir, outputDir, and artifactName')
   }
+  const requestedAbi = options.abi ?? process.env.DSH_TARGET_ABI
+  const nativeAbi = normalizeLoaderAbi(requestedAbi)
+  if (requestedAbi && nativeAbi === null) throw new Error(`unknown ABI for APK: ${requestedAbi}`)
   const sourceSnapshot = resolve(snapshot)
   const resolvedApkDir = resolve(apkDir)
   const resolvedOutputDir = resolve(outputDir)
@@ -203,16 +207,14 @@ export function assembleApk(options, runner = spawnSync) {
   // Generate exact product ownership only from the final injected archive. The
   // separately packaged manifest binds itself to this tar hash, avoiding a hash cycle.
   const hardManifest = join(assetDir, 'plugin-hard-manifest.json')
-  execute(process.execPath, [join(SCRIPT_DIR, 'build-hard-manifest.mjs'), '--snapshot', sourceSnapshot, '--out', hardManifest],
-    { cwd: SCRIPT_DIR }, runner)
+  const manifestArgs = [join(SCRIPT_DIR, 'build-hard-manifest.mjs'), '--snapshot', assetSnapshot, '--out', hardManifest]
+  if (nativeAbi !== null) manifestArgs.push('--abi', nativeAbi)
+  execute(process.execPath, manifestArgs, { cwd: SCRIPT_DIR }, runner)
 
   execute(process.execPath, [fingerprintGate, '--require'], { cwd: SCRIPT_DIR }, runner)
 
   const gradle = gradleCommand ?? (process.platform === 'win32' ? 'gradlew.bat' : './gradlew')
   const gradleArgs = [`:app:assemble${buildType === 'release' ? 'Release' : 'Debug'}`, '--no-daemon', `-PversionNameSuffix=${suffix}`]
-  const requestedAbi = options.abi ?? process.env.DSH_TARGET_ABI
-  const nativeAbi = normalizeLoaderAbi(requestedAbi)
-  if (requestedAbi && nativeAbi === null) throw new Error(`unknown ABI for APK: ${requestedAbi}`)
   if (nativeAbi !== null) {
     gradleArgs.push(`-PnativeControlAbis=${nativeAbi === 'arm64' ? 'arm64-v8a' : nativeAbi}`)
   }
@@ -380,7 +382,10 @@ export function parseArgs(argv) {
     const arg = rest[i]
     if (arg === '--clean') options.clean = true
     else if (arg === '--skip-self-test') options.skipSelfTest = true
-    else if (arg.startsWith('--')) {
+    else if (arg === '--abi') {
+      if (options.abi !== undefined || !normalizeLoaderAbi(rest[i + 1])) throw new Error('expected one valid --abi')
+      options.abi = rest[++i]
+    } else if (arg.startsWith('--')) {
       const key = arg.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
       options[key] = rest[++i] ?? ''
     } else throw new Error(`unexpected argument: ${arg}`)
@@ -409,7 +414,7 @@ function main(argv) {
     return
   }
   throw new Error('usage: node scripts/build-apk-engine.mjs assemble|verify [options]'
-    + ' (assemble: --snapshot --apk-dir --output-dir --artifact-name [--suffix] [--build-type release|debug] [--clean] [--gradle])')
+    + ' (assemble: --snapshot --apk-dir --output-dir --artifact-name [--abi arm64|x86_64] [--suffix] [--build-type release|debug] [--clean] [--gradle])')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

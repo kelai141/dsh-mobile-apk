@@ -14,9 +14,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（不带 v，如 0.14.5）；必须等于 app/build.gradle.kts 的 versionName'
+        description: '版本号（不带 v，如 0.15.0-preview-3）；必须等于 app/build.gradle.kts 的 versionName'
         required: true
         type: string
+      approved_preview3_no_tests:
+        description: '仅本次已获确认的 v0.15.0-preview-3，省略测试，保留构建、签名和产物校验'
+        type: boolean
+        default: false
       notes:
         description: '发布说明 markdown 正文；留空则落 notes 模板并保留待填写'
         required: false
@@ -47,10 +51,47 @@ permissions:
   actions: read
 
 jobs:
+  identity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: 发布只接受本仓已审核标签、Gradle 公开身份和锁定的组件
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          BIONILUX_TAG: ${{ inputs.bionilux_tag }}
+          BIONILUX_MANIFEST_SHA256: ${{ inputs.bionilux_manifest_sha256 }}
+          BIONILUX_LOADER_SHA256: ${{ inputs.bionilux_loader_sha256 }}
+        run: |
+          set -euo pipefail
+          identity=$(node scripts/source-build/shell-identity.mjs --release "$(git rev-parse HEAD)")
+          test "$(jq -er .versionName <<<"$identity")" = "$INPUT_VERSION"
+          node scripts/source-build/check-build-pin.mjs
+          node scripts/source-build/prepare-bionilux.mjs --release-inputs
+          bash scripts/check-release-tag.sh --self-test
+          bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$INPUT_VERSION" "$GITHUB_SHA"
+
+      - name: 记录本次 preview-3 免测范围
+        if: inputs.approved_preview3_no_tests
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$VERSION" = 0.15.0-preview-3
+          test "$GITHUB_REF" = refs/tags/v0.15.0-preview-3
+          echo 'preview-3 本次未执行设备对照、单元和行为测试。保留产物校验和受保护签名。' >> "$GITHUB_STEP_SUMMARY"
+      - name: 发布前核验 arm64 与 x86_64 主 ABI 模拟器插件对照
+        if: ${{ !inputs.approved_preview3_no_tests }}
+        run: bash scripts/source-build/check-release-adoption.sh
+
   # ── J1 从源重建快照（双 ABI）─────────────────────────────────────────────
   # 独立 job：这是整链最重的一段（本地约 4 分钟/ABI），且不需要 gradle；失败时可只重跑它。
   snapshot:
-    if: inputs.version != '0.15.0-preview-2'
+    needs: [identity]
+    if: inputs.version != '0.15.0-preview-3'
     runs-on: ubuntu-latest
     # 实测：snapshot job 历史最长 4 分 39 秒（2026-10-22 run 39780515378），取 30 分钟约 6 倍余量。
     timeout-minutes: 30
@@ -92,6 +133,8 @@ jobs:
             "base/base-usr-${{ matrix.abi }}.tar.xz" "base/base-dsh.tar.xz"
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: Verify pinned Harness and Android Node before snapshot assembly
+        run: node scripts/source-build/check-build-pin.mjs
       - name: python -> python3
         run: |
           sudo apt-get update -y
@@ -141,6 +184,7 @@ jobs:
           set -e
           f=".deploy-tmp/snapshot-013/${{ matrix.abi }}/snapshot.tar.xz"
           [ -f "$f" ] || { echo "::error::快照未产出: $f"; exit 1; }
+          python3 scripts/source-build/check-snapshot-pin.py --abi "${{ matrix.abi }}" --snapshot "$f"
           ls -l "$f"
       - uses: actions/upload-artifact@v4
         with:
@@ -208,8 +252,9 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VER=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
-          CODE=$(sed -n 's/.*versionCode = .*getOrElse("\([0-9]*\)").*/\1/p' app/build.gradle.kts | head -1)
+          identity=$(node scripts/source-build/shell-identity.mjs --release "$(git rev-parse HEAD)")
+          VER=$(jq -er .versionName <<<"$identity")
+          CODE=$(jq -er .versionCode <<<"$identity")
           echo "build.gradle versionName=$VER versionCode=$CODE ; input=$INPUT_VERSION"
           [ "$VER" = "$INPUT_VERSION" ] || { echo "::error::versionName($VER) != 输入——先改 build.gradle.kts 并走 PR"; exit 1; }
           [ -n "$CODE" ] || { echo "::error::无法读取 versionCode 默认值"; exit 1; }
@@ -245,48 +290,10 @@ jobs:
           test -x "$readelf"
           # The runner exports a different preinstalled NDK. Override it for Gradle's native tasks.
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-      - name: 下载并校验 Bionilux 双 ABI loader
-        shell: bash
+      - name: 下载并校验 Bionilux 清单和双 ABI loader
         env:
           GH_TOKEN: ${{ github.token }}
-          BIONILUX_TAG: ${{ inputs.bionilux_tag }}
-          BIONILUX_MANIFEST_SHA256: ${{ inputs.bionilux_manifest_sha256 }}
-          BIONILUX_LOADER_SHA256: ${{ inputs.bionilux_loader_sha256 }}
-        run: |
-          set -euo pipefail
-          [[ "$BIONILUX_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Bionilux tag 必须是稳定版本号"; exit 1; }
-          [[ "$BIONILUX_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::缺少已验证的 Bionilux 清单摘要"; exit 1; }
-          [[ "$BIONILUX_LOADER_SHA256" =~ ^[a-f0-9]{64}\ [a-f0-9]{64}$ ]] || { echo "::error::缺少已验证的双 ABI loader 摘要"; exit 1; }
-          repo=kelai141/dsh-bionilux
-          published=$(gh release view "$BIONILUX_TAG" --repo "$repo" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
-          [ "$published" = true ] || { echo "::error::Bionilux release 必须已正式发布"; exit 1; }
-          loader_dir=$(mktemp -d "$RUNNER_TEMP/dsh-bionilux-loaders.XXXXXX")
-          gh release download "$BIONILUX_TAG" --repo "$repo" --dir "$loader_dir" \
-            --pattern 'bionilux-loader-aarch64.so' --pattern 'bionilux-loader-x86_64.so' \
-            --pattern 'SHA256SUMS' --pattern 'BUILD_INFO.json' --pattern 'linux-release.json'
-          printf '%s  linux-release.json\n' "$BIONILUX_MANIFEST_SHA256" | (cd "$loader_dir" && sha256sum --check --strict -)
-          jq -e --arg version "${BIONILUX_TAG#v}" \
-            '.version == $version and ([.runtimes[].architecture] | unique) == ["arm64", "x64"]' "$loader_dir/linux-release.json"
-          source_sha=$(gh api "repos/$repo/commits/$BIONILUX_TAG" --jq .sha)
-          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]] || { echo "::error::无法确定 Bionilux tag 对应的提交"; exit 1; }
-          node -e 'const fs=require("node:fs"); const info=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(info.tag!==process.env.BIONILUX_TAG || info.source_sha!==process.argv[2] || info.mode!=="release") throw Error("Bionilux build identity mismatch")' "$loader_dir/BUILD_INFO.json" "$source_sha"
-          for asset in bionilux-loader-aarch64.so bionilux-loader-x86_64.so; do
-            expected=$(awk -v file="$asset" '$2 == file { print $1 }' "$loader_dir/SHA256SUMS")
-            [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::缺少唯一的 $asset 摘要"; exit 1; }
-            case "$asset" in
-              *aarch64*) verified=${BIONILUX_LOADER_SHA256%% *} ;;
-              *) verified=${BIONILUX_LOADER_SHA256##* } ;;
-            esac
-            [[ "$expected" = "$verified" ]] || { echo "::error::$asset 与验收摘要不一致"; exit 1; }
-            printf '%s  %s\n' "$expected" "$asset" | (cd "$loader_dir" && sha256sum --check --strict -)
-          done
-          for abi in arm64 x86_64; do
-            node scripts/check-native-linux-loader.mjs --source "$loader_dir" --abi "$abi"
-          done
-          echo "DSH_NATIVE_LINUX_LOADER_DIR=$loader_dir" >> "$GITHUB_ENV"
-          manifest_dir=$(mktemp -d "$RUNNER_TEMP/dsh-bionilux-manifest.XXXXXX")
-          cp "$loader_dir/linux-release.json" "$manifest_dir/"
-          echo "DSH_LINUX_PINNED_MANIFEST_DIR=$manifest_dir" >> "$GITHUB_ENV"
+        run: node scripts/source-build/prepare-bionilux.mjs --github-env
       - name: 准备插件依赖（lock-only 后 npm ci；构建由正式入口统一执行）
         shell: bash
         run: |
@@ -311,11 +318,12 @@ jobs:
           ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
       # 上游源码门禁统一读 contract.upstreamRepo；旧 dsh/ 与 readonly 审核树不得代替 0.2 build input。
       # 缺输入会 SKIP，而 --require 拒绝 SKIP；源码版本、提交和 describe 都必须与合同一致。
-      - name: 检出上游源码树（0.2 固定提交；合同路径）
+      - name: 检出合同锁定的上游源码树
         shell: bash
         run: |
           set -e
           mkdir -p .deploy-tmp
+          node scripts/source-build/check-build-pin.mjs
           git clone --filter=blob:none --no-checkout https://github.com/deepseek-ai/deepseek-harness.git .deploy-tmp/deepseek-harness
           # 提交与标签一律从合同读，不写死：写死会随每次引擎追版静默漂移，
           # 0.14.8 追 0.2.1-rc.2 时该步直接判红（contract 已升而 workflow 仍钉 0.2.0-rc.2）。
@@ -325,6 +333,7 @@ jobs:
           git -C .deploy-tmp/deepseek-harness checkout --detach "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness rev-parse HEAD)" = "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness describe --tags --always)" = "dsh-v$TAG"
+          node scripts/source-build/check-build-pin.mjs --upstream .deploy-tmp/deepseek-harness
           UPSTREAM=$(node -p 'require("./scripts/contract.json").upstreamRepo')
           node -e 'const p=require("path"), u=process.argv[1], base=p.resolve(".deploy-tmp"); if(!u || !p.resolve(u).startsWith(base+p.sep)) throw Error("invalid upstreamRepo")' "$UPSTREAM"
           if [ "$UPSTREAM" != .deploy-tmp/deepseek-harness ]; then
@@ -389,6 +398,7 @@ jobs:
           [ "$apk_count" -ge 2 ] || { echo "::error::APK 少于 2 件（双 ABI 缺件）"; exit 1; }
           for abi in arm64 x86_64; do
             apk="$OUT/apk/dsh-mobile-apk-v${ver}-$abi.apk"
+            python3 scripts/source-build/check-snapshot-pin.py --abi "$abi" --apk "$apk"
             node scripts/check-native-linux-loader.mjs --apk "$apk" --abi "$abi" --require
             case "$abi" in
               arm64) android_abi=arm64-v8a; asset=bionilux-loader-aarch64.so ;;
@@ -418,9 +428,7 @@ jobs:
         run: |
           set -e
           OUT="release/v${ver}"
-          # 用 env 传多行 notes（避免把表达式直接嵌进 heredoc——YAML 缩进与多行内容都会出问题）
-          printf '%s\n' "$RELEASE_NOTES" > "$OUT/notes.md"
-          [ -s "$OUT/notes.md" ] || printf '# v%s 发布说明\n\n## 改动\n- \n' "${ver}" > "$OUT/notes.md"
+          node scripts/source-build/release-notes.mjs "$ver" > "$OUT/notes.md"
       - uses: actions/upload-artifact@v4
         with:
           name: release-signing-input-v${{ inputs.version }}
@@ -429,24 +437,29 @@ jobs:
           retention-days: 1
 
   preview-build:
-    if: inputs.version == '0.15.0-preview-2'
+    needs: [identity]
+    if: inputs.version == '0.15.0-preview-3'
     uses: ./.github/workflows/build-apk.yml
     with:
       abi: both
-      suffix: '-2'
-      version_code: '90'
-      harness_rc2: true
+      preview_3: true
+      approved_preview3_no_tests: ${{ inputs.approved_preview3_no_tests }}
+      suffix: ''
+      version_code: ''
+      harness_040rc1: true
 
   preview-assemble:
     needs: [preview-build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: preview-2-input-*
+          pattern: preview-3-input-*
           path: inputs
       - name: 复核双 ABI、源码和 Bionilux，直接从验证过的 APK 取快照
         env:
@@ -456,34 +469,81 @@ jobs:
           LOADER_SHA: ${{ inputs.bionilux_loader_sha256 }}
         run: |
           set -euo pipefail
-          ver=0.15.0-preview-2
+          identity=$(node scripts/source-build/shell-identity.mjs --release "$(git rev-parse HEAD)")
+          ver=$(jq -er .versionName <<<"$identity")
+          code=$(jq -er .versionCode <<<"$identity")
+          pin=scripts/source-build/harness-040rc1.json
           test "$GITHUB_REF" = "refs/tags/v$ver"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           bash scripts/check-release-tag.sh --self-test
           bash scripts/check-release-tag.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "v$ver" "$GITHUB_SHA"
           out="release/v$ver"
           mkdir -p "$out"/{apk,snapshot,plugins,provenance}
-          test -n "$RELEASE_NOTES"
-          printf '%s' "$RELEASE_NOTES" > "$out/notes.md"
-          cp inputs/preview-2-input-arm64/bionilux-* "$out/provenance/"
+          node scripts/source-build/release-notes.mjs "$ver" > "$out/notes.md"
+          cp inputs/preview-3-input-arm64/bionilux-* "$out/provenance/"
           test "$(jq -er .tag "$out/provenance/bionilux-build-info.json")" = "$BIONILUX_TAG"
           test "$(sha256sum "$out/provenance/bionilux-linux-release.json" | cut -d' ' -f1)" = "$MANIFEST_SHA"
           test "$(cut -d' ' -f1 "$out/provenance/bionilux-loader-sha256.txt" | paste -sd ' ')" = "$LOADER_SHA"
-          cp inputs/preview-2-input-arm64/*.tgz "$out/plugins/"
+          cp inputs/preview-3-input-arm64/*.tgz "$out/plugins/"
           test "$(find "$out/plugins" -name '*.tgz' | wc -l)" -eq 3
           for abi in arm64 x86_64; do
-            dir="inputs/preview-2-input-$abi"
+            dir="inputs/preview-3-input-$abi"
             apk="$dir/dsh-mobile-apk-v$ver-$abi.apk"
             hash=$(sha256sum "$apk" | cut -d' ' -f1)
-            jq -e --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg abi "$abi" --arg ver "$ver" \
-              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == 90 and .versionName == $ver and .version == "0.3.0-rc.2" and .minSdk == 28' "$dir/rc1-proof.json" >/dev/null
+            jq -e --slurpfile pin "$pin" --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg abi "$abi" --arg ver "$ver" --argjson code "$code" \
+              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == $code and .versionName == $ver
+               and .version == $pin[0].version and .commit == $pin[0].commit and .lock == $pin[0].lockSha256
+               and .assets == $pin[0].assetsSha256[$abi] and .minSdk == 28 and .native.bioniluxTag == $pin[0].bionilux.tag
+               and .native.bioniluxSource == $pin[0].bionilux.source and .native.manifestSha256 == $pin[0].bionilux.sha256["linux-release.json"]
+               and (has("dispatch") | not) and .stage == "apk-not-device-tested" and .managedAndroidFlag == true
+               and .engine.androidCua.mode == "managed-rc2" and .engine.androidCua.screenId == "virtual-1"
+               and .engine.androidCua.traceTimings == false' "$dir/rc1-proof.json" >/dev/null
             cp "$dir/rc1-proof.json" "$out/provenance/pre-sign-$abi.json"
             cp "$dir/plugin-lock-resolution-$abi.json" "$out/provenance/"
+            python3 scripts/source-build/check-snapshot-pin.py --abi "$abi" --apk "$apk"
             cp "$apk" "$out/apk/"
             unzip -p "$apk" assets/snapshot.tar.xz > "$out/snapshot/snapshot-$abi.tar.xz"
             test -s "$out/snapshot/snapshot-$abi.tar.xz"
             unzip -p "$apk" assets/linux-release.json | cmp - "$out/provenance/bionilux-linux-release.json"
           done
+          # 只读复验已绑定 SHA 的 APK 及刚从中提取的快照。重新计算 web、headless 的编译文件摘要。
+          python3 - "$out" "$ver" <<'PY'
+          import json, os, re, runpy, subprocess, sys, tarfile
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts/source-build")
+          verifier = runpy.run_path("scripts/source-build/verify-rc1-apk.py")
+          require = verifier["require"]
+          out, version = Path(sys.argv[1]), sys.argv[2]
+          tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
+          aapt = max((p for p in tools.glob("*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
+                     key=lambda p: tuple(map(int, p.parent.name.split("."))))
+
+          def check_snapshot(abi, proof, tar):
+              replay = proof["engineAssetReplay"]
+              expected = {path: row["replayed"] for path, row in replay.items()}
+              require(all(row["stage"] == row["embedded"] == row["replayed"] for row in replay.values()),
+                      f"{abi}: inconsistent engine replay")
+              loop = replay[verifier["LOOP"]]
+              require(loop["upstream"] != loop["patched"], f"{abi}: missing managed capture patch")
+              compiled = proof["engine"]["androidCua"]["compiled"]
+              engine = verifier["check_engine"](tar, abi, proof["version"], expected, cua_screen="virtual-1",
+                                                cua_timings=False, managed=True, compiled=compiled)
+              require(engine == proof["engine"], f"{abi}: embedded engine or managed CUA proof mismatch")
+              return engine["androidCua"], loop
+
+          def check_preview(abi):
+              proof = json.loads((out / f"provenance/pre-sign-{abi}.json").read_bytes())
+              apk = out / f"apk/dsh-mobile-apk-v{version}-{abi}.apk"
+              badging = subprocess.check_output([aapt, "dump", "badging", apk], text=True)
+              verifier["check_manifest"](badging, preview3=True)
+              tree = subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+              verifier["check_managed_manifest"](tree)
+              with tarfile.open(out / f"snapshot/snapshot-{abi}.tar.xz", "r|xz") as tar:
+                  return check_snapshot(abi, proof, tar)
+
+          require(check_preview("arm64") == check_preview("x86_64"), "managed CUA differs between ABIs")
+          PY
           jq -n --arg commit "$GITHUB_SHA" --arg tag "v$ver" '{commit:$commit,tag:$tag}' > "$out/provenance/apk-source.json"
       - uses: actions/upload-artifact@v4
         with:
@@ -496,8 +556,8 @@ jobs:
     needs: [release, preview-assemble]
     if: >-
       !cancelled() && !failure() &&
-      ((inputs.version == '0.15.0-preview-2' && needs.preview-assemble.result == 'success' && needs.release.result == 'skipped') ||
-       (inputs.version != '0.15.0-preview-2' && needs.release.result == 'success' && needs.preview-assemble.result == 'skipped'))
+      ((inputs.version == '0.15.0-preview-3' && needs.preview-assemble.result == 'success' && needs.release.result == 'skipped') ||
+       (inputs.version != '0.15.0-preview-3' && needs.release.result == 'success' && needs.preview-assemble.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: apk-release-signing
     timeout-minutes: 20
