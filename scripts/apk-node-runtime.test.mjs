@@ -105,7 +105,7 @@ test('snapshot build launches the post-strip gate through the same Node runtime'
     DSH_SNAPSHOT_STAGE: '',
     WSL_DISTRO_NAME: '',
     DSH_RC2_CUA_LOCAL: '',
-    DSH_RC2_CUA94: '',
+    DSH_RC2_CUA95: '',
   })
   assert.equal(result.status, 1, result.stderr + result.stdout)
   assert.match(result.stdout, /CHECK-STRIP-NOOP PASSED/)

@@ -9,6 +9,7 @@ const slots: DirectoryFlowSlotName[] = [
   'conversation.hero.workspace.directoryFlow',
   'sidebar.workspaces.directoryFlow',
   'workspace.picker.directoryFlow',
+  'workspace.dialogs.directoryFlow',
 ]
 
 function host(version: string, clients = [native], bridge = true) {
@@ -24,19 +25,12 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 describe('Android workspace directory picker', () => {
   it.each([
-    ['0.2.2-rc.3', [native], true],
-    ['0.3.0-rc.2', [native, auto], true],
-    ['0.3.0-rc.2', [auto], true],
-    ['0.3.0-rc.2', [], true],
-    ['0.3.0-rc.2', [native], false],
-    ['0.3.0-rc.4', [native, auto], true],
-    ['0.3.0-rc.4', [auto], true],
-    ['0.3.0-rc.4', [], true],
-    ['0.3.0-rc.4', [native], false],
-    ['0.3.0-rc.5', [native, auto], true],
-    ['0.3.0-rc.5', [auto], true],
-    ['0.3.0-rc.5', [], true],
-    ['0.3.0-rc.5', [native], false],
+    ['0.4.0-rc.1', [native, auto], true],
+    ['0.4.0-rc.1', [auto], true],
+    ['0.4.0-rc.1', [], true],
+    ['0.4.0-rc.1', [native], false],
+    ['0.3.0-rc.2', [native], true],
+    ['0.4.0', [native], true],
     ['', [native], true],
   ] as const)('leaves other picker compositions alone (%s, %j, bridge %s)', (version, clients, bridge) => {
     host(version, [...clients], bridge)
@@ -46,8 +40,8 @@ describe('Android workspace directory picker', () => {
     expect(inject).not.toHaveBeenCalled()
   })
 
-  it.each(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.4', '0.3.0-rc.5'])('follows directory access and forwards each owner on %s', async version => {
-    const pickDirectory = host(version)
+  it('forwards all four workspace owners only while the native picker has access', async () => {
+    const pickDirectory = host('0.4.0-rc.1')
     const ctx = new Context()
     type Outlet = (props: DirectoryFlowOwnerProps & { renderFactorySlot: ReturnType<typeof vi.fn> }) => unknown
     const declarations = new Map<DirectoryFlowSlotName, () => void>()
@@ -95,7 +89,7 @@ describe('Android workspace directory picker', () => {
     }
 
     expect(pickDirectory).not.toHaveBeenCalled()
-    expect(active.size).toBe(3)
+    expect(active.size).toBe(slots.length)
     await revoke()
     expect(active.size).toBe(0)
     expect(declarations.size).toBe(0)

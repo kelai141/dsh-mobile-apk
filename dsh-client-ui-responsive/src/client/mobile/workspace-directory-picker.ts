@@ -1,13 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ReactNode } from 'react'
 import { getEngineVersion, getHostBootGraph } from './release-info.ts'
 
-// The 0.2 build types include the workspace owners, but predate the 0.3 native factory.
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+// The native picker is loaded by the Android profile, outside this plugin's bundle.
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotFactoryMap {
-    'directory.browser.native': { scope: 'root'; props: DirectoryFlowOwnerProps }
+    'directory.browser.native': { scope: 'root'; props: DirectoryFlowOwnerProps; inject: { pick: () => Promise<string | null> } }
   }
 }
 
@@ -30,15 +30,17 @@ function* workspaceOutlets(ctx: Context): Generator<() => void> {
     ctx.slots.register({ name: 'sidebar.workspaces.directoryFlow' }, NativeDirectoryOutlet))
   yield ctx.slots.inject('workspace.picker.directoryFlow', () =>
     ctx.slots.register({ name: 'workspace.picker.directoryFlow' }, NativeDirectoryOutlet))
+  yield ctx.slots.inject('workspace.dialogs.directoryFlow', () =>
+    ctx.slots.register({ name: 'workspace.dialogs.directoryFlow' }, NativeDirectoryOutlet))
 }
 
 /**
- * On 0.3 the auto picker supplies the outlets, but its server half would also
- * mount a second backend alongside Android's. Keep the host and access checks
- * on the existing native path. The 0.2 native plugin supplies its own outlets.
+ * The auto picker owns all four directory-flow slots upstream. Android disables
+ * its duplicate server backend, so install those slots for the native-only graph
+ * and withdraw all four when directory access is revoked.
  */
 export function registerWorkspaceDirectoryPicker(ctx: Context): void {
-  if (typeof window.androidBridge?.pickDirectory !== 'function' || !/^0\.3\.\d+([-+]|$)/.test(getEngineVersion())) return
+  if (typeof window.androidBridge?.pickDirectory !== 'function' || getEngineVersion() !== '0.4.0-rc.1') return
   const entries = getHostBootGraph()?.entries
   if (!Array.isArray(entries)
     || !entries.some(entry => entry.id === '@deepseek-ai/dsh-client-ui-directory-picker-native')
