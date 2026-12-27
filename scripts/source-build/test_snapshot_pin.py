@@ -10,7 +10,7 @@ from unittest.mock import patch
 import warnings
 import zipfile
 
-from harness_pin import CURRENT_VERSION
+from harness_pin import CURRENT_VERSION, candidate_lock
 
 gate = runpy.run_path(str(Path(__file__).with_name("check-snapshot-pin.py")))
 root = gate["ENGINE"] + "package.json"
@@ -55,17 +55,31 @@ class SnapshotPinTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Android Node"):
             self.check(self.entries, "x86_64")
 
-    def test_only_one_embedded_snapshot_is_accepted(self):
+    def test_only_the_current_hard_manifest_bound_to_the_actual_snapshot_is_accepted(self):
         data = snapshot(self.entries).getvalue()
-        for count in [0, 1, 2]:
+        pin = candidate_lock(CURRENT_VERSION)
+        identity = {k: pin[k] for k in ("version", "commit", "lockSha256", "packagesSha256")}
+        hard = dict(schema=2, complete=True, fingerprint=sha256(data).hexdigest(), harness=identity)
+
+        def check(snapshots=1, manifests=1, **changes):
             blob = io.BytesIO()
             with zipfile.ZipFile(blob, "w") as archive, warnings.catch_warnings():
                 warnings.filterwarnings("ignore", "Duplicate name:", UserWarning)
-                for _ in range(count):
+                for _ in range(snapshots):
                     archive.writestr(gate["SNAPSHOT"], data)
+                for _ in range(manifests):
+                    archive.writestr(gate["HARD_MANIFEST"], json.dumps({**hard, **changes}))
             blob.seek(0)
-            if count == 1:
-                self.assertEqual(gate["check_apk"](blob, "arm64", CURRENT_VERSION), 1)
-            else:
+            return gate["check_apk"](blob, "arm64", CURRENT_VERSION)
+
+        self.assertEqual(check(), 1)
+        for count in [0, 2]:
+            for key in ["snapshots", "manifests"]:
                 with self.assertRaisesRegex(ValueError, "ambiguous"):
-                    gate["check_apk"](blob, "arm64", CURRENT_VERSION)
+                    check(**{key: count})
+        for key in identity:
+            with self.assertRaisesRegex(ValueError, "hard manifest"):
+                check(harness={**identity, key: "unreviewed"})
+        for changes in [dict(complete=False), dict(schema=1), dict(fingerprint="0" * 64)]:
+            with self.assertRaisesRegex(ValueError, "hard manifest"):
+                check(**changes)

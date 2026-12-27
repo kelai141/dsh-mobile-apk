@@ -359,3 +359,59 @@ test('contract upstreamRepo is validated and aliased onto the fixed checkout', l
     rmSync(outside, { recursive: true, force: true })
   }
 }))
+
+test('source overlay is reduced only for snapshot assembly and restored on success and failure', linux, () => fixture(root => {
+  const build = step('Build and pack DeepSeek Harness from source')
+  const snapshot = step('Build runtime snapshot from verified inputs')
+  const overlay = 'scripts/snapshot-config/engine-overlay.json'
+  const archive = JSON.parse(readFileSync(join(ROOT, overlay)))
+  const count = Object.keys(archive.packages).filter(key => key.startsWith('@deepseek-ai/')).length
+  const put = (path, bytes) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), bytes)
+  }
+  for (const file of [overlay, 'scripts/contract.json', 'scripts/snapshot-config/snapshot-runtime.json',
+    'scripts/snapshot-config/preinstall.json', 'scripts/lib/overlay-abi.mjs', archive.requiredUpstreamPatches[0].patch,
+    ...['check-build-pin.mjs', 'restore-overlay-pins.mjs', 'harness-candidate.mjs', 'check-cua95-dispatch.mjs',
+      'harness-040rc1.json', 'android-node-candidate.json'].map(x => 'scripts/source-build/' + x)]) {
+    put(file, readFileSync(join(ROOT, file)))
+  }
+  for (const file of ['harness-vendor-overrides', 'harness-vendor-lock-reconciliation', 'source-build-policy',
+    'first-party-deploy-injection', 'pnpm-deploy-runtime-closure']) {
+    put('.deploy-tmp/source-build/' + file + '.json', JSON.stringify(file === 'first-party-deploy-injection' ? { packageCount: count } : {}))
+  }
+  // Only the compiler and downloads are fixtures. The shell, policy, pin checker
+  // and the restoration logic are those of the workflow, including the EXIT trap.
+  put('scripts/build-snapshot-013.mjs', [
+    'import { readFileSync } from "node:fs"',
+    'import assert from "node:assert/strict"',
+    'const load = f => JSON.parse(readFileSync(f))',
+    'const effective = load(".deploy-tmp/source-build/effective-engine-overlay.json")',
+    'assert.deepEqual(load("scripts/snapshot-config/engine-overlay.json"), effective)',
+    'assert(!Object.keys(effective.packages).some(p => p.startsWith("@deepseek-ai/")))',
+    'assert.deepEqual(effective.keepUnpublished, [])',
+    'assert.equal(effective.vendorTop["partial-json"], "0.1.7")',
+    'process.exit(Number(process.env.SNAPSHOT_EXIT))',
+  ].join('\n'))
+  const begin = build.indexOf('node scripts/source-build/check-build-pin.mjs\ncp scripts/snapshot-config/engine-overlay.json')
+  const emit = build.indexOf('node scripts/source-build/export-dsh-engine.mjs', begin)
+  const omit = build.indexOf("node <<'NODE'", emit)
+  const setup = snapshot.indexOf('python3 -m http.server')
+  const verify = snapshot.indexOf('node scripts/source-build/restore-overlay-pins.mjs "$effective"')
+  const diagnostic = snapshot.indexOf('\nelse\n', verify)
+  assert(begin >= 0 && emit > begin && omit > emit && setup >= 0 && verify > setup && diagnostic > verify)
+  const prepare = [build.slice(begin, emit), build.slice(omit), step('Add Node.js to the clean Termux base')].join('\n')
+  const assemble = [snapshot.slice(0, setup), snapshot.slice(verify, diagnostic), 'else exit 27', 'fi'].join('\n')
+  const assertCanonical = () => assert.deepEqual(readFileSync(join(root, overlay)), readFileSync(join(ROOT, overlay)))
+  for (const code of [1, 0]) {
+    const prepared = bash(prepare, root)
+    assert.equal(prepared.status, 0, prepared.stderr)
+    assertCanonical()
+    const result = bash(assemble, root, { SNAPSHOT_EXIT: String(code) })
+    assert.equal(result.status, code ? 27 : 0, result.stderr)
+    assertCanonical()
+  }
+  const apk = step('Build ARM64 APK')
+  assert(apk.indexOf('node scripts/source-build/check-build-pin.mjs') >= 0)
+  assert(apk.indexOf('node scripts/source-build/check-build-pin.mjs') < apk.indexOf('node scripts/build-apk.mjs'))
+}))

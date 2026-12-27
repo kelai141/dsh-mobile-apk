@@ -1,8 +1,8 @@
-# 构建ARM 64调试包 — 云端一键产出一个可直接装机的调试包（dev）。
+# 构建 ARM64 调试包（默认使用当前提交的快照）。
 #
 # 产物形态（由 scripts/build-apk-debug.mjs 保证，不是本文件拼出来的）：
 #   versionName = <当前树 gradle 的 versionName 基线>-<随机 8 位 ASCII 字母数字>-dev
-#                 例：0.15.0-x7K2mQ9z-dev
+#                 例：0.15.0-preview-x7K2mQ9z-dev
 #   versionCode = 当前已发布 release 绑定的 versionCode + 1
 #                 （绑定值 = 该 release tag 那份 app/build.gradle.kts 的 versionCode 默认值；
 #                  v0.14.11 绑 70 ⇒ 调试包 71，故可覆盖安装已发布版）
@@ -22,15 +22,16 @@
 # 门禁（本链自己的判据，任一不满足即不出包）：
 #   ① elf-check：快照内 usr/bin/node 的 e_machine 必须与 --abi 一致。错 ABI 的包能装上、能
 #      am start -W 报 Status: ok，引擎却 CANNOT LINK EXECUTABLE 起不来（AGENTS.md §6 雷点 1）。
-#   ② check-snapshot-packages：快照与 engine-overlay/插件登记对账（仅「本 commit 构建的快照」档；
-#      已发布 release 的快照必然早于 main 的登记，该判据在那档只会假红，脚本会打印理由）。
+#   ② 默认按当前提交重建快照，check-snapshot-packages 核对本树包和插件登记。
+#      显式 release 还需验证发布资产摘要。两种来源都要求最终 APK 的硬清单、引擎版本、
+#      快照指纹和 Android Node 字节符合当前锁，旧引擎快照会被拒绝。
 #   ③ check-apk-signatures：v1/v2/v3 与仓库 keystore 身份（与发布链同一份锚，不自证）。
 #   ④ 产物形态**反向断言**：badging 必须含 application-debuggable，且 versionName/versionCode/包名
 #      逐字等于本次声明值。拿不到 badging（无 aapt2 / 非 0 退出 / 空输出）一律判红，不得当成通过。
 #   ⑤ -PnativeControlAbis 由 --abi 单点派生（arm64 -> arm64-v8a），本文件不写第二份 ABI 表。
 #
 # 未做设备验证：本链只产包，不装设备。装机后的验收按 AGENTS.md §2.1 三层自行执行。
-name: 构建ARM 64调试包
+name: 构建 ARM64 调试包（默认从当前提交构建快照）
 
 on:
   # 只保留手动触发：调试包带随机段，任何 push 触发都会让「同一 commit 每次编出不同版本号」
@@ -46,12 +47,12 @@ on:
         type: string
         default: ''
       snapshot_source:
-        description: '快照来源：release = 取已发布 release 的快照（默认，推荐）；tree = 从本 commit 从源重建'
+        description: '默认 tree 从当前提交重建快照。仅当已发布快照匹配当前引擎和 Android Node 锁时可选 release'
         type: choice
-        options: [release, tree]
-        default: release
+        options: [tree, release]
+        default: tree
       release_tag:
-        description: '版本号绑定与快照来源的 release 标签（留空 = 最新已发布 release）'
+        description: '用于绑定版本号的发布标签（留空取最新发布版）。仅显式选择 release 时从该标签读取快照'
         type: string
         default: ''
       publish:
@@ -208,7 +209,7 @@ jobs:
             (cd "$d" && npm run build)
           done
 
-      - name: 从本 commit 构建快照（snapshot_source=tree 时）
+      - name: 从当前提交构建快照（默认 tree）
         if: inputs.snapshot_source != 'release'
         shell: bash
         env:
@@ -251,7 +252,7 @@ jobs:
           if [[ -n "$INPUT_VERSION_CODE" ]]; then args+=(--version-code "$INPUT_VERSION_CODE"); fi
           node scripts/build-apk-debug.mjs "${args[@]}"
 
-      - name: 复核最终产物（签名 + 摘要）
+      - name: 复核最终 APK 的硬清单、引擎、Android Node、签名和摘要
         shell: bash
         env:
           APK: ${{ steps.build.outputs.apk_path }}

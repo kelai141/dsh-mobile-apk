@@ -366,10 +366,12 @@ jobs:
             .deploy-tmp/deepseek-harness \
             .deploy-tmp/engine-deploy \
             .deploy-tmp/source-build/harness-web-preview-exclusion.json
+          node scripts/source-build/check-build-pin.mjs
           cp scripts/snapshot-config/engine-overlay.json .deploy-tmp/source-build/engine-overlay.original.json
+          cp scripts/snapshot-config/engine-overlay.json .deploy-tmp/source-build/effective-engine-overlay.json
           node <<'NODE'
           const fs = require('node:fs')
-          const path = 'scripts/snapshot-config/engine-overlay.json'
+          const path = '.deploy-tmp/source-build/effective-engine-overlay.json'
           const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
           const baseHash = require('node:crypto').createHash('sha256').update(fs.readFileSync(path)).digest('hex')
           const sourceOnlyVendorTop = { 'partial-json': '0.1.7' }
@@ -400,7 +402,7 @@ jobs:
             .deploy-tmp/source-build/first-party-deploy-injection.json
           node <<'NODE'
           const fs = require('node:fs')
-          const path = 'scripts/snapshot-config/engine-overlay.json'
+          const path = '.deploy-tmp/source-build/effective-engine-overlay.json'
           const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
           const injection = JSON.parse(fs.readFileSync('.deploy-tmp/source-build/first-party-deploy-injection.json', 'utf8'))
           const runtimeClosure = JSON.parse(fs.readFileSync('.deploy-tmp/source-build/pnpm-deploy-runtime-closure.json', 'utf8'))
@@ -420,7 +422,6 @@ jobs:
             firstPartyOverlayReason: 'The source-built package tarballs are injected into the physical targets of the pnpm deploy package links before bootstrap packaging. This supplies built lib files while preserving each package symlink and its sibling virtual-store dependency links; the snapshot builder skips re-extracting these packages.',
             exportedFirstPartyTarballs: 'Built from the pinned source, hashed in source-build-manifest.json, and injected into the pnpm deploy tree before that tree is copied into the APK runtime.',
           }, null, 2) + '\n')
-          fs.writeFileSync('.deploy-tmp/source-build/effective-engine-overlay.json', JSON.stringify(manifest, null, 2) + '\n')
           NODE
 
       - name: Authenticate official Termux bootstrap and extract signing keys
@@ -535,7 +536,7 @@ jobs:
           node -e 'const fs=require("fs"); const p="scripts/snapshot-config/preinstall.json"; const x=JSON.parse(fs.readFileSync(p,"utf8")); if (!x.targets.includes("nodejs-lts")) x.targets.push("nodejs-lts"); x.requiredTargets=["nodejs-lts"]; fs.writeFileSync(p,JSON.stringify(x,null,2)+"\n")'
           node <<'NODE'
           const fs = require('fs')
-          const path = 'scripts/snapshot-config/engine-overlay.json'
+          const path = '.deploy-tmp/source-build/effective-engine-overlay.json'
           const manifest = JSON.parse(fs.readFileSync(path, 'utf8'))
           const omitted = manifest.keepUnpublished ?? []
           manifest.keepUnpublished = []
@@ -545,7 +546,6 @@ jobs:
           policy.omittedLegacyKeepUnpublished = omitted
           policy.omittedLegacyKeepUnpublishedReason = 'These packages are absent from the pinned Harness source commit and are unmounted legacy residue inherited only from the old LFS runtime base.'
           fs.writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n')
-          fs.writeFileSync('.deploy-tmp/source-build/effective-engine-overlay.json', JSON.stringify(manifest, null, 2) + '\n')
           NODE
 
       - name: Verify signed Termux repository and stage pinned packages
@@ -628,7 +628,15 @@ jobs:
           set -euo pipefail
           original=".deploy-tmp/source-build/preinstall.original.json"
           test -f "$original"
-          restore_config() { cp "$original" scripts/snapshot-config/preinstall.json; }
+          overlay=scripts/snapshot-config/engine-overlay.json
+          full=.deploy-tmp/source-build/engine-overlay.original.json
+          effective=.deploy-tmp/source-build/effective-engine-overlay.json
+          cmp "$overlay" "$full"
+          node scripts/source-build/check-build-pin.mjs
+          restore_config() {
+            cp "$original" scripts/snapshot-config/preinstall.json
+            cp "$full" "$overlay"
+          }
           server_pid=""
           cleanup() {
             restore_config
@@ -645,8 +653,16 @@ jobs:
             sleep 1
           done
           curl --silent --fail http://127.0.0.1:8787/dists/stable/main/binary-aarch64/Packages.gz >/dev/null
+          # Only the snapshot builder may see the reduced list. Source packages
+          # have already been injected into its pnpm tree and must not be replaced.
+          node scripts/source-build/restore-overlay-pins.mjs "$effective" \
+            .deploy-tmp/source-build/source-build-policy.json "$full" --check
+          cp "$effective" "$overlay"
           if node scripts/build-snapshot-013.mjs arm64; then
-            :
+            node scripts/source-build/restore-overlay-pins.mjs "$overlay" \
+              .deploy-tmp/source-build/source-build-policy.json "$full"
+            cmp "$overlay" "$full"
+            node scripts/source-build/check-build-pin.mjs
           else
             node <<'NODE'
           const fs = require('node:fs')
@@ -740,10 +756,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cmp scripts/snapshot-config/engine-overlay.json .deploy-tmp/source-build/engine-overlay.original.json
+          node scripts/source-build/check-build-pin.mjs
           overlay_gate_backup=.deploy-tmp/source-build/check-engine-overlay.original.mjs
           cp scripts/check-engine-overlay.mjs "$overlay_gate_backup"
           restore_overlay() {
-            cp .deploy-tmp/source-build/engine-overlay.original.json scripts/snapshot-config/engine-overlay.json
             cp "$overlay_gate_backup" scripts/check-engine-overlay.mjs
           }
           trap restore_overlay EXIT
@@ -764,9 +781,6 @@ jobs:
           }
           fs.writeFileSync(policyPath, JSON.stringify(policy, null, 2) + '\n')
           NODE
-          node scripts/source-build/restore-overlay-pins.mjs \
-            scripts/snapshot-config/engine-overlay.json \
-            .deploy-tmp/source-build/source-build-policy.json
           cp scripts/source-build/check-dsh-source-snapshot-gate.mjs scripts/check-engine-overlay.mjs
           node scripts/build-apk.mjs --abi arm64 --suffix -source
           echo "构建步骤退出，记录产物来源；上传前统一验证三签与证书"

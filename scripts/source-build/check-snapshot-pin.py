@@ -13,6 +13,7 @@ ANDROID = json.loads(Path(__file__).with_name("android-node-candidate.json").rea
 NODE = "usr/bin/node"
 ENGINE = "usr/lib/node_modules/@deepseek-ai/dsh/"
 SNAPSHOT = "assets/snapshot.tar.xz"
+HARD_MANIFEST = "assets/plugin-hard-manifest.json"
 
 
 def check_snapshot(stream, abi, version):
@@ -54,6 +55,16 @@ def check_apk(path, abi, version):
     with zipfile.ZipFile(path) as apk:
         if apk.namelist().count(SNAPSHOT) != 1:
             raise ValueError("missing or ambiguous APK snapshot")
+        if apk.namelist().count(HARD_MANIFEST) != 1:
+            raise ValueError("missing or ambiguous APK hard manifest")
+        hard = json.loads(apk.read(HARD_MANIFEST))
+        pin = candidate_lock(version)
+        expected = {k: pin[k] for k in ("version", "commit", "lockSha256", "packagesSha256")}
+        if hard.get("schema") != 2 or hard.get("complete") is not True or hard.get("harness") != expected:
+            raise ValueError("wrong Harness hard manifest")
+        with apk.open(SNAPSHOT) as stream:
+            if file_digest(stream, "sha256").hexdigest() != hard.get("fingerprint"):
+                raise ValueError("hard manifest snapshot fingerprint mismatch")
         with apk.open(SNAPSHOT) as stream:
             return check_snapshot(stream, abi, version)
 

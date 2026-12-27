@@ -141,6 +141,12 @@ test('the isolated channel is main-only, disjoint from normal, preview and CUA a
   for (const name of ['build-apk', 'build-apk-debug-arm64', 'build-apk-debug-x86_64', 'build-apk-source', 'release']) {
     assert.match(yaml(name), /check-snapshot-pin\.py --abi .* --apk /)
   }
+  for (const abi of ['arm64', 'x86_64']) {
+    const debug = yaml('build-apk-debug-' + abi)
+    assert.match(debug, /snapshot_source:[^\n]*\n[^\n]*\n\s+type: choice\s+options: \[tree, release\]\s+default: tree/)
+    assert.match(debug, /if \[\[ "\$INPUT_SNAPSHOT_SOURCE" == "release" \]\]; then[^]*args\+=\(--from-release/)
+    assert.match(debug, /check-snapshot-pin\.py --abi \S+ --apk "\$APK"[^]*actions\/upload-artifact/)
+  }
   assert.match(yaml('release'), /\.version == \$pin\[0\]\.version and \.commit == \$pin\[0\]\.commit/)
   assert.match(readFileSync(join(root, 'app/build.gradle.kts'), 'utf8'), /^    minSdk = 28$/m)
 })
