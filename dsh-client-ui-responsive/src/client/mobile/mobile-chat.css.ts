@@ -1,3 +1,8 @@
+// The active chat owns the viewport measurement. The embedded composer,
+// trajectory and unmarked scrollports keep their upstream layout.
+const legacyImeChat = 'html[data-dsh-device-form="phone-landscape"][data-dsh-ime] '
+  + '[data-conversation-variant="main"] [data-conversation-scroll][data-conversation-overscroll="none"]'
+
 /** Phone layout for the main conversation. The embedded dock owns its own width. */
 export const MOBILE_CHAT_CSS = `
 html[data-dsh-device-form^="phone-"] [data-phase="active"] [data-slot="conversation.header"] > header[data-window-drag] {
@@ -57,6 +62,52 @@ html[data-dsh-device-form^="phone-"] [data-composer-card] [data-trigger-menu] > 
   }
   html[data-dsh-device-form="phone-landscape"] [data-conversation-variant="main"] [class$="_toBottomSlot"] > button::before {
     display: none;
+  }
+}
+
+/* WebView 83 lacks container units. Use the active chat height because
+   the keyboard reduces the scrollport while the layout viewport stays fixed. */
+@supports not (height: 1cqh) {
+  @media (min-width: 480px) {
+    ${legacyImeChat} > [data-composer-seat] {
+      /* The RC seat background uses :where() and color-mix(). */
+      background-color: var(--dsw-alias-bg-base);
+      margin-right: 50px;
+    }
+    /* The pre-:where seat is below the button. Cover the adjacent lane
+       without extending the scrolling seat's hit area over the button. */
+    @supports not selector(:where(*)) {
+      ${legacyImeChat} > [data-composer-seat] {
+        box-shadow: 50px 0 var(--dsw-alias-bg-base);
+      }
+    }
+    ${legacyImeChat} [class$="_toBottomSlot"] {
+      --dsh-chat-back-bottom: calc(var(--dsh-conversation-viewport-height, 100%) / 2 - 22px);
+      padding-right: 4px;
+    }
+    ${legacyImeChat} [class$="_toBottomSlot"] > button::before {
+      display: none;
+    }
+
+    /* The RC attachment slot uses display: contents. fit-content collapses
+       its column without :has() when the last thumbnail is removed. */
+    ${legacyImeChat} [data-composer-card] {
+      display: grid;
+      grid-template-columns: fit-content(32%) minmax(0, 1fr);
+      column-gap: 0;
+      align-items: center;
+    }
+    ${legacyImeChat} [data-composer-card] > [class$="_accessory"] {
+      grid-column: 1 / -1;
+    }
+    ${legacyImeChat} [data-slot="conversation.input.attachments"] > [class$="_rail"] {
+      grid-row: span 2;
+      min-width: 0;
+    }
+    ${legacyImeChat} [data-composer-card] > [data-input-scroll],
+    ${legacyImeChat} [data-composer-card] > [data-input-scroll] + [class$="_row"] {
+      grid-column: 2;
+    }
   }
 }
 

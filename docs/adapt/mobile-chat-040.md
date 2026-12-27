@@ -15,6 +15,14 @@
 
 手机主会话左右留白各 16 CSS px，输入卡两侧各 10 CSS px。保留上游正文字号、行距、空行折叠、待发送消息预留和工具栏自动切换图标的逻辑。加载历史、回底、常用输入控件及引用选择按至少 44 CSS px 高度验收。短横屏有附件时把附件栏放到编辑器旁边，剩余高度不足时回底按钮也移到侧边。退出短视口后还原。
 
+## 旧 WebView 与选区交互
+
+- `mobile/sidebar-gestures.ts` 在起手、移动和松手时检查非折叠选区。最后一次移动后才出现的选区也会触发侧栏预览回滚，不再为这次侧滑拦截引用按钮点击。单独的插入光标仍允许侧滑。
+- `mobile/session-panel.ts` 只接管缺少锚点定位时、由已展开的环境按钮通过 `aria-controls` 指向的菜单。对应样式用四条物理边定位，向上和向下切换时重置另一边，保留上游其他菜单。
+- `scripts/lib/browser-runtime-compat.mjs` 仅在 rc.1 primitives 的内联 HoverCard 聚焦处理器检查 `:focus-visible` 支持。旧内核跳过聚焦自动展开，按钮的点击、键盘激活和原有指针行为仍归上游处理。支持时直接使用原生选择器，匹配异常继续上抛。
+- `mobile/mobile-chat.css.ts` 在缺少 `cqh`、布局视口宽度至少 480 px、横屏手机主聊天打开键盘时，按上游发布的会话可见高度居中回底按钮。键盘打开期间给按钮预留 50 px，附件轨道最多占输入卡宽度的 32%，无附件时该列收为零。键盘收起后撤销此布局。支持容器单位的浏览器仍按 190 px、260 px 的实际容器高度分别切换。
+- `dsh-host-web-compat/lib/index.js` 在缺少 `AbortSignal.abort` 且有控制器时补齐静态方法，供 Cordis 在实例停止后读取中止信号。旧控制器忽略原因参数时，只在返回的信号上保留取消原因。
+
 ## 长会话与交互
 
 - `mobile/chat-scrollbar.ts` 在滚动盒的外侧绘制只读指示条，观察滚动盒、列表和输入栏三个尺寸。读取可阅读高度、滚动范围和当前位置，每帧最多测一次。历史前插后按实际高度变化重算长度，围绕中心缩放，再映射到新的阅读位置。到顶和到底各留 4 px。普通滚动直接跟手，尺寸变化过渡 180 ms，停止滚动 850 ms 后淡出。
@@ -32,7 +40,9 @@
 $pkg = 'dsh-client-ui-responsive'
 npm ci --prefix $pkg
 npm --prefix $pkg run build
-npm --prefix $pkg test -- --minWorkers=1 --maxWorkers=3 --testTimeout=45000 chat- mobile-chat-layout sidebar-gestures reference-menu composer- scroll-frame dom-scan back-stack top-bar-fold to-bottom-gutter session-log-dialog
+npm --prefix $pkg test -- --minWorkers=1 --maxWorkers=3 --testTimeout=45000 chat- mobile-chat-layout sidebar-gestures reference-menu composer- scroll-frame dom-scan back-stack top-bar-fold to-bottom-gutter session-log-dialog session-panel
+node --test scripts/browser-runtime-compat.test.mjs
+npm --prefix dsh-host-web-compat test
 
 $round = '.deploy-tmp/rc4-1227'
 $deps = "$round/browser-deps"
@@ -43,7 +53,7 @@ npm install --prefix $deps --save-exact --legacy-peer-deps --no-audit --no-fund 
 node "$pkg/tests/mobile-chat-040.browser.mjs" $deps "$round/chromium" $env:CHROMIUM_PATH
 ```
 
-`CHROMIUM_PATH` 指向本机 Chromium 可执行文件。已有对应版本的 Playwright 浏览器缓存时可省略最后一个参数。脚本检查 npm 包版本，从发布包读取实际 CSS 模块与工具栏测量逻辑，在复现的 RC DOM 上执行布局、点击命中和滚动测试。输出为 `browser.json` 及各场景截图。移除尺寸查询的用例只验证该降级分支。
+`CHROMIUM_PATH` 指向本机 Chromium 可执行文件。已有对应版本的 Playwright 浏览器缓存时可省略最后一个参数。脚本检查 npm 包版本，从发布包读取实际 CSS 模块与工具栏测量逻辑，在复现的 RC DOM 上执行布局、点击命中和滚动测试。输出为 `browser.json` 及各场景截图。横屏用例在 Chromium 中禁用样式表的容器查询、`cqh` 能力判断及 `:has()`、`:where()`、`:is()`，以验证 812 和 480 px 宽度下的回底按钮命中、明暗背景、附件清空和键盘收起。该模拟只覆盖所列 CSS 分支，实际 WebView 83 仍需独立验收。
 
 | 验证层 | 可观察判据 |
 | --- | --- |

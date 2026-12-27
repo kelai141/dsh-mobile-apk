@@ -196,6 +196,11 @@ async function run() {
         })
         const bar = q('[data-dsh-chat-track] > div')?.getBoundingClientRect()
         const btn = r('#jump button')
+        const hit = (button) => {
+          const b = button.getBoundingClientRect()
+          return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('button') === button
+        }
+        const rail = q('[data-slot="conversation.input.attachments"] > [class$="_rail"]')
         return {
           width: innerWidth,
           height: innerHeight,
@@ -207,6 +212,7 @@ async function run() {
           cardWidth: card.width,
           cardLeft: card.x,
           seat: seat.offsetHeight,
+          seatBackground: getComputedStyle(seat).backgroundColor,
           footer: seat.getBoundingClientRect().bottom,
           rowHeight: r('#toolbar').height,
           buttons,
@@ -214,9 +220,10 @@ async function run() {
           returnHeight: btn.height,
           returnTop: btn.top,
           returnBottom: btn.bottom,
-          returnHit:
-            document.elementFromPoint(btn.x + btn.width / 2, btn.y + btn.height / 2)?.closest('button') ===
-            q('#jump button'),
+          returnHit: hit(q('#jump button')),
+          railWidth: rail?.getBoundingClientRect().width ?? 0,
+          attachmentHit: rail ? hit(rail.querySelector('button')) : false,
+          controlsHit: Array.from(document.querySelectorAll('#toolbar button')).every(hit),
           controlRowFits: q('#toolbar').clientWidth >= q('#toolbar').scrollWidth,
           scrollHeight: sc.scrollHeight,
           gap: getComputedStyle(q('[data-chat-flow-kind="turn-process"]')).marginTop,
@@ -400,9 +407,34 @@ async function run() {
       ),
     )
     const landscapeIme = await snapshot('landscape-ime')
+    // Simulate missing CSS features on a current Chromium. Change the sheets
+    // themselves so negative @supports branches run and hit tests see clipping.
     await page.evaluate(() => {
-      q('[data-slot="conversation.input.attachments"]').replaceChildren()
-      document.documentElement.removeAttribute('data-dsh-ime')
+      const originals = new Map()
+      for (const style of document.querySelectorAll('style')) {
+        originals.set(style, style.textContent)
+        style.textContent = style.textContent
+          .replace(/@container /g, '@unsupported-container ')
+          .replace(/1cqh/g, '1unsupported')
+          .replace(/:(has|where|is)\(/g, ':unsupported(')
+      }
+      window.restoreSheets = () => {
+        for (const [style, text] of originals) style.textContent = text
+      }
+    })
+    const legacyIme = await snapshot('landscape-ime-no-container')
+    await page.evaluate(() => document.body.setAttribute('data-ds-dark-theme', ''))
+    const legacyDark = await snapshot('dark-ime-no-container')
+    await page.evaluate(() => document.body.removeAttribute('data-ds-dark-theme'))
+    await page.setViewportSize({ width: 480, height: 375 })
+    const legacyNarrow = await snapshot('narrow-ime-no-container')
+    await page.evaluate(() => q('[data-slot="conversation.input.attachments"]').replaceChildren())
+    const legacyEmpty = await snapshot('empty-ime-no-container')
+    await page.setViewportSize({ width: 812, height: 375 })
+    await page.evaluate(() => document.documentElement.removeAttribute('data-dsh-ime'))
+    const legacyClosed = await snapshot('closed-ime-no-container')
+    await page.evaluate(() => {
+      restoreSheets()
       document.documentElement.style.setProperty('--dsh-android-navbar-bottom', '0px')
       document.body.style.setProperty('--dsh-content-font-size', '20px')
       document.body.style.setProperty('--dsh-content-font-delta', '6px')
@@ -476,17 +508,18 @@ async function run() {
     assert.ok(Math.abs(bottom.thumb[1] + bottom.thumb[3] - bottom.top - bottom.visible + 4) < 0.5)
     assert.ok(ime.active && ime.footer <= 500 && ime.footer > 490)
     assert.equal(navbar.seat - portrait.seat, 26)
-    assert.ok(landscapeIme.active && landscapeIme.footer <= 232 && landscapeIme.visible >= 28)
-    assert.ok(
-      landscapeIme.returnTop >= landscapeIme.top &&
-        landscapeIme.returnBottom <= landscapeIme.footer &&
-        landscapeIme.returnHit,
-    )
-    assert.ok(
-      landscapeIme.buttons.every(
-        ([x, y, w, h]) => y + h <= landscapeIme.footer && y >= landscapeIme.top && h >= 44,
-      ),
-    )
+    assert.match(legacyIme.seatBackground, /^rgb\(/)
+    assert.match(legacyDark.seatBackground, /^rgb\(/)
+    assert.notEqual(legacyIme.seatBackground, legacyDark.seatBackground)
+    for (const s of [landscapeIme, legacyIme, legacyDark, legacyNarrow, legacyEmpty]) {
+      assert.ok(s.active && s.footer <= 232 && s.visible >= 28)
+      assert.ok(s.returnTop >= s.top && s.returnBottom <= s.footer && s.returnHit)
+      assert.ok(s.controlsHit && s.controlRowFits && s.overflow <= 1)
+      if (s !== legacyEmpty) assert.ok(s.attachmentHit && s.railWidth <= s.cardWidth * 0.32 + 1)
+      assert.ok(s.buttons.every(([x, y, w, h]) => y + h <= s.footer && y >= s.top && h >= 44))
+    }
+    assert.ok(legacyEmpty.buttons[0][0] - legacyEmpty.cardLeft <= 10, 'empty rail reserved a column')
+    assert.equal(legacyClosed.cardLeft, landscape.cardLeft, 'return lane remained after keyboard closed')
     assert.equal(desktop.thumb, null)
     assert.deepEqual(detail, { top: 0, bottom: 800, width: 360, height: 800, atFooter: true, track: false })
     console.log('BROWSER PASS')
