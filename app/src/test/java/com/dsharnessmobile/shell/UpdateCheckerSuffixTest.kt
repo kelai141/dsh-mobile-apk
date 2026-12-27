@@ -14,6 +14,20 @@ import org.junit.Test
  * fx-1 同版 → 修订链被切断（E-11 判回退）。
  */
 class UpdateCheckerSuffixTest {
+  @Test
+  fun managedPreviewUsesItsOwnInstallationSequenceWithinThePublicPreviewLine() {
+    val current = "0.15.0-preview-cua-local95"
+    assertFalse(UpdateChecker.isNewer("v0.15.0-preview-2", current))
+    assertFalse(UpdateChecker.isNewer("v$current", current))
+    assertTrue(UpdateChecker.isNewer("v$current", "0.15.0-preview-cua-local94"))
+    assertTrue(UpdateChecker.isNewer("v$current", "0.15.0-preview-cua-test93"))
+    assertTrue(UpdateChecker.isNewer("v0.15.0-preview-3", "$current+build.7"))
+    assertTrue(UpdateChecker.isNewer("v0.15.0", current))
+    assertFalse(UpdateChecker.isNewer("v$current", "0.15.0"))
+    assertFalse(UpdateChecker.isNewer("v0.15.0", "0.15.0-custom95"))
+    assertEquals(current, UpdateChecker.displayVersion(current))
+  }
+
 
   @Test
   fun whitelistStripsOnlyPrereleaseAndSnapshotSuffixes() {
