@@ -434,6 +434,8 @@ npm ci --prefix plugins/dsh-android-bridge --include=dev --include=optional
 node scripts/check-browser-syntax-floor.mjs --self-test
 ```
 
+复用本地快照的开发入口 `node scripts/build-apk-dev-fast.mjs` 仍要求提供有效快照，且不生成发布包。开发快打包、独立组装/验包入口 `build-apk-engine.mjs` 和快照重建入口 `build-snapshot-013.mjs` 都复用相同的 Node 路径修正。此修正不提供 Android 上缺失的 Bash、JDK、Gradle 或 SDK 构建工具，完整快照和 APK 构建仍未在 Termux 验证。
+
 仅当 Node 把 Android 的 linker 当作自身路径时，构建入口才在本次进程树中修正 Node 路径，优先用显式的 NODE_BIN（须为可执行绝对路径），否则查 argv0 和 PATH。不要把 NODE_BIN 指向 linker。调试自检会真正运行隔离测试，dry-run 只核对编排参数。上面的 npm 命令用于准备语法门禁所需的 TypeScript 和 esbuild，不能替代其他插件的依赖安装。依赖缺失、平台不兼容仍会阻止构建。
 
 浏览器语法门禁也复用上述 Node 路径修正。快照组装时的降级、目录和 tar 检查使用同一清单：前端 dist、`lib/client.js` 入口及 `lib/client.<name>.js` 浏览器分片（如终端、PDF）。按 DSH 的分片路由排除 `client.node.js` 和 `client.node.*`，不改写 Node 专用代码。Android 没有自动下载 esbuild 的平台映射，先用锁文件准备依赖；已有本平台安装时，可加 `--esbuild <路径>/node_modules/esbuild/lib/main.js`。显式路径相对于当前工作目录，也可使用绝对路径；自检的子进程沿用同一安装。版本须与脚本锁定值一致，平台探针必须在 30 秒内成功完成一次真实转换。依赖准备通过不等于整条 Android 构建链已验证。
