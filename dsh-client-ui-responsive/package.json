@@ -55,6 +55,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-api-gateway": "0.4.0-rc.1",
     "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
     "@deepseek-ai/dsh-api-workspace-controller": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-locale": "0.4.0-rc.1",
@@ -107,7 +108,7 @@
     "tsdown": "^0.22.2",
     "typescript": "^5.5.0",
     "vitest": "^2.1.0",
-    "zustand": "4.4.7"
+    "zustand": "4.5.7"
   },
   "repository": {
     "type": "git",

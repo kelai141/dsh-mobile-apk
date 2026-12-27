@@ -20,6 +20,10 @@
     "@deepseek-ai/dsh-cua": "0.4.0-rc.1",
     "@deepseek-ai/dsh-permission-presets": "0.4.0-rc.1",
     "@deepseek-ai/dsh-sandbox-policy": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-scope": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
     "@deepseek-ai/dsh-user-approval": "0.4.0-rc.1",
     "yaml": "2.8.1"
   }
