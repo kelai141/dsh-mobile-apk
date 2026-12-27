@@ -10,30 +10,34 @@ const read = path => JSON.parse(readFileSync(join(root, path), 'utf8'))
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const lock = candidateLock(process.env.DSH_CANDIDATE_VERSION ?? read('scripts/contract.json').baseline)
 
-export function retireOldSqlite(fixtures) {
+// Historical fixture records are read-only. Both older generations must be
+// superseded by real engine captures for the same targets and patch IDs.
+export function checkSqliteFixtures(fixtures) {
   for (const name of ['dsh-storage-sqlite', 'dsh-session-query-sqlite']) {
-    const prev = fixtures[name + '-0.2.2-rc.3']
     const current = fixtures[name + '-' + lock.version]
-    assert(['runtime-capture', 'superseded'].includes(prev.source))
     assert.equal(current?.source, 'engine-tgz', 'missing current SQLite capture: ' + name)
     assert.equal(current.package, '@deepseek-ai/' + name + '@' + lock.version)
-    assert.deepEqual(current.targets, prev.targets)
-    assert.deepEqual(current.patchIds, prev.patchIds)
-    prev.source = 'superseded'
-    prev.reason = 'Same SQLite target and patch now tested against its current published tarball.'
+    for (const version of ['0.2.2-rc.3', '0.3.0-rc.2']) {
+      const prev = fixtures[name + '-' + version]
+      assert.equal(prev?.source, 'superseded', 'stale SQLite capture: ' + name)
+      assert.deepEqual(current.targets, prev.targets)
+      assert.deepEqual(current.patchIds, prev.patchIds)
+    }
   }
 }
 
 function sync(abi) {
   assert(Object.hasOwn(lock.nodeBases, abi))
   const proof = read('.deploy-tmp/rc1-inputs.json')
+  assert.equal(proof.stage, 'inputs-only')
   assert.equal(proof.abi, abi)
+  assert.equal(proof.version, lock.version)
+  assert.equal(proof.assets, lock.assetsSha256[abi])
   assert.equal(proof.commit, lock.commit)
   assert.equal(read('scripts/contract.json').baseline, lock.version)
   assert.equal(sha(readFileSync(join(root, 'scripts/contract.json'))), proof.contract)
   const manifest = 'scripts/patches/tests/fixtures/manifest.json'
-  const capture = read(manifest)
-  retireOldSqlite(capture.fixtures)
+  checkSqliteFixtures(read(manifest).fixtures)
   const stage = join(root, '.deploy-tmp/snapshot-013', abi, 'stage/root/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai')
   const changes = Object.entries(lock.runtimeAssets).map(([name, digest]) => {
     const bytes = readFileSync(join(stage, 'dsh-' + name, 'lib/index.js'))
@@ -42,7 +46,6 @@ function sync(abi) {
   })
   // Only now replace the APK overrides; the existing snapshot-vs-asset gate
   // independently compares the resulting bytes and runs its behavior tests.
-  writeFileSync(join(root, manifest), JSON.stringify(capture, null, 2) + '\n')
   for (const [path, bytes] of changes) writeFileSync(path, bytes)
 }
 

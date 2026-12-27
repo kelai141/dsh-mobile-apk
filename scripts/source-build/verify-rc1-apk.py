@@ -11,6 +11,8 @@ import sys
 import tarfile
 import zipfile
 
+from harness_pin import CURRENT_VERSION, candidate_lock, framework_packages
+
 
 def require(ok, message):
     if not ok:
@@ -23,7 +25,7 @@ def digest(path):
 
 
 def check_cua91_source(abi, version, source, env):
-    require(abi == "arm64" and version == "0.3.0-rc.2" and env.get("GITHUB_REF") == "refs/heads/main"
+    require(abi == "arm64" and version == CURRENT_VERSION and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "push")
             and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA91_EXPECTED_SHA")
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
@@ -31,7 +33,7 @@ def check_cua91_source(abi, version, source, env):
 
 
 def check_cua92_source(abi, version, source, env):
-    require(abi == "arm64" and version == "0.3.0-rc.2" and env.get("GITHUB_REF") == "refs/heads/main"
+    require(abi == "arm64" and version == CURRENT_VERSION and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") in ("workflow_dispatch", "push")
             and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA92_EXPECTED_SHA")
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
@@ -39,7 +41,7 @@ def check_cua92_source(abi, version, source, env):
 
 
 def check_cua93_source(abi, version, source, env):
-    require(abi == "arm64" and version == "0.3.0-rc.2" and env.get("GITHUB_REF") == "refs/heads/main"
+    require(abi == "arm64" and version == CURRENT_VERSION and env.get("GITHUB_REF") == "refs/heads/main"
             and env.get("GITHUB_EVENT_NAME") == "push"
             and re.fullmatch("[a-f0-9]{40}", source) and source == env.get("GITHUB_SHA") == env.get("DSH_CUA93_EXPECTED_SHA")
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
@@ -47,7 +49,7 @@ def check_cua93_source(abi, version, source, env):
 
 
 def check_local_cua_source(abi, version, source, head, env):
-    require(abi in ("arm64", "x86_64") and version == "0.3.0-rc.2" and env.get("GITHUB_ACTIONS") != "true"
+    require(abi in ("arm64", "x86_64") and version == CURRENT_VERSION and env.get("GITHUB_ACTIONS") != "true"
             and re.fullmatch("[a-f0-9]{40}", source) and source == head
             and env.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1" and env.get("DSH_CUA_EXPECTED_TIMINGS") == "false",
             "invalid local managed CUA provenance or configuration")
@@ -63,7 +65,7 @@ def check_manifest(text, preview2=False, cua91=False, cua92=False, cua93=False, 
     if cua91:
         code, name = 91, "0.15.0-preview-cua-test91"
     if local_cua:
-        code, name = 94, "0.15.0-preview-cua-local94"
+        code, name = 95, "0.15.0-preview-cua-local95"
     package = next((line for line in text.splitlines() if line.startswith("package: ")), "")
     for field in ("name='com.dsharnessmobile.shell'", f"versionCode='{code}'", f"versionName='{name}'"):
         require(field in package.split(), "wrong APK identity: " + field)
@@ -126,30 +128,27 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
     prefix = "usr/lib/node_modules/@deepseek-ai/dsh/"
     native = "android_arm64" if abi == "arm64" else "android_x64"
     koffi = "@koromix/koffi-" + native.replace("_", "-")
+    lock = candidate_lock(version)
     targets = {"package.json": ("@deepseek-ai/dsh", version)}
     for pkg, pin in {
         "@deepseek-ai/dsh-client-ui-react": version, "@deepseek-ai/dsh-session-store": version,
-        "@deepseek-ai/dsh-web-frontend": version, "@earendil-works/pi-ai": "1.9.0",
-        "sharp": "0.35.5", "@img/sharp-wasm32": "0.35.5", "koffi": "3.2.1", koffi: "3.2.1",
+        "@deepseek-ai/dsh-web-frontend": version, "@earendil-works/pi-ai": lock["piAi"],
+        **lock["vendor"], koffi: lock["vendor"]["koffi"],
     }.items():
         targets[f"node_modules/{pkg}/package.json"] = (pkg, pin)
     pinned_files = {}
-    from harness_pin import candidate_lock, framework_packages
-    lock = candidate_lock(version)
-    if "cuaPatchSha256" in lock:
-        pinned_files["node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml"] = "cua.patch.yml"
-        for name in ["web-app", "computer-use", "cua", "agent-loop", "client-ui-session-panel"]:
-            key = "@deepseek-ai/dsh-" + name
-            targets[f"node_modules/{key}/package.json"] = (key, version)
-    if "framework" in lock:
-        for key, pin in framework_packages(lock).items():
-            targets[f"node_modules/{key}/package.json"] = (key, pin)
-        for name in ("tool-bash", "working-directory-context", "tool-registry-native"):
-            key = "@deepseek-ai/dsh-" + name
-            targets[f"node_modules/{key}/package.json"] = (key, version)
-        pinned_files["node_modules/@deepseek-ai/dsh-web-app/presets/chat.patch.yml"] = "presets/chat.patch.yml"
-        pinned_files["node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js"] = "tool-bash/lib/index.js"
-    for key in lock.get("terminalAssets", {}):
+    pinned_files["node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml"] = "cua.patch.yml"
+    for name in ["web-app", "computer-use", "cua", "agent-loop", "client-ui-session-panel"]:
+        key = "@deepseek-ai/dsh-" + name
+        targets[f"node_modules/{key}/package.json"] = (key, version)
+    for key, pin in framework_packages(lock).items():
+        targets[f"node_modules/{key}/package.json"] = (key, pin)
+    for name in ("tool-bash", "working-directory-context", "tool-registry-native"):
+        key = "@deepseek-ai/dsh-" + name
+        targets[f"node_modules/{key}/package.json"] = (key, version)
+    pinned_files["node_modules/@deepseek-ai/dsh-web-app/presets/chat.patch.yml"] = "presets/chat.patch.yml"
+    pinned_files["node_modules/@deepseek-ai/dsh-tool-bash/lib/index.js"] = "tool-bash/lib/index.js"
+    for key in lock["terminalAssets"]:
         package, path = key.split("/", 1)
         pkg = "@deepseek-ai/dsh-" + package
         targets[f"node_modules/{pkg}/package.json"] = (pkg, version)
@@ -159,7 +158,7 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
     files.update(pinned_files)
     managed_loop = "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js"
     if managed:
-        require(version == "0.3.0-rc.2", "managed capture hook requires RC2")
+        require(version == CURRENT_VERSION, "managed capture hook requires the current pin")
         files.add(managed_loop)
     for key in assets:
         if key.startswith("package/lib/"):
@@ -188,7 +187,7 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
     profile_digests = {}
     require(not managed or (cua_screen == "virtual-1" and not cua_timings), "invalid managed CUA profile")
     if cua_screen:
-        require(version == "0.3.0-rc.2" and re.fullmatch(r"virtual-[1-9][0-9]{0,19}", cua_screen)
+        require(version == CURRENT_VERSION and re.fullmatch(r"virtual-[1-9][0-9]{0,19}", cua_screen)
                 and int(cua_screen[8:]) <= 2**64 - 1, "invalid Android CUA candidate")
     for entry in tar:
         name = entry.name.removeprefix("./")
@@ -240,7 +239,12 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
             continue
         relative = name[len(prefix):]
         if relative not in targets and relative not in files:
-            continue
+            package = re.fullmatch(r"node_modules/(@deepseek-ai/dsh(?:-[^/]+)?)/package\.json", relative)
+            if not package:
+                continue
+            # A stale first-party package outside the minimum proof set must
+            # not silently survive in the snapshot either.
+            targets[relative] = (package.group(1), version)
         require(entry.isfile() and entry.size and relative not in checked, "missing or duplicate entry: " + name)
         stream = tar.extractfile(entry)
         if relative in targets:
@@ -251,13 +255,13 @@ def check_engine(tar, abi, version, assets, cua_screen="", cua_timings=False, ma
             code = stream.read()
             hook = b'const androidCuaReady = await this.loopCtx.get("androidCuaBeforeToolCapture")?.refresh();'
             capture = b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);'
-            marker = b"// dsh-mobile managed CUA before tool capture (RC2)"
+            marker = f"// dsh-mobile managed CUA before tool capture ({version})".encode()
             require(code.count(marker) == 1 and code.count(hook) == 1 and code.count(capture) == 1 and
                     re.search(re.escape(marker) + rb"\s+" + re.escape(hook) + rb"\s+signal\.throwIfAborted\(\);\s+" + re.escape(capture), code) is not None,
-                    "missing managed RC2 pre-capture lifecycle seam")
+                    "missing managed CUA pre-capture lifecycle seam")
             require(0 <= code.find(b"async preStep(target, position) {") < code.find(marker) <
                     code.find(b"const assembly = await this.loopCtx.systemPrompt.assemble(") <
-                    code.find(b'this.dispatch.waterfall("agent/pre-step"'), "wrong managed RC2 capture order")
+                    code.find(b'this.dispatch.waterfall("agent/pre-step"'), "wrong managed CUA capture order")
             checked[relative] = sha256(code).hexdigest()
         else:
             checked[relative] = file_digest(stream, "sha256").hexdigest()
@@ -324,21 +328,23 @@ def check_licenses(archive, root):
 
 
 def main():
-    from harness_pin import candidate_lock
     apk, abi, source, out = sys.argv[1:]
     apk, out = Path(apk), Path(out)
     proof = json.loads(Path(".deploy-tmp/rc1-inputs.json").read_text())
     lock = candidate_lock(os.environ.get("DSH_CANDIDATE_VERSION"))
+    require(proof["stage"] == "inputs-only", "expected prepared inputs")
     require((proof["source"], proof["abi"], proof["version"], proof["commit"]) ==
             (source, abi, lock["version"], lock["commit"]), "stale candidate provenance")
     require(proof["overlay"] == digest(Path("scripts/snapshot-config/engine-overlay.json"))
             and proof["contract"] == digest(Path("scripts/contract.json")), "inputs changed after verification")
+    require(proof["lock"] == lock["lockSha256"] and proof["bases"] == lock["nodeBases"]
+            and proof["assets"] == lock["assetsSha256"][abi], "unreviewed source, bases or npm inputs")
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
     aapt = max((p for p in tools.glob("*/aapt2.exe" if os.name == "nt" else "*/aapt2") if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name)),
                key=lambda p: tuple(map(int, p.parent.name.split("."))))
     preview2 = os.environ.get("DSH_RC2_PREVIEW_2") == "true"
     if preview2:
-        require(abi in ("arm64", "x86_64") and lock["version"] == "0.3.0-rc.2"
+        require(abi in ("arm64", "x86_64") and lock["version"] == CURRENT_VERSION
                 and os.environ.get("GITHUB_REF") in ("refs/heads/main", "refs/tags/v0.15.0-preview-2")
                 and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == ""
                 and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid preview-2 target")
@@ -355,13 +361,14 @@ def main():
     if local_cua:
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         check_local_cua_source(abi, lock["version"], source, head, os.environ)
-    hosted_cua = os.environ.get("DSH_RC2_CUA94") == "true"
+    hosted_cua = os.environ.get("DSH_RC2_CUA95") == "true"
     if hosted_cua:
-        require(lock["version"] == "0.3.0-rc.2" and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1"
-                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid CUA94 configuration")
-        subprocess.run(["node", "scripts/source-build/check-cua94-dispatch.mjs", abi, source], check=True)
-        proof["dispatch"] = {"expectedSha": os.environ["DSH_CUA94_EXPECTED_SHA"],
+        require(lock["version"] == CURRENT_VERSION and os.environ.get("DSH_CUA_EXPECTED_SCREEN") == "virtual-1"
+                and os.environ.get("DSH_CUA_EXPECTED_TIMINGS") == "false", "invalid CUA95 configuration")
+        subprocess.run(["node", "scripts/source-build/check-cua95-dispatch.mjs", abi, source], check=True)
+        proof["dispatch"] = {"expectedSha": os.environ["DSH_CUA95_EXPECTED_SHA"],
                              "workflow": os.environ["GITHUB_WORKFLOW_REF"], "runId": os.environ["GITHUB_RUN_ID"]}
+    require(os.environ.get("DSH_RC2_CUA94") != "true", "obsolete CUA94 switch")
     managed = cua92 or cua93 or local_cua or hosted_cua
     identity = check_manifest(subprocess.check_output([aapt, "dump", "badging", apk], text=True),
                               preview2, cua91, cua92, cua93, local_cua or hosted_cua)
@@ -373,12 +380,14 @@ def main():
     require(node["apkSha256"] == digest(apk) and node["version"] == "24.24.0" and node["abi"] == abi,
             "wrong Node proof or APK digest")
     assets = json.loads(Path(".deploy-tmp/rc1-assets.json").read_text())
-    if "cuaPatchSha256" in lock:
-        require(assets["assets"].get("cua.patch.yml") == lock["cuaPatchSha256"], "unreviewed CUA patch")
-    if "chatPatchSha256" in lock:
-        require(assets["assets"].get("presets/chat.patch.yml") == lock["chatPatchSha256"], "unreviewed chat preset")
-        require(assets["assets"].get("tool-bash/lib/index.js") == lock["bashToolSha256"], "unreviewed Bash tool")
-    for key, expected_digest in lock.get("terminalAssets", {}).items():
+    npm_digest = sha256("".join(f"{name} {value}\n" for name, value in sorted(assets["sha256"].items())).encode()).hexdigest()
+    require(npm_digest == proof["assets"], "npm package evidence changed")
+    require(assets["assets"].get("base") == lock["basePatchSha256"]
+            and assets["assets"].get("web-app") == lock["webPatchSha256"], "unreviewed profile patch")
+    require(assets["assets"].get("cua.patch.yml") == lock["cuaPatchSha256"], "unreviewed CUA patch")
+    require(assets["assets"].get("presets/chat.patch.yml") == lock["chatPatchSha256"], "unreviewed chat preset")
+    require(assets["assets"].get("tool-bash/lib/index.js") == lock["bashToolSha256"], "unreviewed Bash tool")
+    for key, expected_digest in lock["terminalAssets"].items():
         require(assets["assets"].get(key) == expected_digest, "unreviewed terminal asset: " + key)
     with zipfile.ZipFile(apk) as archive:
         native = check_native(archive, abi, lock["bionilux"])

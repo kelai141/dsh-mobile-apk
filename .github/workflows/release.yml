@@ -316,6 +316,7 @@ jobs:
         run: |
           set -e
           mkdir -p .deploy-tmp
+          node scripts/source-build/check-build-pin.mjs
           git clone --filter=blob:none --no-checkout https://github.com/deepseek-ai/deepseek-harness.git .deploy-tmp/deepseek-harness
           # 提交与标签一律从合同读，不写死：写死会随每次引擎追版静默漂移，
           # 0.14.8 追 0.2.1-rc.2 时该步直接判红（contract 已升而 workflow 仍钉 0.2.0-rc.2）。
@@ -325,6 +326,7 @@ jobs:
           git -C .deploy-tmp/deepseek-harness checkout --detach "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness rev-parse HEAD)" = "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness describe --tags --always)" = "dsh-v$TAG"
+          node scripts/source-build/check-build-pin.mjs --upstream .deploy-tmp/deepseek-harness
           UPSTREAM=$(node -p 'require("./scripts/contract.json").upstreamRepo')
           node -e 'const p=require("path"), u=process.argv[1], base=p.resolve(".deploy-tmp"); if(!u || !p.resolve(u).startsWith(base+p.sep)) throw Error("invalid upstreamRepo")' "$UPSTREAM"
           if [ "$UPSTREAM" != .deploy-tmp/deepseek-harness ]; then
@@ -435,7 +437,7 @@ jobs:
       abi: both
       suffix: '-2'
       version_code: '90'
-      harness_rc2: true
+      harness_040rc1: true
 
   preview-assemble:
     needs: [preview-build]
@@ -457,6 +459,7 @@ jobs:
         run: |
           set -euo pipefail
           ver=0.15.0-preview-2
+          pin=scripts/source-build/harness-040rc1.json
           test "$GITHUB_REF" = "refs/tags/v$ver"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           bash scripts/check-release-tag.sh --self-test
@@ -475,8 +478,8 @@ jobs:
             dir="inputs/preview-2-input-$abi"
             apk="$dir/dsh-mobile-apk-v$ver-$abi.apk"
             hash=$(sha256sum "$apk" | cut -d' ' -f1)
-            jq -e --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg abi "$abi" --arg ver "$ver" \
-              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == 90 and .versionName == $ver and .version == "0.3.0-rc.2" and .minSdk == 28' "$dir/rc1-proof.json" >/dev/null
+            jq -e --slurpfile pin "$pin" --arg sha "$GITHUB_SHA" --arg hash "$hash" --arg abi "$abi" --arg ver "$ver" \
+              '.source == $sha and .abi == $abi and .apkSha256 == $hash and .versionCode == 90 and .versionName == $ver and .version == $pin[0].version and .commit == $pin[0].commit and .lock == $pin[0].lockSha256 and .assets == $pin[0].assetsSha256[$abi] and .minSdk == 28' "$dir/rc1-proof.json" >/dev/null
             cp "$dir/rc1-proof.json" "$out/provenance/pre-sign-$abi.json"
             cp "$dir/plugin-lock-resolution-$abi.json" "$out/provenance/"
             cp "$apk" "$out/apk/"

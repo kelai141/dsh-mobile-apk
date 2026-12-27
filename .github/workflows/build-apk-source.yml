@@ -42,6 +42,7 @@ jobs:
           java-version: '17'
       - name: Verify pinned source replacement before the expensive build
         run: |
+          node scripts/source-build/check-build-pin.mjs
           python3 -m unittest discover -s scripts/source-build -p 'test_*.py' -v
           node --test scripts/source-build/*.test.mjs scripts/check-apk-signatures.test.mjs scripts/resolve-version-suffix.test.mjs
           node scripts/source-build/check-package-lock-roots.mjs
@@ -130,7 +131,6 @@ jobs:
           set -euo pipefail
           mkdir -p .deploy-tmp
           # 已存在则复用：CI 每轮全新目录，本地复跑却会撞 `destination path already exists`。
-          # 下面几条 fetch/checkout 本身幂等，只有 clone 不是，故只守这一条。
           if [ ! -d .deploy-tmp/deepseek-harness/.git ]; then
             git clone --filter=blob:none --no-checkout --depth=1 https://github.com/deepseek-ai/deepseek-harness.git .deploy-tmp/deepseek-harness
           fi
@@ -147,6 +147,7 @@ jobs:
           git -C .deploy-tmp/deepseek-harness checkout --detach "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness rev-parse HEAD)" = "$COMMIT"
           test "$(git -C .deploy-tmp/deepseek-harness describe --tags --always)" = "dsh-v$TAG"
+          node scripts/source-build/check-build-pin.mjs --upstream .deploy-tmp/deepseek-harness
           # 合同的工作树字段只决定「按哪条路径读这棵树」，不规定它必须叫 deepseek-harness。
           # 它是仓库文件，按不可信输入校验：拒绝 Windows 绝对路径与盘符、反斜杠、空段、
           # 点段（. 与 ..）、控制字符；必须落在 .deploy-tmp/ 下。
@@ -268,48 +269,13 @@ jobs:
           done
           test -n "$deployment_pnpm"
           printf '%s\n' "$deployment_pnpm" >> "$GITHUB_WORKSPACE/.deploy-tmp/source-build/package-manager-versions.txt"
-          root_manifest="package.json"
-          root_manifest_backup="$GITHUB_WORKSPACE/.deploy-tmp/source-build/harness-root-package.json.original"
-          cp "$root_manifest" "$root_manifest_backup"
-          node <<'NODE'
-          const crypto = require('node:crypto')
-          const fs = require('node:fs')
-          const path = 'package.json'
-          const reportPath = `${process.env.GITHUB_WORKSPACE}/.deploy-tmp/source-build/harness-build-script-exclusion.json`
-          const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex')
-          const original = fs.readFileSync(path, 'utf8')
-          // Official Harness appends the Electron desktop bundle to build:lib:host. This
-          // source audit builds an Android APK: @deepseek-ai/dsh-desktop is private,
-          // absent from the engine overlay, and outside the apps/cli production
-          // deploy closure, while the recursive bundle pass below already bundles
-          // every workspace package. Removing the clause restores the 0.1.5-rc.1
-          // build shape. The clause is dropped for the build only and the root manifest is
-          // restored before anything is packed, so every packed manifest stays
-          // exactly as the pinned release ships it.
-          const clause = ' && pnpm --filter @deepseek-ai/dsh-desktop run bundle'
-          const occurrences = original.split(clause).length - 1
-          if (occurrences !== 1) {
-            throw new Error(`expected exactly one desktop bundle clause in the pinned root manifest, found ${occurrences}`)
-          }
-          const temporary = original.replace(clause, '')
-          fs.writeFileSync(path, temporary)
-          const report = {
-            file: 'package.json',
-            field: 'scripts.build:lib:host',
-            originalValue: JSON.parse(original).scripts['build:lib:host'],
-            temporaryValue: JSON.parse(temporary).scripts['build:lib:host'],
-            originalManifestSha256: sha256(original),
-            temporaryManifestSha256: sha256(temporary),
-            restoredAfterBuild: true,
-            reason: 'The pinned Harness release builds the Electron desktop app from build:lib:host. The source audit produces an Android APK, where @deepseek-ai/dsh-desktop is private, absent from the engine overlay and outside the apps/cli production deploy closure; the recursive bundle pass already covers every workspace package.',
-          }
-          fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n')
-          console.log(`harness desktop bundle excluded for the source build: ${report.originalValue.length} -> ${report.temporaryValue.length} chars`)
-          NODE
+          # 0.4 的构建入口由 scripts/build.ts 调度。完整保留上游类型检查、
+          # Host/Client 构建与 Web 打包，避免改写已不参与调度的 build:lib:host。
+          node "$GITHUB_WORKSPACE/scripts/source-build/check-build-pin.mjs" --upstream "$PWD"
+          build_inputs="$GITHUB_WORKSPACE/.deploy-tmp/source-build/harness-build-inputs.sha256"
+          sha256sum package.json pnpm-lock.yaml scripts/build.ts scripts/compile-referenced-projects.ts > "$build_inputs"
           corepack pnpm run build
-          cp "$root_manifest_backup" "$root_manifest"
-          corepack pnpm --recursive --if-present run bundle
-          corepack pnpm run build:web
+          sha256sum --check --strict "$build_inputs"
           # Audit all overlay-pinned vendor source bytes at the official target.
           # No source replacement or second compilation of older packages occurs.
           python3 "$GITHUB_WORKSPACE/scripts/source-build/prepare-harness-vendor-overrides.py" \
@@ -914,8 +880,7 @@ jobs:
             .deploy-tmp/source-build/harness-vendor-overrides.json
             .deploy-tmp/source-build/harness-vendor-lock-reconciliation.json
             .deploy-tmp/source-build/harness-pnpm-lock.original.yaml
-            .deploy-tmp/source-build/harness-build-script-exclusion.json
-            .deploy-tmp/source-build/harness-root-package.json.original
+            .deploy-tmp/source-build/harness-build-inputs.sha256
             .deploy-tmp/source-build/android-build-inputs-sha256.txt
             .deploy-tmp/source-build/gradle-artifacts-sha256.txt
             .deploy-tmp/source-build/signing-certificate-sha256.txt

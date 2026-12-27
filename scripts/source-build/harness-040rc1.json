@@ -1,0 +1,142 @@
+{
+  "version": "0.4.0-rc.1",
+  "commit": "a27af8b2726eccfcbdbffc1c79b5100248bb81bc",
+  "packageManager": "pnpm@11.28.5",
+  "enginesNode": "^24.22.3 || >=26.13.1",
+  "lockSha256": "88b40220178458517c960c51cecaa731983d906430e1f2ea82c61036cf7425e0",
+  "packagesSha256": "81dcfc7af90d1a7bafc228f67bb9c491019a1d5c3c51fbde21ef6ea151a856a9",
+  "publicationMapSha256": "eae9dee8792ee55ef559f5f729ea70f33a3527b821a45d73f437ebaa2504d51c",
+  "assemblySha256": "af8a1ff5409276bb0afaedbeef087b07302976ff42eab2a13389434ec8122037",
+  "framework": {
+    "cordis": "4.3.0",
+    "schemastery": "3.21.0"
+  },
+  "components": {
+    "@deepseek-ai/cordis-plugin-group": "1.3.0",
+    "@deepseek-ai/cordis-plugin-hmr": "1.3.0",
+    "@deepseek-ai/cordis-plugin-include": "1.3.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.3.0",
+    "@deepseek-ai/cordis-plugin-timer": "1.4.0",
+    "node-addon-require-builtin": "0.1.10"
+  },
+  "vendor": {
+    "@deepseek-ai/cosmokit": "1.11.0",
+    "@earendil-works/pi-telemetry": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
+    "sharp": "0.35.5",
+    "@img/sharp-wasm32": "0.35.5",
+    "koffi": "3.2.1"
+  },
+  "piAi": "1.11.0",
+  "patchSha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
+  "patchBytes": 1946,
+  "basePatchSha256": "ed6e2df2ffe66a7befa0acaa053a8075334585a33088f8008da0f4d6823292a0",
+  "webPatchSha256": "419e447aaa4751458e6f69de2e78c6279e402f5fb765fb7775e6201d0c68f6a7",
+  "cuaPatchSha256": "bcb1a6f3b1fffc8f476e2ca4982550e982f27a662aba35e9d4302dc86460bdb9",
+  "chatPatchSha256": "e4fd8e336520602f468ad80441a6a80b9e4f936f1f5371e411d85535aa8b67b6",
+  "bashToolSha256": "fd473e46806db2197f1f13429696b0b5ff6c0b2ddc7289c1f353602cab857fa3",
+  "terminalAssets": {
+    "tool-pwsh/lib/index.js": "41c4f4fedef156bedf2f24b8b3e4dbedc003c585bd1b86a86d6944bd06445f44",
+    "client-ui-tool/lib/client.js": "363b78b7d19693583172feb8b751b24f81096eecb8522257de17106e47200260"
+  },
+  "rows": {
+    "sha256": "39c9a190bff22b26062fe07edb6a475c7c356835cc393916b15252499e4c7715",
+    "total": 236
+  },
+  "slots": {
+    "sha256": "8040b2fdc84f79d47e6cccd9811b1c4d9500611c3bc660a333cecc3d66af40df",
+    "total": 140
+  },
+  "vendorManifests": {
+    "dshmarketplace-plugin": "7bad3a118132134ec26bf2849b57c3034ca08dd3b5f2aa99f2b2572da66d7a06",
+    "dsh-plugin-subscriptions": "bf12d90bc4a210ce080fd366617146dd577643890e9080ceb339fcc39698bca6"
+  },
+  "assetsSha256": {
+    "arm64": "e870015940358b57f8ee106fee60b17f601e76ef2d54a79ed7ef202af63e0c06",
+    "x86_64": "b4868c49d83b21817d8e9d40665ef072e56170e90f3fd784b0bea9125a2b556a"
+  },
+  "nodeBases": {
+    "arm64": "40a51d6a331c1069b4fad0ae9b4a855672395a0a553c3ce69b39656d89df67df",
+    "x86_64": "2f792de5eccb071a039224c1a9021b3f418e80f96f4ec0798dadf05be5418fab"
+  },
+  "runtimeAssets": {
+    "session-persistence-jsonl": "d6f22eb6b92433b07dc7f77f849e11a5957e1b559e648cc811ab4d46c707652b",
+    "fs-local": "ce5673416dd02aa9ee6189750c3b19c02511ae6ebcb718faf14b0fede4bd274f",
+    "attachment-local": "4961c13f421ff89d2dc6920177d5fa7add766f2bfc047adf0e0c1d5e5d871bdd"
+  },
+  "bionilux": {
+    "tag": "v0.10.13",
+    "source": "4725251ae5100e05c3182ae17ab62204cf164874",
+    "sha256": {
+      "bionilux-loader-aarch64.so": "bc92819f6d3da88c66d1220117f2f6277fc62b59731231b80aa9a65f8c3a1d4d",
+      "bionilux-loader-x86_64.so": "5e982bf554b93c3ebaf365b587db6085379a45eb85dff7a55098b962c9a44a29",
+      "BUILD_INFO.json": "8d9047e21ba056dd343210c0e2fae64346b1824c1697c30ef238fbb74a020b0d",
+      "linux-release.json": "32a7a43b262d1b41b56166d6579092220132c9077dca068d0f3f27443090e8eb",
+      "SHA256SUMS": "47344f390cc506b889431b0e8b1e760f8b08b07376f191cba409ad29685ad4c9"
+    }
+  },
+  "devPins": {
+    "dsh-shell-termux": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-bash-local@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-sandbox@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-settings@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-shell@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-subprocess@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-timeout@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/schemastery@3.21.0"
+    ],
+    "dsh-client-ui-responsive": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-api-gateway@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-api-session-controller@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-api-workspace-controller@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-locale@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-resources@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-shortcuts@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-store@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-conversation@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-dockkit@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-layout@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-primitives@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-renderer@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-session@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-settings@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-sidebar-documentpreview@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-sidebar-right@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-sidebar@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-slots@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-theme@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-workspace@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-session@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-util-code-language@0.4.0-rc.1"
+    ],
+    "plugins/dsh-android-bridge": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-client-ui-settings@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-client-ui-slots@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-tools@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-util-values@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/schemastery@3.21.0"
+    ],
+    "plugins/dsh-android-phone-control": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-tools@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-util-values@0.4.0-rc.1"
+    ],
+    "plugins/dsh-android-linux-env": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-subprocess@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-system-prompt@0.4.0-rc.1",
+      "devDependencies:@deepseek-ai/dsh-tools@0.4.0-rc.1"
+    ],
+    "plugins/dsh-android-file-open": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-tools@0.4.0-rc.1"
+    ],
+    "plugins/dsh-android-browser": [
+      "devDependencies:@deepseek-ai/cordis@4.3.0",
+      "devDependencies:@deepseek-ai/dsh-tools@0.4.0-rc.1"
+    ]
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux/WSL or the dedicated CUA94 dispatch. Build only committed shell HEAD.
+# Linux/WSL or the dedicated CUA95 dispatch. Build only committed shell HEAD.
 set -euo pipefail
 
 usage() {
@@ -46,25 +46,26 @@ for path in "$work" "$bases" "$assets" "$loaders"; do
   [[ "$path/" != "$root/"* ]] || die "input cache inside source checkout: $path"
   [[ "$path/" != "$upstream/"* ]] || die "write path inside read-only Harness checkout: $path"
 done
-for flag in DSH_RC2_PREVIEW_2 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93; do
+for flag in DSH_RC2_PREVIEW_2 DSH_RC2_CUA91 DSH_RC2_CUA92 DSH_RC2_CUA93 DSH_RC2_CUA94; do
   [[ ${!flag:-} != true ]] || die "cannot mix local CUA with $flag"
 done
 
 cd "$root"
 source_sha=$(git rev-parse HEAD)
-if [[ ${GITHUB_ACTIONS:-} == true || ${DSH_RC2_CUA94:-} == true ]]; then
-  node scripts/source-build/check-cua94-dispatch.mjs "$abi" "$source_sha"
-  [[ -z "$map" && ! -e "$assets" && -d "$loaders" ]] || die 'expected fresh CUA94 inputs and pre-fetched loaders'
+if [[ ${GITHUB_ACTIONS:-} == true || ${DSH_RC2_CUA95:-} == true ]]; then
+  node scripts/source-build/check-cua95-dispatch.mjs "$abi" "$source_sha"
+  [[ -z "$map" && ! -e "$assets" && -d "$loaders" ]] || die 'expected fresh CUA95 inputs and pre-fetched loaders'
 else
   export DSH_RC2_CUA_LOCAL=true
 fi
-export DSH_CANDIDATE_VERSION=0.3.0-rc.2
+DSH_CANDIDATE_VERSION=$(node scripts/source-build/check-build-pin.mjs --version)
+export DSH_CANDIDATE_VERSION
 export DSH_CUA_EXPECTED_SCREEN=virtual-1 DSH_CUA_EXPECTED_TIMINGS=false
-export ORG_GRADLE_PROJECT_phoneControlCua=true ORG_GRADLE_PROJECT_versionCode=94
+export ORG_GRADLE_PROJECT_phoneControlCua=true ORG_GRADLE_PROJECT_versionCode=95
 : "${ANDROID_HOME:?set ANDROID_HOME to the Linux Android SDK}"
 node scripts/require-lfs-materialized.mjs base/base-dsh.tar.xz
 mkdir -p "$work"
-run=$(mktemp -d "$work/managed-local94.XXXXXXXX")
+run=$(mktemp -d "$work/managed-local95.XXXXXXXX")
 echo "Managed CUA source $source_sha, work $run"
 
 # Use LF bytes from Git even when called from a Windows checkout under WSL.
@@ -83,7 +84,7 @@ ndk=$(node -p 'require("./native/phone-control-core/build-config.json").ndk.vers
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
 [[ -s "$ANDROID_NDK_HOME/source.properties" ]] || die "missing Android NDK $ndk"
 rustc -V
-env -u DSH_CANDIDATE_VERSION node --test scripts/source-build/prepare-harness-rc{1,2,4}.test.mjs
+node --test scripts/source-build/prepare-harness-*.test.mjs
 python3 -B scripts/source-build/test_verify_rc1_apk.py
 if [[ ! -e "$upstream" ]]; then
   git clone --single-branch --depth=1 --branch "dsh-v$DSH_CANDIDATE_VERSION" \
@@ -103,7 +104,7 @@ done
 # Use the same locked Bionilux release as the hosted candidate. Only its
 # manifest belongs in assets; the APK builder selects one matching loader.
 if [[ ! -e "$loaders" ]]; then
-  tag=$(node -p 'require("./scripts/source-build/harness-rc1.json").bionilux.tag')
+  tag=$(node -p 'require("./scripts/source-build/harness-040rc1.json").bionilux.tag')
   gh release download "$tag" --repo kelai141/dsh-bionilux --dir "$loaders" \
     --pattern bionilux-loader-aarch64.so --pattern bionilux-loader-x86_64.so \
     --pattern SHA256SUMS --pattern BUILD_INFO.json --pattern linux-release.json
@@ -183,11 +184,11 @@ for target in "${targets[@]}"; do (
   node scripts/check-contract.mjs --require
   node scripts/source-build/check-koffi-candidate.cjs \
     --usr ".deploy-tmp/snapshot-013/$target/stage/root/usr" --abi "$target" --api 28 --cache .deploy-tmp/engine-overlay
-  node scripts/build-apk.mjs --abi "$target" --suffix -cua-local94
+  node scripts/build-apk.mjs --abi "$target" --suffix -cua-local95
   mapfile -d '' apks < <(find out -type f -name '*.apk' -print0)
   [[ ${#apks[@]} == 1 ]] || die 'expected one APK per build tree'
   apk=${apks[0]}
-  if [[ ${DSH_RC2_CUA94:-} == true ]]; then
+  if [[ ${DSH_RC2_CUA95:-} == true ]]; then
     node scripts/check-apk-signatures.mjs --apk "$apk" --keystore keystore/debug.keystore \
       --keystore-alias androiddebugkey --keystore-pass android
   fi
@@ -196,7 +197,7 @@ for target in "${targets[@]}"; do (
   python3 scripts/source-build/verify-rc1-apk.py "$apk" "$target" "$source_sha" "$run/out/$target"
   (cd "$run/out/$target" && sha256sum --check --strict SHA256SUMS)
 ); done
-if [[ ${DSH_RC2_CUA94:-} == true ]]; then
+if [[ ${DSH_RC2_CUA95:-} == true ]]; then
   printf 'directory=%s\n' "$run/out/$abi" >> "$GITHUB_OUTPUT"
 fi
 printf 'Verified local managed CUA APKs and proofs in %s/out\n' "$run"

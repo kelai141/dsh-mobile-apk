@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 // Seed only the shipped profile templates from the pinned DSH TypeScript source.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { readHarnessIdentity } from './harness-identity.mjs'
 import { pathToFileURL } from 'node:url'
 import { resolve, join } from 'node:path'
 
@@ -10,11 +13,25 @@ if (!sourceRootArg || !dshHomeArg) {
 }
 const sourceRoot = resolve(sourceRootArg)
 const dshHome = resolve(dshHomeArg)
-const source = pathToFileURL(join(sourceRoot, 'packages/boot/app-boot/src/profile.ts')).href
-const { initProfile, PROFILE_TEMPLATES } = await import(source)
-for (const name of ['web', 'headless']) {
+const { version } = readHarnessIdentity()
+const read = path => JSON.parse(readFileSync(path, 'utf8'))
+async function loadSource(dir, name, entry) {
+  const pkg = read(join(sourceRoot, dir, 'package.json'))
+  assert.equal(pkg.name, '@deepseek-ai/dsh-' + name)
+  assert.equal(pkg.version, version, 'mixed profile source: ' + name)
+  return import(pathToFileURL(join(sourceRoot, dir, 'src', entry)).href)
+}
+
+const { initProfile } = await loadSource('packages/boot/app-boot', 'app-boot', 'profile.ts')
+const { PROFILE_TEMPLATES } = await loadSource('packages/util/official-bundles', 'official-bundles', 'bundles.ts')
+for (const [name, app] of [['web', 'web-app'], ['headless', 'headless']]) {
+  const expected = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-' + app]
   const template = PROFILE_TEMPLATES[name]
-  if (!template) throw new Error(`pinned DSH source does not define the ${name} profile`)
-  initProfile(join(dshHome, 'profiles', name), template.bundles, 'startup')
+  assert.deepEqual(template?.bundles, expected, 'unreviewed ' + name + ' profile')
+  const dir = join(dshHome, 'profiles', name)
+  initProfile(dir, template.bundles)
+  const manifest = read(join(dir, 'package.json'))
+  assert.equal(manifest.name, 'dsh-profile-' + name)
+  assert.deepEqual(manifest.dsh?.profile?.bundles, expected, 'stale ' + name + ' profile')
 }
 console.log('profile manifests generated from pinned DeepSeek Harness source: web, headless')

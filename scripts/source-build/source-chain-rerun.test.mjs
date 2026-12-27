@@ -50,6 +50,7 @@ function resolveConcurrencyGroup(template, workflow, ref) {
   return template
     .replaceAll('${{ github.workflow }}', workflow)
     .replaceAll('${{ github.ref }}', ref)
+    .replaceAll("${{ inputs.cua93_expected_sha != '' && 'cua93' || inputs.cua92_expected_sha != '' && 'cua92' || 'standard' }}", 'standard')
 }
 function assertDistinctConcurrencyGroups(caller, called, context) {
   const callerGroup = resolveConcurrencyGroup(caller, context.workflow, context.ref)
@@ -66,7 +67,7 @@ test('source-audit caller and reusable workflow use separate concurrency namespa
   assert.ok(sourceGroup)
   const context = { workflow: 'build-apk', ref: 'refs/heads/concurrency-test' }
   const resolved = assertDistinctConcurrencyGroups(callerGroup, sourceGroup, context)
-  assert.equal(resolved.callerGroup, 'build-apk-entry-refs/heads/concurrency-test')
+  assert.equal(resolved.callerGroup, 'build-apk-entry-refs/heads/concurrency-test-standard')
   assert.equal(resolved.calledGroup, 'build-apk-source-refs/heads/concurrency-test')
   assert.equal(
     resolveConcurrencyGroup(sourceGroup, 'build-apk', context.ref),

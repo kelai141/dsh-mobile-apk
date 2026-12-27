@@ -81,14 +81,13 @@ def stage(assets, expected, approved, cache):
 
 def inspect(cache, expected, source, lock):
     packages, roots, evidence = {}, set(), {}
-    if "framework" in lock:
-        from harness_pin import framework_packages
-        inventory_pins = set(expected.values())
-        for name, version in framework_packages(lock).items():
-            directory = name.removeprefix("@deepseek-ai/").removeprefix("cordis-plugin-")
-            upstream = json.loads((source / "vendor" / directory / "package.json").read_bytes())
-            require((upstream["name"], upstream["version"]) == (name, version)
-                    and (name, version) in inventory_pins, f"framework drift: {name}@{version}")
+    from harness_pin import framework_packages
+    inventory_pins = set(expected.values())
+    for name, version in framework_packages(lock).items():
+        directory = name.removeprefix("@deepseek-ai/").removeprefix("cordis-plugin-")
+        upstream = json.loads((source / "vendor" / directory / "package.json").read_bytes())
+        require((upstream["name"], upstream["version"]) == (name, version)
+                and (name, version) in inventory_pins, f"framework drift: {name}@{version}")
     for file, (name, version) in expected.items():
         with tarfile.open(cache / file) as tar:
             member = next(m for m in tar if m.name.count("/") == 1 and m.name.endswith("/package.json"))
@@ -96,34 +95,35 @@ def inspect(cache, expected, source, lock):
             require((pkg["name"], pkg["version"]) == (name, version), f"wrong asset identity: {file}")
             packages[name, version] = pkg
             if name == DSH:
-                require(pkg["engines"]["node"] == "^24.22.3 || >=26.13.1", "wrong DSH Node requirement")
+                require(pkg["engines"]["node"] == lock["enginesNode"], "wrong DSH Node requirement")
             if name in (DSH + "-web-app", DSH + "-base"):
                 bundle = name.removeprefix(DSH + "-")
                 payload = tar.extractfile("package/cordis.patch.yml").read()
                 require(payload == (source / "packages/bundle" / bundle / "cordis.patch.yml").read_bytes(),
                         f"{bundle}: official package and source do not match")
                 evidence[bundle] = sha256(payload).hexdigest()
+                require(evidence[bundle] == lock["basePatchSha256" if bundle == "base" else "webPatchSha256"],
+                        f"{bundle}: unreviewed bundle manifest")
                 refs = set(re.findall(r"@deepseek-ai/dsh-[a-z0-9-]+", payload.decode()))
                 require(refs, f"empty {bundle} profile")
                 roots.update(refs)
-                if bundle == "web-app" and lock.get("cuaPatchSha256"):
+                if bundle == "web-app":
                     cua = tar.extractfile("package/cua.patch.yml").read()
                     require(sha256(cua).hexdigest() == lock["cuaPatchSha256"]
                             and cua == (source / "packages/bundle/web-app/cua.patch.yml").read_bytes(),
                             "unreviewed CUA bundle patch")
                     require("./cua.patch.yml" in pkg["dsh"]["bundle"]["patch"], "missing CUA patch registration")
                     evidence["cua.patch.yml"] = lock["cuaPatchSha256"]
-                if bundle == "web-app" and lock.get("chatPatchSha256"):
                     chat = tar.extractfile("package/presets/chat.patch.yml").read()
                     require(sha256(chat).hexdigest() == lock["chatPatchSha256"]
                             and chat == (source / "packages/bundle/web-app/presets/chat.patch.yml").read_bytes(),
                             "unreviewed chat preset")
                     evidence["presets/chat.patch.yml"] = lock["chatPatchSha256"]
-            if name == DSH + "-tool-bash" and lock.get("bashToolSha256"):
+            if name == DSH + "-tool-bash":
                 bash = tar.extractfile("package/lib/index.js").read()
                 require(sha256(bash).hexdigest() == lock["bashToolSha256"], "unreviewed Bash tool")
                 evidence["tool-bash/lib/index.js"] = lock["bashToolSha256"]
-            for key, digest in lock.get("terminalAssets", {}).items():
+            for key, digest in lock["terminalAssets"].items():
                 package, path = key.split("/", 1)
                 if name == DSH + "-" + package:
                     data = tar.extractfile("package/" + path).read()
@@ -144,9 +144,10 @@ def inspect(cache, expected, source, lock):
                     data = tar.extractfile("package/dist/" + key.decode()).read()
                     require(data, f"empty frontend asset: {key}")
                     evidence[key.decode()] = sha256(data).hexdigest()
-    require("base" in evidence and "web-app" in evidence, "incomplete profiles")
+    require({"base", "web-app", "cua.patch.yml", "presets/chat.patch.yml", "tool-bash/lib/index.js"}
+            <= evidence.keys(), "incomplete profiles or tool evidence")
     # Resolve all direct + transitive DSH dependencies from actual npm manifests,
-    # not just the production row list. No 0.2 fallback from the base image.
+    # including packages outside the production row list.
     queue = roots | {DSH, DSH + "-web-frontend", DSH + "-client-ui-react"}
     visited = set()
     while queue:
@@ -160,7 +161,7 @@ def inspect(cache, expected, source, lock):
             if dep.startswith(DSH + "-"):
                 require(version == lock["version"], f"cross-version dependency: {name} -> {dep}@{version}")
                 queue.add(dep)
-    require(lock.get("terminalAssets", {}).keys() <= evidence.keys(), "missing terminal assets")
+    require(lock["terminalAssets"].keys() <= evidence.keys(), "missing terminal assets")
     return {"mounts": len(roots), "dshPackages": len(visited), "assets": evidence}
 
 

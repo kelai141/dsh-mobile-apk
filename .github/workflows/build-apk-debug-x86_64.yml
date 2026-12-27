@@ -159,6 +159,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          node scripts/source-build/check-build-pin.mjs
           UPSTREAM=$(node -p 'require("./scripts/contract.json").upstreamRepo')
           COMMIT=$(node -p 'require("./scripts/contract.json").upstream.commit')
           TAG=$(node -p 'require("./scripts/contract.json").upstream.tag')
@@ -168,6 +169,7 @@ jobs:
               https://github.com/deepseek-ai/deepseek-harness.git "$UPSTREAM"
           fi
           test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$COMMIT"
+          node scripts/source-build/check-build-pin.mjs --upstream "$UPSTREAM"
           node scripts/check-dead-tokens.mjs --require
 
       - name: 下载并校验 Bionilux loader
