@@ -653,9 +653,14 @@ impl<J: Journal> Controller<J> {
             let operation = self.admissions.get(id).map_or("unattributed", |(op, _)| *op);
             *operations.entry(operation).or_insert(0usize) += 1;
         }
+        let total = self.lifecycle.record_count();
+        let limits = self.lifecycle.limits();
+        let retiring = self.lifecycle.journal().supports_retirement();
+        let working = total - if retiring { phases.get("unknown").copied().unwrap_or(0) } else { 0 };
         json!({
-            "count":self.lifecycle.record_count(), "limit":self.lifecycle.limits().max_records(),
-            "retireCompleted":self.lifecycle.journal().supports_retirement(),
+            "count":total, "limit":limits.total_record_limit(),
+            "workingCount":working, "workingLimit":limits.max_records(), "byteLimit":limits.max_journal_bytes(),
+            "retireCompleted":retiring,
             "byPhase":phases, "byOperation":operations
         })
     }

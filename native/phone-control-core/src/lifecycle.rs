@@ -462,18 +462,20 @@ impl Outcome {
 pub struct Limits {
     max_records: usize,
     max_journal_bytes: usize,
+    // Enabled only for a journal with durable retirement. The wire format is unchanged.
+    isolate_unknown: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_records: DEFAULT_MAX_RECORDS, max_journal_bytes: DEFAULT_MAX_JOURNAL_BYTES }
+        Self { max_records: DEFAULT_MAX_RECORDS, max_journal_bytes: DEFAULT_MAX_JOURNAL_BYTES, isolate_unknown: false }
     }
 }
 
 impl Limits {
     /// 只指定记录上限，日志字节上限用默认值。
     pub fn new(max_records: usize) -> Result<Self, LifecycleError> {
-        Self { max_records, max_journal_bytes: DEFAULT_MAX_JOURNAL_BYTES }.validate()
+        Self { max_records, max_journal_bytes: DEFAULT_MAX_JOURNAL_BYTES, isolate_unknown: false }.validate()
     }
 
     /// 同时指定记录上限与日志字节上限。
@@ -488,6 +490,23 @@ impl Limits {
 
     pub fn max_journal_bytes(&self) -> usize {
         self.max_journal_bytes
+    }
+
+    /// Hard bound on all records, including pinned unknown outcomes.
+    pub fn total_record_limit(&self) -> usize {
+        if self.isolate_unknown { MAX_MAX_RECORDS } else { self.max_records }
+    }
+
+    fn check_record_budget<'a>(&self, total: usize, records: impl Iterator<Item = &'a StoredRecord>) -> Result<(), LifecycleError> {
+        // The common path needs no phase scan. An Unknown never leaves the
+        // original durable record or releases its fingerprint.
+        if total <= self.max_records { return Ok(()); }
+        if total > self.total_record_limit() ||
+            records.filter(|r| r.phase != Phase::Unknown).count() > self.max_records {
+            return Err(LifecycleError::new(codes::JOURNAL_TOO_LARGE,
+                "journal exceeds the working or total record budget"));
+        }
+        Ok(())
     }
 
     fn validate(self) -> Result<Self, LifecycleError> {
@@ -590,7 +609,8 @@ impl<J: Journal> Lifecycle<J> {
 
     /// 用指定限制打开。恢复产生的 unknown 会先写回日志再返回。
     pub fn with_limits(mut journal: J, limits: Limits) -> Result<Self, LifecycleError> {
-        let limits = limits.validate()?;
+        let mut limits = limits.validate()?;
+        limits.isolate_unknown = journal.supports_retirement();
         let raw = journal.load().map_err(LifecycleError::from)?;
         let mut state = match raw {
             Some(bytes) => decode_state(&bytes, limits)?,
@@ -1182,8 +1202,7 @@ fn unknown_receipt(code: &str, diagnostic: &str) -> Result<Receipt, LifecycleErr
 fn compact<J: Journal>(journal: &mut J, state: &mut State, limits: Limits) -> Result<(), LifecycleError> {
     let in_flight = state.records.values().filter(|r| matches!(r.phase, Phase::Prepared | Phase::Dispatching)).count();
     let reserve = in_flight * (MAX_DATA_BYTES + 6 * MAX_DIAGNOSTIC_LEN + 2048);
-    let fits = |s: &State| s.records.len() <= limits.max_records &&
-        encode_state(s, limits).is_ok_and(|b| b.len() + reserve <= limits.max_journal_bytes);
+    let fits = |s: &State| encode_state(s, limits).is_ok_and(|b| b.len() + reserve <= limits.max_journal_bytes);
     if fits(state) { return Ok(()); }
     let mut ids = Vec::new();
     while !fits(state) {
@@ -1227,16 +1246,7 @@ fn recover_state(state: &mut State) -> Result<bool, LifecycleError> {
 }
 
 fn encode_state(state: &State, limits: Limits) -> Result<Vec<u8>, LifecycleError> {
-    if state.records.len() > limits.max_records {
-        return Err(LifecycleError::new(
-            codes::JOURNAL_TOO_LARGE,
-            format!(
-                "journal holds {} records, limit is {}",
-                state.records.len(),
-                limits.max_records
-            ),
-        ));
-    }
+    limits.check_record_budget(state.records.len(), state.records.values())?;
     let stored = StoredState {
         version: STATE_VERSION,
         records: state.order.iter().map(|id| state.records[id].clone()).collect(),
@@ -1279,16 +1289,7 @@ fn decode_state(bytes: &[u8], limits: Limits) -> Result<State, LifecycleError> {
             stored.version
         )));
     }
-    if stored.records.len() > limits.max_records {
-        return Err(LifecycleError::new(
-            codes::JOURNAL_TOO_LARGE,
-            format!(
-                "journal holds {} records, limit is {}",
-                stored.records.len(),
-                limits.max_records
-            ),
-        ));
-    }
+    limits.check_record_budget(stored.records.len(), stored.records.iter())?;
 
     let mut state = State { order: Vec::new(), records: BTreeMap::new() };
     for record in stored.records {

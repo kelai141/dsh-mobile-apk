@@ -186,6 +186,10 @@ supportedOps 形状为 {"state":"unknown"} 或
 
 **诊断不改变执行状态。** `ledger` 在能力快照和容量错误中给出当前记录数、上限、
 后端是否支持回收已完成记录，以及各阶段与操作的计数。容量也受字节和在途结算预留影响。
+文件账本的 `workingCount/workingLimit` 是工作记录数/上限（默认 512）；`Unknown` 不占工作槽，
+但原 ID、请求指纹、未知回执仍在同一原子快照中，仍计入总记录 `count/limit` 与 `byteLimit`（默认 1 MiB）。
+同 ID 或同请求换 ID 都不能因腾出工作槽而再次派发。真正没有空间保存结算回执时仍拒绝新请求；
+重启、强制重试和清空数据都不是恢复手段。旧版本遇到超过旧上限的新快照会拒绝打开，而非丢弃未知回执。
 `operation-unknown` 的 `blockingCall` 指向同一指纹的原调用，不返回命令或指纹。
 可选的 `blockingCall.cause` 只提供重启、派发后取消、超时、持久化失败或原因不明
 （`restart`、`cancelled-in-flight`、`timeout`、`persistence`、`unconfirmed`）这几种分类，
