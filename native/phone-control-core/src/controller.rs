@@ -693,10 +693,16 @@ impl<J: Journal> Controller<J> {
             }
             "capacity-exhausted" => {
                 response["detail"] = json!("wait for active calls to settle; review unknown outcomes before retrying");
-                response["ledger"] = self.ledger_summary();
             }
             _ => return error_json(code, error.detail(), screen),
         }
+        let mut ledger = self.ledger_summary();
+        if code == "capacity-exhausted" {
+            let (bytes, reserved) = self.lifecycle.admission_budget();
+            ledger["snapshotBytes"] = json!(bytes);
+            ledger["reservedBytes"] = json!(reserved);
+        }
+        response["ledger"] = ledger;
         response.to_string()
     }
 

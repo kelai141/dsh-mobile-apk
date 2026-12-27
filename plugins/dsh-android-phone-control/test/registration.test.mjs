@@ -105,12 +105,30 @@ test('status shows candidate routes and counts without attaching native diagnost
   assert.ok(!JSON.stringify(response).includes('private'))
 })
 
+test('capacity errors show the byte reserve without forwarding unrelated fields', async () => {
+  for (const reservedBytes of [0, 43008, -1]) {
+    const ledger = { count: 20, limit: 65536, retireCompleted: true, snapshotBytes: 8192, reservedBytes, payload: 'private' }
+    const h = harness(async () => ({ ok: false, code: 'capacity-exhausted', executed: 'unknown', ledger }))
+    const result = await h.execute('android_shell_exec', { command: 'true' })
+    assert.equal(result.diagnostics.ledger.reservedBytes, reservedBytes < 0 ? undefined : reservedBytes)
+    assert.equal(result.diagnostics.ledger.snapshotBytes, reservedBytes < 0 ? undefined : 8192)
+    assert.equal(result.diagnostics.hint.includes('当前没有已预留'), reservedBytes === 0)
+    assert.ok(!JSON.stringify(result).includes('private'))
+    assert.equal(h.calls.length, 1)
+  }
+})
+
 test('uncertain requests report the blocking UUID but do not dispatch another call', async () => {
   for (const callId of ['00000000-0000-4000-8000-000000000001', 'private']) {
     const h = harness(async () => ({ ok: false, code: 'operation-unknown', executed: 'unknown',
+      ledger: { count: 512, limit: 65536, workingCount: 0, workingLimit: 512, byteLimit: 1048576,
+        byPhase: { unknown: 512 }, retireCompleted: true, snapshotBytes: 1, reservedBytes: 0, private: true },
       blockingCall: { callId, operation: 'shExec', admittedAtMs: 123, args: 'private',
         cause: callId === 'private' ? 'private' : 'restart' }, detail: 'private' }))
     const response = await h.execute('android_shell_exec', { command: 'true' })
+    assert.equal(response.diagnostics.ledger.workingCount, 0)
+    assert.equal(response.diagnostics.ledger.byPhase.unknown, 512)
+    assert.ok(!('reservedBytes' in response.diagnostics.ledger))
     assert.equal(response.diagnostics.blockingCallId, callId === 'private' ? undefined : callId)
     assert.equal(response.diagnostics.reason, callId === 'private' ? undefined : '进程重启时没有拿到确定结果。')
     assert.equal(response.diagnostics.admittedAtMs, 123)

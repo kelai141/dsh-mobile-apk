@@ -1036,6 +1036,16 @@ impl<J: Journal> Lifecycle<J> {
         self.state.records.len()
     }
 
+    // Report the current reservation only on failed admissions. Polling for
+    // capabilities must not serialize every receipt or retain its contents.
+    pub(crate) fn admission_budget(&self) -> (Option<usize>, usize) {
+        let bytes = encode_state(&self.state, self.limits).ok().map(|state| state.len());
+        let reserved = if self.journal.supports_retirement() {
+            settlement_reserve(&self.state)
+        } else { 0 };
+        (bytes, reserved)
+    }
+
     pub(crate) fn phases(&self) -> impl Iterator<Item = (&str, Phase)> {
         self.state.records.values().map(|r| (r.call_id.as_str(), r.phase))
     }
@@ -1199,9 +1209,13 @@ fn unknown_receipt(code: &str, diagnostic: &str) -> Result<Receipt, LifecycleErr
 
 // Reserve space before dispatch, including concurrent permits. A diagnostic may
 // expand sixfold under JSON escaping. Never retire an uncertain operation.
-fn compact<J: Journal>(journal: &mut J, state: &mut State, limits: Limits) -> Result<(), LifecycleError> {
+fn settlement_reserve(state: &State) -> usize {
     let in_flight = state.records.values().filter(|r| matches!(r.phase, Phase::Prepared | Phase::Dispatching)).count();
-    let reserve = in_flight * (MAX_DATA_BYTES + 6 * MAX_DIAGNOSTIC_LEN + 2048);
+    in_flight * (MAX_DATA_BYTES + 6 * MAX_DIAGNOSTIC_LEN + 2048)
+}
+
+fn compact<J: Journal>(journal: &mut J, state: &mut State, limits: Limits) -> Result<(), LifecycleError> {
+    let reserve = settlement_reserve(state);
     let fits = |s: &State| encode_state(s, limits).is_ok_and(|b| b.len() + reserve <= limits.max_journal_bytes);
     if fits(state) { return Ok(()); }
     let mut ids = Vec::new();
