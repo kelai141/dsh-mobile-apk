@@ -544,6 +544,85 @@ class NativeInventoryTest(unittest.TestCase):
                     self.check(entries)
 
 
+class ReplayAssetTest(unittest.TestCase):
+    def test_original_bytes_and_inventory_must_match_locked_archives(self):
+        lock = verifier["candidate_lock"](None)
+        index = b"assets/main.js assets/style.css"
+        paths = verifier["raw_asset_paths"](lock, index)
+        raw = {path: key.encode() for key, path in paths.items()}
+        raw[verifier["LOOP"]] = b"loop"
+        raw[verifier["DSH"] + "web-frontend/dist/index.html"] = index
+        assets = {"assets": {key: sha256(raw[path]).hexdigest() for key, path in paths.items()}, "sha256": {}}
+        packages = {}
+        for path, data in raw.items():
+            _, scope, name, member = path.split("/", 3)
+            packages.setdefault(scope + "/" + name, {})[member] = data
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / ".deploy-tmp/engine-overlay"
+            cache.mkdir(parents=True)
+            (root / "scripts/patches").mkdir(parents=True)
+            (root / "scripts/patches/registry.json").write_text('{"patches":[]}')
+            (root / "scripts/snapshot-config").mkdir()
+            overlay = {"packages": dict.fromkeys(packages, lock["version"]), "pins": {}}
+            (root / "scripts/snapshot-config/engine-overlay.json").write_text(json.dumps(overlay))
+            for name, files in {**packages, "@deepseek-ai/dsh": {}}.items():
+                filename = name[1:].replace("/", "-") + "-" + lock["version"] + ".tgz"
+                with tarfile.open(cache / filename, "w:gz") as archive:
+                    for member, data in files.items():
+                        entry = tarfile.TarInfo("package/" + member)
+                        entry.size = len(data)
+                        archive.addfile(entry, io.BytesIO(data))
+                assets["sha256"][filename] = verifier["digest"](cache / filename)
+            restore = verifier["restore_sources"]
+            sources, actual = restore(root, root / "valid", lock, assets)
+            self.assertEqual(actual, paths)
+            self.assertEqual(set(sources), set(raw))
+            for key in ["client-ui-tool/lib/client.js", "package/lib/client.react-dom-client.js", "assets/main.js"]:
+                for change in ["missing", "forged"]:
+                    other = assets["assets"].copy()
+                    if change == "missing":
+                        del other[key]
+                    else:
+                        other[key] = sha256(b"rewritten").hexdigest()
+                    with self.subTest(key=key, change=change), self.assertRaisesRegex(ValueError, "upstream asset"):
+                        restore(root, root / (change + key.replace("/", "-")), lock, {**assets, "assets": other})
+            archive = next(cache.glob("deepseek-ai-dsh-client-ui-tool-*.tgz"))
+            archive.write_bytes(b"wrong archive")
+            with self.assertRaisesRegex(ValueError, "wrong npm archive"):
+                restore(root, root / "bad", lock, assets)
+
+    def test_stage_must_match_replay_and_required_transforms_cannot_be_noops(self):
+        check = verifier["check_replay"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage, engine = root / "stage", root / "replay"
+            stage.mkdir()
+            engine.mkdir()
+            raw = {"file": sha256(b"raw").hexdigest()}
+            patched = {"file": sha256(b"patched").hexdigest()}
+            for key, patch, data in [("client-ui-tool/lib/client.js", raw, b"lowered"),
+                                     ("package/lib/client.react-dom-client.js", raw, b"lowered"),
+                                     ("assets/main.js", patched, b"patched then lowered"),
+                                     ("tool-pwsh/lib/index.js", raw, b"raw")]:
+                paths = {key: "file"}
+                (engine / "file").write_bytes(data)
+                with self.subTest(key=key, case="missing"), self.assertRaisesRegex(ValueError, "missing staged"):
+                    check(engine, stage, raw, patch, paths)
+                (stage / "file").write_bytes(b"tampered")
+                with self.subTest(key=key, case="altered"), self.assertRaisesRegex(ValueError, "wrong staged"):
+                    check(engine, stage, raw, patch, paths)
+                (stage / "file").write_bytes(data)
+                result = check(engine, stage, raw, patch, paths)
+                self.assertEqual(result["file"]["replayed"], sha256(data).hexdigest())
+                wrong = b"raw" if data != b"raw" else b"unreviewed"
+                (stage / "file").write_bytes(wrong)
+                (engine / "file").write_bytes(wrong)
+                with self.subTest(key=key, case="no-op or extra"), self.assertRaisesRegex(ValueError, "transformation"):
+                    check(engine, stage, raw, raw, paths)
+                (stage / "file").unlink()
+
+
 class CuaInventoryTest(unittest.TestCase):
     def check(self, target="virtual-4", packaged="virtual-4", timings=True, bad_peer=False, bad_main=False,
               bad_exports=False, bad_impl=False, version="0.4.0-rc.1", stale="", managed=False, packaged_managed=False,
@@ -580,12 +659,11 @@ class CuaInventoryTest(unittest.TestCase):
             entry = tarfile.TarInfo(name)
             entry.size = len(data)
             tar.addfile(entry, io.BytesIO(data))
-        assets = {"cua.patch.yml": sha256(b"upstream").hexdigest()}
+        lock = verifier["candidate_lock"](version)
+        paths = verifier["raw_asset_paths"](lock, b"assets/main.js assets/style.css")
+        expected = {}
         files = ["@koromix/koffi-android-arm64/android_arm64/koffi.node",
                  "@img/sharp-wasm32/lib/sharp-wasm32-0.35.5.node.wasm"]
-        for i in range(7):
-            assets[f"assets/{i}.js"] = "f" * 64
-            files.append(f"@deepseek-ai/dsh-web-frontend/dist/assets/{i}.js")
         bytes_ = io.BytesIO()
         with tarfile.open(fileobj=bytes_, mode="w") as tar:
             add(tar, base + "package.json", manifest("@deepseek-ai/dsh", version))
@@ -593,7 +671,12 @@ class CuaInventoryTest(unittest.TestCase):
                 add(tar, f"{base}node_modules/{pkg}/package.json", manifest(pkg, "0.3.0-rc.2" if stale == pkg else v))
             for path in files:
                 add(tar, f"{base}node_modules/{path}", b"fixture")
-            add(tar, base + "node_modules/@deepseek-ai/dsh-web-app/cua.patch.yml", b"upstream")
+            for key, path in paths.items():
+                data = ("replayed " + key).encode()
+                expected[path] = sha256(data).hexdigest()
+                add(tar, base + path, b"stale" if stale == key else data)
+            if managed:
+                expected[verifier["LOOP"]] = sha256(b"unpatched").hexdigest()
             if packaged_managed and bad_capture != "missing":
                 code = (b'async preStep(target, position) {\n'
                         b'// dsh-mobile managed CUA before tool capture (0.4.0-rc.1)\n'
@@ -602,20 +685,15 @@ class CuaInventoryTest(unittest.TestCase):
                         b'const toolStep = ToolStep.capture(androidCuaReady === false ? { getAll: agent => this.loopCtx.tools.getAll(agent).filter(tool => tool.name !== "cua") } : this.loopCtx.tools, this);\n'
                         b'const assembly = await this.loopCtx.systemPrompt.assemble({});\n'
                         b'this.dispatch.waterfall("agent/pre-step", {}); }')
+                expected[verifier["LOOP"]] = sha256(code).hexdigest()
+                if bad_capture == "changed":
+                    code += b"// unreviewed edit outside the hook"
                 if bad_capture == "stale":
                     code = code.replace(b"(0.4.0-rc.1)", b"(RC2)")
                 if bad_capture == "late":
                     before, tail = code.split(b'const toolStep', 1)
                     code = before.split(b'// dsh-mobile managed')[0] + b'const toolStep' + tail + before[before.index(b'// dsh-mobile managed'):]
                 add(tar, base + "node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js", code)
-            entries = [("web-app", "presets/chat.patch.yml", "presets/chat.patch.yml"),
-                       ("tool-bash", "lib/index.js", "tool-bash/lib/index.js"),
-                       ("tool-pwsh", "lib/index.js", "tool-pwsh/lib/index.js"),
-                       ("client-ui-tool", "lib/client.js", "client-ui-tool/lib/client.js")]
-            for package, path, key in entries:
-                assets[key] = sha256(b"reviewed").hexdigest()
-                add(tar, base + "node_modules/@deepseek-ai/dsh-" + package + "/" + path,
-                    b"stale" if key == stale else b"reviewed")
             for profile in ("web", "headless"):
                 config = ("- insert:\n    - id: android-phone-control\n"
                           "      name: '@dsh-android/dsh-android-phone-control'\n      config:\n")
@@ -655,13 +733,14 @@ class CuaInventoryTest(unittest.TestCase):
                     tar.addfile(entry)
         bytes_.seek(0)
         with tarfile.open(fileobj=bytes_, mode="r|") as tar:
-            return check_engine(tar, "arm64", version, assets, target, timings, managed=managed, compiled=compiled)
+            return check_engine(tar, "arm64", version, expected, target, timings, managed=managed, compiled=compiled)
 
     def test_current_terminal_code_and_mixed_packages(self):
         args = dict(target="", packaged="", timings=False)
         self.assertNotIn("androidCua", self.check(**args))
-        for key in ("tool-pwsh/lib/index.js", "client-ui-tool/lib/client.js",
-                    "presets/chat.patch.yml", "tool-bash/lib/index.js"):
+        paths = verifier["raw_asset_paths"](verifier["candidate_lock"](None), b"assets/main.js assets/style.css")
+        self.assertEqual(len(paths), 16)
+        for key in paths:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "wrong embedded"):
                 self.check(**args, stale=key)
         for key in ("cordis", "dsh-client-ui-tool", "dsh-tool-pwsh", "dsh-agent-loop", "dsh-session"):
@@ -702,7 +781,7 @@ class CuaInventoryTest(unittest.TestCase):
     def test_managed_profile_distinct_from_isolated_candidate(self):
         args = dict(target="virtual-1", packaged="virtual-1", timings=False)
         self.assertEqual(self.check(**args, managed=True, packaged_managed=True)["androidCua"]["mode"], "managed-rc2")
-        for invalid in ("missing", "late", "stale"):
+        for invalid in ("missing", "late", "stale", "changed"):
             with self.subTest(bad_capture=invalid), self.assertRaises(ValueError):
                 self.check(**args, managed=True, packaged_managed=True, bad_capture=invalid)
         for modes in (dict(managed=True), dict(packaged_managed=True)):
