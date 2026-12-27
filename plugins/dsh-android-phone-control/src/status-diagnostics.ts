@@ -38,7 +38,7 @@ export function statusDiagnostics(reply: NativeControlReply): Record<string, Jso
     if (typeof operation === 'string' && operations.includes(operation)) diagnostics.operation = operation
     if (number(admittedAtMs) && admittedAtMs > 0) diagnostics.admittedAtMs = admittedAtMs
   } else if (reply.ok === true && reply.code === 'capabilities') {
-    const { kind, observedAtMs, plannedBackends } = object(reply.availability)
+    const { kind, observedAtMs, plannedBackends, webViewHost } = object(reply.availability)
     if (kind === 'policy-snapshot') {
       const routes: Record<string, string[]> = {}
       for (const op of operations) {
@@ -47,6 +47,10 @@ export function statusDiagnostics(reply: NativeControlReply): Record<string, Jso
       }
       diagnostics.hint = '通道状态和候选路径为采样时的策略判断，不是实机探活。实际执行前会重新核验。'
       if (number(observedAtMs) && observedAtMs > 0) diagnostics.observedAtMs = observedAtMs
+      if (typeof webViewHost === 'string' &&
+        ['unknown', 'host-unavailable', 'background', 'document-unavailable', 'foreground-document'].includes(webViewHost)) {
+        diagnostics.webViewHost = webViewHost
+      }
       diagnostics.plannedBackends = routes
     }
   } else if (reply.ok === false && reply.code === 'capacity-exhausted') {
