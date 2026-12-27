@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -37,4 +37,26 @@ test('an ordinary host ignores unrelated NODE_BIN settings', t => {
   const result = run(t, '/system/bin/linker64', [release, '--dry-run'], false)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /DRY_RUN OK/)
+})
+
+test('dev-fast launches the snapshot gate with Node, not the Android linker', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dev-fast runtime '))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  // An isolated tree with a snapshot but no overlay must reach the actual
+  // package checker and report its missing prerequisite before invoking Gradle.
+  for (const file of [
+    'build-apk-dev-fast.mjs', 'check-snapshot-packages.mjs', 'check-native-linux-loader.mjs',
+    'lib/apk-node-runtime.cjs', 'lib/bionilux-debug-native.mjs', 'lib/shell.mjs',
+  ]) {
+    const dest = join(root, 'scripts', file)
+    mkdirSync(dirname(dest), { recursive: true })
+    copyFileSync(join(dirname(debug), file), dest)
+  }
+  const assets = join(root, 'app', 'src', 'main', 'assets')
+  mkdirSync(assets, { recursive: true })
+  writeFileSync(join(assets, 'snapshot.tar.xz'), '')
+  const result = run(t, process.execPath, [join(root, 'scripts', 'build-apk-dev-fast.mjs')])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /前置缺失: overlay/)
+  assert.match(result.stderr, /snapshot package check could not run/)
 })
