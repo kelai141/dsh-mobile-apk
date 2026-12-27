@@ -797,6 +797,15 @@
       "test": "scripts/patches/tests/conversation-input-dock.test.mjs"
     },
     {
+      "id": "conversation-partial-stop",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
+      "scope": "engine",
+      "summary": "长轮次起点落在首屏历史之外时保留当前轮次的停止入口",
+      "provenance": "RC1 首次分页只含 500 条消息时，仍在运行的单轮可能缺少 turn/start",
+      "marker": "dsh-mobile partial turn stop",
+      "test": "scripts/patches/tests/conversation-partial-stop.test.mjs"
+    },
+    {
       "id": "session-delete-staging",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
       "scope": "engine",

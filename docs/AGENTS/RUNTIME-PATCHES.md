@@ -145,6 +145,7 @@
 | `draft-persistence` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js` |
 | `draft-persistence-lifecycle` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `conversation-input-dock` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
+| `conversation-partial-stop` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `session-delete-staging` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js` |
 | `incoming-workspace-delete-host` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/index.js` |
 | `incoming-workspace-delete-menu` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js` |
@@ -175,12 +176,13 @@ S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectI
 
 ### Android 引用浮条的快照校验
 
-`android-quote-placement` 保留上游选择方向和非 Android 定位逻辑。#2145 的选区操作由 `dsh-message-quotes` 创建，位置由 `dsh-client-ui-chat` 计算。流式 Markdown 组件必须保留 `textInteractionSource` 与完成态传递，跨消息选择继续交给上游处理。`requiredMarkers` 核对完整的 `nativeFlippedBelow` 条件。补丁写入时沿用 Chrome 83 语法降级后的空格格式，使原始文件和降级后的 `dsh-client-ui-chat/lib/client.js` 都能逐字核验。改动此条件时同时检查降级后的真实产物，并验证只按聊天区剩余空间判断的旧实现仍会被拒绝。
+`android-quote-placement` 保留上游选择方向和非 Android 定位逻辑。#2145 的选区操作由 `dsh-message-quotes` 创建，位置由 `dsh-client-ui-chat` 计算。流式 Markdown 组件必须保留 `textInteractionSource` 与完成态传递，跨消息选择继续交给上游处理。Android 将长按移交系统时可能只发出 `contextmenu` 和 `pointercancel`。仅在同一触摸选区接续上游的 `updateSelection`，保留已认领的菜单、键盘和其他平台的取消行为。`requiredMarkers` 核对完整的 `nativeFlippedBelow` 和 `androidSelectionHandoff` 条件。补丁写入时沿用 Chrome 83 语法降级后的空格格式，使原始文件和降级后的 `dsh-client-ui-chat/lib/client.js` 都能逐字核验。改动此条件时同时检查降级后的真实产物，并验证只按聊天区剩余空间判断的旧实现仍会被拒绝。
 
 ### 长会话的计算与交付边界
 
 | 位置 | 可省略的工作 | 一致性条件 |
 |---|---|---|
+| 长轮次 `conversation-partial-stop` | 当历史窗口已满且只剩同一未结束轮次的片段时，从已加载步骤识别轮次 ID | 保留运行状态、交互等待、子会话、移除状态和停止范围检查。起点重新载入后由正常状态判断 |
 | 输入区 `conversation-input-dock` | 把输入订阅下放到实际使用者，输入不再使会话父级和宽度计算跟着执行 | 原有渲染槽仍收到每次更新。会话切换继续走上游的订阅清理 |
 | 流式正文 `streaming-markdown-budget` | 以同一渲染器最近收到的文本判断连续追加。活跃尾部达到 2,048 个 UTF-16 单元时最小间隔 64 ms，8,192 起 120 ms | 待显示的尾部被改写、回退时立即更新，回到已渲染文本时取消等待。短消息、未闭合代码块保持原路径。标签变化和结束态立即处理，卸载取消定时器。连续追加不延后首次确定的期限 |
 | 轮次导航 `chat-navigation-reuse` | 轮次顺序不变时只重算受影响的预览，包括移动前后和删除的轮次 | 顺序变更走完整重建。真实预览变化仍会复制有序索引 |

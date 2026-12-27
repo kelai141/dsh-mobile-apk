@@ -59,6 +59,7 @@ import { REMOVAL_MARKERS, removalApplied } from './lib/removal-seam.mjs'
 import { androidQuotePlacement } from './data/android-quote-placement.mjs'
 import { chatTailMetrics } from './data/chat-tail-metrics.mjs'
 import { conversationInputDock } from './data/conversation-input-dock.mjs'
+import { conversationPartialStop } from './data/conversation-partial-stop.mjs'
 import { streamingMarkdownBudget } from './data/streaming-markdown-budget.mjs'
 import { chatFlowWindow } from './data/chat-flow-window.mjs'
 import { chatNavigationReuse } from './data/chat-navigation-reuse.mjs'
@@ -273,6 +274,7 @@ const IMPLS = {
   'android-quote-placement': androidQuotePlacement,
   'chat-tail-metrics': chatTailMetrics,
   'conversation-input-dock': conversationInputDock,
+  'conversation-partial-stop': conversationPartialStop,
   'streaming-markdown-budget': streamingMarkdownBudget,
   'chat-navigation-reuse': chatNavigationReuse,
   'chat-flow-window': chatFlowWindow,

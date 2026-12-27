@@ -5935,7 +5935,8 @@
       "patchIds": [
         "external-draft-conversation-seam-J1",
         "draft-persistence-lifecycle",
-        "conversation-input-dock"
+        "conversation-input-dock",
+        "conversation-partial-stop"
       ]
     },
     "dsh-client-resources-0.4.0-rc.1": {
@@ -6523,6 +6524,6 @@
       ]
     },
     "overlaySha256": "9d9f3c974bde271889e81b73a06024e1197b0b098508f1f6602b89ae973cd725",
-    "registrySha256": "fc7ec6cf7a04eaeecde3429abc9e212ea6232a19761ab667ffc27839afe49b57"
+    "registrySha256": "82fc1c8331f9e90f404b007cbe28367d0f59e072a242cf63d96a0226a22ff590"
   }
 }
