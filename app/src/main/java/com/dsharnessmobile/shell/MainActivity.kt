@@ -1243,7 +1243,17 @@ class MainActivity : ComponentActivity() {
     if (hasFocus) ImmersiveMode.apply(this, ImmersiveMode.isEnabled(this))
   }
 
+  private var phoneSettings: PhoneSettingsPanel? = null
+
+  private fun showPhoneSettings(open: (PhoneSettingsPanel) -> Unit) = runOnUiThread {
+    if (!pageUiActive || !hasWindowFocus()) return@runOnUiThread
+    phoneSettings?.close()
+    phoneSettings = PhoneSettingsPanel(this).also(open)
+  }
+
   override fun onPause() {
+    phoneSettings?.close()
+    phoneSettings = null
     // 本体退到后台：悬浮入口恢复（v2 只动窗口，服务与 Agent 不受影响）。
     // 退后台不继续解码视频（省电、避免后台播放）；回前台且仍在等引擎时续播。
     splashOverlay?.pause()
@@ -2060,10 +2070,9 @@ class MainActivity : ComponentActivity() {
         onBrowserHostIdentity = { payload -> browserHost.identity(payload) },
         onVdisplayStatus = { VdisplayController.status(this).toString() },
         onVdisplayReviewPage = {
-          val accepted = PhoneControlCua.status(this).allows(ScreenTargets.VIRTUAL) &&
-            VdisplayController.nativeDisplayAllocations().any { it.alias == "virtual-1" && it.display.displayId > 0 }
-          if (accepted) runOnUiThread { if (pageUiActive && !isFinishing && !isDestroyed) CuaReviewPage.show(this) }
-          org.json.JSONObject().put("requested", accepted).toString()
+          val target = SettingsTarget.capture(applicationContext)
+          if (target != null) showPhoneSettings { it.virtual(target) }
+          org.json.JSONObject().put("requested", target != null).toString()
         },
         onVdisplayCreate = {
           if (BuildConfig.PHONE_CONTROL_CUA) {
@@ -2086,7 +2095,7 @@ class MainActivity : ComponentActivity() {
         onForceDestroyVdisplay = { forceDestroyVdisplayAndClearUi() },
         // 0.13.5 W4：无障碍控制通道（状态 + 系统设置引导 + Android 13 受限设置一键解锁）。
         onA11yStatus = { DeviceControlService.statusJson(this) },
-        onOpenA11ySettings = { openAccessibilitySettings() },
+        onOpenA11ySettings = { showPhoneSettings { it.accessibility(::openAccessibilitySettings) } },
         // 0.14.0：Android 13+ 侧载应用「受限设置」解锁改走 Shizuku shell（appops）——内置 adb 已退役。
         onUnlockRestrictedSettings = { unlockRestrictedSettingsViaShizuku() },
         // 0.14.1 设置页「手机控制」：Shizuku 引导三件套（用户 2026-09-22 定例）。

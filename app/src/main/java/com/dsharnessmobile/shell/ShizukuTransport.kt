@@ -1624,6 +1624,36 @@ object ShizukuTransport {
       isNativeInputConnection(remote, ticket) && PhoneControlCua.observationEpoch(app) == consent
   }
 
+  /** Dialog-only, pinned to an existing acknowledged shell. No ensureBound, prompt, retry or root. */
+  internal fun settingsCommand(app: Context, identity: String, command: SettingsCommand,
+    authorize: () -> Boolean, eligible: () -> Boolean = { true }): SettingsReply? {
+    val rejected = SettingsReply(false, "", dispatched = false)
+    val (remote, ticket) = nativeInputConnection() ?: return rejected
+    fun current() = cachedCuaShellIdentity() == identity && cuaOwnerAcknowledged(remote, ticket) &&
+      NativeShizukuFacts.shared.sameShellConnection(ticket) && cuaAlreadyAuthorizedShell(app) &&
+      isNativeInputConnection(remote, ticket) && cachedCuaShellIdentity() == identity && authorize()
+    if (!current()) return rejected
+    var dispatched = false
+    val result = RootExecutionFence.command(app) {
+      val lease = RpcLease(app, "phone-settings", expectedUid = 2000)
+      try {
+        if (!eligible()) return@command JSONObject().put("ok", false)
+        lease.beforeRpc(remote)?.let { return@command it }
+        if (!current()) {
+          lease.acknowledged()
+          return@command lease.complete(JSONObject().put("ok", false))
+        }
+        dispatched = true
+        val reply = remote.exec(command.argv, if (command.launch) 8_000 else 3_000)
+        lease.acknowledged()
+        lease.complete(bundleJson(reply), executionDefinitive(reply))
+      } catch (failure: Exception) { lease.failed(failure) }
+    }
+    if (!dispatched) return rejected
+    if (!result.optBoolean("resultComplete") || result.optBoolean("noReplay") || !current()) return null
+    return SettingsReply(result.optBoolean("ok"), result.optString("stdout"))
+  }
+
   // A single metadata producer at a time: heartbeat, owner acknowledgement and first-window
   // convergence cannot overwrite each other's result with a spurious shared-connection timeout.
   private val cuaObservationLock = java.util.concurrent.locks.ReentrantLock()

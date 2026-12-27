@@ -148,17 +148,18 @@ internal object CuaReviewPage {
   // Only weak refs; Android owns the shown window. Always recheck consent/actual target on the UI thread.
   private var last = java.lang.ref.WeakReference<android.app.Presentation>(null)
   private var owner = java.lang.ref.WeakReference<android.app.Activity>(null)
+  private var lastToken: String? = null
+  fun closeOn(token: String) {
+    if (token == lastToken) last.get()?.dismiss()
+  }
   fun close(activity: android.app.Activity) {
     if (owner.get() !== activity) return
     runCatching { last.get()?.dismiss() }; last.clear(); owner.clear()
   }
-  fun show(activity: android.app.Activity) {
-    try { showOwned(activity) } catch (_: RuntimeException) { /* invalid/removed secondary window; no fallback */ }
-  }
-  private fun showOwned(activity: android.app.Activity) {
-    if (!PhoneControlCua.status(activity).allows(ScreenTargets.VIRTUAL)) return
-    val slot = VdisplayController.nativeDisplayAllocations().singleOrNull { it.alias == "virtual-1" } ?: return
-    if (slot.display.displayId <= 0 || !slot.display.isValid || last.get()?.isShowing == true) return
+  fun show(activity: android.app.Activity, target: SettingsTarget, active: () -> Boolean): Boolean {
+    if (!active() || !target.live(activity)) return false
+    val slot = VdisplayController.settingsDisplay() ?: return false
+    if (!target.matches(slot) || last.get()?.isShowing == true) return false
     val panel = android.app.Presentation(activity, slot.display)
     val c = panel.context
     val box = android.widget.LinearLayout(c).apply {
@@ -175,17 +176,29 @@ internal object CuaReviewPage {
     box.addView(android.widget.Button(c).apply { text = UiText.t(activity, "关闭测试页", "Close test page");setOnClickListener { panel.dismiss() } })
     panel.setContentView(box)
     // Never retry a failed secondary window on display 0.
-    if (!PhoneControlCua.status(activity).allows(ScreenTargets.VIRTUAL) ||
-      !VdisplayController.isNativeDisplayAllocationCurrent(slot.alias, slot.display.displayId, slot.allocationId)) return
-    panel.show();last = java.lang.ref.WeakReference(panel);owner = java.lang.ref.WeakReference(activity)
-    if (panel.isShowing) ShizukuTransport.refreshPreparedCua(activity.applicationContext,
-      "${slot.display.displayId}:${slot.allocationId}")
+    if (!active() || !target.live(activity)) return false
+    try {
+      panel.show()
+      if (!active() || !target.live(activity) || !panel.isShowing) return false
+      lastToken = target.token
+      last = java.lang.ref.WeakReference(panel)
+      owner = java.lang.ref.WeakReference(activity)
+      return true
+    } finally {
+      if (last.get() !== panel) runCatching { panel.dismiss() }
+    }
   }
 }
 
 /** An empty owned display has no Android window tree. Show only our own isolated starter window. */
 internal object CuaVirtualSeed {
   const val TITLE = "DeepCode CUA owned starter"
+  // Main thread only. Close only our own sample on the confirmed app's exact allocation.
+  private var shown = java.lang.ref.WeakReference<android.app.Presentation>(null)
+  private var shownToken: String? = null
+  fun closeOn(token: String) {
+    if (shownToken == token) shown.get()?.dismiss()
+  }
   fun show(app: Context, claim: VdisplayController.StarterAttempt,
     budget: CuaPrepareDeadline, waitingCancelled: () -> Boolean, allowed: () -> Boolean): CuaStarterOutcome {
     val cacheConsent = PhoneControlCua.observationEpoch(app)
@@ -218,6 +231,7 @@ internal object CuaVirtualSeed {
           textSize = 24f
         }
         panel.setTitle(TITLE)
+        panel.setOnDismissListener { VdisplayController.dismissedCuaStarter(claim) }
         val box = android.widget.LinearLayout(panel.context).apply {
           orientation = android.widget.LinearLayout.VERTICAL
           addView(label)
@@ -242,6 +256,9 @@ internal object CuaVirtualSeed {
         // finally dismisses the late window instead of silently changing an unknown receipt.
         keepWindow = terminal.completeShown(confirmed)
         if (keepWindow) {
+          shownToken = claim.token
+          shown = java.lang.ref.WeakReference(panel)
+          VdisplayController.confirmCuaStarter(claim)
           // Publish first: optional cache clearing is not part of proving show().
           // It must never delay or reverse an already confirmed receipt.
           done.countDown()

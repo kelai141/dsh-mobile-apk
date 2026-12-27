@@ -55,6 +55,7 @@ interface A11yStatus {
   systemEnabled: boolean | null | undefined
   /** Localized connection guidance from the shell or this view. */
   hint: string
+  failure?: 'crashed' | 'restricted'
   /** Eligibility for guidance, never proof that Android blocked this app. */
   restrictedSettingsApplies: boolean
 }
@@ -807,6 +808,8 @@ export function rootGrantChannelHint(status: RootGrantStatus): { text: string; k
 
 function a11yRowState(status: A11yStatus): string {
   if (!status.readable) return tr('状态不可读', 'Unreadable')
+  if (status.failure === 'crashed') return tr('系统报告崩溃', 'Crash reported')
+  if (status.failure === 'restricted') return tr('受限设置拒绝', 'Restricted settings denied')
   if (status.enabled) return tr('已连接', 'Connected')
   if (status.systemEnabled === true) return tr('已允许，未连接', 'Allowed, disconnected')
   return status.systemEnabled === false ? tr('未开启', 'Off') : tr('未连接', 'Disconnected')
@@ -826,7 +829,12 @@ export function readA11y(): A11yStatus {
       const hasHistory = parsed.healthState === 'enabled-unbound-never-connected'
         || parsed.healthState === 'enabled-unbound-no-disconnect-record'
         || parsed.healthState === 'enabled-unbound-disconnected'
-      if (!parsed.enabled && systemEnabled === true && hasHistory
+      const failure: A11yStatus['failure'] = !parsed.enabled && systemEnabled === true && parsed.healthState === 'enabled-unbound-crashed' ? 'crashed'
+        : !parsed.enabled && systemEnabled === false && parsed.healthState === 'restricted-settings-denied' ? 'restricted' : undefined
+      if (!failure && (parsed.healthState === 'enabled-unbound-crashed' || parsed.healthState === 'restricted-settings-denied')) {
+        hint = ''
+      }
+      if ((failure || !parsed.enabled && systemEnabled === true && hasHistory)
         && typeof parsed.hintZh === 'string' && parsed.hintZh.trim()
         && typeof parsed.hintEn === 'string' && parsed.hintEn.trim()) {
         hint = tr(parsed.hintZh, parsed.hintEn)
@@ -842,6 +850,7 @@ export function readA11y(): A11yStatus {
         readable: true,
         enabled: parsed.enabled,
         systemEnabled,
+        ...(failure ? { failure } : {}),
         hint,
         restrictedSettingsApplies: parsed.restrictedSettingsApplies === true
           && (systemEnabled === false || systemEnabled === undefined),
@@ -972,8 +981,8 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
     if (!canPrepareVirtual(status, scope)) { refreshCua(); refreshScope(); return }
     let requested = false
     try { requested = JSON.parse(window.androidBridge?.vdisplayReviewPage?.() ?? '{}').requested === true } catch { /* fail closed */ }
-    setCreateMessage(requested ? tr('已请求打开本地测试页，请在虚拟屏内确认；不会打开真实屏。', 'Test page requested. Check the virtual screen; the real screen is never used.')
-      : tr('未能请求测试页，请确认虚拟屏仍在。', 'Could not request the test page. Check that the screen still exists.'))
+    setCreateMessage(requested ? tr('已请求打开原生菜单。请在设备上选择并确认操作。', 'Native menu requested. Choose and confirm on the device.')
+      : tr('未能打开原生菜单，请检查通道和虚拟屏分配。', 'Cannot open the native menu. Check the connection and display allocation.'))
   }
   const setScope = useCallback((next: ScreenScope) => {
     try { window.androidBridge?.setScreenScope?.(next) } catch { /* readback keeps the truth */ }
@@ -1515,21 +1524,25 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               <div className="dsh-gs-title">{tr('无障碍通道', 'Accessibility channel')}</div>
               <div className="dsh-gs-desc">
                 {a11y.readable && a11y.enabled
-                  ? tr('语义读取、点击与输入已可用。', 'Semantic read, tap and type are available.')
+                  ? tr('服务已绑定。读树、操作和截图以目标屏实测为准。', 'Service bound. Verify reading, actions and screenshots on the target screen.')
                   : tr('语义读取、点击与输入都走系统无障碍服务。', 'Semantic read, tap and type go through the system accessibility service.')}
               </div>
             </div>
             <div className="dsh-gs-control">
-              <span className="dsh-pc-state" {...(a11y.readable ? {} : { 'data-unreadable': 'true' })}>{a11yRowState(a11y)}</span>
+              <span className="dsh-pc-state" data-failure={a11y.failure} {...(a11y.readable ? {} : { 'data-unreadable': 'true' })}>{a11yRowState(a11y)}</span>
             </div>
           </div>
           <p className="dsh-dev-hint" data-code={a11y.readable ? undefined : 'a11y-status-unreadable'}>
             {!a11y.readable
               ? tr('状态不可读：应用内桥没有返回无障碍状态；这不等于未开启。', 'State unreadable: the app bridge did not return accessibility status. This does not mean it is off.')
               : (a11y.hint !== '' ? a11y.hint : (a11y.enabled
-                ? tr('已开启：模型可以读取屏幕语义、点击与输入。', 'On: the model can read semantics, tap and type.')
+                ? tr('已连接，请核实目标屏的可用操作。', 'Connected. Check available actions on the target display.')
                 : tr('未开启：到 系统设置 → 无障碍 → 已下载的服务 里开启本应用。', 'Off: open Settings → Accessibility → Downloaded services and turn on this app.')))}
           </p>
+          <p className="dsh-dev-hint">{tr(
+            '本页可见时每 3 秒刷新连接状态。仅在原生菜单中点击「检查通道状态」才会查询系统崩溃记录。',
+            'Connection status refreshes every 3 seconds while visible. Only Check channel health in the native menu queries crash records.',
+          )}</p>
           {a11y.readable && !a11y.enabled && a11y.restrictedSettingsApplies ? (
             <p className="dsh-dev-hint">{tr(
               '仅当系统明确提示「受限设置」时，才需要解锁。下方按钮会通过 Shizuku 修改本应用的受限设置。',
@@ -1537,7 +1550,7 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
             )}</p>
           ) : null}
           <div className="dsh-dev-row dsh-pc-actions">
-            <button type="button" className="dsh-dev-btn" onClick={openA11y}>{tr('打开无障碍设置', 'Open accessibility settings')}</button>
+            <button type="button" className="dsh-dev-btn" onClick={openA11y}>{tr('无障碍设置与诊断', 'Accessibility settings and diagnostics')}</button>
             {a11y.readable && !a11y.enabled && a11y.restrictedSettingsApplies ? (
               <button type="button" className="dsh-dev-btn" onClick={unlockA11y}>{tr('解锁受限设置', 'Unlock restricted settings')}</button>
             ) : null}
@@ -1592,6 +1605,10 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
           ) : null}
           <div className="dsh-pc-detail">
             <p className="dsh-pc-detail-title">{tr('连接维护', 'Connection tools')}</p>
+            <p className="dsh-dev-hint">{tr(
+              '本页可见时每 2 秒刷新。绑定和探活只反映通道状态，具体操作以本次回执为准。',
+              'Refreshes every 2 seconds while visible. Binding and probes indicate channel health. Check the receipt for each operation.',
+            )}</p>
             <div className="dsh-dev-row">
               <button type="button" className="dsh-dev-link" onClick={tutorialShizuku}>{tr('点击查看教程', 'Watch the tutorial')}</button>
               <button type="button" className="dsh-dev-btn" onClick={refreshShizuku}>{tr('刷新状态', 'Refresh status')}</button>
@@ -1614,9 +1631,14 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
               {vdisplay.state === 'ready' && typeof window.androidBridge?.vdisplayCreate === 'function'
                 ? <Button variant="outline" onClick={createVirtual}>{tr('创建虚拟屏', 'Create virtual screen')}</Button>
                 : vdisplay.state === 'active' && typeof window.androidBridge?.vdisplayReviewPage === 'function'
-                  ? <Button variant="outline" onClick={openReviewPage}>{tr('打开测试页', 'Open test page')}</Button> : null}
+                  ? <Button variant="outline" onClick={openReviewPage}>{tr('窗口与应用', 'Windows and apps')}</Button> : null}
             </div>
           ) : null}
+          {canPrepareVirtual(cua, scopeRead) && vdisplay.state === 'active' && typeof window.androidBridge?.vdisplayReviewPage === 'function'
+            ? <p className="dsh-dev-hint">{tr(
+              '在原生菜单中恢复起始页、打开测试页或检查截图。仅已连接的 Shizuku shell 可启动你选定的应用。操作后请刷新能力并重新选择 virtual-1。',
+              'Use the native menu to restore the starter, open the test page or check capture. Starting an app you choose requires a connected Shizuku shell. Refresh capabilities and reselect virtual-1 afterwards.',
+            )}</p> : null}
           <label className="dsh-screen-scope-row">
             <span>
               <strong>{tr('虚拟屏分辨率档位', 'Virtual screen scale')}</strong>
@@ -1976,11 +1998,11 @@ export function PhoneControlSection(_props: PropsRuntime<'settings.section'>) {
       {row(
         tr('无障碍通道', 'Accessibility channel'),
         a11y.readable && a11y.enabled
-          ? tr('语义读取、点击与输入已可用。', 'Semantic read, tap and type are available.')
+          ? tr('服务已绑定。读树、操作和截图以目标屏实测为准。', 'Service bound. Verify reading, actions and screenshots on the target screen.')
           : tr('进入查看连接指引或打开系统无障碍设置。', 'Open for connection help or system accessibility settings.'),
         a11yRowState(a11y),
         () => setView('a11y'),
-        { dataCode: a11y.readable ? undefined : 'a11y-status-unreadable', unreadable: !a11y.readable },
+        { dataCode: a11y.readable ? a11y.failure : 'a11y-status-unreadable', unreadable: !a11y.readable },
       )}
       {row(
         tr('Shizuku 授权', 'Shizuku access'),
