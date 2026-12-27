@@ -126,6 +126,42 @@ fn capacity_error_reports_only_phase_and_operation_totals() {
 }
 
 #[test]
+fn reservation_pressure_releases_after_a_verified_cancellation_without_reset() {
+    let dir = std::env::temp_dir().join(format!("dsh-reserve-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut core = Controller::open_file(&dir, 900).unwrap();
+    assert_eq!(publish_default(&mut core)["ok"], true);
+    let request = |i| json!({"protocolVersion":1, "kind":"prepare", "epoch":"900",
+        "callId":format!("read-{i}"), "operation":"webSnapshot", "args":{"root":format!("private-{i}")}});
+    let mut blocked = None;
+    for i in 0..512 {
+        let reply = call(&mut core, request(i));
+        if reply["code"] == "capacity-exhausted" {
+            blocked = Some((i, reply));
+            break;
+        }
+        assert_eq!(reply["code"], "prepared", "{reply}");
+    }
+    let (count, error) = blocked.expect("the byte reserve should bind before the slot limit");
+    assert!(count > 0);
+    assert_eq!(error["ledger"]["byPhase"]["prepared"], count);
+    assert_eq!(error["ledger"]["workingCount"], count);
+    let bytes = error["ledger"]["snapshotBytes"].as_u64().unwrap();
+    let reserve = error["ledger"]["reservedBytes"].as_u64().unwrap();
+    let limit = error["ledger"]["byteLimit"].as_u64().unwrap();
+    assert!(bytes > 0 && reserve > bytes && bytes + reserve <= limit);
+    assert!(!error.to_string().contains("private-"));
+    let cancelled = call(&mut core, json!({"protocolVersion":1,"kind":"cancel","callId":"read-0"}));
+    assert_eq!(cancelled["executed"], "no", "{cancelled}");
+    let retry = call(&mut core, request(count));
+    assert_eq!(retry["code"], "prepared", "{retry}");
+    let caps = call(&mut core, json!({"protocolVersion":1, "kind":"capabilities"}));
+    assert!(caps["ledger"].get("snapshotBytes").is_none());
+    drop(core);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn native_shell_admission_separates_root_and_checks_live_scope_and_termux() {
     let mut core = controller();
     let mut input = facts("virtual-only", 0, "no");
@@ -834,6 +870,8 @@ fn click_args_are_strict_and_unknown_cannot_bypass_by_dropping_unused_args() {
     assert!(duplicate["blockingCall"]["admittedAtMs"].as_u64().unwrap() > 0);
     let caps = call(&mut controller, json!({"protocolVersion":1,"kind":"capabilities"}));
     assert_eq!(caps["ledger"]["byPhase"]["unknown"], 1);
+    assert_eq!(duplicate["ledger"], caps["ledger"]);
+    assert!(duplicate["ledger"].get("snapshotBytes").is_none());
     assert!(!caps.to_string().contains("unknown-click"));
     assert_eq!(prepare(&mut controller, "unknown-click")["code"], "operation-unknown");
 }
