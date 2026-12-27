@@ -43,8 +43,8 @@ class DeviceControlService : AccessibilityService() {
       if (instanceConnected) {
         return HealthSnapshot(
           state = HEALTH_CONNECTED,
-          hintZh = "无障碍服务已开启：设备控制走无障碍通道（语义树 + performAction）",
-          hintEn = "Accessibility is on: device control uses the semantic tree and performAction",
+          hintZh = "无障碍服务已开启并连接。各屏的读树、操作和截图能力需分别核实。",
+          hintEn = "Accessibility is on and connected. Verify reading, actions and screenshots on each display separately.",
         )
       }
       if (systemEnabled == false) {
@@ -103,7 +103,7 @@ class DeviceControlService : AccessibilityService() {
       val lastConnectedAtMs = prefs.getLong(KEY_LAST_CONNECTED_AT, 0L)
       val lastDisconnectedAtMs = prefs.getLong(KEY_LAST_DISCONNECTED_AT, 0L)
       val lastDisconnectReason = prefs.getString(KEY_LAST_DISCONNECT_REASON, null)
-      val health = classifyHealth(
+      val health = PhoneChannelHealth.current(bindingGeneration(), systemEnabled, enabled) ?: classifyHealth(
         systemEnabled = systemEnabled,
         instanceConnected = enabled,
         lastConnectedAtMs = lastConnectedAtMs,

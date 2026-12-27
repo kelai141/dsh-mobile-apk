@@ -75,6 +75,8 @@ object VdisplayController {
     val owner: String? = null,
     /** 最近一次被本会话使用（创建/选择/启动/取树）的时间戳，供空闲回收判定。 */
     val usage: IdleUse = IdleUse(allocationId, android.os.SystemClock.elapsedRealtime()),
+    val managed: Boolean = false,
+    val launches: SettingsLaunchGuard = SettingsLaunchGuard(),
     val cuaStarter: com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress =
       com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(false),
   )
@@ -569,7 +571,7 @@ object VdisplayController {
           return JSONObject().put("ok", false).put("code", "cua-virtual-authorization-changed").put("executed", "unknown")
         }
         records[alias] = Record(alias, created, ++lastAllocationId, nextReader, nextThread, width, height, dpi,
-          owner = session, cuaStarter = com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(appOwnedCua && autoStarter))
+          owner = session, managed = appOwnedCua, cuaStarter = com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress(appOwnedCua && autoStarter))
         if (selectedAlias == null) selectedAlias = alias
         if (ownerSessionId == null && session != null) ownerSessionId = session
         generation += 1
@@ -1401,6 +1403,43 @@ object VdisplayController {
     val record = starterRecord(token) ?: return@synchronized null
     val attempt = record.cuaStarter.claim() ?: return@synchronized null
     StarterAttempt(token, attempt, record.display.display)
+  }
+
+  /** Settings never adopt a legacy/session-owned display or silently resolve a recycled alias. */
+  internal fun settingsDisplay(): NativeDisplayAllocation? = synchronized(lock) {
+    val record = records[ScreenTargets.VIRTUAL] ?: return@synchronized null
+    val display = record.display.display ?: return@synchronized null
+    if (!record.managed || record.owner != null || selectedAlias != record.alias ||
+      display.displayId <= 0 || !display.isValid) return@synchronized null
+    NativeDisplayAllocation(record.alias, display, record.allocationId)
+  }
+
+  private fun settingsRecord(token: String) = starterRecord(token)?.takeIf {
+    it.managed && it.owner == null && selectedAlias == it.alias
+  }
+
+  internal fun claimSettingsStarter(token: String): StarterAttempt? = synchronized(lock) {
+    val record = settingsRecord(token) ?: return@synchronized null
+    if (record.launches.busy) return@synchronized null
+    val attempt = record.cuaStarter.claimFromSettings() ?: return@synchronized null
+    StarterAttempt(token, attempt, record.display.display)
+  }
+
+  internal fun confirmCuaStarter(claim: StarterAttempt) = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.confirmShown(claim.attempt)
+  }
+
+  internal fun dismissedCuaStarter(claim: StarterAttempt) = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.dismissed(claim.attempt)
+  }
+
+  internal fun beginSettingsLaunch(token: String, pkg: String): Boolean = synchronized(lock) {
+    val record = settingsRecord(token) ?: return@synchronized false
+    record.cuaStarter.reserveAppLaunch() && record.launches.begin(pkg)
+  }
+
+  internal fun finishSettingsLaunch(token: String, pkg: String, unknown: Boolean) = synchronized(lock) {
+    settingsRecord(token)?.launches?.finish(pkg, unknown)
   }
 
   internal fun enterCuaStarterShow(claim: StarterAttempt): Boolean = synchronized(lock) {

@@ -158,7 +158,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
       await act(async () => { window.dispatchEvent(new Event('focus')) })
       const [a11y, shizuku] = el.querySelectorAll('.dsh-pc-row')
       expect(a11y.textContent).toContain(connected ? '已连接' : '已允许，未连接')
-      expect(a11y.textContent?.includes('语义读取、点击与输入已可用')).toBe(connected)
+      expect(a11y.textContent?.includes('服务已绑定。读树、操作和截图以目标屏实测为准')).toBe(connected)
       expect(shizuku.textContent?.includes('通道就绪')).toBe(probe === 'ready')
       if (probe !== 'ready') expect(shizuku.textContent).not.toContain('已就绪')
       const gate = el.querySelector<HTMLButtonElement>('[data-dsh-cua-gate] [role="switch"]')!
@@ -241,19 +241,21 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     await act(async () => { button!.click() })
     expect(create).toHaveBeenCalledTimes(1)
     expect(openPage).not.toHaveBeenCalled()
-    const sample = [...el.querySelectorAll('button')].find(b => b.textContent === '打开测试页')
+    const sample = [...el.querySelectorAll('button')].find(b => b.textContent === '窗口与应用')
     expect(sample).toBeTruthy()
     await act(async () => { sample!.click() })
     expect(openPage).toHaveBeenCalledTimes(1)
-    expect(el.textContent).toContain('已请求打开本地测试页')
+    expect(openPage).toHaveBeenCalledWith()
+    expect(el.textContent).toContain('重新选择 virtual-1')
+    expect(el.textContent).toContain('已请求打开原生菜单')
     expect(el.textContent).not.toContain('创建虚拟屏')
   })
 
   it.each([
-    { lang: 'zh', panel: '虚拟屏设置', open: '打开测试页', requested: '已请求打开本地测试页',
+    { lang: 'zh', panel: '虚拟屏设置', open: '窗口与应用', requested: '已请求打开原生菜单',
       destroy: '强制销毁虚拟屏', destroyed: '已强制销毁全部虚拟屏', ready: '可创建',
       create: '创建虚拟屏', denied: 'Android 拒绝创建虚拟屏' },
-    { lang: 'en', panel: 'Virtual screen settings', open: 'Open test page', requested: 'Test page requested',
+    { lang: 'en', panel: 'Virtual screen settings', open: 'Windows and apps', requested: 'Native menu requested',
       destroy: 'Force destroy virtual screens', destroyed: 'All virtual screens were destroyed', ready: 'Ready',
       create: 'Create virtual screen', denied: 'Android refused virtual screen creation' },
   ])('销毁虚拟屏后以当前状态替换测试页提示，保留后续建屏失败原因（$lang）', async (copy) => {
@@ -293,19 +295,19 @@ describe('PhoneControlSection（手机控制设置页）', () => {
       vdisplayReviewPage: () => JSON.stringify({ requested }),
       forceDestroyVdisplay: () => JSON.stringify({ ok: false, code: 'vdisplay-destroy-failed' }),
     })
-    await act(async () => { buttonByText(el, '打开测试页').click() })
+    await act(async () => { buttonByText(el, '窗口与应用').click() })
     const button = buttonByText(el, '强制销毁虚拟屏')
     for (let i = 0; i < 3; i++) await act(async () => { button.click() })
     expect(el.querySelector('[data-code="vdisplay-destroy-failed"]')?.textContent).toContain('销毁失败')
-    expect(el.textContent).toContain('已请求打开本地测试页')
+    expect(el.textContent).toContain('已请求打开原生菜单')
     for (const id of [8, 7]) {
       displayId = id
       await act(async () => { window.dispatchEvent(new Event('focus')) })
       expect(el.querySelector('[role="status"]')?.textContent).toBe('已激活')
     }
     requested = false
-    await act(async () => { buttonByText(el, '打开测试页').click() })
-    expect(el.textContent).toContain('未能请求测试页')
+    await act(async () => { buttonByText(el, '窗口与应用').click() })
+    expect(el.textContent).toContain('未能打开原生菜单')
   })
 
   it.each(['real-only', 'all'] as const)('旧托管壳未声明双屏能力时，不在范围 %s 下暗示已可控制', async (scope) => {
@@ -352,7 +354,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).toContain('只能申请访问真实屏幕')
     expect(el.textContent).not.toContain('分别选择并获准访问')
     await enter(el, '虚拟屏设置')
-    expect(el.textContent).not.toContain('打开测试页')
+    expect(el.textContent).not.toContain('窗口与应用')
     expect(open).not.toHaveBeenCalled()
     expect(setScope).not.toHaveBeenCalled()
   })
@@ -826,7 +828,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).toContain('已允许，未连接')
     expect(el.textContent).toContain('重新连接')
     expect(el.textContent).not.toContain('受限设置')
-    expect(el.textContent).not.toContain('语义读取、点击与输入已可用')
+    expect(el.textContent).not.toContain('服务已绑定。读树、操作和截图以目标屏实测为准')
   })
 
   it.each([
@@ -843,6 +845,36 @@ describe('PhoneControlSection（手机控制设置页）', () => {
     expect(el.textContent).toContain(hintZh)
     expect(el.textContent).not.toContain('generic')
     expect(el.textContent).not.toContain('受限设置')
+  })
+
+  it.each([
+    ['zh', '无障碍通道', '无障碍设置与诊断', '系统报告崩溃', '系统将本服务列为已崩溃。', '受限设置拒绝'],
+    ['en', 'Accessibility channel', 'Accessibility settings and diagnostics', 'Crash reported', 'Android listed this service as crashed.', 'Restricted settings denied'],
+  ])('只接受匹配的诊断并保留显式操作（%s）', async (lang, panel, action, crashed, hint, denied) => {
+    document.documentElement.lang = lang
+    const state = { enabled: false, systemEnabled: true, healthState: 'enabled-unbound-crashed', hint,
+      hintZh: '系统将本服务列为已崩溃。', hintEn: 'Android listed this service as crashed.' }
+    const openA11ySettings = vi.fn(), unlockRestrictedSettings = vi.fn()
+    const el = await renderView({ a11yStatus: () => JSON.stringify(state), openA11ySettings, unlockRestrictedSettings }, panel)
+    expect(el.textContent).toContain(crashed)
+    expect(el.textContent).toContain(hint)
+    expect(el.querySelector('[data-failure="crashed"]')).not.toBeNull()
+    expect(el.textContent?.split(lang === 'en' ? '3 seconds' : '3 秒')).toHaveLength(2)
+    expect(openA11ySettings).not.toHaveBeenCalled()
+    await act(async () => { buttonByText(el, action).click() })
+    expect(openA11ySettings).toHaveBeenCalledWith()
+    state.enabled = true
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).not.toContain(crashed)
+    expect(el.textContent).not.toContain(hint)
+    state.enabled = false
+    state.healthState = 'restricted-settings-denied'
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).not.toContain(denied)
+    state.systemEnabled = false
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(el.textContent).toContain(denied)
+    expect(unlockRestrictedSettings).not.toHaveBeenCalled()
   })
 
   it('证据不完整时保留旧版重新连接指引', async () => {
@@ -865,7 +897,7 @@ describe('PhoneControlSection（手机控制设置页）', () => {
   it('无障碍已开启时不显示解锁按钮（不给用户一个不必要的特权动作）', async () => {
     const a11yStatus = vi.fn(() => JSON.stringify({ enabled: true, restrictedSettingsApplies: true, hint: '无障碍服务已开启' }))
     const el = await renderA11y({ a11yStatus })
-    expect(el.textContent).toContain('语义读取、点击与输入已可用')
+    expect(el.textContent).toContain('服务已绑定。读树、操作和截图以目标屏实测为准')
     expect([...el.querySelectorAll('button')].some((item) => item.textContent === '解锁受限设置')).toBe(false)
   })
 
@@ -2062,7 +2094,7 @@ describe('整行可点（用户实报 C：右侧状态与箭头那块点不动�
     // 真实点击派发在**状态区**上：命中面若只覆盖左侧，这里什么都不会发生。
     await act(async () => { side!.click() })
     expect(el.textContent, '点右侧必须进入「无障碍通道」页')
-      .toContain('语义读取、点击与输入已可用。')
+      .toContain('服务已绑定。读树、操作和截图以目标屏实测为准。')
     expect(el.querySelectorAll('button.dsh-pc-row'), '进入二级页后首页行必须退场').toHaveLength(0)
   })
 })

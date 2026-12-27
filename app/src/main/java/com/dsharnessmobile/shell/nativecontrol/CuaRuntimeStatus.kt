@@ -84,6 +84,19 @@ internal fun a11yOperations(managed: Boolean, gestures: Boolean, screenshots: Bo
   if (tree) addAll(listOf("snapshot", "click", "longClick", "scroll", "setText", "nodeText"))
 }
 
+/** The managed adapter needs a tree, and nodeText is its evidence for node operations.
+ * Do not pass legacy coordinates, focused text or display-management operations through. */
+internal fun managedReaderOperations(measured: List<String>): List<String> {
+  if ("snapshot" !in measured) return emptyList()
+  return measured.filter { operation ->
+    when (operation) {
+      "snapshot", "screenshot", "nodeText" -> true
+      "click", "setText" -> "nodeText" in measured
+      else -> false
+    }
+  }
+}
+
 /** Managed heartbeat cannot advertise editor/coordinate input. Node actions need the same rooted tree. */
 internal fun cuaPassiveDisplayBits(raw: Int): Int {
   if (raw < 0) return 0
@@ -246,17 +259,41 @@ internal class CuaStarterTerminal(private val budget: CuaPrepareDeadline) {
 internal class CuaStarterProgress(private val automatic: Boolean) {
   private var attempts = 0
   private var inFlight: Int? = null
-  private var enteredShow = false
-  fun pending() = automatic && !enteredShow && inFlight == null && attempts < 2
-  fun claim(): Int? {
-    if (!pending()) return null
+  private var automaticClosed = false
+  private var entered: Int? = null
+  private var shown: Int? = null
+  fun pending() = automatic && !automaticClosed && inFlight == null && attempts < 2
+  fun claim(): Int? = if (pending()) begin() else null
+
+  // Native settings alone may initiate a *new* show after a confirmed dismissal.
+  // A lost show receipt has no matching dismissal and can never be replayed.
+  fun claimFromSettings(): Int? {
+    if (inFlight != null || entered != null) return null
+    automaticClosed = true
+    return begin()
+  }
+  fun reserveAppLaunch(): Boolean {
+    if (inFlight != null || entered != null && shown == null) return false
+    automaticClosed = true
+    return true
+  }
+  private fun begin(): Int {
     attempts++
     return attempts.also { inFlight = it }
   }
   fun enterShow(attempt: Int): Boolean {
-    if (inFlight != attempt || enteredShow) return false
-    enteredShow = true
+    if (inFlight != attempt || entered != null) return false
+    automaticClosed = true
+    entered = attempt
     return true
+  }
+  fun confirmShown(attempt: Int) {
+    if (entered == attempt) shown = attempt
+  }
+  fun dismissed(attempt: Int) {
+    if (shown != attempt) return
+    shown = null
+    entered = null
   }
   fun finish(attempt: Int) {
     if (inFlight == attempt) inFlight = null
