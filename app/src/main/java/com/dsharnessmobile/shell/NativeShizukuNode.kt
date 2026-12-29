@@ -72,13 +72,18 @@ internal object NativeShizukuNode {
         if (windows.isEmpty()) return@withConnection result("node-display-unavailable", "no")
         val window = windows.firstOrNull { it.displayId == displayId && it.id == windowId }
           ?: return@withConnection result("node-window-missing", "no")
-        var node = window.root ?: return@withConnection result("node-missing", "no")
+        val root = window.root ?: return@withConnection result("node-missing", "no")
+        val node = walkPath(
+          root = root,
+          path = path,
+          childCount = { it.childCount },
+          getChild = { parent, index -> parent.getChild(index) },
+          recycle = {
+            @Suppress("DEPRECATION")
+            try { it.recycle() } catch (_: Throwable) {}
+          },
+        ) ?: return@withConnection result("node-missing", "no")
         try {
-          for (index in path) {
-            val child = node.getChild(index) ?: return@withConnection result("node-missing", "no")
-            @Suppress("DEPRECATION") node.recycle()
-            node = child
-          }
           if (node.windowId != windowId || !node.isVisibleToUser || !node.isEnabled || node.isPassword)
             return@withConnection result("node-unavailable", "no")
           val raw = NativeShizukuTreeBody.node(NativeShizukuTree.captureNode(node, path.toList())).toString()
@@ -122,5 +127,25 @@ internal object NativeShizukuNode {
         } finally { @Suppress("DEPRECATION") node.recycle() }
       } ?: result("node-connection-unavailable", if (dispatched) "unknown" else "no")
     } catch (_: Exception) { result("node-result-unconfirmed", if (dispatched) "unknown" else "no") }
+  }
+
+  /** Walk child indices with bounds checks so a shrunk UI tree returns null instead of throwing. */
+  internal inline fun <N> walkPath(
+    root: N,
+    path: IntArray,
+    childCount: (N) -> Int,
+    getChild: (N, Int) -> N?,
+    recycle: (N) -> Unit,
+  ): N? {
+    var node = root
+    for (index in path) {
+      val child = if (index in 0 until childCount(node)) {
+        try { getChild(node, index) } catch (_: Throwable) { null }
+      } else null
+      recycle(node)
+      if (child == null) return null
+      node = child
+    }
+    return node
   }
 }
