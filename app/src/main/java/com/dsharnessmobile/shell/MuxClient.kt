@@ -76,6 +76,7 @@ class MuxClient(
 
   @Volatile
   private var running = true
+  @Volatile
   private var socket: Socket? = null
   private val textBuf = ByteArrayOutputStream()
 
@@ -151,58 +152,66 @@ class MuxClient(
     val activePort = if (host == EngineEndpoint.HOST) EngineEndpoint.port else port
     if (activePort <= 0) throw java.io.IOException("engine endpoint is not bound")
     val s = Socket()
-    s.connect(InetSocketAddress(host, activePort), 3000)
-    // issue #1401：connect 只超时「建连」，不回包的服务端仍能让后面的 read 永久阻塞。
-    s.soTimeout = HANDSHAKE_TIMEOUT_MS
     socket = s
-    val key = Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
-    // W3：upgrade 同过 connection 鉴权栅栏——握手带浏览器 Cookie（现取，重连吃到刷新后的值）。
-    // 雷区 5：不带 Origin/sec-fetch-site（多余的头反而触发 Host 栅栏交叉校验失败）。
-    val cookie = EngineAuth.attachMux() ?: ""
-    val cookieHeader = if (cookie.isNotEmpty()) "Cookie: $cookie\r\n" else ""
-    val out = s.getOutputStream()
-    out.write((
-      "GET $path HTTP/1.1\r\nHost: $host:$activePort\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-        "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" + cookieHeader + "\r\n"
-      ).toByteArray(Charsets.US_ASCII))
-    out.flush()
-    val ins = BufferedInputStream(s.getInputStream())
-    var status = ""
-    var accept: String? = null
-    while (true) {
-      val line = readLine(ins) ?: throw Exception("handshake eof")
-      if (line.isEmpty()) break
-      if (status.isEmpty()) status = line
-      else {
-        val ci = line.indexOf(':')
-        if (ci > 0 && line.substring(0, ci).trim().lowercase() == "sec-websocket-accept") {
-          accept = line.substring(ci + 1).trim()
+    try {
+      if (!running) return
+      s.connect(InetSocketAddress(host, activePort), 3000)
+      if (!running) return
+      // issue #1401：connect 只超时「建连」，不回包的服务端仍能让后面的 read 永久阻塞。
+      s.soTimeout = HANDSHAKE_TIMEOUT_MS
+      val key = Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, Base64.NO_WRAP)
+      // W3：upgrade 同过 connection 鉴权栅栏——握手带浏览器 Cookie（现取，重连吃到刷新后的值）。
+      // 雷区 5：不带 Origin/sec-fetch-site（多余的头反而触发 Host 栅栏交叉校验失败）。
+      val cookie = EngineAuth.attachMux() ?: ""
+      val cookieHeader = if (cookie.isNotEmpty()) "Cookie: $cookie\r\n" else ""
+      val out = s.getOutputStream()
+      out.write((
+        "GET $path HTTP/1.1\r\nHost: $host:$activePort\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+          "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n" + cookieHeader + "\r\n"
+        ).toByteArray(Charsets.US_ASCII))
+      out.flush()
+      val ins = BufferedInputStream(s.getInputStream())
+      var status = ""
+      var accept: String? = null
+      while (true) {
+        val line = readLine(ins) ?: throw Exception("handshake eof")
+        if (line.isEmpty()) break
+        if (status.isEmpty()) status = line
+        else {
+          val ci = line.indexOf(':')
+          if (ci > 0 && line.substring(0, ci).trim().lowercase() == "sec-websocket-accept") {
+            accept = line.substring(ci + 1).trim()
+          }
         }
       }
-    }
-    val code = muxHandshakeStatusCode(status)
-    if (code != 101) {
-      // ST-13（F-APK-03）：握手被拒走的是同一道 cookie 栅栏（connection.requestRejection）。
-      // 旧实现只 throw：重连循环会拿着**服务端已作废、本地却仍未过期**的 cookie 无限重试
-      // （EngineAuth.stillValid 只看 expiresAt），表现为「手动失效 cookie 后审批卡/提问卡
-      // 再也不弹，必须重启 App」。现在按状态码走 handleUnauthorized：丢缓存 + 强制刷新。
-      if (muxRefusalNeedsAuthRefresh(code)) {
-        Log.w(TAG, "mux handshake refused " + code + ": invalidating + refreshing engine cookie")
-        EngineAuth.handleUnauthorizedBound()
+      val code = muxHandshakeStatusCode(status)
+      if (code != 101) {
+        // ST-13（F-APK-03）：握手被拒走的是同一道 cookie 栅栏（connection.requestRejection）。
+        // 旧实现只 throw：重连循环会拿着**服务端已作废、本地却仍未过期**的 cookie 无限重试
+        // （EngineAuth.stillValid 只看 expiresAt），表现为「手动失效 cookie 后审批卡/提问卡
+        // 再也不弹，必须重启 App」。现在按状态码走 handleUnauthorized：丢缓存 + 强制刷新。
+        if (muxRefusalNeedsAuthRefresh(code)) {
+          Log.w(TAG, "mux handshake refused " + code + ": invalidating + refreshing engine cookie")
+          EngineAuth.handleUnauthorizedBound()
+        }
+        throw Exception("handshake refused: $status")
       }
-      throw Exception("handshake refused: $status")
-    }
-    if (accept != expectedAccept(key)) throw Exception("bad sec-websocket-accept")
-    // 连上即 open $events 流（服务端无 open 不会转发任何事件）
-    sendFrame(out, 0x1, streamOpen.toByteArray(Charsets.UTF_8))
-    Log.i(TAG, "mux connected ($path, \$events open, streamId=" + streamOpen.length + "b)")
-    // issue #1401：握手已完成，换成帧读超时——半开连接不再把读线程永久挂住。
-    s.soTimeout = READ_TIMEOUT_MS
-    try {
-      frameLoop(ins, out)
-    } catch (timeout: java.net.SocketTimeoutException) {
-      // 超时按失败走退避；message 固定成可读原因，日志里能直接看出是「半开」而不是 EOF。
-      throw java.io.IOException("frame read timeout (" + READ_TIMEOUT_MS + "ms)", timeout)
+      if (accept != expectedAccept(key)) throw Exception("bad sec-websocket-accept")
+      // 连上即 open $events 流（服务端无 open 不会转发任何事件）
+      sendFrame(out, 0x1, streamOpen.toByteArray(Charsets.UTF_8))
+      Log.i(TAG, "mux connected ($path, \$events open, streamId=" + streamOpen.length + "b)")
+      // issue #1401：握手已完成，换成帧读超时——半开连接不再把读线程永久挂住。
+      s.soTimeout = READ_TIMEOUT_MS
+      try {
+        frameLoop(ins, out)
+      } catch (timeout: java.net.SocketTimeoutException) {
+        // 超时按失败走退避；message 固定成可读原因，日志里能直接看出是「半开」而不是 EOF。
+        throw java.io.IOException("frame read timeout (" + READ_TIMEOUT_MS + "ms)", timeout)
+      }
+    } finally {
+      if (socket === s) socket = null
+      textBuf.reset()
+      try { s.close() } catch (_: Exception) {}
     }
   }
 
@@ -222,7 +231,7 @@ class MuxClient(
     return buf.toString("US-ASCII")
   }
 
-  private fun frameLoop(ins: BufferedInputStream, out: java.io.OutputStream) {
+  internal fun frameLoop(ins: BufferedInputStream, out: java.io.OutputStream) {
     while (running) {
       val b0 = ins.read(); if (b0 < 0) throw Exception("eof")
       val b1 = ins.read(); if (b1 < 0) throw Exception("eof")
@@ -241,7 +250,7 @@ class MuxClient(
           len = (len shl 8) or (b.toLong() and 0xFF)
         }
       }
-      if (len > MAX_FRAME) throw Exception("frame too big: $len")
+      if (len < 0 || len > MAX_FRAME) throw Exception("frame too big: $len")
       val mask = if (masked) ByteArray(4).also { readN(ins, it) } else null
       val payload = ByteArray(len.toInt()).also { readN(ins, it) }
       if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
