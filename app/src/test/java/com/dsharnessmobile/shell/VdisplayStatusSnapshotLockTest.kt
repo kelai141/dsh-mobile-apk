@@ -18,22 +18,29 @@ class VdisplayStatusSnapshotLockTest {
     ).first { it.isFile }.readText()
     val statusBody = src.substringAfter("fun status(context: Context): JSONObject")
       .substringBefore("private fun viewerStatus()")
-    val beforeOut = statusBody.substringBefore("val out = JSONObject()")
-    val afterOut = statusBody.substringAfter("val out = JSONObject()")
-    assertTrue(
-      "status() must snapshot records, selectedAlias, generation, and ownerSessionId inside synchronized(lock)",
-      beforeOut.contains("synchronized(lock)") &&
-        beforeOut.contains("selectedAlias = first.alias") &&
-        beforeOut.contains("currentGeneration = generation") &&
-        beforeOut.contains("currentOwnerSession = ownerSessionId"),
-    )
+    // Remove comments and JSON keys so only actual field reads are checked.
+    val code = statusBody.replace(Regex("""(?s)/\*.*?\*/|//[^\n]*|"[^"\n]*""""), "")
+    val lock = Regex("""synchronized\s*\(lock\)\s*\{""").findAll(code).single()
+    var depth = 1
+    val start = lock.range.last + 1
+    val end = (start until code.length).first { index ->
+      when (code[index]) {
+        '{' -> depth++
+        '}' -> depth--
+      }
+      depth == 0
+    }
+    val snapshot = code.substring(start, end)
+    for (assignment in listOf(
+      "active = records.values.toList()", "selectedAlias = first.alias", "selected = selectedAlias",
+      "currentGeneration = generation", "currentOwnerSession = ownerSessionId",
+    )) {
+      assertTrue("Missing from the shared lock: $assignment", snapshot.contains(assignment))
+    }
     assertFalse(
-      "status() must not access records outside synchronized(lock)",
-      afterOut.contains("records["),
-    )
-    assertFalse(
-      "status() must not read raw ownerSessionId outside synchronized(lock)",
-      afterOut.contains(".put(\"ownerSessionId\", ownerSessionId"),
+      "status() must not access snapshot fields outside the shared lock",
+      Regex("""\b(records|selectedAlias|generation|ownerSessionId)\b""")
+        .containsMatchIn(code.removeRange(start, end)),
     )
   }
 }
