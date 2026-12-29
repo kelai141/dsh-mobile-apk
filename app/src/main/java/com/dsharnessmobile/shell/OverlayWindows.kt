@@ -101,10 +101,14 @@ internal class OverlayWindows(
     val lease = InteractionLease(entries)
     for (entry in entries) {
       val params = held[entry.slot]?.params ?: continue
+      val prevFlags = params.flags
+      val prevAlpha = params.alpha
       params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
       // Keep the same views and draft state but let the system picker own the screen and touch.
       params.alpha = 0f
       if (!update(entry.slot, params)) {
+        params.flags = prevFlags
+        params.alpha = prevAlpha
         pendingInteractionRestore = lease
         if (restoreInteraction(lease)) pendingInteractionRestore = null
         return null // The picker must not start unless EVERY existing window yielded successfully.
