@@ -22,7 +22,7 @@
 // 这三件发布链刻意不做的事（见 scripts/build-apk-debug.mjs 文件头）。
 // 依赖：node、python（Windows）/python3（Linux/WSL）在 PATH；插件/vendor 在 ROOT（apk 仓自包含布局下 ROOT 即 apk 仓根）；
 //       scripts/plugin-dirs.json 与 scripts/profile-web.cordis.patch.yml 在场。
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnApkStage } from './lib/apk-node-runtime.cjs'
 import { emitVerifiedSnapshot } from './source-build/emit-snapshot.mjs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
@@ -31,7 +31,7 @@ import { configureBionilux } from './source-build/prepare-bionilux.mjs'
 import { shellIdentity } from './source-build/shell-identity.mjs'
 import { assembleApk, verifyApks } from './build-apk-engine.mjs'
 import { BROWSER_TARGET } from './lib/browser-syntax-target.mjs'
-import './lib/apk-node-runtime.cjs'
+
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const PYTHON = process.platform === 'win32' ? 'python' : 'python3'
 const apkDir = process.env.DSH_APK_DIR || ROOT
@@ -184,7 +184,7 @@ const snapSrc = SNAP || join(ROOT, '.deploy-tmp', 'snapshot-013', ABI, 'snapshot
 
 function log(m) { console.log(`[build-apk/${ABI}] ${m}`) }
 function run(cmd, argv, opts = {}) {
-  const r = spawnSync(cmd === 'node' ? process.execPath : cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts })
+  const r = spawnApkStage(cmd === 'node' ? process.execPath : cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts })
   if (r.status !== 0) throw new Error(`${cmd} ${argv.join(' ')} 失败 (${r.error?.message ?? r.signal ?? r.status})`)
   return r
 }
@@ -477,7 +477,7 @@ try {
   log('门禁：剥离清单后置断言（清单项必须不存在）…')
   run('node', [gate('check-strip-noop.mjs'), snapIn])
   log('门禁：快照权限模式…')
-  const modes = spawnSync(process.execPath, [gate('check-snapshot-file-modes.mjs'), snapIn], { cwd: ROOT, encoding: 'utf8', stdio: 'inherit' })
+  const modes = spawnApkStage(process.execPath, [gate('check-snapshot-file-modes.mjs'), snapIn], { cwd: ROOT, encoding: 'utf8', stdio: 'inherit' })
   if (modes.status !== 0) {
     if (SKIP_INJECT) log('警告：--skip-inject 档快照未做权限归一化（dev 专档，禁止发布）')
     else throw new Error('快照权限模式校验失败')
@@ -542,7 +542,7 @@ try {
     nativeLinuxLoaderDir,
     fingerprintGate: gate('check-snapshot-fingerprint.mjs'),
     log,
-  }, (cmd, argv, opts) => spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
+  }, (cmd, argv, opts) => spawnApkStage(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
   run(PYTHON, [gate('source-build/check-snapshot-pin.py'), '--abi', ABI, '--apk', finalApk])
   // 内嵌快照「真的能解压」门禁（0.14.7 / task-9 D-4）：必须紧跟 assembleApk —— 那时
   // assets/snapshot.tar.xz 正是本次被复制进 APK 的字节。判据与本地链同源（同一份脚本）。
@@ -554,7 +554,7 @@ try {
   // badging 带 application-debuggable，而签名门禁对此完全无感。--require：刚打出 APK 的机器必有 SDK。
   run(process.execPath, [gate('check-apk-form.mjs'), '--self-test'])
   verifyApks({ signatureGate: gate('check-apk-signatures.mjs'), formGate: gate('check-apk-form.mjs'), directories: [OUT], selfTest: false, log },
-    (cmd, argv, opts) => spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
+    (cmd, argv, opts) => spawnApkStage(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
   console.log(`=== 完成（${ABI} ${SUFFIX}）===\nAPK=${join(OUT, name)}`)
 } catch (e) {
   console.error(`[build-apk/${ABI}] ${e.message}`)

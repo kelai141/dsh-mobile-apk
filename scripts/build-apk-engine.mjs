@@ -3,16 +3,16 @@
 // The local PowerShell chain, portable Node chain, and release assembler keep
 // their own gates and snapshot preparation, then converge here for the exact
 // snapshot -> fingerprint -> Gradle -> artifact -> signature sequence.
-import './lib/apk-node-runtime.cjs'
+import { spawnApkStage } from './lib/apk-node-runtime.cjs'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, copyFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 
-function execute(command, args, options = {}, runner = spawnSync) {
+// Use a bounded runner on Android, including direct CLI invocations.
+function execute(command, args, options = {}, runner = spawnApkStage) {
   const result = runner(command, args, {
     cwd: options.cwd,
     encoding: 'utf8',
@@ -115,7 +115,7 @@ function stageNativeLinuxLoader({ source, abi, apkDir, gate, execute, log, runne
  * that must stay testable: a regression that flips it back to `debug` has to be
  * catchable by a test, and that test needs to be able to ask for `debug` on purpose.
  */
-export function assembleApk(options, runner = spawnSync) {
+export function assembleApk(options, runner = spawnApkStage) {
   const {
     snapshot,
     apkDir,
@@ -349,7 +349,7 @@ export function resolveEngineKeystoreCredentials({ keystoreAlias, keystorePass, 
   }
 }
 
-export function verifyApks({ directories = [], files = [], signatureGate = join(SCRIPT_DIR, 'check-apk-signatures.mjs'), formGate = join(SCRIPT_DIR, 'check-apk-form.mjs'), keystore = join(SCRIPT_DIR, '..', 'keystore', 'debug.keystore'), keystoreAlias, keystorePass, selfTest = true, skipForm = false, log = console.log }, runner = spawnSync) {
+export function verifyApks({ directories = [], files = [], signatureGate = join(SCRIPT_DIR, 'check-apk-signatures.mjs'), formGate = join(SCRIPT_DIR, 'check-apk-form.mjs'), keystore = join(SCRIPT_DIR, '..', 'keystore', 'debug.keystore'), keystoreAlias, keystorePass, selfTest = true, skipForm = false, log = console.log }, runner = spawnApkStage) {
   const targets = [...directories.flatMap((directory) => ['--dir', resolve(directory)]),
     ...files.flatMap((file) => ['--apk', resolve(file)])]
   if (!targets.length) throw new Error('signature verification requires at least one directory or APK')

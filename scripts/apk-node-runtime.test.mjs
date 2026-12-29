@@ -10,15 +10,59 @@ import { fileURLToPath } from 'node:url'
 const debug = fileURLToPath(new URL('./build-apk-debug.mjs', import.meta.url))
 const release = fileURLToPath(new URL('./build-apk.mjs', import.meta.url))
 
-function run(t, node, args, fakeLinker = true, overrides = {}) {
+function run(t, node, args, fakeLinker = true, overrides = {}, cwd = process.cwd()) {
   const dir = mkdtempSync(join(tmpdir(), 'apk runtime '))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const mock = join(dir, 'linker.cjs')
   writeFileSync(mock, "process.execPath = '/apex/com.android.runtime/bin/linker64'\n")
   const env = { ...process.env, ...overrides, NODE_BIN: node, NODE_OPTIONS: fakeLinker ? '--require=' + JSON.stringify(mock) : '' }
   delete env.NODE_TEST_CONTEXT
-  return spawnSync(process.execPath, args, { env, timeout: 30000, encoding: 'utf8' })
+  return spawnSync(process.execPath, args, { env, cwd, timeout: 30000, encoding: 'utf8' })
 }
+
+test('Android warns about non-ASCII working directories without blocking a valid dry run', t => {
+  const cwd = mkdtempSync(join(tmpdir(), '自建目录-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const result = run(t, process.execPath, [release, '--dry-run'], true, {}, cwd)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /请把仓库移动到.+纯 ASCII 路径/)
+  assert.match(result.stdout, /DRY_RUN OK/)
+})
+
+test('Android debug runner rejects invalid stage limits and fails closed on timeouts', t => {
+  const selfTest = timeout => run(t, process.execPath, [debug, '--self-test'], true, { DSH_APK_STAGE_TIMEOUT_MS: timeout })
+  const invalid = selfTest('0')
+  assert.notEqual(invalid.status, 0)
+  assert.match(invalid.stderr, /DSH_APK_STAGE_TIMEOUT_MS/)
+  const expired = selfTest('1')
+  assert.notEqual(expired.status, 0)
+  assert.match(expired.stderr, /--test，超时 1 ms/)
+  assert.match(expired.stderr, /1 ms 后超时/)
+  assert.doesNotMatch(expired.stdout, /SELF-TEST OK/)
+})
+
+test('Android dev-fast runner terminates a stalled child without exposing its arguments', t => {
+  const helper = join(dirname(debug), 'lib/apk-node-runtime.cjs')
+  const result = run(t, process.execPath, ['-e', [
+    'const { execApkStage } = require(process.argv[1])',
+    'execApkStage(process.execPath, ["-e", "setInterval(() => {}, 1000)", "private-argument"])',
+  ].join('\n'), helper], true, { DSH_APK_STAGE_TIMEOUT_MS: '100' })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /100 ms 后超时/)
+  assert.doesNotMatch(result.stderr, /private-argument/)
+})
+
+test('Android stage preserves explicit injection limits, child status and argument privacy', t => {
+  const helper = join(dirname(debug), 'lib/apk-node-runtime.cjs')
+  const result = run(t, process.execPath, ['-e', [
+    'const { spawnApkStage } = require(process.argv[1])',
+    'const r = spawnApkStage(process.execPath, ["-e", "process.exit(42)", "private-argument"], { timeout: 15000 })',
+    'process.exit(r.status ?? 1)',
+  ].join('\n'), helper], true, { DSH_APK_STAGE_TIMEOUT_MS: '1' })
+  assert.equal(result.status, 42, result.stderr)
+  assert.match(result.stderr, /15000 ms/)
+  assert.doesNotMatch(result.stderr, /private-argument/)
+})
 
 test('the linker workaround reaches the real debug self-test and isolated test workers', t => {
   const result = run(t, process.execPath, [debug, '--self-test'])

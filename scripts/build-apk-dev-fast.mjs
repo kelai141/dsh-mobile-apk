@@ -14,8 +14,8 @@
 // If you change one of these two Gradle tasks, read the other one first: the two
 // chains intentionally differ, so "the other chain says assembleDebug" is not by
 // itself evidence that this one is wrong (or right).
-import './lib/apk-node-runtime.cjs'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import { execApkStage, spawnApkStage } from './lib/apk-node-runtime.cjs'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,7 +45,7 @@ if (!existsSync(snapshot)) {
 // 作用边界：只影响本脚本（开发自测通道）。release/Fast/CI/静态检查都不经过它，也不读本地快照。
 // 退出码语义见 scripts/check-snapshot-packages.mjs（0 通过 / 1 有缺失 / 2 前置缺失）。
 {
-  const gate = spawnSync(process.execPath, [join(apkDir, 'scripts/check-snapshot-packages.mjs'), '--snapshot', snapshot], {
+  const gate = spawnApkStage(process.execPath, [join(apkDir, 'scripts/check-snapshot-packages.mjs'), '--snapshot', snapshot], {
     encoding: 'utf8',
   })
   const detail = (gate.stdout || '') + (gate.stderr || '')
@@ -201,7 +201,7 @@ if (!existsSync(hardManifest) || readFileSync(hardManifest).length === 0) {
 }
 // Fail loudly if either gate asset is absent or inconsistent. Without this, a regression in the
 // two generation steps above would silently produce a package whose engine never starts.
-execFileSync(process.execPath, [join(root, 'scripts', 'check-snapshot-fingerprint.mjs'), '--require'],
+execApkStage(process.execPath, [join(root, 'scripts', 'check-snapshot-fingerprint.mjs'), '--require'],
   { cwd: root, stdio: 'inherit' })
 // Wipe the variant output before Gradle runs (issue #1241, third defect). The debug APK path is
 // reused across runs, and incremental packaging rewrote the new snapshot into the OLD file without
@@ -226,14 +226,14 @@ try {
     for (const { name, bytes } of nativeAssets) writeFileSync(join(jni, name), bytes)
     args.push(`-PnativeLinuxCompatibilityDir=build/${basename(nativeStage)}`)
   }
-  execFileSync(gradle, args, { cwd: apkDir, stdio: 'inherit', shell: process.platform === 'win32' })
+  execApkStage(gradle, args, { cwd: apkDir, stdio: 'inherit', shell: process.platform === 'win32' })
   const built = join(apkDir, 'app/build/outputs/apk/debug/app-debug.apk')
   if (!existsSync(built)) throw new Error('gradle finished without ' + built)
   if (nativeAssets) {
     assertBioniluxDebugApk(built, nativeAssets)
     console.log('Bionilux debug APK contains the verified x86_64 loader and ldconfig')
   }
-  execFileSync(process.execPath, [join(apkDir, 'scripts/check-snapshot-fingerprint.mjs'),
+  execApkStage(process.execPath, [join(apkDir, 'scripts/check-snapshot-fingerprint.mjs'),
     '--apk', built, '--sha256', digest], { cwd: root, stdio: 'inherit' })
   copyFileSync(built, output)
 } finally {
