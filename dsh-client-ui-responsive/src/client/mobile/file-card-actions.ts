@@ -24,6 +24,8 @@ export type CardAction = 'external' | 'share'
 
 const CARD_SELECTOR = '[data-changed-files]'
 const CAPSULE_ATTR = 'data-dsh-file-capsule'
+/** Host marker paired with the non-:has() grid fallback for WebView 83-104. */
+const HOST_ATTR = 'data-dsh-file-capsule-host'
 const EXTERNAL_ATTR = 'data-dsh-file-capsule-external'
 const SHARE_ATTR = 'data-dsh-file-capsule-share'
 const SEPARATOR_ATTR = 'data-dsh-file-capsule-separator'
@@ -331,6 +333,7 @@ export class FileCardCapsule {
     this.generation += 1
     this.lastStatus = null
     for (const capsule of document.querySelectorAll(CAPSULE_SELECTOR)) capsule.remove()
+    for (const host of document.querySelectorAll('[' + HOST_ATTR + ']')) host.removeAttribute(HOST_ATTR)
   }
 
   /**
@@ -445,11 +448,16 @@ export class FileCardCapsule {
     if (host === null) return
     const existing = host.querySelector<HTMLElement>(':scope > [' + CAPSULE_ATTR + ']')
     if (existing !== null) {
+      host.setAttribute(HOST_ATTR, '')
       this.restoreExternalSegment(existing, anchor)
       return
     }
     const path = this.pathOf(anchor)
-    if (path === undefined) return
+    if (path === undefined) {
+      host.removeAttribute(HOST_ATTR)
+      return
+    }
+    host.setAttribute(HOST_ATTR, '')
     host.append(this.buildCapsule(path))
   }
 

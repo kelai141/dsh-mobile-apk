@@ -6,7 +6,15 @@ export const FILE_CARD_CAPSULE_CSS = `
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: stretch;
 }
-[data-changed-files] :is([data-dsh-file-capsule], [data-dsh-file-capsule-status]) {
+/* WebView 83-104 drops :has() rules; mirror the grid layout via the host marker. */
+[data-changed-files][data-single][data-dsh-file-capsule-host],
+[data-changed-files] li[data-dsh-file-capsule-host] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+}
+[data-changed-files] [data-dsh-file-capsule],
+[data-changed-files] [data-dsh-file-capsule-status] {
   box-sizing: border-box;
 }
 [data-dsh-file-capsule] {
