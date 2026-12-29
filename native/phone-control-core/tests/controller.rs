@@ -178,6 +178,14 @@ fn native_shell_admission_separates_root_and_checks_live_scope_and_termux() {
     assert_eq!(inspected["plan"]["backend"], "shizuku");
     let screen_denied = call(&mut core, request("shExec", "private-window", "dumpsys window windows"));
     assert_eq!(screen_denied["code"], "screen-out-of-scope", "{screen_denied}");
+    let display_denied = call(&mut core, request("shExec", "private-display", "dumpsys -t 10 display"));
+    assert_eq!(display_denied["code"], "screen-out-of-scope", "{display_denied}");
+    let bare_dumpsys = call(&mut core, request("shExec", "bare-dumpsys", "dumpsys"));
+    assert_eq!(bare_dumpsys["code"], "shell-command-denied", "{bare_dumpsys}");
+    let skip_dumpsys = call(&mut core, request("shExec", "skip-dumpsys", "dumpsys --skip battery"));
+    assert_eq!(skip_dumpsys["code"], "shell-command-denied", "{skip_dumpsys}");
+    let safe_dumpsys = call(&mut core, request("shExec", "safe-battery", "dumpsys -t 10 battery"));
+    assert_eq!(safe_dumpsys["code"], "prepared", "{safe_dumpsys}");
     let ordinary_write = call(&mut core, request("shExec", "no-promotion", "settings put global wifi_on 0"));
     assert_eq!(ordinary_write["code"], "shell-command-denied", "{ordinary_write}");
     let root = call(&mut core, request("rootExec", "independent-root", "printf 'root 中文'"));
