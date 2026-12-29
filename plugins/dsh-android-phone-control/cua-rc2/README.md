@@ -26,6 +26,12 @@ Discovery grants no screen access. Each selector requires separate session conse
 
 Read `android.scope` and `android.screens` from the raw `cua` tool's `getCapabilities` result. The official convenience API reports only cross-platform fields.
 
+### Focused text on the selected screen
+
+Check `android.typeText` and `android.paste` on the selected screen. Both insert plain text at the current cursor or replace the selection. The editor contents after insertion must fit in 8192 UTF-8 bytes. Line breaks stay literal. Android paste uses the supplied text directly and never reads, stores or changes the system clipboard. HTML is unsupported. Use `setValue` with a fresh node to replace an entire field.
+
+Accessibility and compatible Shizuku shell services verify the focused application window, editor, original value and selection immediately before writing. A screenshot alone, an unfocused field, a password or an inaccessible custom editor cannot establish this evidence. After a refusal check focus on the same screen. An unknown receipt may mean text changed. Inspect the result without repeating the edit.
+
 Virtual screens require API 30+ and a verified Shizuku shell. Without it, only Real only is shown. A saved virtual-only grant never widens to real. Initial preparation may show an app-owned sample window. It never starts an external app. The shell refreshes only capability metadata for the same allocation for up to 3.5 seconds after showing the window. The provider may wait up to 4 seconds for fresh facts on that initial preparation. Ordinary calls and existing empty displays skip the wait.
 
 In the managed profile, choosing a package with getApp("real:com.example.app") or getApp("virtual-1:com.example.app") requests one launch through RC1 after authorization. A bare package requires a single permitted display. Access covers the selected screen. Virtual launches require a verified user launcher and reject tasks present on other displays. After launch, verify the foreground before taking action. Android Back targets the selected display. Home and Recents are for display 0 only. Use click, hold, scroll and drag (swipe) in the official tool. The host converts screenshot pixels or normalized coordinates to logical positions once.
