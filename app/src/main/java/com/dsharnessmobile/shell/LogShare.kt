@@ -313,16 +313,17 @@ internal object LogShare {
         zip.write(manifest.toByteArray(Charsets.UTF_8))
         zip.closeEntry()
       }
-      // #1057：包是**已完成的字节**，交给唯一原子写入口它才能保证「写完 + fsync + 原子发布」。
-      // 旧实现是先 delete(zipFile) 再 rename（失败退 Files.move）：delete 之后被杀就没有包，
-      // 而两条发布路径都不 fsync，掉电时可能发布出半截 zip。
-      AtomicFileReplace.writeBytes(zipFile, tmp.readBytes())
+      // #1057：包是**已完成的流式临时文件**，交给唯一原子发布入口保证「fsync + 原子发布 + 清理临时文件」。
+      // 旧实现先读整包进内存再写第二份临时文件，既多一倍堆峰值，又把 .tmp 永久留在缓存目录。
+      AtomicFileReplace.publishWritten(tmp, zipFile)
       PackResult(true, zipFile, report)
     } catch (t: Throwable) {
       // 压缩失败：清掉半截临时文件（B6），并如实返回原因。
       try { if (tmp.exists()) tmp.delete() } catch (_: Throwable) { /* 清理失败不改变结论 */ }
       Log.w(TAG, "pack failed: " + (t.message ?: t.javaClass.simpleName))
       PackResult(false, null, report, "zip-failed:" + (t.message ?: t.javaClass.simpleName))
+    } finally {
+      try { if (tmp.exists()) tmp.delete() } catch (_: Throwable) {}
     }
   }
 
