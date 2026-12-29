@@ -466,7 +466,8 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
       if (op === 'setText' && !args.ref) {
-        if (result.replayed || result.executed === 'unknown' || result.code === 'operation-unknown')
+        if (result.replayed || result.executed === 'unknown' || result.code === 'operation-unknown' ||
+            result.executed === 'yes' && result.code !== 'focused-set-text-confirmed')
           throw new Refusal('OUTCOME_UNKNOWN')
         if (result.executed === 'no') {
           if (['focused-editor-unavailable','focused-editor-changed','focused-selection-unavailable'].includes(result.code))

@@ -76,7 +76,10 @@ function app(t, answer = 'Allow for this session', traceTimings = false, lifecyc
         ...state.snapshot,
       }
       else if (state.ambiguous) return { ok: false, executed: 'unknown' }
-      else if (req.operation === 'setText') state.text = req.args.text
+      else if (req.operation === 'setText') {
+        state.text = req.args.text
+        if (!req.args.ref) response.code = 'focused-set-text-confirmed'
+      }
       return { ok: true, executed: 'yes', response }
     },
   }

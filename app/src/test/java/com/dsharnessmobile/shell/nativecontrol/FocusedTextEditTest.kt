@@ -1,5 +1,6 @@
 package com.dsharnessmobile.shell.nativecontrol
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -140,6 +141,27 @@ class FocusedTextEditTest {
     assertTrue(facts.permitsInsertion(42, "virtual-1", 7, token))
     facts.onCuaRealCapabilities(token, 70)
     assertTrue(facts.permitsInsertion(0, "real", null, token))
+    val observed = JSONObject().put("screens", JSONObject()
+      .put("real", JSONObject().put("displayId", 0))
+      .put("virtual-1", JSONObject().put("displayId", 42).put("allocationId", "7")))
+    assertEquals(0, facts.insertionTargets(observed).length())
+    val shell = facts.snapshotForAllocations(mapOf(42 to ("virtual-1" to 7L)))
+    observed.put("shizuku", shell)
+    val both = facts.insertionTargets(observed)
+    assertEquals(0, both.getInt("real"))
+    assertEquals(42, both.getInt("virtual-1"))
+    val operations = shell.getJSONObject("displayOperations")
+    val real = operations.remove("0")
+    val virtualOnly = facts.insertionTargets(observed)
+    assertFalse(virtualOnly.has("real"))
+    assertEquals(42, virtualOnly.getInt("virtual-1"))
+    operations.put("0", real)
+    operations.remove("42")
+    val realOnly = facts.insertionTargets(observed)
+    assertEquals(0, realOnly.getInt("real"))
+    assertFalse(realOnly.has("virtual-1"))
+    operations.put("0", org.json.JSONArray(listOf("snapshot", "setText")))
+    assertEquals(0, facts.insertionTargets(observed).length())
     now += 60_000
     assertFalse(facts.permitsInsertion(0, "real", null, token))
     assertFalse(facts.permitsInsertion(42, "virtual-1", 7, token))

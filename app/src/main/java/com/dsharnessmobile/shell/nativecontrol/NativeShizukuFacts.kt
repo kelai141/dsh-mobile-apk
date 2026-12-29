@@ -421,10 +421,16 @@ internal class NativeShizukuFacts(
 
   fun insertionTargets(observed: JSONObject): JSONObject {
     val screens = observed.optJSONObject("screens") ?: return JSONObject()
+    // NativePlatformFacts already removed out-of-scope, unregistered and
+    // disabled displays here. Geometry alone always includes display 0.
+    val operations = observed.optJSONObject("shizuku")?.optJSONObject("displayOperations") ?: return JSONObject()
     val targets = JSONObject()
     for (alias in listOf("real", "virtual-1")) {
       val row = screens.optJSONObject(alias) ?: continue
       val id = row.optInt("displayId", -1)
+      val local = operations.optJSONArray(id.toString()) ?: continue
+      val ops = (0 until local.length()).map { local.optString(it) }
+      if (!ops.containsAll(listOf("snapshot", "nodeText", "setText"))) continue
       if (permitsInsertion(id, alias, row.optString("allocationId").toLongOrNull())) targets.put(alias, id)
     }
     return targets

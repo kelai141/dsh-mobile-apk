@@ -51,14 +51,16 @@ test('shell focus input requires the exact transaction, display, reader and an u
   const params = {appHandle,text:'独立输入'}
   outcome = {executed:'no',ok:false,code:'focused-editor-changed'}
   assert.equal((await call('typeText',params)).error.code,'ANDROID_FOCUS_UNAVAILABLE')
-  outcome = {executed:'yes',ok:true,replayed:true}
+  outcome = {executed:'yes',ok:true,replayed:true,code:'focused-set-text-confirmed'}
+  assert.equal((await call('typeText',params)).error.code,'OUTCOME_UNKNOWN')
+  outcome = {executed:'yes',ok:true,code:'focused-set-text-accepted'}
   assert.equal((await call('typeText',params)).error.code,'OUTCOME_UNKNOWN')
   outcome = {executed:'yes',ok:true,code:'focused-set-text-confirmed'}
   assert.equal((await call('paste',params)).result.dispatched,true)
-  assert.deepEqual(actions, Array(3).fill(['setText','virtual-1',{text:params.text,clear:false},'shizuku']))
+  assert.deepEqual(actions, Array(4).fill(['setText','virtual-1',{text:params.text,clear:false},'shizuku']))
   facts.cuaShellInsertion = {}
   assert.ok((await call('typeText',params)).error)
-  assert.equal(actions.length,3)
+  assert.equal(actions.length,4)
 })
 
 test('unknown A11y never silently falls back to Shizuku for A11yPreferred screenshot, motion or global', async t => {
