@@ -212,13 +212,14 @@ for (const failure of ['incomplete', '2001-node']) {
     assert.equal(old.invoke, true)
     state.snapshot = failure === 'incomplete'
       ? { ...tree('7'), complete: false, stopReason: 'time-budget' } : tree('7', 2001)
-    await assert.rejects(win.getAccessibilityTree(), /STALE_SNAPSHOT/)
+    // A failed read discards prior references. Reusing one must report a distinct error.
+    await assert.rejects(win.getAccessibilityTree(), { code: 'ANDROID_TREE_UNAVAILABLE' })
     state.snapshot = tree('8')
     await assert.rejects(win.invoke(old.elementId), /Read getAccessibilityTree before using this surface/)
     // The helper cleared its cache. Check the provider independently with the previous binding.
     await assert.rejects(send({ method: 'invoke', params: {
       appHandle: windowId, windowId, snapshotId: '6', elementId: old.elementId,
-    } }), /STALE_SNAPSHOT/)
+    } }), { code: 'STALE_SNAPSHOT' })
     assert.equal((await capabilities()).android.screenId, 'real')
     const [fresh] = JSON.parse(await win.getAccessibilityTree())
     assert.equal(fresh.elementId, 'e11:g21:s8:n1')
@@ -232,12 +233,17 @@ for (const failure of ['incomplete', '2001-node']) {
 }
 
 test('managed real display rejects wrong IDs, inaccessible targets and missing physical screen without fallback', async t => {
-  const {api,state} = managedApp(t)
+  const {api,state,capabilities} = managedApp(t)
   state.real.displayId=2
   await assert.rejects(api.getApp('real'),/ANDROID_TARGET_UNAVAILABLE/)
   state.real.displayId=0
   state.realOps=[]
-  await assert.rejects(api.getApp('real'),/ANDROID_READER_UNAVAILABLE/)
+  const {android} = await capabilities()
+  assert.equal(android.screenId, 'real')
+  assert.equal(android.reader, null)
+  assert.equal(android.treeRead, false)
+  assert.equal(android.reason, 'ANDROID_TREE_UNAVAILABLE')
+  await assert.rejects(api.getApp('real'), { code: 'ANDROID_TREE_UNAVAILABLE' })
   state.real=undefined
   await assert.rejects(api.getApp('real'),/ANDROID_REAL_SCREEN_MISSING/)
   state.scope='unknown'
@@ -264,7 +270,7 @@ test('missing or ambiguous real target and reader loss during preflight invalida
     const window = await app.getWindow(row.windowId)
     state.editAt = state.reads + 2
     state.editFacts = editFacts
-    await assert.rejects(window.getAccessibilityTree(), /ANDROID_REFUSED/)
+    await assert.rejects(window.getAccessibilityTree(), { code: 'STALE_TARGET' })
     assert.equal(state.reads, state.editAt)
     await assert.rejects(window.getAccessibilityTree(), /HANDSHAKE_REQUIRED|STALE_TARGET/)
     assert.equal(state.reads, state.editAt, 'a stale handle must not look up the default screen')

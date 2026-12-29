@@ -12,7 +12,6 @@
     "plugins/dsh-android-browser/src/tools.ts:33": 1,
     "scripts/check-kotlin-test-count.mjs:129": 3,
     "scripts/check-kotlin-test-count.mjs:153": 1,
-    "scripts/verify-vdisplay-float.mjs:95": 4,
     "scripts/verify-browser-panel.mjs:123": 3,
     "ARCHITECTURE.md:15": 1,
     "docs/AGENTS/ARCHITECTURE.md:12": 2,
@@ -328,7 +327,7 @@
     "K01 -> 来件与选择器 | onCreate 投递 VIEW/SEND 来件，桥回调接 DirectoryPickerController/MediaPickController/FileIncoming",
     "K01 -> 沉浸式与开发者日志真源 | onCreate/onWindowFocusChanged 读 ImmersiveMode，onResume 读 DevLogControl（单一真源，壳侧不再持第二份）",
     "K01 -> 系统外部角色 | BootReceiver 接 ACTION_BOOT_COMPLETED 决定是否自启前台服务，分享面板经 VIEW/SEND 进本 Activity",
-    "K01 -> 虚拟屏舞台 | onStart/onStop 决定虚拟屏浮窗让位与查看器接管，并起停 2 分钟空闲回收定时器",
+    "K01 -> 虚拟屏舞台 | onStart/onStop 决定查看器接管与分离，并起停 2 分钟空闲回收定时器",
     "K01 -> 诊断落盘 | 启动分段、引导页 stall、HTTP/TLS/渲染进程错误全部经 LogCollector 写壳侧自有文件",
     "K01 -> 软件源切换 | 管理中心「软件源」行经 SourceSettings 双写 sources.list 与 chosen_mirrors，再跑 apt-get update 验证；失败按备份回滚（退出码不足以判成败）",
     "K01 -> 隔离浏览器舞台 | onCreate 建 BrowserHost 并挂 BrowserHostHolder，onPause/onDestroy 暂停与销毁",
@@ -376,7 +375,7 @@
     "K07 -> K05 | 原生计划用 `displayIdForAlias` 把 `virtual-N` 解析成动态 displayId，再钉给 a11y 取树与截屏",
     "K07 -> K06 ScreenScope | `VdisplayController` 在固定 argv 执行前复查 `ScreenScopePrefs`；显式 target 直接解析，不得被 selected 覆盖",
     "K07 -> K08 浏览器宿主 | 同一套「可信舞台几何 → 原生 SurfaceView」与无 catch 的 onMain 是两份同款实现",
-    "K07 -> MainActivity 生命周期 | 建宿主与浮窗、onStart 回挂、onStop 换浮窗并停 reaper、onDestroy 拆宿主",
+    "K07 -> MainActivity 生命周期 | 创建查看器宿主、onStart 回挂、onStop 释放查看器 Surface、onDestroy 拆宿主",
     "K07 -> ShizukuTransport | 旧版 Shizuku 建屏分支调用 ensureBound，托管 CUA 自有屏直接由 DisplayManager 分配。特权输入、拉起与 SF token 反查仍需独立授权",
     "K07 -> 原生虚拟屏执行面 | vd 工具的计划由 `NativeVdisplayExecution` 绑定别名与 generation，再调 `VdisplayController.executeAuthorized`；`DeviceControlService` 已无 vd 分支",
     "K07 -> 可信侧栏面板 | phone-control 每 2 秒轮询 vdisplayStatus 与 shizukuStatus，vdisplay 客户端每帧推 vdisplayBounds",
@@ -1209,9 +1208,6 @@
     ],
     "scripts/verify-vdisplay-float.mjs:4": [
       "// verify-vdisplay-viewer 已覆盖：自动露出（两相）/ 关闭不销毁 / 重开重挂 / 实时选择器 / 多查看器仲裁 / 销毁。"
-    ],
-    "scripts/verify-vdisplay-float.mjs:95": [
-      "// 非法档位：壳侧应拒绝（返回 false/ok:false）或保持原值不采纳。"
     ],
     "scripts/verify-vdisplay-viewer.mjs:161": [
       "const hidden = await bridge(`window.androidBridge.vdisplayBounds(JSON.stringify({ left: ${stageRect.left}, top: ${stageRect.top}, width: ${stageRect.width}, height: ${stageRect.height}, viewportWidth: ${stageRect.vw}, viewportHeight: ${stageRect.vh}, visible: false, viewerId: 'files-sidebar', target: '${virtual}' }))`)"

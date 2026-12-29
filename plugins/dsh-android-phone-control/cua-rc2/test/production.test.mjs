@@ -232,7 +232,12 @@ test('standard Harness model request declares one official CUA after enable, non
   assert.ok(state.reads>=beforeColdReads+16,'missing allocation, fourteen delayed-window reads, then verified tree')
   assert.equal(state.delayedTreeSamples,0)
   assert.equal(shellCaps.permissions.accessibility,false)
-  assert.deepEqual(shellCaps.android,{screenId:'virtual-1',scope:'virtual-only',screens:['virtual-1'],reader:'shizuku',treeRead:true,nodeClick:true,nodeText:true,screenRecording:true,sessionMode:'workspace-write',actionApprovalRequired:false})
+  assert.deepEqual(shellCaps.android, {
+    screenId:'virtual-1', scope:'virtual-only', screens:['virtual-1'], reader:'shizuku',
+    treeRead:true, nodeClick:true, nodeText:true, screenRecording:true,
+    coordinateInput:false, launchApp:false, navigationKeys:[],
+    sessionMode:'workspace-write', actionApprovalRequired:false,
+  })
   assert.equal(state.prepareCalls,1,'lazy preparation occurs once after explicit Android scope/master')
   // The actual NativeToolRegistry execution pipeline includes the official
   // pre-execute/guard and application-scoped tool. The direct helper calls
@@ -326,7 +331,8 @@ test('standard Harness model request declares one official CUA after enable, non
   assert.equal(empty.android.treeRead,false)
   assert.equal(empty.android.reader,null)
   assert.equal(empty.android.reason,'ANDROID_TREE_UNAVAILABLE')
-  assert.match(empty.android.guidance,/manually/)
+  assert.match(empty.android.guidance, /No readable window was verified on virtual-1/)
+  assert.match(empty.android.guidance, /restore the starter in .+Windows and apps/)
   await assert.rejects(call('getApp',{selector:'virtual-1'}),/ANDROID_TREE_UNAVAILABLE/)
   assert.equal(state.prepareCalls,beforePrepare+1,'empty existing display never auto-reopens a closed window')
   // The previous creation was actually confirmed by valid allocation facts,
