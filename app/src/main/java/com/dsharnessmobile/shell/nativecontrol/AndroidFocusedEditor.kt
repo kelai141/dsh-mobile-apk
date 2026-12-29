@@ -13,7 +13,9 @@ internal object AndroidFocusedEditor {
     text: String,
     windows: () -> List<AccessibilityWindowInfo>,
     authorize: () -> Boolean,
+    confirmText: () -> Boolean,
     authorizeCaret: () -> Boolean,
+    confirmCaret: () -> Boolean,
   ): FocusedTextEdit.Result {
     var original: AccessibilityNodeInfo? = null
     fun read(): FocusedTextEdit.Selection? {
@@ -45,11 +47,11 @@ internal object AndroidFocusedEditor {
       }
     }
     return try {
-      FocusedTextEdit.insert(text, ::read, authorize, { value ->
+      FocusedTextEdit.insert(text, ::read, authorize, confirmText, { value ->
         original!!.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
           putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         })
-      }, authorizeCaret, { position ->
+      }, authorizeCaret, confirmCaret, { position ->
         original!!.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
           putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, position)
           putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, position)

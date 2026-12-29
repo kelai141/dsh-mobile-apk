@@ -12,12 +12,14 @@ class FocusedTextEditTest {
     var selections = 0
     var accepted = true
 
-    fun insert(text: String, permit: () -> Boolean = { true }, caret: () -> Boolean = { true }) =
-      FocusedTextEdit.insert(text, { current }, permit, { value ->
+    fun insert(text: String, permit: () -> Boolean = { true }, caret: () -> Boolean = { true },
+      confirmText: () -> Boolean = { true }, confirmCaret: () -> Boolean = { true },
+      read: () -> FocusedTextEdit.Selection? = { current }) =
+      FocusedTextEdit.insert(text, read, permit, confirmText, { value ->
         writes++
         current = FocusedTextEdit.Selection(value, value.length, value.length, true)
         accepted
-      }, caret, { at ->
+      }, caret, confirmCaret, { at ->
         selections++
         current = current?.copy(start = at, end = at)
         true
@@ -82,13 +84,32 @@ class FocusedTextEditTest {
     assertEquals(0, moved.selections)
   }
 
+  @Test fun revocationDuringTheLastFocusReadStopsTextOrCaret() {
+    for (changeAt in listOf(2, 4)) {
+      val editor = Editor("ab", 1)
+      var reads = 0
+      val current = { reads < changeAt }
+      val result = editor.insert("x", confirmText = current, confirmCaret = current,
+        read = { reads++; editor.current })
+      assertEquals(changeAt, reads)
+      assertEquals(if (changeAt == 2) "no" else "unknown", result.executed)
+      assertEquals(if (changeAt == 2) 0 else 1, editor.writes)
+      assertEquals(0, editor.selections)
+    }
+  }
+
   @Test fun neitherAuthorizationCanBeReusedAndCaretRequiresAWrite() {
     val permit = FocusedEditPermit({ true }, { true })
     assertFalse(permit.caret())
     assertTrue(permit())
     assertFalse(permit())
+    assertFalse(permit.caret())
+    assertTrue(permit.confirmText())
+    assertFalse(permit.confirmText())
     assertTrue(permit.caret())
     assertFalse(permit.caret())
+    assertTrue(permit.confirmCaret())
+    assertFalse(permit.confirmCaret())
     val denied = FocusedEditPermit({ false }, { true })
     assertFalse(denied())
     assertFalse(denied.caret())

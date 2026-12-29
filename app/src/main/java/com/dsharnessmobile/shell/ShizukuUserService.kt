@@ -539,7 +539,9 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
       }, {
         admitted = active() && gate.authorizeText() && active()
         admitted
-      }, { active() && gate.authorizeCaret() && active() })
+      }, { active() && gate.confirmText() && active() },
+        { active() && gate.authorizeCaret() && active() },
+        { active() && gate.confirmCaret() && active() })
     } ?: return result("focused-editor-unavailable", if (admitted) "unknown" else "no")
     return result(edit.code, edit.executed)
   }

@@ -429,7 +429,7 @@ internal class NativeAccessibilityPlatform(
             target.displayId == 0 -> service.windows.orEmpty()
             else -> emptyList()
           }
-        }, finalAuthorize, finalAuthorize::caret)
+        }, finalAuthorize, finalAuthorize::confirmText, finalAuthorize::caret, finalAuthorize::confirmCaret)
         future.complete(ActionOutcome(result.executed, result.code, result.executed != "no"))
       }) future.complete(ActionOutcome.no("main-thread-unavailable"))
       return future

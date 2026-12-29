@@ -2202,7 +2202,9 @@ object ShizukuTransport {
         finally { android.os.Binder.restoreCallingIdentity(identity) }
       }
       override fun authorizeText() = check(permit)
+      override fun confirmText() = check(permit::confirmText)
       override fun authorizeCaret() = check(permit::caret)
+      override fun confirmCaret() = check(permit::confirmCaret)
     }
     return try {
       val reply = remote.cuaInsertText(displayId, text, deadlineMs, callback)
