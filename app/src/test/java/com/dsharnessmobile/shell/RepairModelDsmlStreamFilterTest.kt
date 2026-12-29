@@ -115,6 +115,33 @@ class RepairModelDsmlStreamFilterTest {
   }
 
   @Test
+  fun literalDsmlOpenersInStringParametersNeverSwallowFollowingProse() {
+    for (name in listOf("invoke", "parameter")) {
+      val literal = "example: <|DSML|$name> private text"
+      val chunks = listOf(
+        "before<|DSML|invoke name=\"write\"><|DSML|parameter name=\"content\" string=\"true\">",
+        literal.take(13), literal.drop(13), "</|DS", "ML|parameter></|DSML|invoke>after",
+      )
+      SingleResponseServer(buildChatSse(chunks)).use { server ->
+        val streamed = StringBuilder()
+        val result = RepairModelClient().complete(
+          connection(server.port),
+          JSONArray().put(JSONObject().put("role", "user").put("content", "写文件")),
+          JSONArray(),
+          null,
+          object : RepairStreamListener {
+            override fun onTextDelta(delta: String) { streamed.append(delta) }
+          },
+        )
+        server.assertNoError()
+        assertEquals(name, "beforeafter", streamed.toString())
+        val call = result.getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function")
+        assertEquals(name, literal, JSONObject(call.getString("arguments")).getString("content"))
+      }
+    }
+  }
+
+  @Test
   fun ordinaryAngleBracketsInProseAreNotSwallowed() {
     val chunks = listOf("比较结果：a <", " b 且 c > d。")
     val body = buildChatSse(chunks)

@@ -102,6 +102,17 @@ internal object OverlayMarkdown {
   }
 
   /** Bounded inline-only projection reused by table cells; never recurses into block parsing. */
+  private fun closingBackticks(text: String, from: Int, count: Int): Int {
+    var start = text.indexOf('`', from)
+    while (start >= 0) {
+      var end = start + 1
+      while (end < text.length && text[end] == '`') end++
+      if (end - start == count) return start
+      start = text.indexOf('`', end)
+    }
+    return -1
+  }
+
   private fun inlineOnly(source: String): Document {
     val out = StringBuilder(source.length)
     val spans = ArrayList<Span>()
@@ -124,7 +135,7 @@ internal object OverlayMarkdown {
           var count = 1
           while (i + count < segment.length && segment[i + count] == '`') count++
           val marker = "`".repeat(count)
-          val close = segment.indexOf(marker, i + count)
+          val close = closingBackticks(segment, i + count, count)
           if (close >= i + count) {
             val start = out.length
             out.append(segment.substring(i + count, close))
@@ -201,7 +212,7 @@ internal object OverlayMarkdown {
           var count = 1
           while (i + count < text.length && text[i + count] == '`') count++
           val marker = "`".repeat(count)
-          val close = text.indexOf(marker, i + count)
+          val close = closingBackticks(text, i + count, count)
           if (close >= i + count) {
             val start = out.length
             out.append(text.substring(i + count, close))

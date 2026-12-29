@@ -10,12 +10,30 @@ import org.junit.Test
  */
 class OverlayV2RotationComposerInsetTest {
 
-  @Test
-  fun configurationChangeUsesComposerBottomPxNotRawNavBarPx() {
-    val v2 = listOf(
+  private val v2 = listOf(
       File("src/main/java/com/dsharnessmobile/shell/OverlayV2.kt"),
       File("app/src/main/java/com/dsharnessmobile/shell/OverlayV2.kt"),
     ).first { it.isFile }.readText()
+
+  @Test
+  fun failedConfigurationAndPickerUpdatesLeavePositionRetryable() {
+    val config = v2.substringAfter("internal fun onConfigurationChanged()").substringBefore("private fun scheduleRender()")
+    val picker = v2.substringAfter("private fun syncComposerWithPicker(").substringBefore("private fun chipRowTop(")
+    val failure = "if (!windows.update(OverlayWindows.Slot.COMPOSER, lp))"
+    for (block in listOf(config.substringAfter("composerParams?.let { lp ->"), picker)) {
+      val saved = block.indexOf("val previousY = lp.y")
+      val assigned = block.indexOf("lp.y = ", saved)
+      val submitted = block.indexOf(failure)
+      assertTrue(saved >= 0 && assigned > saved && submitted > assigned)
+      assertTrue(block.indexOf("lp.y = previousY") > submitted)
+    }
+    assertTrue(config.substringAfter(failure).contains("syncChipWindows()"))
+    assertTrue(picker.contains("target != lp.y || lp.softInputMode != mode"))
+    assertTrue(picker.substringAfter(failure).contains("lp.softInputMode = previousMode"))
+  }
+
+  @Test
+  fun configurationChangeUsesComposerBottomPxNotRawNavBarPx() {
     val config = v2.substringAfter("internal fun onConfigurationChanged()").substringBefore("private fun scheduleRender()")
     val composerBlock = config.substringAfter("composerParams?.let { lp ->").substringBefore("windows.update(OverlayWindows.Slot.COMPOSER, lp)")
     assertTrue(

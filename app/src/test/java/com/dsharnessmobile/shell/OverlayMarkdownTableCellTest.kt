@@ -45,6 +45,19 @@ class OverlayMarkdownTableCellTest {
   }
 
   @Test
+  fun inlineCodeClosesOnlyAtAnEqualLengthRunInCellsAndParagraphs() {
+    for ((source, expected) in listOf(
+      "`a``b`" to "a``b",
+      "``a`b```c``" to "a`b```c",
+      "`a``b" to "`a``b",
+    )) {
+      val table = OverlayMarkdown.parse("| Col |\n| --- |\n| $source |")
+      assertEquals(expected, table.text.lines().last().trimEnd())
+      assertEquals(expected, OverlayMarkdown.parse(source).text)
+    }
+  }
+
+  @Test
   fun tableCellsNeverSplitSurrogatePairAtMaxCellCharsBoundary() {
     val prefix = "a".repeat(119)
     val doc = OverlayMarkdown.parse("| Col |\n| --- |\n| ${prefix}😀tail |")

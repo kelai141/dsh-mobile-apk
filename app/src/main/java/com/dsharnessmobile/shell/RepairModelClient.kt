@@ -1514,15 +1514,15 @@ internal class RepairModelClient(
   private class DsmlStreamFilter {
     private val pending = StringBuilder()
     private var invokeDepth = 0
-    private var parameterDepth = 0
+    private var inParameter = false
 
     private val suppressed: Boolean
-      get() = invokeDepth > 0 || parameterDepth > 0
+      get() = invokeDepth > 0 || inParameter
 
     fun reset() {
       pending.setLength(0)
       invokeDepth = 0
-      parameterDepth = 0
+      inParameter = false
     }
 
     fun feed(delta: String): String {
@@ -1580,17 +1580,18 @@ internal class RepairModelClient(
       val name = match.groupValues[2].lowercase()
       val selfClosing = match.groupValues[4].isNotEmpty()
       if (selfClosing && !closing) return
+      // Like RepairToolCallParser.parameterBlock, treat the body as opaque until the first end tag.
+      if (inParameter) {
+        if (closing && name == "parameter" && match.groupValues[3].isBlank() && !selfClosing) inParameter = false
+        return
+      }
       when (name) {
         "invoke" -> if (closing) {
           if (invokeDepth > 0) invokeDepth--
         } else {
           invokeDepth++
         }
-        "parameter" -> if (closing) {
-          if (parameterDepth > 0) parameterDepth--
-        } else {
-          parameterDepth++
-        }
+        "parameter" -> if (!closing) inParameter = true
       }
     }
 
