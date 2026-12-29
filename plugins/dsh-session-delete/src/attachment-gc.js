@@ -6,7 +6,7 @@
  * SHA-256 unreferenced. Fails closed (deletes nothing) whenever any reference
  * source is unreadable or corrupt.
  */
-import { lstat, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 
@@ -140,6 +140,33 @@ export async function collectGlobalAttachmentReferences(home, options = {}) {
   }
 }
 
+async function inspectAttachmentTarget(target, isLeafDir) {
+  const st = await lstat(target).catch(() => null)
+  if (!st || st.isSymbolicLink()) return null
+  if (isLeafDir) {
+    if (!st.isDirectory()) return null
+    let mtimeMs = Number.isFinite(st.mtimeMs) ? st.mtimeMs : 0
+    let bytes = 0
+    let children
+    try {
+      children = await readdir(target, { withFileTypes: true })
+    } catch {
+      return null
+    }
+    for (const child of children) {
+      if (child.isSymbolicLink() || !child.isFile()) return null
+      const childStat = await lstat(path.join(target, child.name)).catch(() => null)
+      if (!childStat || childStat.isSymbolicLink() || !childStat.isFile()) return null
+      bytes += childStat.size
+      if (Number.isFinite(childStat.mtimeMs) && childStat.mtimeMs > mtimeMs) mtimeMs = childStat.mtimeMs
+    }
+    return mtimeMs > 0 ? { mtimeMs, bytes } : null
+  }
+  if (!st.isFile()) return null
+  const mtimeMs = Number.isFinite(st.mtimeMs) ? st.mtimeMs : 0
+  return mtimeMs > 0 ? { mtimeMs, bytes: st.size } : null
+}
+
 async function listAttachmentCandidates(attachmentsV1Dir, refs, now, minAgeMs) {
   const candidates = []
   const kept = []
@@ -161,32 +188,13 @@ async function listAttachmentCandidates(attachmentsV1Dir, refs, now, minAgeMs) {
           kept.push({ sha, category, reason: 'referenced' })
           continue
         }
-        let mtimeMs = 0
-        let bytes = 0
-        if (isLeafDir && item.isDirectory()) {
-          const st = await stat(target).catch(() => null)
-          mtimeMs = st?.mtimeMs ?? 0
-          const children = await readdir(target, { withFileTypes: true }).catch(() => [])
-          for (const child of children) {
-            if (child.isSymbolicLink() || !child.isFile()) continue
-            const childStat = await stat(path.join(target, child.name)).catch(() => null)
-            if (childStat) {
-              bytes += childStat.size
-              if (childStat.mtimeMs > mtimeMs) mtimeMs = childStat.mtimeMs
-            }
-          }
-        } else if (!isLeafDir && item.isFile()) {
-          const st = await stat(target).catch(() => null)
-          mtimeMs = st?.mtimeMs ?? 0
-          bytes = st?.size ?? 0
-        } else {
-          continue
-        }
-        if (mtimeMs > 0 && now - mtimeMs < minAgeMs) {
+        const measured = await inspectAttachmentTarget(target, isLeafDir)
+        if (!measured) continue
+        if (now - measured.mtimeMs < minAgeMs) {
           kept.push({ sha, category, reason: 'cooling-window' })
           continue
         }
-        candidates.push({ sha, category, target, bytes, expectedMtimeMs: mtimeMs })
+        candidates.push({ sha, category, isLeafDir, target, bytes: measured.bytes, expectedMtimeMs: measured.mtimeMs })
       }
     }
   }
@@ -255,6 +263,10 @@ export async function sweepOrphanAttachments({
   let freedBytes = 0
   for (const item of candidates) {
     if (secondPass.refs.has(item.sha)) continue
+    // Re-verify target type and mtime before deletion so a concurrent re-upload
+    // or touch between passes (before its session log flushes) is never deleted.
+    const current = await inspectAttachmentTarget(item.target, item.isLeafDir)
+    if (!current || current.mtimeMs !== item.expectedMtimeMs || now - current.mtimeMs < minAgeMs) continue
     try {
       await rm(item.target, { recursive: true, force: true })
       deleted.push({ sha: item.sha, category: item.category, bytes: item.bytes })

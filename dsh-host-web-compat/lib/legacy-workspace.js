@@ -5,6 +5,10 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 const MAX_FOLDERS = 500
 const MAX_SCAN = 10000
 const within = (path, root) => path === root || path.startsWith(root + sep)
+const isAndroidDir = (path, root) => {
+  if (!within(path, root) || path === root) return false
+  return path.slice(root.length + 1).split(sep)[0].toLowerCase() === 'android'
+}
 const error = (code) => Object.assign(new Error(code), { code })
 
 // The picker is scoped to the current Android user's public storage. Android
@@ -16,10 +20,10 @@ export function createLegacyWorkspace(root, home) {
     if (typeof path !== 'string' || path.length > 4096 || !within(path, root) ||
       path.includes('\0') || path.split(sep).includes('..')) throw error('invalid-path')
     const target = resolve(path)
-    if (!within(target, root) || within(target, join(root, 'Android'))) throw error('invalid-path')
+    if (!within(target, root) || isAndroidDir(target, root)) throw error('invalid-path')
     const physicalRoot = await realpath(root)
     const physical = await realpath(target)
-    if (!within(physical, physicalRoot) || within(physical, join(physicalRoot, 'Android'))) throw error('invalid-path')
+    if (!within(physical, physicalRoot) || isAndroidDir(physical, physicalRoot)) throw error('invalid-path')
     return { target, physical }
   }
 
@@ -31,7 +35,7 @@ export function createLegacyWorkspace(root, home) {
     for await (const entry of await opendir(physical)) {
       if (++scanned > MAX_SCAN) { truncated = true; break }
       if (!entry.isDirectory() || entry.name.startsWith('.') ||
-        (target === root && entry.name === 'Android')) continue
+        (target === root && entry.name.toLowerCase() === 'android')) continue
       if (entries.length === MAX_FOLDERS) { truncated = true; break }
       entries.push({ name: entry.name, path: join(target, entry.name) })
     }

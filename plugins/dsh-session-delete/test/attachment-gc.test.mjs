@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { zstdCompressSync } from 'node:zlib'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 
 import { collectGlobalAttachmentReferences, sweepOrphanAttachments } from '../lib/index.js'
 
@@ -129,4 +129,47 @@ test('sweepOrphanAttachments fails closed and deletes nothing when any reference
   assert.equal(res.deleted.length, 0)
   assert.ok(res.incompleteReasons.length >= 1)
   assert.equal(existsSync(f.pOrphanObj), true, 'incomplete census must never delete any file')
+})
+
+test('sweepOrphanAttachments skips candidates touched between pass 1 and pass 2 (concurrent re-upload TOCTOU)', async (t) => {
+  const now = 1_750_000_000_000
+  const f = await createAttachmentFixture(now)
+  t.after(() => rm(f.home, { recursive: true, force: true }))
+
+  // Add a second untouched expired orphan so we verify normal deletion still works
+  // while the concurrently re-uploaded/touched candidate is preserved.
+  const shaUntouched = '8'.repeat(64)
+  const untouchedDir = path.join(f.home, 'attachments', 'v1', 'objects', shaUntouched.slice(0, 2))
+  await mkdir(untouchedDir, { recursive: true })
+  const pUntouched = path.join(untouchedDir, shaUntouched)
+  await writeFile(pUntouched, 'still-orphan')
+  const oldTime = new Date(now - 48 * 60 * 60 * 1000)
+  await utimes(pUntouched, oldTime, oldTime)
+
+  const seenPaths = new Set()
+  let touched = false
+  const res = await sweepOrphanAttachments({
+    home: f.home,
+    now,
+    apply: true,
+    readSource: async (filePath) => {
+      // First repeated read marks the start of pass 2: simulate a concurrent CAS
+      // write/touch on SHA_ORPHAN_OLD before its session log reference is flushed.
+      if (!touched && seenPaths.has(filePath)) {
+        touched = true
+        const fresh = new Date(now - 5 * 60 * 1000)
+        await utimes(f.pOrphanObj, fresh, fresh)
+        await utimes(path.join(f.pOrphanAlias, 'report.pdf.dsh-alias.json'), fresh, fresh)
+      }
+      seenPaths.add(filePath)
+      const raw = await readFile(filePath)
+      return filePath.endsWith('.zstd') ? zstdDecompressSync(raw).toString('utf8') : raw.toString('utf8')
+    },
+  })
+  assert.equal(touched, true, 'test hook must trigger between pass 1 and pass 2')
+  assert.equal(res.ok, true)
+  assert.equal(existsSync(f.pOrphanObj), true, 're-uploaded file-object must not be deleted')
+  assert.equal(existsSync(f.pOrphanAlias), true, 're-uploaded alias directory must not be deleted')
+  assert.equal(existsSync(pUntouched), false, 'untouched expired orphan must still be deleted')
+  assert.deepEqual(res.deleted.map((entry) => entry.sha), [shaUntouched])
 })
