@@ -234,7 +234,7 @@ test('standard Harness model request declares one official CUA after enable, non
   assert.equal(shellCaps.permissions.accessibility,false)
   assert.deepEqual(shellCaps.android, {
     screenId:'virtual-1', scope:'virtual-only', screens:['virtual-1'], reader:'shizuku',
-    treeRead:true, nodeClick:true, nodeText:true, screenRecording:true,
+    treeRead:true, nodeClick:true, nodeText:true, typeText:false, paste:false, screenRecording:true,
     coordinateInput:false, launchApp:false, navigationKeys:[],
     sessionMode:'workspace-write', actionApprovalRequired:false,
   })

@@ -88,6 +88,8 @@ internal class NativeControlDispatcher(
         val refreshed = core.exchange(envelope("publishFacts").put("facts", observed))
         if (!refreshed.optBoolean("ok")) refreshed else exchange("capabilities").also { capability ->
           cuaStarterPending?.invoke(observed, capability)?.let { capability.put("cuaStarterPending", it) }
+          if (managed && capability.optBoolean("ok"))
+            capability.put("cuaShellInsertion", NativeShizukuFacts.shared.insertionTargets(observed))
         }
       }
       "status" -> exchange("operationStatus", request.getString("callId"))
@@ -126,8 +128,7 @@ internal class NativeControlDispatcher(
     "prepareEnvironment",
   )
 
-  // Only the four explicit operations emitted by the official Android provider.
-  // A valid reader/lease cannot promote a node edit to point or focused input.
+  // The two text routes are disjoint: a ref always means node replacement.
   private fun managedArguments(operation: String, screen: String, args: JSONObject?): Boolean {
     if (args == null) return operation == "snapshot"
     fun coord(name: String) = (args.opt(name) as? Int)?.let { it >= 0 } == true
@@ -146,7 +147,10 @@ internal class NativeControlDispatcher(
       "launchApp" -> screen == ScreenTargets.REAL && args.length() == 1 && launcher()
       "vdLaunchApp" -> screen == ScreenTargets.VIRTUAL && args.length() == 2 && launcher() &&
         (args.opt("session") as? String)?.isNotBlank() == true
-      "setText" -> !ref.isNullOrEmpty() && args.length() == 3 && args.opt("text") is String && args.opt("clear") == true
+      "setText" -> args.opt("text") is String && (
+        !ref.isNullOrEmpty() && args.length() == 3 && args.opt("clear") == true ||
+        !args.has("ref") && args.length() == 2 && args.opt("clear") == false &&
+          args.getString("text").toByteArray(Charsets.UTF_8).size in 1..8192)
       else -> false
     }
   }
@@ -251,8 +255,8 @@ internal class NativeControlDispatcher(
     val gateLock = Any()
     val gateConsumed = AtomicBoolean(false)
     val gateGranted = AtomicBoolean(false)
-    val gate = { synchronized(gateLock) {
-      val allowed = if (!gateConsumed.compareAndSet(false, true) || cancellation.isCancelled() || System.nanoTime() >= deadline) false else {
+    fun validate(beforeWrite: Boolean): Boolean {
+        if (cancellation.isCancelled() || System.nanoTime() >= deadline) return false
         val latestFacts = core.fastExchange(envelope("publishFacts").put("facts", facts.capture()))
         val check = if (latestFacts.optBoolean("ok")) core.fastExchange(envelope("validateDispatch", callId))
           else JSONObject().put("valid", false).put("settleHint", error("facts-current-unavailable", "no"))
@@ -267,16 +271,22 @@ internal class NativeControlDispatcher(
         // and deadline immediately before returning the one-shot platform permit.
         val valid = check.optBoolean("valid") && check.optString("dispatch") == "permitted" &&
           matchesBinding && !cancellation.isCancelled() && System.nanoTime() < deadline
-        if (!valid) denied = check.optJSONObject("settleHint") ?: if (!matchesBinding) error("stale-target", "no") else null
-        valid
-      }
+        // A later caret refusal cannot turn a dispatched edit into executed=no.
+        if (!valid && beforeWrite) denied = check.optJSONObject("settleHint") ?: if (!matchesBinding) error("stale-target", "no") else null
+        return valid
+    }
+    val gate = { synchronized(gateLock) {
+      val allowed = gateConsumed.compareAndSet(false, true) && validate(beforeWrite = true)
       if (allowed) gateGranted.set(true)
       allowed
     } }
+    val edit = if (target?.operation == "setText" && !nativeArgs.has("ref") && nativeArgs.opt("clear") == false)
+      FocusedEditPermit(gate) { synchronized(gateLock) { gateGranted.get() && validate(beforeWrite = false) } }
+    else null
     val platformPlan = if (committedPlan.optString("backend") == "browserHost")
       JSONObject(committedPlan.toString()).put("hostDeadlineNanos", deadline) else committedPlan
     val receipt = try {
-      platform.execute(callId, platformPlan, nativeArgs, { refresh().optBoolean("ok") }, gate)
+      platform.execute(callId, platformPlan, nativeArgs, { refresh().optBoolean("ok") }, edit ?: gate)
         .get((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
     } catch (_: TimeoutException) {
       exchange("cancel", callId)
@@ -292,6 +302,7 @@ internal class NativeControlDispatcher(
     }
     // Permanently close this adapter's gate before attempting a different adapter. Only a
     // returned definite no may switch, and Rust independently checks current A11y facts.
+    edit?.close()
     synchronized(gateLock) { gateConsumed.set(true) }
     if (expectedRevision == null && !gateGranted.get() && receipt.optString("executed") == "no" && !cancellation.isCancelled() &&
       System.nanoTime() < deadline && committedPlan.optString("backend") == "a11y" &&

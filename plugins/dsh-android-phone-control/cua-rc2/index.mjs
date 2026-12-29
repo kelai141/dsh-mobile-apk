@@ -200,6 +200,7 @@ export function installVirtualProvider(ctx, screenId, bridge, traceTimings = fal
         ? 'Call listWindows, then getState on that window. '
         : 'Call getWindows(), then getWindow(windowId) and getAccessibilityTree() on the selected window. ') +
       'Use a fresh element for each invoke or setValue. ' +
+      (lifecycle ? 'When Android typeText and paste are supported, focus an accessible non-password editor first. Both insert plain text at the current selection, including literal line breaks, without accessing the clipboard. HTML is unsupported. Never repeat an uncertain edit. ' : '') +
       (mode === 'raw'
         ? 'When screenRecording is true, call screenshot with appHandle and windowId.'
         : 'When screenRecording is true, call getScreenshot() on that window.') +

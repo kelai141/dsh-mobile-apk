@@ -405,6 +405,37 @@ internal class NativeShizukuFacts(
       measured.alias == alias && measured.bits and 1 != 0
     }
 
+  /** Optional v6 insertion support is pinned to the same measured screen as the node capability. */
+  fun permitsInsertion(displayId: Int, alias: String, allocation: Long?, ticket: LinkToken? = null): Boolean =
+    synchronized(lock) {
+      val now = clock()
+      if (!shellReady(now) || ticket != null &&
+        (ticket.generation != currentGeneration || ticket.epoch != epoch)) return@synchronized false
+      val bits = if (displayId == 0 && alias == "real") {
+        managedReal?.takeIf { fresh(it.atMs, now) }?.value
+      } else if (displayId > 0 && alias == "virtual-1" && allocation != null) {
+        measuredDisplays(now)[displayId]?.takeIf { it.alias == alias && it.allocationId == allocation }?.bits
+      } else null
+      bits != null && bits and (2 or 4 or 64) == (2 or 4 or 64)
+    }
+
+  fun insertionTargets(observed: JSONObject): JSONObject {
+    val screens = observed.optJSONObject("screens") ?: return JSONObject()
+    // NativePlatformFacts already removed out-of-scope, unregistered and
+    // disabled displays here. Geometry alone always includes display 0.
+    val operations = observed.optJSONObject("shizuku")?.optJSONObject("displayOperations") ?: return JSONObject()
+    val targets = JSONObject()
+    for (alias in listOf("real", "virtual-1")) {
+      val row = screens.optJSONObject(alias) ?: continue
+      val id = row.optInt("displayId", -1)
+      val local = operations.optJSONArray(id.toString()) ?: continue
+      val ops = (0 until local.length()).map { local.optString(it) }
+      if (!ops.containsAll(listOf("snapshot", "nodeText", "setText"))) continue
+      if (permitsInsertion(id, alias, row.optString("allocationId").toLongOrNull())) targets.put(alias, id)
+    }
+    return targets
+  }
+
   /**
    * 服务端回执的取票核对：同一条连接、票据仍有效、远端仍是真实 uid2000。
    * 回执只能在其派发所属连接上被接受，不能跨代写入。

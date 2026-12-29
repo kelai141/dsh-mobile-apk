@@ -26,6 +26,43 @@ function shizukuChannel(displayId, ops) {
   }
 }
 
+test('shell focus input requires the exact transaction, display, reader and an unambiguous current receipt', async t => {
+  const ops = ['snapshot', 'nodeText', 'setText']
+  const actions = []
+  const facts = {
+    ok:true, protocolVersion:1, code:'capabilities', scope:'virtual-only', epoch:'1', revision:'2',
+    screens:[{screenId:'virtual-1',displayId:8,generation:'3',width:400,height:800,rotation:0}],
+    operations:ops, channels: { a11y:{enabled:'no',online:'no'},shizuku:shizukuChannel(8,ops) },
+  }
+  let outcome
+  const call = connect(t, {
+    async nativeControlCapabilities() { return structuredClone(facts) },
+    async nativeControlExecute(op, screenId, args, _session, _signal, expected) {
+      actions.push([op,screenId,args,expected.reader])
+      return {screenId,...outcome}
+    },
+  })
+  assert.equal((await call('getCapabilities')).result.android.typeText,false)
+  facts.cuaShellInsertion = { real:0, 'virtual-1':9 }
+  assert.equal((await call('getCapabilities')).result.android.paste,false)
+  facts.cuaShellInsertion['virtual-1'] = 8
+  assert.equal((await call('getCapabilities')).result.android.paste,true)
+  const {appHandle} = (await call('getApp',{selector:'virtual-1'})).result
+  const params = {appHandle,text:'独立输入'}
+  outcome = {executed:'no',ok:false,code:'focused-editor-changed'}
+  assert.equal((await call('typeText',params)).error.code,'ANDROID_FOCUS_UNAVAILABLE')
+  outcome = {executed:'yes',ok:true,replayed:true,code:'focused-set-text-confirmed'}
+  assert.equal((await call('typeText',params)).error.code,'OUTCOME_UNKNOWN')
+  outcome = {executed:'yes',ok:true,code:'focused-set-text-accepted'}
+  assert.equal((await call('typeText',params)).error.code,'OUTCOME_UNKNOWN')
+  outcome = {executed:'yes',ok:true,code:'focused-set-text-confirmed'}
+  assert.equal((await call('paste',params)).result.dispatched,true)
+  assert.deepEqual(actions, Array(4).fill(['setText','virtual-1',{text:params.text,clear:false},'shizuku']))
+  facts.cuaShellInsertion = {}
+  assert.ok((await call('typeText',params)).error)
+  assert.equal(actions.length,4)
+})
+
 test('unknown A11y never silently falls back to Shizuku for A11yPreferred screenshot, motion or global', async t => {
   const virtualOps = ['snapshot', 'screenshot', 'swipe', 'click', 'longClick', 'scroll', 'vdLaunchApp', 'keyEvent']
   const dispatched = []

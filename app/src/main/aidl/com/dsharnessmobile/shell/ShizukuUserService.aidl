@@ -14,6 +14,7 @@
 package com.dsharnessmobile.shell;
 
 import android.os.Bundle;
+import com.dsharnessmobile.shell.ICuaEditGate;
 
 interface ShizukuUserService {
     /** Shizuku-reserved transaction: service removal must terminate the remote app_process. */
@@ -155,5 +156,7 @@ interface ShizukuUserService {
     /** Optional v6 metadata for the explicitly permitted real display only.
      * Older services do not provide this evidence and must not be treated as readers. */
     int cuaRealCapabilities(long deadlineMs) = 25;
+    /** Optional v6, advertised by bit 64 on a rooted display. Never append to an unfocused node. */
+    Bundle cuaInsertText(int displayId, String text, long deadlineMs, ICuaEditGate gate) = 26;
 }
 

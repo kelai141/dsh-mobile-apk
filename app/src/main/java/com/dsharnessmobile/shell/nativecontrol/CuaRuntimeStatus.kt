@@ -95,11 +95,12 @@ internal fun managedReaderOperations(measured: List<String>): List<String> {
   }
 }
 
-/** 16 is display-targeted input, 32 is launcher availability. Never infer node actions from these. */
+/** 64 advertises the optional insertion transaction, not a current focus or a legacy text probe. */
 internal fun cuaPassiveDisplayBits(raw: Int): Int {
   if (raw < 0) return 0
   val allowed = raw and (2 or 4 or 8 or 16 or 32)
-  return if (allowed and 2 == 0) allowed and 4.inv() else allowed
+  if (allowed and 2 == 0) return allowed and 4.inv()
+  return if (allowed and 4 != 0) allowed or (raw and 64) else allowed
 }
 
 /** One metadata observation after losing an already verified real window. The

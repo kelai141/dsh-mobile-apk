@@ -730,7 +730,7 @@ sequenceDiagram
 | 1. 一批桥断言同时读成 `undefined` / `false`（`verify-webview-015` 的 `:21-23` 与 `:60-76` 整批连红） | B03 | 九成是连错 target 不是回归。查 `adb shell "cat /proc/net/unix | grep webview_devtools"`、`adb forward --list`、`curl -s http://127.0.0.1:29225/json/list`；主页面 target 的 `url` 应是引擎 Web UI，隔离浏览器页是 `https://example.com/` 之类。grep `webview_devtools_remote_`。 |
 | 2. `verify-state-sync` 的重启类用例（ST-02 / ST-10 / ST-11）恒报「未收敛」，其余全绿 | B03 | 先看命令行是不是带了 `--ws`（`:244` 短路重解析，force-stop 后旧 ws 必然连不上，却被渲染成业务未收敛）。 |
 | 3. 断言返回 `null`，或 status JSON 里 `available:false` + `reason:"main-thread-timeout"` | B03 | 是壳侧主线程 2s 预算超时（`BrowserHost.kt#viewportOp@5c48ac92-1673`），未开始的主线程任务会取消。已开始的同步任务仍可能执行完毕，按请求日志和实际页面核对后再判。 |
-| 4. vdisplay 套件第一步就红 | B03 | 读 `vdisplayStatus()` 的 `code`：`shizuku-not-running` / `shizuku-not-ready`（`ShizukuProbe.kt:77`、`app/src/main/java/com/dsharnessmobile/shell/ShizukuTransport.kt:114#expect=val%20valid%20%3D%20runCatching%20%7B%20binder.pingBinder()%20%7D.getOrDefault(false)`、`VdisplayController.kt:462#expect=val%20bound%20%3D%20ShizukuTransport.ensureBound(appContext)`）是前置不满足，不是回归；`adb shell dumpsys accessibility | grep -A2 "Bound services"` 与 Shizuku App 状态一起确认。 |
+| 4. vdisplay 套件第一步就红 | B03 | 读 `vdisplayStatus()` 的 `code`：`shizuku-not-running` / `shizuku-not-ready`（`ShizukuProbe.kt:77`、`app/src/main/java/com/dsharnessmobile/shell/ShizukuTransport.kt:115#expect=val%20valid%20%3D%20runCatching%20%7B%20binder.pingBinder()%20%7D.getOrDefault(false)`、`VdisplayController.kt:462#expect=val%20bound%20%3D%20ShizukuTransport.ensureBound(appContext)`）是前置不满足，不是回归；`adb shell dumpsys accessibility | grep -A2 "Bound services"` 与 Shizuku App 状态一起确认。 |
 | 5. `verify-state-sync` 首跑部分红、复跑全绿 | B03 | 先清 uid-mode appop 残留（`adb shell appops set --uid <op> default` + `appops reset --uid com.dsharnessmobile.shell`）并重设 a11y 服务（坑 46，`docs/AGENTS/gotchas.md:105#expect=%E5%90%8C%E7%90%86%20Windows%20%E7%9A%84%20%60tar%60%20%E6%98%AF%20GNU%20%E7%89%88%EF%BC%8C%2A%2A%E8%AF%BB%E4%B8%8D%E4%BA%86%20APK%EF%BC%88zip%EF%BC%89%2A%2A%EF%BC%8C%E6%8A%A5%20%60does%20not%20look%20like%20a%20tar%20archive%60%20%E5%90%8E`）；两条都在 `docs/AGENTS/emulator-test-protocol.md:57-58` 有原文。 |
 
 ## 6. 分块详解（职责 / 运行顺序 / 嵌套 / 耦合 / 流程图）
@@ -951,6 +951,7 @@ app/src/main/java/com/dsharnessmobile/shell/RepairLoopGuard.kt
   - 无障碍事实：`NativePlatformFacts.capture` 读取 enabled/online、每屏支持 op 与屏幕注册表；Rust 只按这些已测事实选通道。
 - **运行顺序**：计划携带 `screenId/displayId/width/height/epoch/generation`。快照经 `NativeAccessibilityPlatform.snapshot` 生成原始树，由 Rust 编码；动作先校验节点路径再执行；滑动接受任意两个不同端点，A11y 优先，`pointGesturesSupported` 为假时由 Rust 改选 Shizuku 固定 argv；截屏与区域读取返回原始帧，由 Rust 编码、裁剪与限频。结果只回 `executed=yes/no/unknown` 与稳定 code。
 - **嵌套与线程**：系统回调在主线程；快照与动作在适配器限定预算内等待平台回调。主线程不做磁盘、Binder 或长等待。没有轮询工作线程、HTTP 心跳或旧 handle 分支；无连接即失败关闭，不能靠心跳新鲜度冒充在线。
+- **托管 CUA 焦点输入**。在获准屏幕上，`typeText` 和 `paste` 经 `setText` 无 ref、`clear=false` 形态进入原生计划。无障碍和具备可选事务 26 的 Shizuku 共用 `AndroidFocusedEditor` 与 `FocusedTextEdit`，复核同屏窗口、焦点、正文和选区，回读文本与光标。原生许可仅能各执行一次文本写入与必要的光标恢复。不会读写剪贴板或自动重放。
 - **输入与手势**：`android_ui_input` 的 `text` 与键盘注入是二选一的两条路：节点目标走无障碍 `ACTION_SET_TEXT`；真实屏聚焦编辑器可由 Rust 改选 Shizuku `ACTION_SET_TEXT`，写入前复查焦点与原值，写入后回读。`keyEvent` 走 Shizuku 固定键码，只接受 `enter/tab/escape/backspace/delete/space/up/down/left/right/back`，模型不能传任意 keycode。虚拟屏的 `global` 只允许 `back`，经 Shizuku 下发；无障碍全局 API 不作用于虚拟屏（`NativeShizukuExecution` 只把 `global` 计划交给 Shizuku 适配，`NativeAccessibilityPlatform.globalActionsSupported` 对虚拟屏返回假）。三者都不注入剪贴板、不改默认输入法。
 - **已知缺口**：`swipe`、`keyEvent`、虚拟屏 `global back` 与 `prepareEnvironment` 只有 JVM/Rust 单测，尚未有真实设备回执；不得写成已验收。
 - **关键坐标**：
@@ -1807,7 +1808,7 @@ flowchart TD
   1. **一批桥断言同时读成 `undefined` / `false`**（`verify-webview-015` 的 `:21-23` 与 `:60-76` 整批连红）→ 九成是连错 target 不是回归。查 `adb shell "cat /proc/net/unix | grep webview_devtools"`、`adb forward --list`、`curl -s http://127.0.0.1:29225/json/list`；主页面 target 的 `url` 应是引擎 Web UI，隔离浏览器页是 `https://example.com/` 之类。grep `webview_devtools_remote_`。
   2. **`verify-state-sync` 的重启类用例（ST-02 / ST-10 / ST-11）恒报「未收敛」，其余全绿** → 先看命令行是不是带了 `--ws`（`:244` 短路重解析，force-stop 后旧 ws 必然连不上，却被渲染成业务未收敛）。
   3. **断言返回 `null`，或 status JSON 里 `available:false` + `reason:"main-thread-timeout"`** → 是壳侧主线程 2s 预算超时（`BrowserHost.kt#viewportOp@5c48ac92-1673`），未开始的主线程任务会取消。已开始的同步任务仍可能执行完毕，按请求日志和实际页面核对后再判。
-  4. **vdisplay 套件第一步就红** → 读 `vdisplayStatus()` 的 `code`：`shizuku-not-running` / `shizuku-not-ready`（`ShizukuProbe.kt:77`、`app/src/main/java/com/dsharnessmobile/shell/ShizukuTransport.kt:114#expect=val%20valid%20%3D%20runCatching%20%7B%20binder.pingBinder()%20%7D.getOrDefault(false)`、`VdisplayController.kt:462#expect=val%20bound%20%3D%20ShizukuTransport.ensureBound(appContext)`）是前置不满足，不是回归；`adb shell dumpsys accessibility | grep -A2 "Bound services"` 与 Shizuku App 状态一起确认。
+  4. **vdisplay 套件第一步就红** → 读 `vdisplayStatus()` 的 `code`：`shizuku-not-running` / `shizuku-not-ready`（`ShizukuProbe.kt:77`、`app/src/main/java/com/dsharnessmobile/shell/ShizukuTransport.kt:115#expect=val%20valid%20%3D%20runCatching%20%7B%20binder.pingBinder()%20%7D.getOrDefault(false)`、`VdisplayController.kt:462#expect=val%20bound%20%3D%20ShizukuTransport.ensureBound(appContext)`）是前置不满足，不是回归；`adb shell dumpsys accessibility | grep -A2 "Bound services"` 与 Shizuku App 状态一起确认。
   5. **`verify-state-sync` 首跑部分红、复跑全绿** → 先清 uid-mode appop 残留（`adb shell appops set --uid <op> default` + `appops reset --uid com.dsharnessmobile.shell`）并重设 a11y 服务（坑 46，`docs/AGENTS/gotchas.md:105#expect=%E5%90%8C%E7%90%86%20Windows%20%E7%9A%84%20%60tar%60%20%E6%98%AF%20GNU%20%E7%89%88%EF%BC%8C%2A%2A%E8%AF%BB%E4%B8%8D%E4%BA%86%20APK%EF%BC%88zip%EF%BC%89%2A%2A%EF%BC%8C%E6%8A%A5%20%60does%20not%20look%20like%20a%20tar%20archive%60%20%E5%90%8E`）；两条都在 `docs/AGENTS/emulator-test-protocol.md:57-58` 有原文。
 - **可疑点**：
   1. 已证实：`scripts/verify-vdisplay-float.mjs:75-83#expect=const%20bad%20%3D%20await%20callBridge(%27window.androidBridge.setVdisplayScale(0.123)%27)` 的「非法档位必须被拒」是**永久假通过 + 顺手改设备状态**。链路：`setVdisplayScale(0.123)` → `VdisplayPrefs.setScale` 用 `coerceIn(0.4, 1.0)` 把值钳成 0.4 存盘（`VdisplayController.kt:1491#expect=.edit().putFloat(KEY_SCALE,%20value.coerceIn(0.4,%201.0).toFloat()).apply()`）→ 返回的 `VdisplayPrefs.scale()` 是**数值 0.4**（`MainActivity.kt:2082#expect=onSetVdisplayScale%20%3D%20%7B%20value%20-%3E%20VdisplayPrefs.setScale(this,%20value)%3B%20VdisplayPrefs.scale(this)%20%7D,`），既不是 `true` 也不是 `{ok:true}` → 脚本走 `else` 分支打印 `PASS 非法档位被拒 → rejected`。而第 3 步之后**没有任何还原**（对比第 1、2 步都有还原），设备档位就停在 0.4（默认 0.75），后续所有 vdisplay 用例的几何随之变化。影响：断言假绿 + 跨轮设备状态漂移。
@@ -1987,6 +1988,9 @@ app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlSocketSer
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlFrames.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeScreenshotTrace.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeJsonSyntax.kt
+app/src/main/aidl/com/dsharnessmobile/shell/ICuaEditGate.aidl
+app/src/main/java/com/dsharnessmobile/shell/nativecontrol/AndroidFocusedEditor.kt
+app/src/main/java/com/dsharnessmobile/shell/nativecontrol/FocusedTextEdit.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeControlDispatcher.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeA11yExecution.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeAccessibilityPlatform.kt
@@ -1996,6 +2000,7 @@ app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeShizukuFacts.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeShizukuExecution.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeRawTreeJson.kt
 app/src/main/java/com/dsharnessmobile/shell/nativecontrol/NativeImageResult.kt
+app/src/test/java/com/dsharnessmobile/shell/nativecontrol/FocusedTextEditTest.kt
 app/src/test/java/com/dsharnessmobile/shell/nativecontrol/NativeControlDispatcherTest.kt
 app/src/test/java/com/dsharnessmobile/shell/nativecontrol/NativeControlFramesTest.kt
 app/src/test/java/com/dsharnessmobile/shell/nativecontrol/NativeImageDeliveryTest.kt
