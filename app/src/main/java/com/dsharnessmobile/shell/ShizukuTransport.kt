@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.dsharnessmobile.shell.nativecontrol.LinkToken
+import com.dsharnessmobile.shell.nativecontrol.FocusedEditPermit
 import com.dsharnessmobile.shell.nativecontrol.NativeShizukuFacts
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
@@ -2139,6 +2140,11 @@ object ShizukuTransport {
     if (displayId < 0) return result("shizuku-editor-display-unsupported")
     if (displayId != 0 && VdisplayController.displayIdForAlias(alias) != displayId)
       return result("shizuku-editor-target-unregistered")
+    if (authorize is FocusedEditPermit) {
+      if (clear || text.isEmpty()) return result("invalid-text")
+      return managedInsertText(displayId, alias, text, deadlineMs, authorize)
+    }
+    if (BuildConfig.PHONE_CONTROL_CUA) return result("authorize-denied")
     val (remote, token) = nativeInputConnection() ?: return result("shizuku-editor-unavailable")
     if (!NativeShizukuFacts.shared.permitsFocusedText(token, displayId, alias))
       return result("shizuku-editor-unavailable")
@@ -2170,6 +2176,46 @@ object ShizukuTransport {
     } catch (_: Exception) {
       result("shizuku-text-unconfirmed", "unknown")
     }
+  }
+
+  /** The optional v6 transaction never falls back to the older append/unique-editor route. */
+  private fun managedInsertText(displayId: Int, alias: String, text: String, deadlineMs: Long,
+    permit: FocusedEditPermit): JSONObject {
+    fun result(code: String, executed: String = "no") =
+      JSONObject().put("ok", executed == "yes").put("code", code).put("executed", executed)
+    val (remote, token) = nativeInputConnection() ?: return result("focused-editor-unavailable")
+    val allocation = if (displayId == 0) null else (VdisplayController.nativeDisplayAllocations()
+      .singleOrNull { it.alias == alias && it.display.displayId == displayId }?.allocationId
+      ?: return result("stale-target"))
+    fun current(): Boolean = SystemClock.elapsedRealtime() < deadlineMs &&
+      isNativeInputConnection(remote, token) &&
+      NativeShizukuFacts.shared.permitsInsertion(displayId, alias, allocation, token) &&
+      (allocation == null || VdisplayController.isNativeDisplayAllocationCurrent(alias, displayId, allocation))
+    if (!current() || !runCatching { Shizuku.pingBinder() &&
+        Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && remote.uid() == 2000 }.getOrDefault(false))
+      return result("focused-editor-unavailable")
+    val callback = object : ICuaEditGate.Stub() {
+      private fun check(action: () -> Boolean): Boolean {
+        if (android.os.Binder.getCallingUid() != 2000) return false
+        val identity = android.os.Binder.clearCallingIdentity()
+        return try { current() && action() && current() }
+        finally { android.os.Binder.restoreCallingIdentity(identity) }
+      }
+      override fun authorizeText() = check(permit)
+      override fun authorizeCaret() = check(permit::caret)
+    }
+    return try {
+      val reply = remote.cuaInsertText(displayId, text, deadlineMs, callback)
+      val code = reply.getString("code")
+      when {
+        reply.getString("executed") == "no" -> result(code ?: "focused-editor-unavailable")
+        current() && reply.getBoolean("ok") && reply.getString("executed") == "yes" &&
+          code == "focused-set-text-confirmed" -> result(code, "yes")
+        else -> result("focused-set-text-unconfirmed", "unknown")
+      }
+    } catch (_: Exception) {
+      result("focused-set-text-unconfirmed", "unknown")
+    } finally { permit.close() }
   }
 
   /**

@@ -506,7 +506,7 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
       NativeShizukuCapture.probeManagedVirtual(displayId, alias, captureDeadline) -> 8
       else -> 0
     }
-    return window or capture or cuaMotionBits()
+    return window or capture or cuaMotionBits() or insertionBit(window)
   }
 
   override fun cuaRealCapabilities(deadlineMs: Long): Int {
@@ -516,7 +516,32 @@ class ShizukuUserServiceBridge() : ShizukuUserService.Stub() {
     if (now >= deadline) return 0
     val window = NativeShizukuTree.realWindowCapabilities(deadline)
     val capture = SystemClock.elapsedRealtime() < deadline && NativeShizukuCapture.available(0, "real", deadline)
-    return window or cuaMotionBits() or (if (capture) 8 else 0)
+    return window or cuaMotionBits() or (if (capture) 8 else 0) or insertionBit(window)
+  }
+
+  private fun insertionBit(window: Int) = if (window and 6 == 6) 64 else 0
+
+  override fun cuaInsertText(displayId: Int, text: String, deadlineMs: Long, gate: ICuaEditGate): Bundle {
+    fun active() = nativeInputCallerAllowed() && SystemClock.elapsedRealtime() < deadlineMs
+    fun result(code: String, executed: String) = Bundle().apply {
+      putBoolean("ok", executed == "yes")
+      putString("code", code)
+      putString("executed", executed)
+    }
+    if (displayId < 0 || !active() || deadlineMs - SystemClock.elapsedRealtime() > 5_000L ||
+      text.isEmpty() || text.toByteArray().size > 8192 || !ShellUiAutomation.supported())
+      return result("focused-editor-unavailable", "no")
+    var admitted = false
+    val edit = ShellUiAutomation.withConnection(deadlineMs) { ui ->
+      com.dsharnessmobile.shell.nativecontrol.AndroidFocusedEditor.insert(displayId, text, {
+        if (android.os.Build.VERSION.SDK_INT >= 34) ui.clearCache()
+        if (active()) ui.windowsOnAllDisplays[displayId].orEmpty() else emptyList()
+      }, {
+        admitted = active() && gate.authorizeText() && active()
+        admitted
+      }, { active() && gate.authorizeCaret() && active() })
+    } ?: return result("focused-editor-unavailable", if (admitted) "unknown" else "no")
+    return result(edit.code, edit.executed)
   }
 
   override fun nativeDisplayCapabilities(displayId: Int, alias: String): Int {

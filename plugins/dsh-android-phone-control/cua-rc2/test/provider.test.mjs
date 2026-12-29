@@ -136,6 +136,51 @@ function managedApp(t, answer) {
   return fixture
 }
 
+test('managed text inserts on the selected screen without a tree, clipboard or implicit second edit', async t => {
+  const { api, state, capabilities } = managedApp(t)
+  state.scope = 'all'
+  state.realOps = ['snapshot', 'click']
+  const caps = (await capabilities()).android
+  assert.equal(caps.typeText, true)
+  assert.equal(caps.paste, true)
+  assert.equal(caps.clipboardAccess, 'none')
+  assert.equal(caps.pasteFormat, 'text')
+  const virtual = await api.getApp('virtual-1')
+  const win = await virtual.getWindow((await virtual.getWindows())[0].windowId)
+  await win.typeText('中文\n第一行')
+  await win.paste('第二行', {format:'text'})
+  await assert.rejects(win.paste('<b>no</b>', {format:'html'}), /ANDROID_INVALID_TEXT/)
+  await assert.rejects(win.typeText('字'.repeat(3000)), /ANDROID_INVALID_TEXT/)
+  assert.deepEqual(state.ops.map(op => [op.operation,op.screenId,op.cuaReader,op.args]),[
+    ['setText','virtual-1','a11y',{text:'中文\n第一行',clear:false}],
+    ['setText','virtual-1','a11y',{text:'第二行',clear:false}],
+  ])
+  const real = await api.getApp('real')
+  assert.equal((await capabilities()).android.typeText,false)
+  await assert.rejects(real.typeText('no'), /ANDROID_FOCUS_UNAVAILABLE/)
+  await assert.rejects(win.typeText('no'), /STALE_TARGET|HANDSHAKE_REQUIRED|APP_ACCESS_DENIED/)
+  assert.equal(state.ops.length,2)
+})
+
+test('a managed focus edit is one setText mutation under live session and scope checks', async t => {
+  const {api,state,capabilities} = managedApp(t)
+  state.mode = 'read-only'
+  await capabilities()
+  const denied = await api.getApp('real')
+  await assert.rejects(denied.paste('no'), /ANDROID_ACTION_APPROVAL_DENIED/)
+  assert.equal(state.ops.length,0)
+  state.mode = 'workspace-write'
+  await capabilities()
+  const real = await api.getApp('real')
+  state.ambiguous = true
+  await assert.rejects(real.typeText('只执行一次'), /OUTCOME_UNKNOWN/)
+  assert.equal(state.ops.length,1)
+  assert.equal(state.ops[0].screenId, 'real')
+  state.changeScopeAt = state.reads + 2
+  await assert.rejects(real.typeText('never sent'), /STALE_TARGET/)
+  assert.equal(state.ops.length,1)
+})
+
 test('managed real-only permits exact display 0 actions with official consent, never virtual preparation', async t => {
   const {api,state,capabilities} = managedApp(t)
   state.withoutVirtual = true

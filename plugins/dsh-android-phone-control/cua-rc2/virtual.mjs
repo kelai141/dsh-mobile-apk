@@ -12,7 +12,7 @@ export const startup = {
 }
 export const managedStartup = {
   ...startup, keyboard: ['app','window'],
-  methods: [...startup.methods, 'launchApp', 'pressKey', 'click', 'scroll', 'drag'],
+  methods: [...startup.methods, 'launchApp', 'pressKey', 'typeText', 'paste', 'click', 'scroll', 'drag'],
 }
 const packageSelector = /^(?:(real|virtual-1):)?([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)$/
 const snapshotHelp = '界面快照不可用。请使用截图点击或其他方式。请先核实目标屏截图能力，不要重复执行操作。 / UI snapshot unavailable. Check screenshot support, then use screenshot-based clicks or another method. Do not replay actions.'
@@ -181,6 +181,10 @@ function target(facts, screenId, onAllocation) {
     treeRead, capture, launch, motion, keys,
     invoke: accessibility ? measured(a11y, 'click') : shellNode && measured(shell, 'click'),
     setValue: accessibility ? measured(a11y, 'setText') : shellNode && measured(shell, 'setText'),
+    // The optional shell transaction is separate from node editing and never
+    // guaranteed by the display-wide operation union. Focus is checked live.
+    focusedText: accessibility ? measured(a11y, 'setText') : shellNode && a11yNoFor('setText') &&
+      measured(shell, 'setText') && facts.cuaShellInsertion?.[screenId] === displayId,
     recording: !!capture }
 }
 
@@ -384,7 +388,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
             request.scope === 'all' && error.message === 'ANDROID_VIRTUAL_SCREEN_MISSING')) {
         const { screenId, scope } = request
         return {permissions:{accessibility:false, screenRecording:false},sessionLocked:null,
-          android:{screenId,scope,screens:managedScreens(scope),reader:null,treeRead:false,nodeClick:false,nodeText:false,screenRecording:false,
+          android:{screenId,scope,screens:managedScreens(scope),reader:null,treeRead:false,nodeClick:false,nodeText:false,typeText:false,paste:false,screenRecording:false,
             sessionMode:permission.mode,actionApprovalRequired:permission.mode==='read-only',
             reason:error.message,
             guidance:screenId === 'real'
@@ -407,6 +411,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
         ...(permission ? {android:{screenId, scope, screens:managedScreens(scope), reader:current.reader, treeRead:current.treeRead, nodeClick:current.invoke,
           ...(current.treeRead ? {} : {snapshotGuidance:snapshotHelp}), coordinateInput:!!current.motion,
           launchApp:!!current.launch, navigationKeys:current.keys ? screenId === 'real' ? ['home','back','recents'] : ['back'] : [],
+          typeText:current.focusedText, paste:current.focusedText, ...(current.focusedText ? {pasteFormat:'text', clipboardAccess:'none'} : {}),
           nodeText:current.setValue, screenRecording:current.recording, ...(current.recording ? {} : {screenshotGuidance:captureHelp(screenId, current.reader)}), sessionMode:permission.mode,
           actionApprovalRequired:permission.mode === 'read-only'}} : {}) }
     }
@@ -437,7 +442,7 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       isOnScreen: true, bounds: { x: 0, y: 0, width: current.width, height: current.height } }]
     if (method === 'listWindows') return windows
     requireFact(params.windowId === handle ||
-      params.windowId === undefined && (method === 'pressKey' || method === 'launchApp'), 'STALE_TARGET')
+      params.windowId === undefined && ['pressKey','launchApp','typeText','paste'].includes(method), 'STALE_TARGET')
     const execute = async (op, args) => {
       signal.throwIfAborted()
       requireFact(owner().session === session, 'SESSION_CHANGED')
@@ -460,6 +465,19 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
         requireFact(expected.reader, 'ANDROID_UNSUPPORTED_INPUT')
       }
       const result = await bridge.nativeControlExecute(op, screenId, args, session, signal, expected)
+      if (op === 'setText' && !args.ref) {
+        if (result.replayed || result.executed === 'unknown' || result.code === 'operation-unknown')
+          throw new Refusal('OUTCOME_UNKNOWN')
+        if (result.executed === 'no') {
+          if (['focused-editor-unavailable','focused-editor-changed','focused-selection-unavailable'].includes(result.code))
+            throw new Refusal('ANDROID_FOCUS_UNAVAILABLE')
+          if (['stale-target','screen-not-ready','cua-unavailable','cua-target-mismatch','cua-reader-mismatch'].includes(result.code))
+            throw new Refusal('STALE_TARGET')
+          if (['session-permission-denied','session-permission-revoked','authorize-denied'].includes(result.code))
+            throw new Refusal('ANDROID_SESSION_PERMISSION_DENIED')
+          if (result.code === 'invalid-text') throw new Refusal('ANDROID_INVALID_TEXT')
+        }
+      }
       if (op === 'screenshot' && result.executed === 'yes' && !result.replayed && result.code === 'png-budget-exceeded') throw new Refusal('ANDROID_IMAGE_TOO_LARGE')
       if (permission && screenId === 'real' && op === 'snapshot' && result.screenId === 'real' &&
           result.ok === false && result.executed === 'no' && !result.replayed) {
@@ -508,6 +526,17 @@ function sessionDispatcher(defaultScreen, bridge, owner) {
       requireFact(owner().session === session && lease === JSON.stringify([screenId, after, permission?.identity]), 'STALE_TARGET')
       const frame = screenshot(result, current, screenId, handle, windows[0].bounds)
       return frame
+    }
+    if (permission && (method === 'typeText' || method === 'paste')) {
+      requireFact(current.focusedText, 'ANDROID_FOCUS_UNAVAILABLE')
+      requireFact(typeof params.text === 'string' && params.text.length > 0 && params.text.isWellFormed() &&
+        Buffer.byteLength(params.text) <= 8192 && (params.format === undefined || method === 'paste' && params.format === 'text'),
+        'ANDROID_INVALID_TEXT')
+      // One native edit for either method. Never read/write a system clipboard,
+      // reuse an old tree or send editor contents across the bridge.
+      snapshot = nodes = undefined
+      await execute('setText', {text:params.text, clear:false})
+      return {dispatched:true}
     }
     if (permission && ['launchApp', 'pressKey', 'click', 'drag', 'scroll'].includes(method)) {
       requireFact(!params.modifiers?.length && (!params.mouseButton || params.mouseButton === 'left') &&
@@ -646,6 +675,8 @@ export function channel(screenId, bridge, owner) {
         ANDROID_SCREENSHOT_REQUIRED: '请先截取当前屏幕再按像素点击。 / Take a fresh screenshot before using pixel coordinates.',
         ANDROID_PACKAGE_REQUIRED: '请先用屏幕和包名选择应用。 / Select getApp("real:com.example.app") or getApp("virtual-1:com.example.app") first.',
         ANDROID_UNSUPPORTED_INPUT: '目标屏不支持此按键或手势。 / This key or gesture is unsupported on the selected display.',
+        ANDROID_FOCUS_UNAVAILABLE: '请在已授权屏幕聚焦可由无障碍服务读取光标的普通文本框。未输入，不会切屏或使用剪贴板。 / Focus a non-password editor with a readable selection on the authorized screen. No input or clipboard access.',
+        ANDROID_INVALID_TEXT: '仅支持非空纯文本，编辑后内容最多 8192 字节。未读取或修改剪贴板。 / Non-empty plain text only, up to 8192 UTF-8 bytes after editing. Clipboard untouched.',
         STALE_TARGET: '目标或绑定已变化，请重新选屏，勿重放操作。 / The selected target or its binding changed. Refresh capabilities and select the same intended screen again; do not replay actions.',
         ANDROID_TREE_UNAVAILABLE: snapshotHelp + ' 未核实可读窗口，请检查目标屏和通道。 / No readable window was verified on the selected Android screen. Check the connector and the intended screen. Do not switch targets automatically.',
         ANDROID_READER_UNAVAILABLE: snapshotHelp + ' 读取通道未就绪，请核实连接状态。 / Neither connector has a verified tree reader on this Android screen. Check channel readiness and refresh state.',

@@ -420,6 +420,21 @@ internal class NativeAccessibilityPlatform(
     guardContent(target.displayId)?.let { return completedAction(ActionOutcome.no(it)) }
     if (text.toByteArray(Charsets.UTF_8).size > 8192) return completedAction(ActionOutcome.no("invalid-text"))
     val future = CompletableFuture<ActionOutcome>()
+    if (finalAuthorize is FocusedEditPermit) {
+      if (clear) return completedAction(ActionOutcome.no("invalid-clear"))
+      if (!main.post {
+        val result = AndroidFocusedEditor.insert(target.displayId, text, {
+          when {
+            Build.VERSION.SDK_INT >= 30 -> service.windowsOnAllDisplays.get(target.displayId).orEmpty()
+            target.displayId == 0 -> service.windows.orEmpty()
+            else -> emptyList()
+          }
+        }, finalAuthorize, finalAuthorize::caret)
+        future.complete(ActionOutcome(result.executed, result.code, result.executed != "no"))
+      }) future.complete(ActionOutcome.no("main-thread-unavailable"))
+      return future
+    }
+    if (BuildConfig.PHONE_CONTROL_CUA) return completedAction(ActionOutcome.no("authorize-denied"))
     if (!main.post {
       var dispatched = false
       var root: AccessibilityNodeInfo? = null
