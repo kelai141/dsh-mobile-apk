@@ -201,7 +201,6 @@
     "UpdateCheckerTest.kt:393": 1,
     "ApkUpdateAction.kt:261": 1,
     "UpdateCheckerTest.kt:364": 1,
-    "ApkUpdateAction.kt:578": 1,
     "UpdateCheckerTest.kt:426": 1,
     "OverlayPanel.kt:307": 1,
     "OverlayPanel.kt:85": 1,
@@ -458,9 +457,6 @@
     ],
     "ApkUpdateAction.kt:261": [
       ""
-    ],
-    "ApkUpdateAction.kt:578": [
-      "private fun runCheck(e: Int, deadline: UpdateCheckDeadline) {"
     ],
     "BootReceiver.kt:23": [
       "class BootReceiver : BroadcastReceiver() {"
