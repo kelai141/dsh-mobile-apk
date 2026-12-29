@@ -164,6 +164,18 @@ describe('Android plugin select positioning', () => {
     dispose()
     expect(menu.hasAttribute('data-dsh-plugin-select-menu')).toBe(false)
   })
+
+  it('uses physical edges instead of inset shorthand in the legacy anchor fallback for WebView 83', () => {
+    const fallback = PLUGIN_SETTINGS_CSS.split('@supports not (top: anchor(bottom))')[1] ?? ''
+    const rule = /body > \[role="menu"\]\[data-anchor-side\]\[data-dsh-plugin-select-menu\]\s*\{([^}]+)\}/.exec(fallback)
+    expect(rule).not.toBeNull()
+    const body = rule![1]
+    expect(body).not.toMatch(/\binset\s*:/)
+    expect(body).toContain('top: var(--dsh-select-top)')
+    expect(body).toContain('right: auto')
+    expect(body).toContain('bottom: var(--dsh-select-bottom)')
+    expect(body).toContain('left: var(--dsh-select-left)')
+  })
 })
 
 describe('Android plugin select material', () => {

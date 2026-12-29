@@ -83,7 +83,11 @@ ${WEB_SEARCH} > [class*="_detailSections"] {
 }
 @supports not (top: anchor(bottom)) {
   body > [role="menu"][data-anchor-side][data-dsh-plugin-select-menu] {
-    inset: var(--dsh-select-top) auto var(--dsh-select-bottom) var(--dsh-select-left);
+    /* WebView 83-86 drops the inset shorthand; use physical edges in the legacy fallback. */
+    top: var(--dsh-select-top);
+    right: auto;
+    bottom: var(--dsh-select-bottom);
+    left: var(--dsh-select-left);
     width: var(--dsh-select-width);
     min-width: 0;
     max-width: var(--dsh-select-width);

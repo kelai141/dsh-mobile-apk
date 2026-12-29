@@ -155,6 +155,10 @@ describe('居中卡片：几何交给 CSS，脚本不写内联定位', () => {
   it('backdrop 用 grid + place-items: center 居中，卡片不靠脚本定位', () => {
     const backdrop = ruleBody('[data-dsh-composer-sheet-backdrop]')
     expect(backdrop).toContain('position: fixed')
+    expect(backdrop).toContain('top: 0')
+    expect(backdrop).toContain('right: 0')
+    expect(backdrop).toContain('bottom: 0')
+    expect(backdrop).toContain('left: 0')
     expect(backdrop).toContain('inset: 0')
     expect(backdrop).toContain('display: grid')
     expect(backdrop).toContain('place-items: center')
