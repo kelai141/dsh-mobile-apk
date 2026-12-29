@@ -176,3 +176,57 @@ test('#1336 ① 两者都空时保留既有正文（不得清空）', () => {
   const { previous: after } = runFinalize(block, { item, previous, outputContent: [previous] })
   assert.equal(after.thinking, 'keep-me', 'summary 与 content 都空时必须保留既有正文')
 })
+
+function runTerminalOnlyFinalize(block, { item, initialThinking = '' }) {
+  const pushed = []
+  const reasoningBlocksById = new Map()
+  const outputSlots = new Map()
+  const slotBlock = { type: 'thinking', thinking: initialThinking }
+  const output = { content: [slotBlock] }
+  const stream = { push: e => pushed.push(e) }
+  const getOrCreateSlot = index => {
+    const slot = { type: 'thinking', contentIndex: 0, block: slotBlock }
+    outputSlots.set(index, slot)
+    return slot
+  }
+  const noop = () => {}
+  // eslint-disable-next-line no-new-func
+  const fn = new Function('response', 'reasoningBlocksById', 'output', 'stream', 'getOrCreateSlot',
+    'replayReasoningItem', 'outputSlots', 'backfillReasoningSignatures', block)
+  fn({ output: [item] }, reasoningBlocksById, output, stream, getOrCreateSlot, replayReasoningItem, outputSlots, noop)
+  return { pushed, block: slotBlock, reasoningBlocksById, outputSlots }
+}
+
+test('terminal-only Responses reasoning (no output_item.done) falls back to item.content when summary is empty', () => {
+  const { block } = finalizeHarness()
+  const body = 'step one: inspect terminal reasoning content'
+  const item = {
+    type: 'reasoning',
+    id: 'rs_term_content',
+    summary: [],
+    content: [{ type: 'reasoning_text', text: body }],
+    encrypted_content: 'CIPHER',
+  }
+  const { pushed, block: after } = runTerminalOnlyFinalize(block, { item })
+  assert.equal(after.thinking, body)
+  assert.deepEqual(JSON.parse(after.thinkingSignature).content, item.content)
+  const end = pushed.find(e => e.type === 'thinking_end')
+  assert.equal(end?.content, body)
+
+  // Summary still wins over content when both are present.
+  const both = runTerminalOnlyFinalize(block, {
+    item: {
+      type: 'reasoning',
+      id: 'rs_term_both',
+      summary: [{ type: 'summary_text', text: 'summarized' }],
+      content: [{ type: 'reasoning_text', text: 'raw content' }],
+    },
+  })
+  assert.equal(both.block.thinking, 'summarized')
+
+  // Encrypted-only terminal reasoning (content: null, no summary) keeps existing text (empty by default).
+  const encryptedOnly = runTerminalOnlyFinalize(block, {
+    item: { type: 'reasoning', id: 'rs_term_enc', content: null, encrypted_content: 'CIPHER' },
+  })
+  assert.equal(encryptedOnly.block.thinking, '')
+})

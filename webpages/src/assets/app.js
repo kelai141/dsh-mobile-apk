@@ -116,7 +116,7 @@ function routeMarkup() {
     '</select><p class="small muted" id="route-note"></p></details>';
 }
 
-function updateRoute() {
+function updateRoute(forceDigestRetry = false) {
   state.current = selectRoute(state.mode, state.current, state.results);
   for (const link of body.querySelectorAll('a[data-abi]')) {
     const asset = pickAsset(state.data.tag, link.dataset.abi, state.data.assets);
@@ -128,11 +128,26 @@ function updateRoute() {
     // The provider is still inspectable without adding domain-name buttons.
     status.title = state.current.label;
   }
+  const confirmed = state.results.some(hit => hit.id === state.current.id && !hit.unprobed && !hit.failed);
   const note = document.getElementById('route-note');
   if (note) {
-    const confirmed = state.results.some(hit => hit.id === state.current.id && !hit.unprobed && !hit.failed);
     note.textContent = !state.checked ? t('checking') : confirmed ? t('sourceNote') : t('uncertain');
   }
+  if (state.classification?.abi && state.digestState !== 'verified' && state.current.id !== verifiedRouteId && (confirmed || forceDigestRetry)) {
+    verifySeedDigest();
+  }
+}
+
+let verifySeq = 0;
+let verifiedRouteId = null;
+
+function selectAbi(classification) {
+  state.classification = classification;
+  state.digestState = undefined;
+  verifiedRouteId = null;
+  verifySeq += 1;
+  render();
+  if (verifiedRouteId !== state.current.id) verifySeedDigest();
 }
 
 /** 计算一段文本的 sha256（hex）。环境没有 subtle 时返回空串 => 状态落到「未验证」。 */
@@ -153,6 +168,9 @@ async function verifySeedDigest() {
   if (!data || !data.tag || !c || !c.abi) return;
   const asset = pickAsset(data.tag, c.abi, data.assets);
   if (!asset) return;
+  const seq = ++verifySeq;
+  const abi = c.abi;
+  verifiedRouteId = state.current.id;
   const consistency = seedConsistency(data, (tag, abi) => {
     const hit = pickAsset(tag, abi, data.assets);
     return hit ? hit.name : null;
@@ -168,14 +186,16 @@ async function verifySeedDigest() {
       manifestDigest = apkDigestFromManifest(text, asset.name);
     }
   } catch { /* 拉不到 => unverified */ }
+  if (seq !== verifySeq || state.classification?.abi !== abi) return;
+  const previousKey = digestStateKey(state.digestState);
   state.digestState = classifySeedDigest({
     manifestSha256: data.manifestSha256,
     computedManifestSha256: computed,
-    seedDigest: data.sha256 ? data.sha256[c.abi] : '',
+    seedDigest: data.sha256 ? data.sha256[abi] : '',
     manifestDigest,
     consistency,
   });
-  render();
+  if (digestStateKey(state.digestState) !== previousKey) render();
 }
 function render() {
   const { data, classification: c } = state;
@@ -217,22 +237,20 @@ function render() {
   if (!asset && c.confidence !== 'unsupported') {
     body.innerHTML += routeMarkup() + '<div class="architecture"><button id="switch-abi" type="button">' + t('changeAbi') + '</button></div>';
   }
-  document.getElementById('source-mode')?.addEventListener('change', event => { state.mode = event.target.value; updateRoute(); });
+  document.getElementById('source-mode')?.addEventListener('change', event => { state.mode = event.target.value; updateRoute(true); });
   document.getElementById('switch-abi')?.addEventListener('click', () => {
     // 兜底：即使有别的路径把按钮送进 DOM，也不允许从不支持态被拉回下载分支。
     if (c.confidence === 'unsupported') return;
     if (!c.abi) {
-      state.classification = { abi: 'arm64', confidence: 'likely', manual: true };
+      selectAbi({ abi: 'arm64', confidence: 'likely', manual: true });
     } else {
-      state.classification = { abi: SUPPORTED_ABIS.find(abi => abi !== c.abi), confidence: 'certain', manual: true };
+      selectAbi({ abi: SUPPORTED_ABIS.find(abi => abi !== c.abi), confidence: 'certain', manual: true });
     }
-    render();
   });
   // Selecting an architecture on desktop opens verification details on the same page.
   if (!c.abi) for (const link of body.querySelectorAll('a[data-abi]')) link.addEventListener('click', event => {
     event.preventDefault();
-    state.classification = { abi: link.dataset.abi, confidence: 'certain', manual: true };
-    render();
+    selectAbi({ abi: link.dataset.abi, confidence: 'certain', manual: true });
   });
   updateRoute();
 }
@@ -249,7 +267,7 @@ async function main() {
   }
   state.classification = classifyAbi(await deviceSignals());
   render();
-verifySeedDigest();
+  verifySeedDigest();
   if (!state.data?.tag) return;
   // Start in parallel; downloading never waits for probes. No persisted stale route.
   await Promise.all(MIRROR_TEMPLATES.map(async template => {

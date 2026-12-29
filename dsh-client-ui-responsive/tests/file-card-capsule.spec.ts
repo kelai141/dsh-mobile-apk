@@ -876,4 +876,26 @@ describe('紧凑文件行', () => {
     expect(FILE_CARD_CAPSULE_CSS).toMatch(/> button\s*\{[^}]*width: 44px;[^}]*height: 44px;/)
     expect(FILE_CARD_CAPSULE_CSS).toContain('[data-dsh-file-capsule-status]:empty { display: none; }')
   })
+
+  it('provides a WebView 83-104 grid fallback without :has() or :is() and cleans the host marker on detach', async () => {
+    const single = buildSingleCard('/work/a.md').closest('[data-changed-files]')!
+    const multi = buildMultiCard(['/work/b.md', '/work/c.md'])
+    capsule = new FileCardCapsule(() => makeBridge(() => '{"ok":true}'), COPY)
+    capsule.attach()
+    await flush()
+
+    expect(single.hasAttribute('data-dsh-file-capsule-host')).toBe(true)
+    const rows = [...multi.querySelectorAll('li')]
+    expect(rows.every(row => row.hasAttribute('data-dsh-file-capsule-host'))).toBe(true)
+
+    expect(FILE_CARD_CAPSULE_CSS).not.toContain(':is(')
+    const fallbackRule = /\[data-changed-files\]\[data-single\]\[data-dsh-file-capsule-host\],\s*\[data-changed-files\] li\[data-dsh-file-capsule-host\]\s*\{([^}]+)\}/.exec(FILE_CARD_CAPSULE_CSS)
+    expect(fallbackRule).not.toBeNull()
+    expect(fallbackRule![1]).toContain('display: grid')
+    expect(fallbackRule![1]).toContain('grid-template-columns: minmax(0, 1fr) auto')
+
+    capsule.detach()
+    expect(single.hasAttribute('data-dsh-file-capsule-host')).toBe(false)
+    expect(rows.every(row => !row.hasAttribute('data-dsh-file-capsule-host'))).toBe(true)
+  })
 })

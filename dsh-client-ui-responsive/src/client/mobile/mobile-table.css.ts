@@ -25,7 +25,9 @@ export const MOBILE_TABLE_CSS: string = `
     max-width: none;
   }
 
-  [data-dsh-frame] .md-table-wide :is(th, td) {
+  /* WebView 83-87 drops rules containing :is(). */
+  [data-dsh-frame] .md-table-wide th,
+  [data-dsh-frame] .md-table-wide td {
     /* 不缩字号。窄屏的 30vw 上限会把说明挤成逐字竖排，改用可阅读的列宽。 */
     min-width: 100px;
     width: auto;

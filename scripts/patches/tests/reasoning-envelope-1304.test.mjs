@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { planReasoning, REASONING_FILES, reasoningScope, scopeReasoningHistory, replayReasoningItem,
-  patchReasoningAdapter, patchReasoningUi, patchReasoningModels, patchReasoningCompletions,
+  patchReasoningAdapter, patchReasoningAnthropic, patchReasoningUi, patchReasoningModels, patchReasoningCompletions,
   reasonFirst, readClaudeSeal, readReasoningSignature,
   readCopilotSeal, copilotAssistantParts, copilotToolRuns } from '../data/reasoning-envelope-1304.mjs'
 import { versionedFixture } from './lib/fixture.mjs'
@@ -199,4 +199,104 @@ test('empty and nonempty summaries both remain visible, streaming and settled; t
   assert.doesNotMatch(ui, /if \(block.text.trim\(\) === ""\) break;/)
   const patched = patchReasoningAdapter(read(REASONING_FILES[0]))
   assert.match(patched, /onProviderStreamEvent: \(\) => watchdog\.pulse\(\)/)
+})
+
+function extractAnthropicConvertMessages(patched) {
+  const start = patched.indexOf('function convertMessages(')
+  assert.ok(start >= 0, 'convertMessages missing')
+  let depth = 0
+  let end = -1
+  for (let i = patched.indexOf('{', start); i < patched.length; i++) {
+    if (patched[i] === '{') depth++
+    else if (patched[i] === '}') {
+      depth--
+      if (depth === 0) { end = i + 1; break }
+    }
+  }
+  assert.ok(end > start, 'convertMessages unbalanced braces')
+  return new Function('readClaudeSeal', 'sanitizeSurrogates', 'isAnthropicEffort',
+    'toClaudeCodeName', 'convertImageBlock', 'convertToolResult', 'splitErrorToolResultImages',
+    'renderSystemMessageUpdate', patched.slice(start, end) + '\nreturn convertMessages')(
+    readClaudeSeal, s => s, () => false, n => n, x => x, x => x, () => undefined, () => '',
+  )
+}
+
+test('Anthropic replay preserves upstream unsigned-thinking guard and handles pre-stop thinking start blocks', () => {
+  const patched = patchReasoningAnthropic(read(REASONING_FILES[3]).replace(/\r\n/g, '\n'))
+  const convertMessages = extractAnthropicConvertMessages(patched)
+
+  // 1) max_tokens mid-thinking (stopReason="length", empty signature): must downgrade to plain text
+  //    when allowEmptySignature is false instead of replaying an invalid empty-signature thinking block.
+  const unsigned = {
+    role: 'assistant',
+    content: [{
+      type: 'thinking',
+      thinking: 'partial reasoning before max_tokens',
+      thinkingSignature: '',
+      dshSealed: JSON.stringify({ type: 'thinking', thinking: 'partial reasoning before max_tokens', signature: '' }),
+    }],
+  }
+  const strict = convertMessages([unsigned], false, undefined, false).messages
+  assert.deepEqual(strict, [{ role: 'assistant', content: [{ type: 'text', text: 'partial reasoning before max_tokens' }] }])
+
+  // Compatible endpoints that explicitly set allowEmptySignature=true keep the sealed block.
+  const relaxed = convertMessages([unsigned], false, undefined, true).messages
+  assert.deepEqual(relaxed, [{
+    role: 'assistant',
+    content: [{ type: 'thinking', thinking: 'partial reasoning before max_tokens', signature: '' }],
+  }])
+
+  // Empty thinking + empty signature is dropped even when allowEmptySignature=true (matching upstream).
+  const blankUnsigned = {
+    role: 'assistant',
+    content: [{
+      type: 'thinking',
+      thinking: '',
+      thinkingSignature: '',
+      dshSealed: JSON.stringify({ type: 'thinking', thinking: '', signature: '' }),
+    }],
+  }
+  assert.deepEqual(convertMessages([blankUnsigned], false, undefined, false).messages, [])
+  assert.deepEqual(convertMessages([blankUnsigned], false, undefined, true).messages, [])
+
+  // 2) Signed thinking (including display:"omitted") and redacted_thinking still replay verbatim.
+  const signed = {
+    role: 'assistant',
+    content: [
+      {
+        type: 'thinking',
+        thinking: '',
+        thinkingSignature: SIG,
+        dshSealed: JSON.stringify({ type: 'thinking', thinking: '', signature: SIG, display: 'omitted' }),
+      },
+      {
+        type: 'thinking',
+        thinking: '',
+        thinkingSignature: CIPHER,
+        redacted: true,
+        dshSealed: JSON.stringify({ type: 'redacted_thinking', data: CIPHER }),
+      },
+    ],
+  }
+  assert.deepEqual(convertMessages([signed], false, undefined, false).messages, [{
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: '', signature: SIG, display: 'omitted' },
+      { type: 'redacted_thinking', data: CIPHER },
+    ],
+  }])
+
+  // 3) content_block_start omits signature on SSE; dshSealed seeded at start must still normalize
+  //    thinking/signature strings so a pre-stop block does not throw in readClaudeSeal on replay.
+  const startIdx = patched.indexOf('else if (event.content_block.type === "thinking") {')
+  const stopIdx = patched.indexOf('else if (event.content_block.type === "redacted_thinking")', startIdx)
+  assert.ok(startIdx > 0 && stopIdx > startIdx)
+  const output = { content: [] }
+  const openBlocks = new Map()
+  const stream = { push() {} }
+  const event = { index: 0, content_block: { type: 'thinking', thinking: '' } }
+  new Function('event', 'output', 'openBlocks', 'stream',
+    patched.slice(startIdx + 'else '.length, stopIdx))(event, output, openBlocks, stream)
+  assert.doesNotThrow(() => readClaudeSeal(output.content[0].dshSealed))
+  assert.deepEqual(convertMessages([{ role: 'assistant', content: output.content }], false, undefined, false).messages, [])
 })

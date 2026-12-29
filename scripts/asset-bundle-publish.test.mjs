@@ -13,16 +13,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-const SOURCE = readFileSync(new URL('../plugins/dsh-linux-bootstrap/src/asset-bundle.js', import.meta.url), 'utf8')
+const SOURCE = readFileSync(new URL('../plugins/dsh-linux-bootstrap/src/asset-bundle.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const MOD = await import(new URL('../plugins/dsh-linux-bootstrap/src/asset-bundle.js', import.meta.url).href)
 
 /** publishBundle 的函数体（本文件顶层函数以列 0 的 } 结束）。 */
-function publishBody() {
-  const start = SOURCE.indexOf('export async function publishBundle(')
-  assert.ok(start > 0, '必须存在 export publishBundle')
-  const end = SOURCE.indexOf('\n}\n', start)
+function publishBody(source = SOURCE) {
+  const normalized = source.replace(/\r\n/g, '\n')
+  const start = normalized.indexOf('export async function publishBundle(')
+  assert.ok(start >= 0, '必须存在 export publishBundle')
+  const end = normalized.indexOf('\n}\n', start)
   assert.ok(end > start, 'publishBundle 必须能被完整取出')
-  return SOURCE.slice(start, end)
+  return normalized.slice(start, end)
 }
 
 const ASSET = { sha256: 'a'.repeat(64), size: 1, unpackedSize: 1 }
@@ -96,4 +97,10 @@ test('#1375 源码契约：备份清理在发布 try 之外（rm 抛错不得把
   assert.ok(renameAt > 0 && cleanupAt > renameAt, '清理必须在发布 rename 之后')
   assert.ok(catchAt > renameAt && cleanupAt > catchAt,
     '清理必须落在发布 try/catch 之外，否则 rm 失败会被当成发布失败')
+})
+
+test('源码契约解析兼容 CRLF 与 LF 换行（Windows autocrlf 检出不误红）', () => {
+  const lf = publishBody(SOURCE)
+  const crlf = publishBody(SOURCE.replace(/\n/g, '\r\n'))
+  assert.equal(crlf, lf)
 })

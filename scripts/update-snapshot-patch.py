@@ -34,6 +34,8 @@ def main():
                 prof = member.name.split('/')[3]
                 if prof != 'web' and '--all-profiles' not in sys.argv:
                     print('  skip (non-web profile):', member.name)
+                    fobj = tin.extractfile(member)
+                    tout.addfile(member, fobj)
                     continue
                 newm = tarfile.TarInfo(member.name)
                 newm.size = len(patch_bytes)

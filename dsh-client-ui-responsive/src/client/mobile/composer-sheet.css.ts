@@ -5,7 +5,7 @@ export const COMPOSER_BACKDROP_SELECTOR = '[data-dsh-composer-sheet-backdrop]'
 export const COMPOSER_SHEET_CSS = `
 [data-dsh-composer-sheet-backdrop] {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0; inset: 0;
   z-index: 2147483647;
   /* 全屏黑色遮罩约 55%，不模糊；必须接收点击（点遮罩关闭）。
      若把它关成不接事件，点击会穿透到背后页面，panel.contains(target) 看不到，卡片关不掉。 */
