@@ -47,11 +47,7 @@ pub fn shizuku_query(command: &str) -> bool {
             "egrep" | "fgrep" | "df" | "du" | "ps" | "pidof" | "printenv" | "echo" => true,
             "find" => !args.iter().any(|arg| matches!(*arg, "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fprintf" | "-fls")),
             "logcat" => args.contains(&"-d") && !args.iter().any(|arg| matches!(*arg, "-c" | "-f" | "--clear" | "--file")),
-            "dumpsys" => !args.iter().any(|arg| matches!(*arg, "--enable" | "--disable" | "--reset" | "--write" | "--proto")) &&
-                args.iter().all(|arg| arg.starts_with('-') || arg.parse::<u32>().is_ok() ||
-                    matches!(*arg, "activity" | "activities" | "processes" | "services" | "window" | "windows" |
-                        "display" | "input" | "input_method" | "package" | "battery" | "meminfo" | "cpuinfo" |
-                        "power" | "notification" | "connectivity" | "wifi" | "accessibility" | "SurfaceFlinger")),
+            "dumpsys" => dumpsys_query_allowed(&args),
             "pm" => matches!(args.first(), Some(&"list") | Some(&"path") | Some(&"dump")),
             "settings" => matches!(args.first(), Some(&"get") | Some(&"list")),
             "wm" => matches!(args.as_slice(), ["size"] | ["density"] | ["help"]),
@@ -61,10 +57,83 @@ pub fn shizuku_query(command: &str) -> bool {
     })
 }
 
+enum DumpsysTarget<'a> {
+    ListOnly,
+    Service(&'a str, &'a [&'a str]),
+}
+
+fn parse_dumpsys<'a>(args: &'a [&'a str]) -> Option<DumpsysTarget<'a>> {
+    let mut i = 0usize;
+    let mut list_only = false;
+    while i < args.len() {
+        let arg = args[i];
+        if arg == "-l" {
+            list_only = true;
+            i += 1;
+        } else if arg == "--pid" || arg == "--thread" {
+            i += 1;
+        } else if matches!(arg, "-t" | "-T") {
+            let value = args.get(i + 1)?;
+            value.parse::<u32>().ok()?;
+            i += 2;
+        } else if let Some(value) = arg.strip_prefix("-t").or_else(|| arg.strip_prefix("-T")) {
+            value.parse::<u32>().ok()?;
+            i += 1;
+        } else if arg.starts_with('-') {
+            return None;
+        } else {
+            if list_only {
+                return None;
+            }
+            return Some(DumpsysTarget::Service(arg, &args[i + 1..]));
+        }
+    }
+    list_only.then_some(DumpsysTarget::ListOnly)
+}
+
+fn dumpsys_safe_non_display_service(service: &str) -> bool {
+    matches!(service, "package" | "battery" | "meminfo" | "cpuinfo" | "power" | "connectivity" | "wifi")
+}
+
+fn dumpsys_allowed_service(service: &str) -> bool {
+    dumpsys_safe_non_display_service(service)
+        || matches!(
+            service,
+            "activity" | "window" | "display" | "input" | "input_method" | "notification" | "accessibility" | "SurfaceFlinger"
+        )
+}
+
+fn dumpsys_query_allowed(args: &[&str]) -> bool {
+    match parse_dumpsys(args) {
+        Some(DumpsysTarget::ListOnly) => true,
+        Some(DumpsysTarget::Service(service, rest)) => {
+            dumpsys_allowed_service(service)
+                && !rest.iter().any(|arg| {
+                    let name = arg.split('=').next().unwrap_or(arg);
+                    matches!(name, "--enable" | "--disable" | "--reset" | "--write" | "--proto" | "--skip")
+                })
+                && rest.iter().all(|arg| {
+                    arg.starts_with('-')
+                        || arg.parse::<u32>().is_ok()
+                        || matches!(*arg, "activities" | "processes" | "services" | "windows")
+                        || dumpsys_allowed_service(arg)
+                })
+        }
+        None => false,
+    }
+}
+
 pub fn reads_display(command: &str) -> bool {
     segments(command).is_none_or(|parts| parts.iter().any(|argv| {
-        argv[0].ends_with("dumpsys") && argv.iter().any(|word|
-            matches!(word.as_str(), "activity" | "window" | "windows" | "input" | "input_method" | "accessibility" | "SurfaceFlinger"))
+        if !argv[0].ends_with("dumpsys") {
+            return false;
+        }
+        let args: Vec<_> = argv.iter().skip(1).map(String::as_str).collect();
+        match parse_dumpsys(&args) {
+            Some(DumpsysTarget::ListOnly) => false,
+            Some(DumpsysTarget::Service(service, _)) => !dumpsys_safe_non_display_service(service),
+            None => true,
+        }
     }))
 }
 
@@ -91,6 +160,21 @@ mod tests {
         }
         for command in ["settings put global wifi_on 1", "echo x; reboot", "id; sh -c 'input tap 1 2'", "cat $(id)", "find /sdcard -exec rm {} ;", "dumpsys battery set level 3", "logcat -d -f /sdcard/a", "input tap 1 2", "screencap -p", "wm size 100x100", "cat /proc/meminfo > /sdcard/a"] {
             assert!(!shizuku_query(command), "{command}");
+        }
+    }
+    #[test]
+    fn dumpsys_requires_explicit_service_and_marks_display_or_unscoped_reads() {
+        for allowed in ["dumpsys battery", "dumpsys -t 10 meminfo", "dumpsys -t10 battery", "dumpsys -l", "dumpsys -t 5 -l"] {
+            assert!(shizuku_query(allowed), "{allowed}");
+            assert!(!reads_display(allowed), "{allowed}");
+        }
+        for display in ["dumpsys window windows", "dumpsys -t 10 window", "dumpsys display", "dumpsys -t 10 display", "dumpsys activity activities", "dumpsys notification", "dumpsys SurfaceFlinger"] {
+            assert!(shizuku_query(display), "{display}");
+            assert!(reads_display(display), "{display}");
+        }
+        for denied in ["dumpsys", "dumpsys -t 10", "dumpsys --skip battery", "dumpsys --skip=battery", "dumpsys --proto battery", "dumpsys -t battery", "dumpsys 1234", "dumpsys -l battery"] {
+            assert!(!shizuku_query(denied), "{denied}");
+            assert!(reads_display(denied), "{denied}");
         }
     }
     #[test]

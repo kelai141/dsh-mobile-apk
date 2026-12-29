@@ -1570,9 +1570,14 @@ internal class OverlayV2(private val svc: OverlayService) {
     val mode = if (picker) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
       else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
     if (target != lp.y || lp.softInputMode != mode) {
+      val previousY = lp.y
+      val previousMode = lp.softInputMode
       lp.y = target
       lp.softInputMode = mode
-      windows.update(OverlayWindows.Slot.COMPOSER, lp)
+      if (!windows.update(OverlayWindows.Slot.COMPOSER, lp)) {
+        lp.y = previousY
+        lp.softInputMode = previousMode
+      }
     }
   }
 
@@ -2268,8 +2273,10 @@ internal class OverlayV2(private val svc: OverlayService) {
     composerParams?.let { lp ->
       lp.width = OverlayWindowFrames.composerWidthPx(s)
       lp.x = (OverlayWindowFrames.COMPOSER_SIDE_MARGIN_DP * s.density).toInt()
-      lp.y = s.navBarPx
-      windows.update(OverlayWindows.Slot.COMPOSER, lp)
+      // LayoutParams 与窗口持有者共享。保留上次成功的位置，供下一帧 syncComposerWithPicker 重试。
+      val previousY = lp.y
+      lp.y = OverlayWindowFrames.composerBottomPx(s)
+      if (!windows.update(OverlayWindows.Slot.COMPOSER, lp)) lp.y = previousY
     }
     // 依赖输入窗几何的窗口必须在输入窗落位之后再算，且取件租约期间一律不动：
     // 租约正把 flags/alpha 降级，此时 add/update sheet 或 chip 会破坏它的原子性。

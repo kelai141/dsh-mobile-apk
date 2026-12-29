@@ -178,6 +178,14 @@ fn native_shell_admission_separates_root_and_checks_live_scope_and_termux() {
     assert_eq!(inspected["plan"]["backend"], "shizuku");
     let screen_denied = call(&mut core, request("shExec", "private-window", "dumpsys window windows"));
     assert_eq!(screen_denied["code"], "screen-out-of-scope", "{screen_denied}");
+    let display_denied = call(&mut core, request("shExec", "private-display", "dumpsys -t 10 display"));
+    assert_eq!(display_denied["code"], "screen-out-of-scope", "{display_denied}");
+    let bare_dumpsys = call(&mut core, request("shExec", "bare-dumpsys", "dumpsys"));
+    assert_eq!(bare_dumpsys["code"], "shell-command-denied", "{bare_dumpsys}");
+    let skip_dumpsys = call(&mut core, request("shExec", "skip-dumpsys", "dumpsys --skip battery"));
+    assert_eq!(skip_dumpsys["code"], "shell-command-denied", "{skip_dumpsys}");
+    let safe_dumpsys = call(&mut core, request("shExec", "safe-battery", "dumpsys -t 10 battery"));
+    assert_eq!(safe_dumpsys["code"], "prepared", "{safe_dumpsys}");
     let ordinary_write = call(&mut core, request("shExec", "no-promotion", "settings put global wifi_on 0"));
     assert_eq!(ordinary_write["code"], "shell-command-denied", "{ordinary_write}");
     let root = call(&mut core, request("rootExec", "independent-root", "printf 'root 中文'"));
@@ -218,6 +226,45 @@ fn explicit_native_diagnostics_are_bounded_and_do_not_retain_payloads() {
     assert!(capabilities.get("recent").is_none());
     let fast: Value = serde_json::from_str(&core.exchange_nonblocking("{\"protocolVersion\":1,\"kind\":\"diagnostics\"}")).unwrap();
     assert_eq!(fast["ok"], true);
+}
+
+#[test]
+fn jni_nonblocking_allows_diagnostics_and_rejects_blocking_kinds() {
+    let _guard = init_lock().lock().unwrap();
+    dsh_phone_control_core::jni_api::reset_for_test();
+    let root = std::env::temp_dir().join(format!(
+        "dsh-policy-nonblocking-diag-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let initialized: Value = serde_json::from_str(
+        &dsh_phone_control_core::jni_api::initialize_core(&root.to_string_lossy(), 2000),
+    )
+    .unwrap();
+    assert_eq!(initialized["ok"], true, "{initialized}");
+
+    let diagnostics: Value = serde_json::from_str(
+        &dsh_phone_control_core::jni_api::exchange_nonblocking_core(
+            "{\"protocolVersion\":1,\"kind\":\"diagnostics\"}",
+        ),
+    )
+    .unwrap();
+    assert_eq!(diagnostics["ok"], true, "{diagnostics}");
+    assert_eq!(diagnostics["code"], "native-diagnostics", "{diagnostics}");
+
+    let rejected: Value = serde_json::from_str(
+        &dsh_phone_control_core::jni_api::exchange_nonblocking_core(
+            "{\"protocolVersion\":1,\"kind\":\"commit\",\"callId\":\"missing\"}",
+        ),
+    )
+    .unwrap();
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "blocking-operation-rejected", "{rejected}");
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

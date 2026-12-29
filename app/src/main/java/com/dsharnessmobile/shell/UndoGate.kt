@@ -196,6 +196,7 @@ object UndoGate {
     notes.evidenceNoted = false
     val retry = retrySuppression(markerFileIn(dir), identity, nowMs)
     if (retry.resetWatch) {
+      runCatching { markerFileIn(dir).delete() }
       runCatching { armFileIn(dir).delete() }
       note("retry epoch changed; observation window restarted")
     }
@@ -293,7 +294,10 @@ object UndoGate {
   ): Boolean {
     purgeStaleTempsOnce(dir, nowMs, notes, note)
     val retry = retrySuppression(markerFileIn(dir), identity, nowMs)
-    if (retry.resetWatch) runCatching { armFileIn(dir).delete() }
+    if (retry.resetWatch) {
+      runCatching { markerFileIn(dir).delete() }
+      runCatching { armFileIn(dir).delete() }
+    }
     val decision = decide(
       TRIGGER_CONSEC_FAILURES,
       nowMs,

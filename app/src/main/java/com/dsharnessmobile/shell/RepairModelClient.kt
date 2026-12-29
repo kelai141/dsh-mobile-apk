@@ -374,6 +374,34 @@ internal class RepairModelClient(
       pendingResults = null
     }
 
+    fun appendUserText(text: String) {
+      val results = pendingResults
+      if (results != null) {
+        if (text.isNotEmpty()) {
+          results.put(JSONObject().put("type", "text").put("text", text))
+        }
+        flushToolResults()
+        return
+      }
+      val previous = if (converted.length() > 0) converted.optJSONObject(converted.length() - 1) else null
+      if (previous != null && previous.optString("role") == "user") {
+        val existing = previous.opt("content")
+        val blocks = when (existing) {
+          is JSONArray -> existing
+          is String -> JSONArray().apply {
+            if (existing.isNotEmpty()) put(JSONObject().put("type", "text").put("text", existing))
+          }
+          else -> JSONArray()
+        }
+        if (text.isNotEmpty()) {
+          blocks.put(JSONObject().put("type", "text").put("text", text))
+        }
+        previous.put("content", blocks)
+        return
+      }
+      converted.put(JSONObject().put("role", "user").put("content", text))
+    }
+
     for (i in 0 until messages.length()) {
       val m = messages.getJSONObject(i)
       when (m.optString("role")) {
@@ -391,10 +419,7 @@ internal class RepairModelClient(
           flushToolResults()
           converted.put(JSONObject().put("role", "assistant").put("content", anthropicAssistantBlocks(m)))
         }
-        else -> {
-          flushToolResults()
-          converted.put(JSONObject().put("role", "user").put("content", contentText(m)))
-        }
+        else -> appendUserText(contentText(m))
       }
     }
     flushToolResults()
@@ -1488,9 +1513,16 @@ internal class RepairModelClient(
    */
   private class DsmlStreamFilter {
     private val pending = StringBuilder()
+    private var invokeDepth = 0
+    private var inParameter = false
+
+    private val suppressed: Boolean
+      get() = invokeDepth > 0 || inParameter
 
     fun reset() {
       pending.setLength(0)
+      invokeDepth = 0
+      inParameter = false
     }
 
     fun feed(delta: String): String {
@@ -1503,6 +1535,7 @@ internal class RepairModelClient(
       if (pending.isEmpty()) return out
       val rest = pending.toString()
       pending.setLength(0)
+      if (suppressed) return out
       return if (looksLikeDsmlPrefix(rest)) out else out + rest
     }
 
@@ -1512,11 +1545,11 @@ internal class RepairModelClient(
       while (consumed < pending.length) {
         val lt = pending.indexOf("<", consumed)
         if (lt < 0) {
-          out.append(pending, consumed, pending.length)
+          if (!suppressed) out.append(pending, consumed, pending.length)
           consumed = pending.length
           break
         }
-        if (lt > consumed) out.append(pending, consumed, lt)
+        if (lt > consumed && !suppressed) out.append(pending, consumed, lt)
         val rest = pending.substring(lt)
         val gt = rest.indexOf('>')
         if (gt < 0) {
@@ -1524,15 +1557,16 @@ internal class RepairModelClient(
             consumed = lt
             break
           }
-          out.append('<')
+          if (!suppressed) out.append('<')
           consumed = lt + 1
           continue
         }
         val tag = rest.substring(0, gt + 1)
         if (isDsmlTag(tag)) {
+          updateDepth(tag)
           consumed = lt + gt + 1
         } else {
-          out.append('<')
+          if (!suppressed) out.append('<')
           consumed = lt + 1
         }
       }
@@ -1540,16 +1574,44 @@ internal class RepairModelClient(
       return out.toString()
     }
 
+    private fun updateDepth(tag: String) {
+      val match = DSML_TAG_REGEX.matchEntire(tag) ?: return
+      val closing = match.groupValues[1].isNotEmpty()
+      val name = match.groupValues[2].lowercase()
+      val selfClosing = match.groupValues[4].isNotEmpty()
+      if (selfClosing && !closing) return
+      // Like RepairToolCallParser.parameterBlock, treat the body as opaque until the first end tag.
+      if (inParameter) {
+        if (closing && name == "parameter" && match.groupValues[3].isBlank() && !selfClosing) inParameter = false
+        return
+      }
+      when (name) {
+        "invoke" -> if (closing) {
+          if (invokeDepth > 0) invokeDepth--
+        } else {
+          invokeDepth++
+        }
+        "parameter" -> if (!closing) inParameter = true
+      }
+    }
+
     private fun looksLikeDsmlPrefix(text: String): Boolean {
       if (!text.startsWith("<")) return false
-      val after = text.substring(1).filterNot { it == ' ' || it == '\t' }.lowercase()
+      val after = text.substring(1).filterNot { it.isWhitespace() }.lowercase()
       return "|dsml|".startsWith(after) || after.startsWith("|dsml|") ||
         "/|dsml|".startsWith(after) || after.startsWith("/|dsml|")
     }
 
     private fun isDsmlTag(tag: String): Boolean {
-      val normalized = tag.filterNot { it == ' ' || it == '\t' }.lowercase()
+      val normalized = tag.filterNot { it.isWhitespace() }.lowercase()
       return normalized.startsWith("<|dsml|") || normalized.startsWith("</|dsml|")
+    }
+
+    private companion object {
+      val DSML_TAG_REGEX = Regex(
+        """^<\s*(/?)\s*\|\s*DSML\s*\|\s*([a-zA-Z_][a-zA-Z0-9_]*)([\s\S]*?)(/?)\s*>$""",
+        RegexOption.IGNORE_CASE,
+      )
     }
   }
 

@@ -138,7 +138,8 @@ class NativeControlDispatcherTest {
       val supported = scope.allows(screen) && screen != "virtual-2"
       val display = if (screen == "real") 0 else 9
       for (reader in listOf("a11y","shizuku")) {
-        for (phase in listOf("ok","swapped","alias","commit","final","scope","generation","node","coordinates")) {
+        for (phase in listOf("ok","swapped","alias","commit","final","scope","generation","node",
+          "point","point-with-node-plan","invalid-point","mixed")) {
           val f = Fixture().apply {
             managed(screen,display,reader)
             when (phase) {
@@ -147,7 +148,7 @@ class NativeControlDispatcherTest {
               "commit" -> committedDisplay = display + 1
               "final" -> finalDisplay = display + 1
               "generation" -> plan.put("generation","99")
-              "node" -> plan.remove("nodeTarget")
+              "node", "point" -> plan.remove("nodeTarget")
             }
           }
           val other = if (screen == "real") ScreenScope.VIRTUAL_ONLY else ScreenScope.REAL_ONLY
@@ -155,13 +156,25 @@ class NativeControlDispatcherTest {
             CuaRuntimeStatus(true,true,"11",if (phase == "scope" && "validateDispatch" in f.calls) other else scope)
           }
           val request = managedClick(screen).put("cuaRevision","11").put("cuaReader",reader)
-          if (phase == "coordinates") request.put("args",json("""{"x":20,"y":30}"""))
+          when (phase) {
+            "point", "point-with-node-plan" -> request.put("args",json("""{"x":20,"y":30}"""))
+            "invalid-point" -> request.put("args",json("""{"x":-1,"y":30}"""))
+            "mixed" -> request.getJSONObject("args").put("x",20).put("y",30)
+          }
           val actual = d.handle(request,NativeControlSocketServer.Cancellation())
-          val expected = supported && phase == "ok"
+          val expected = supported && (phase == "ok" || phase == "point")
           val label = "$scope/$screen/$reader/$phase"
           assertEquals(label,expected,actual.optBoolean("ok"))
           assertEquals(label,if (expected) 1 else 0,f.sdkCalls)
-          if (!supported || phase == "coordinates") assertTrue(label,f.calls.isEmpty())
+          if (!supported || phase == "invalid-point" || phase == "mixed") {
+            assertTrue(label, f.calls.isEmpty())
+            assertEquals(label, "cua-unavailable", actual.getString("code"))
+          } else if (phase == "node" || phase == "point-with-node-plan") {
+            // Valid arguments may prepare, but a node/point plan swap must withdraw before commit.
+            assertEquals(label, listOf("publishFacts", "prepare", "cancel"), f.calls)
+            assertEquals(label, "cua-target-mismatch", actual.getString("code"))
+            assertEquals(label, "no", actual.getString("executed"))
+          }
           assertFalse(label,"fallbackUnavailableA11y" in f.calls)
         }
       }

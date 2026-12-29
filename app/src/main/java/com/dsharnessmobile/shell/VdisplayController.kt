@@ -308,23 +308,31 @@ object VdisplayController {
       ShizukuTransport.kickBind(appContext)
       ShizukuTransport.status(appContext)
     }
-    val active = synchronized(lock) { records.values.toList() }
-    val selected = synchronized(lock) { selectedAlias }
+    val active: List<Record>
+    val selected: String?
+    val currentGeneration: Long
+    val currentOwnerSession: String?
+    val first: Record?
+    synchronized(lock) {
+      active = records.values.toList()
+      first = active.firstOrNull { it.alias == selectedAlias } ?: active.firstOrNull()
+      if (first != null && (selectedAlias == null || !records.containsKey(selectedAlias))) {
+        selectedAlias = first.alias
+      }
+      selected = selectedAlias
+      currentGeneration = generation
+      currentOwnerSession = ownerSessionId
+    }
     val out = JSONObject()
       .put("enabled", true)
       .put("ops", ops())
       .put("transports", JSONArray(listOf("shizuku")))
-      .put("generation", synchronized(lock) { generation })
+      .put("generation", currentGeneration)
       .put("screens", screens(context))
       .put("selected", selected ?: JSONObject.NULL)
-      .put("ownerSessionId", ownerSessionId ?: "")
+      .put("ownerSessionId", currentOwnerSession ?: "")
       .put("viewers", viewerStatus())
-    val first = active.firstOrNull { it.alias == selected } ?: active.firstOrNull()
     if (first != null) {
-      if (selected == null || records[selected] == null) {
-        synchronized(lock) { selectedAlias = first.alias }
-        out.put("selected", first.alias)
-      }
       return out.put("ok", true).put("state", "active").put("code", "vdisplay-active")
         .put("displayId", first.displayId)
         .put("aliases", JSONArray(active.map { it.alias }))

@@ -393,3 +393,32 @@ test('同会话取文和快照有界排队，失败释放且不跨会话阻塞',
   assert.equal((await snap()).ok, true)
   assert.equal(calls.length, 4)
 })
+
+test('browser_type 与 browser_click 触发导航后必须返回最新 browserState 的 url 与 pageGeneration', async () => {
+  const preInput = { tabId: 'tab-3', url: OK_URL, value: 'query', pageGeneration: 1, changed: true }
+  const typeRes = await driveWithSnapshotPrimer(BROWSER_TOOLS.type, { ref: 'bx1', text: 'query' }, {
+    [BROWSER_OPS.input]: preInput,
+    [BROWSER_OPS.state]: FAILED_STATE,
+  })
+  assert.equal(typeRes.value.url, FAILED_STATE.url)
+  assert.equal(typeRes.value.pageGeneration, FAILED_STATE.pageGeneration)
+  assert.equal(typeRes.value.loadState, FAILED_STATE.loadState)
+  assert.equal(typeRes.value.title, FAILED_STATE.title)
+  assert.equal(typeRes.value.reason, FAILED_STATE.reason)
+  assert.ok(renderedText(typeRes.tool, typeRes.value).includes(FAILED_STATE.url))
+
+  const clickRes = await driveWithSnapshotPrimer(BROWSER_TOOLS.click, { ref: 'bx1' }, {
+    [BROWSER_OPS.input]: preInput,
+    [BROWSER_OPS.state]: FAILED_STATE,
+  })
+  assert.equal(clickRes.value.url, FAILED_STATE.url)
+  assert.equal(clickRes.value.pageGeneration, FAILED_STATE.pageGeneration)
+  assert.equal(clickRes.value.loadState, FAILED_STATE.loadState)
+
+  const fallbackType = await driveWithSnapshotPrimer(BROWSER_TOOLS.type, { ref: 'bx1', text: 'query' }, {
+    [BROWSER_OPS.input]: preInput,
+    [BROWSER_OPS.state]: {},
+  })
+  assert.equal(fallbackType.value.url, OK_URL)
+  assert.equal(fallbackType.value.pageGeneration, 1)
+})

@@ -47,6 +47,8 @@ internal object NativeShizukuMotion {
   private val PACKAGE = Regex("^[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*$")
   private val CLASS = Regex("^[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*$")
   private val DISPLAY_HEADER = Regex("^\\s*Display #([0-9]+)")
+  private val SUPERVISOR_DISPLAY_HEADER = Regex("^\\s*Display:\\s*mDisplayId=([0-9]+)")
+  private val SECTION_BOUNDARY = Regex("^ActivityTaskSupervisor\\b")
 
   /**
    * 固定 keyEvent 映射：名字 -> KEYCODE，只认这 11 个名字，不接受任意 keycode。
@@ -404,15 +406,19 @@ internal object NativeShizukuMotion {
   }
 
   /** Package -> displays where an ActivityRecord mentions it. Empty means no evidence. */
-  private fun runningDisplays(pkg: String, activities: String): Set<Int> {
+  internal fun runningDisplays(pkg: String, activities: String): Set<Int> {
     val out = linkedSetOf<Int>()
     if (pkg.isEmpty()) return out
     val member = Regex("(^|[\\s:])" + Regex.escape(pkg) + "/")
     var display = -1
     for (line in activities.lineSequence()) {
-      val header = DISPLAY_HEADER.find(line)
+      val header = DISPLAY_HEADER.find(line) ?: SUPERVISOR_DISPLAY_HEADER.find(line)
       if (header != null) {
         display = header.groupValues[1].toIntOrNull() ?: -1
+        continue
+      }
+      if (SECTION_BOUNDARY.containsMatchIn(line)) {
+        display = -1
         continue
       }
       if (display < 0 || !line.contains("ActivityRecord{")) continue

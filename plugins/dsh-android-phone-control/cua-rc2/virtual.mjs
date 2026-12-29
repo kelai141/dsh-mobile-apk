@@ -148,23 +148,28 @@ function target(facts, screenId, onAllocation) {
     ch.supportedOps?.state === 'known' && Array.isArray(ch.supportedOps.ops) && ch.supportedOps.ops.includes(op) &&
     Array.isArray(ch.displayOperations?.[displayId]) && ch.displayOperations[displayId].includes(op) &&
     facts.operations.includes(op)
-  const accessibility = a11y?.enabled === 'yes' && a11y.online === 'yes' && measured(a11y, 'snapshot')
+  const a11yYes = op => a11y?.enabled === 'yes' && a11y.online === 'yes' && measured(a11y, op)
   // Match the existing Rust A11yPreferred decision: an explicitly unsupported
   // reader on this display may yield to measured Shizuku, but unknown facts
   // must never silently fall back to another backend or display.
-  const a11yNo = a11y?.enabled === 'no' || a11y?.online === 'no' ||
+  const a11yNoFor = op => a11y?.enabled === 'no' || a11y?.online === 'no' ||
     (a11y?.displaySupport?.state === 'known' && a11y.displaySupport.values?.[displayId] === false) ||
     (a11y?.displaySupport?.state === 'known' && Array.isArray(a11y.displayOperations?.[displayId]) &&
-      !a11y.displayOperations[displayId].includes('snapshot')) ||
+      !a11y.displayOperations[displayId].includes(op)) ||
     (a11y?.supportedOps?.state === 'known' && Array.isArray(a11y.supportedOps.ops) &&
-      !a11y.supportedOps.ops.includes('snapshot'))
-  const shellTree = a11yNo && shellReady && measured(shell, 'snapshot')
-  const backend = op => {
-    if (a11y?.enabled === 'yes' && a11y.online === 'yes' && measured(a11y, op)) return 'a11y'
-    return shellReady && measured(shell, op) ? 'shizuku' : null
-  }
-  const capture = backend('screenshot')
-  const launch = backend(screenId === 'real' ? 'launchApp' : 'vdLaunchApp')
+      !a11y.supportedOps.ops.includes(op))
+  const a11yPreferred = op => a11yYes(op) ? 'a11y' : a11yNoFor(op) && shellReady && measured(shell, op) ? 'shizuku' : null
+  const shellOnly = op => shellReady && measured(shell, op) ? 'shizuku' : null
+  const accessibility = a11yYes('snapshot')
+  const shellTree = a11yNoFor('snapshot') && shellReady && measured(shell, 'snapshot')
+  const capture = a11yPreferred('screenshot')
+  const launch = screenId === 'real' ? (a11yYes('launchApp') ? 'a11y' : shellOnly('launchApp')) : shellOnly('vdLaunchApp')
+  const swipe = a11yPreferred('swipe')
+  // Rust routes coordinate click/longClick/scroll via A11yPreferred too; do not
+  // bind them to Shizuku while A11y still claims or has unknown state for them.
+  const motion = swipe === 'a11y' ? 'a11y'
+    : swipe === 'shizuku' && ['click', 'longClick', 'scroll'].every(a11yNoFor) ? 'shizuku' : null
+  const keys = screenId === 'real' ? a11yPreferred('global') : shellOnly('keyEvent')
   const treeRead = accessibility || shellTree
   requireFact(treeRead || capture || launch, 'ANDROID_TREE_UNAVAILABLE')
   // Managed shell facts publish exact-allocation node (bit4) and capture
@@ -173,7 +178,7 @@ function target(facts, screenId, onAllocation) {
   const shellNode = shellTree && measured(shell, 'nodeText')
   return { epoch: facts.epoch, revision: facts.revision, scope: facts.scope, generation, displayId, width, height, rotation,
     reader: accessibility ? 'a11y' : shellTree ? 'shizuku' : capture || launch,
-    treeRead, capture, launch, motion: backend('swipe'), keys: backend(screenId === 'real' ? 'global' : 'keyEvent'),
+    treeRead, capture, launch, motion, keys,
     invoke: accessibility ? measured(a11y, 'click') : shellNode && measured(shell, 'click'),
     setValue: accessibility ? measured(a11y, 'setText') : shellNode && measured(shell, 'setText'),
     recording: !!capture }

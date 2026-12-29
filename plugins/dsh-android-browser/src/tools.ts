@@ -423,6 +423,16 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
     return result.ok ? result.data : {}
   }
 
+  const postInputPage = (state: Payload, fallback: Payload) => ({
+    url: typeof state.url === 'string' && state.url !== ''
+      ? state.url
+      : (typeof fallback.url === 'string' ? fallback.url : ''),
+    pageGeneration: pageGenerationOf({ ...fallback, ...state }),
+    loadState: typeof state.loadState === 'string' ? state.loadState : 'unknown',
+    title: typeof state.title === 'string' ? state.title : '',
+    ...(typeof state.reason === 'string' && state.reason !== '' ? { reason: state.reason } : {}),
+  })
+
   const pageGenerationOf = (data: Payload): number => {
     const value = data.pageGeneration
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
@@ -663,12 +673,8 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
         const state = await stateOf(memory.tabId)
         return {
           ok: true,
-          url: typeof state.url === 'string' ? state.url : '',
           changed: result.data.changed === true,
-          pageGeneration: pageGenerationOf({ ...state, ...result.data }),
-          loadState: typeof state.loadState === 'string' ? state.loadState : 'unknown',
-          title: typeof state.title === 'string' ? state.title : '',
-          ...(typeof state.reason === 'string' && state.reason !== '' ? { reason: state.reason } : {}),
+          ...postInputPage(state, result.data),
         } as never
       },
     }),
@@ -712,12 +718,8 @@ export function browserTools(face: () => BrowserControlFace | undefined): unknow
         const afterType = await stateOf(memory.tabId)
         return {
           ok: true,
-          url: typeof result.data.url === 'string' ? result.data.url : '',
           value: typeof result.data.value === 'string' ? result.data.value : '',
-          pageGeneration: pageGenerationOf(result.data),
-          loadState: typeof afterType.loadState === 'string' ? afterType.loadState : 'unknown',
-          title: typeof afterType.title === 'string' ? afterType.title : '',
-          ...(typeof afterType.reason === 'string' && afterType.reason !== '' ? { reason: afterType.reason } : {}),
+          ...postInputPage(afterType, result.data),
         } as never
       },
     }),

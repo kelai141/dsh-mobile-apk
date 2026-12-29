@@ -486,8 +486,7 @@ internal class ApkUpdateController(private val activity: Activity) {
         // beginCheck 只在真有在途动作（checking/downloading）时拒绝 => busy 是**事实**，不是兜底话术。
         return reject("busy", "上一次更新动作仍在进行中，请稍候")
       }
-      val e = advanceEpoch()
-      currentResult = null // 进入 checking：旧载荷（若有）立即作废，避免与新一轮检查的结果混用
+      val e = prepareCheckLocked()
       val deadline = UpdateCheckDeadline.start(isActive = { isCurrentEpoch(e) })
       checkDeadline = deadline
       armWatchdog(deadline.remainingMs())
@@ -495,6 +494,15 @@ internal class ApkUpdateController(private val activity: Activity) {
       Thread({ runCheck(e, deadline) }, "dsh-apk-update-check").start()
       return snapshotObject().put("code", "accepted").toString()
     }
+  }
+
+  /** Reset prior check and continuation payloads atomically when starting a new check cycle. */
+  internal fun prepareCheckLocked(): Int {
+    val e = advanceEpoch()
+    currentResult = null // 进入 checking：旧载荷（若有）立即作废，避免与新一轮检查的结果混用
+    readyToInstall = null
+    verifiedArtifact = null
+    return e
   }
 
   /**
