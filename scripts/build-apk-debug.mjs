@@ -29,8 +29,7 @@
 //   --print-facts  只输出一行 JSON（ABI -> snapshotAbi / nativeControlAbis / rustTarget / NDK / rustc），
 //                  CI 用它取真源事实，避免在 workflow yaml 里抄第二份 ABI 表
 // 退出码：0 = 成功（或 dry-run / self-test 通过）；1 = 失败；2 = 用法错误。
-import './lib/apk-node-runtime.cjs'
-import { spawnSync } from 'node:child_process'
+import { spawnApkStage } from './lib/apk-node-runtime.cjs'
 import { createHash, randomInt } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -232,14 +231,14 @@ export function sha256File(path, chunkBytes = 8 * 1024 * 1024) {
 }
 
 function run(cmd, argv, opts = {}) {
-  const result = spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts })
+  const result = spawnApkStage(cmd, argv, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts })
   if (result.error) throw new Error(cmd + ' ' + argv.join(' ') + ' 起不来：' + result.error.message)
   if (result.status !== 0) throw new Error(cmd + ' ' + argv.join(' ') + ' 失败（exit ' + result.status + '）')
   return result
 }
 
 function capture(cmd, argv, opts = {}) {
-  const result = spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', ...opts })
+  const result = spawnApkStage(cmd, argv, { cwd: ROOT, encoding: 'utf8', ...opts })
   return { status: result.status, stdout: (result.stdout || '').trim(), stderr: (result.stderr || '').trim(), error: result.error }
 }
 
@@ -474,7 +473,7 @@ function main(argv) {
   // 这一行**捕获而不直传 stdio**，是为了把门禁打印出的 machine 名再喂给 assertSnapshotAbi 做一次
   // 同源交叉：elf-check 的退出码只说明「它判过了」，而它读到的 machine 名与我们要的目标 ABI
   // 是否同一件事，此前没有任何一处断言过（改错它内部的 EXPECT 表不会被任何测试抓到）。
-  const elf = spawnSync(process.execPath, [gate('elf-check.mjs'), snapshot.path, abi], { cwd: ROOT, encoding: 'utf8' })
+  const elf = spawnApkStage(process.execPath, [gate('elf-check.mjs'), snapshot.path, abi], { cwd: ROOT, encoding: 'utf8' })
   process.stdout.write(elf.stdout || '')
   process.stderr.write(elf.stderr || '')
   if (elf.status !== 0) throw new Error('快照 ABI 门禁判红（elf-check exit ' + elf.status + '）：快照不是 ' + abi + ' 的字节')
@@ -534,7 +533,7 @@ function main(argv) {
     // 且 versionName/versionCode/包名逐字相符」。签名门禁不关 —— debug 与 release 同一把 key。
     verifyForm: false,
     log,
-  }, (cmd, argv2, opts) => spawnSync(cmd, argv2, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
+  }, (cmd, argv2, opts) => spawnApkStage(cmd, argv2, { cwd: ROOT, encoding: 'utf8', stdio: 'inherit', ...opts }))
 
   run(process.platform === 'win32' ? 'python' : 'python3',
     [gate('source-build/check-snapshot-pin.py'), '--abi', abi, '--apk', built])

@@ -435,6 +435,10 @@ WebView 83：快照与注入的最终 JS 以 `chrome83` 降级，保留原生可
 
 `scripts/lib/browser-runtime-compat.mjs` 在降级副本中兼容 聊天锚点的隐藏祖先过滤、右栏的动画查询及订阅徽标的旧定位 hook。只改对应的调用点，不改 vendor 原件和全局 DOM 原型。升级时核对上游实际包和注入后的 `lib/client.js`，运行 `node --test scripts/browser-runtime-compat.test.mjs`，旧、新内核均需复查菜单、聊天上翻、徽标及右栏。
 
+在 Android 上，若 Node 已能加载脚本，入口会检查工作目录与脚本路径，发现非 ASCII 字符时提示迁移。路径解析正常时可继续执行。Node 在入口加载前报错时，请直接把仓库放在 `$HOME/dsh-mobile-apk` 等纯 ASCII 目录。
+
+Android 上的 APK 发布、调试、开发快打包和独立组装、验包入口会向标准错误输出直接启动的构建子进程名称和总时限，默认每次 2 小时。可用 `DSH_APK_STAGE_TIMEOUT_MS` 设置 1 到 2147483647 之间的整数毫秒，超时终止该子进程并报错。显式时限优先，注入使用下述独立设置，设备探测仍用原有 5 秒。Windows 和普通 Linux 宿主不采用该默认时限。
+
 单次注入以非缓冲模式输出进度，默认总时限 30 分钟，超时按失败处理，不继续组装 APK。可用 DSH_APK_INJECT_TIMEOUT_MS 调整此步骤的总时限（正整数毫秒，最大 2147483647）；不影响其他步骤。
 
 ## 执行地图失败时定位源码与地图（#1960）
