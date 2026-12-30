@@ -109,6 +109,8 @@
           var english = (navigator.language || 'zh').toLowerCase().indexOf('zh') !== 0
           var dict = english ? en : zh
           var key = code === 'delete-conflict' ? 'error.conflict'
+            : code === 'writer-busy' ? 'error.writerBusy'
+            : code === 'release-timeout' ? 'error.releaseTimeout'
             : code === 'registry-delete-failed' ? 'error.registry'
             : code === 'session-active' ? 'error.active'
             : code === 'activity-unknown' ? 'error.unknown'
@@ -168,6 +170,8 @@
          */
         function errorText(t, code, fallback) {
           var key = code === 'delete-conflict' ? 'error.conflict'
+            : code === 'writer-busy' ? 'error.writerBusy'
+            : code === 'release-timeout' ? 'error.releaseTimeout'
             : code === 'registry-delete-failed' ? 'error.registry'
             : code === 'session-active' ? 'error.active'
             : code === 'activity-unknown' ? 'error.unknown'
@@ -229,6 +233,8 @@
           'deleting': '正在删除…',
           'error': '删除失败：{message}',
           'error.conflict': '工作区无法删除这条对话。请刷新后确认对话归属和占用状态。',
+          'error.writerBusy': '这条对话或其子对话的写入锁仍被占用。请等写入结束后重试。',
+          'error.releaseTimeout': '等待对话或子任务停止超时。请稍后刷新再试。',
           'error.registry': '工作区未能完成删除。部分对话可能已移除，请刷新后核对。',
           'error.active': '这条对话正在运行，请先停止再删除。',
           'error.unknown': '无法确认这条对话是否空闲，已拒绝删除。',
@@ -255,6 +261,8 @@
           'deleting': 'Deleting…',
           'error': 'Delete failed: {message}',
           'error.conflict': 'The workspace cannot delete this conversation. Refresh and check ownership and active tasks.',
+          'error.writerBusy': 'This conversation or a child conversation is still locked for writing. Try again when writing finishes.',
+          'error.releaseTimeout': 'Timed out waiting for the conversation or its tasks to stop. Refresh and try again later.'
           'error.registry': 'Deletion was incomplete. Refresh to see which conversations remain.',
           'error.active': 'This conversation is running. Stop it before deleting.',
           'error.unknown': 'Could not confirm the conversation is idle, so it was not deleted.',

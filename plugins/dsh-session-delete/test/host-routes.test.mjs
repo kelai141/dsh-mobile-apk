@@ -88,9 +88,10 @@ async function call(routes, path, req, peer) {
 test('workspace deletion needs explicit scope, then delegates once without detaching by hand', async (t) => {
   const root = 'session-22222222-2222-4222-8222-222222222250'
   const child = 'session-22222222-2222-4222-8222-222222222251'
+  const subagent = '22222222-2222-4222-8222-222222222254'
   const calls = []
   const host = makeHost({
-    registry: { async deleteSession(id) { calls.push(id); return [root, child] } },
+    registry: { async deleteSession(id) { calls.push(id); return [root, child, subagent] } },
     sessions: { get() { return { detach() { calls.push('detach') } } } },
     waterfall: async () => [],
   })
@@ -98,17 +99,19 @@ test('workspace deletion needs explicit scope, then delegates once without detac
   const send = (scope) => call(host.routes, '/api/session-delete', request('POST', { sessionId: root, scope }))
   assert.equal((await send(undefined)).status, 409)
   assert.equal((await send('single')).status, 409)
+  const direct = await call(host.routes, '/api/session-delete', request('POST', { sessionId: subagent, scope: 'conversation-tree' }))
+  assert.equal(direct.json.error, 'invalid-id')
   assert.deepEqual(calls, [])
   const cache = join(process.env.DSH_HOME, 'storages', 'session_projcache', 'sessions')
   await mkdir(cache, { recursive: true })
   const unrelated = root + '.json.tmp'
-  for (const key of [root + '.json', child + '.json', child + '.json.bak.prev', unrelated]) {
+  for (const key of [root + '.json', child + '.json', child + '.json.bak.prev', subagent + '.json', subagent + '.json.bak.prev', unrelated]) {
     await writeFile(join(cache, key), 'projection')
   }
   const result = await send('conversation-tree')
   assert.equal(result.status, 200)
   assert.deepEqual(await readdir(cache), [unrelated])
-  assert.equal(result.json.deletedCount, 2)
+  assert.equal(result.json.deletedCount, 3)
   assert.deepEqual(calls, [root])
 })
 
@@ -138,6 +141,8 @@ test('registry deletion preserves the active guard and never bypasses a refused 
     errorName = name
     const result = await send()
     assert.equal(result.status, status, name)
+    if (name === 'SessionAlreadyOwnedError') assert.equal(result.json.error, 'writer-busy')
+    if (name === 'WorkspaceSessionReleaseTimeoutError') assert.equal(result.json.error, 'release-timeout')
     assert.doesNotMatch(result.json.message, /private cause/)
     assert.deepEqual(await readdir(dir), ['keep'])
   }

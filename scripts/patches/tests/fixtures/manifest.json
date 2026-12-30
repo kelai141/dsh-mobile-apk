@@ -5727,7 +5727,8 @@
       },
       "patchIds": [
         "session-client-time-zone-1950",
-        "history-page-budget"
+        "history-page-budget",
+        "session-stop-handles"
       ]
     },
     "dsh-host-frontend-static-0.4.0-rc.1": {
@@ -6524,6 +6525,6 @@
       ]
     },
     "overlaySha256": "9d9f3c974bde271889e81b73a06024e1197b0b098508f1f6602b89ae973cd725",
-    "registrySha256": "82fc1c8331f9e90f404b007cbe28367d0f59e072a242cf63d96a0226a22ff590"
+    "registrySha256": "15287d58036f6744df98d671172fd384019a8f43c17fe4cb964c9481b057f9c2"
   }
 }

@@ -15,6 +15,7 @@ import {
   SessionDeleteError,
   assertSessionId,
   deleteStoredSession,
+  isProjectionId,
   quarantineStoredSession,
   removeSessionProjectionCacheFiles,
   runDeferredStorageMaintenance,
@@ -165,11 +166,9 @@ async function sessionActivity(ctx, sessionId) {
 /**
  * Take the session out of the host's live set.
  *
- * `entry.detach()` is the engine's own teardown edge: it removes the store entry
- * and emits `session/disposed`, which the agent loop (release), the jsonl
- * persistence (handle cleanup) and the api-session controller (`api-session/removed`
- * → sidebar/search/history) all listen to. The engine exposes no public method for
- * this on a live session, so the plugin drives the same edge directly.
+ * Legacy storage and quarantine only. Detaching emits `session/disposed` but
+ * does not dispose the Agent. Tree deletion uses the controller's AgentHandle
+ * through workspace/session-stop instead.
  * @param {object} ctx - cordis context.
  * @param {string} sessionId - session to unload.
  * @returns {{ wasLive: boolean }} whether a live entry was removed.
@@ -266,19 +265,21 @@ async function deleteConversationTree(ctx, registry, sessionId) {
       // The session may have been quarantined earlier or a previous removal interrupted.
       missing = true
       deleted = [sessionId]
+    } else if (error?.name === 'SessionAlreadyOwnedError') {
+      throw new SessionDeleteError('writer-busy', 'a conversation in the tree still has a write lock', { sessionId })
+    } else if (error?.name === 'WorkspaceSessionReleaseTimeoutError') {
+      throw new SessionDeleteError('release-timeout', 'timed out waiting for the conversation tree to stop', { sessionId })
     } else {
-      const conflict = ['WorkspaceSessionDeleteOriginError', 'WorkspaceSessionReleaseTimeoutError',
-        'SessionAlreadyOwnedError', 'WorkspaceSessionDeleteUnsupportedError'].includes(error?.name)
+      const conflict = ['WorkspaceSessionDeleteOriginError', 'WorkspaceSessionDeleteUnsupportedError'].includes(error?.name)
       throw new SessionDeleteError(conflict ? 'delete-conflict' : 'registry-delete-failed',
         'the workspace could not complete deletion', { sessionId })
     }
   }
-  if (!Array.isArray(deleted) || deleted[0] !== sessionId) {
+  if (!Array.isArray(deleted) || deleted[0] !== sessionId || !deleted.every(isProjectionId)) {
     throw new SessionDeleteError('registry-delete-failed', 'the workspace did not confirm deletion', { sessionId })
   }
   const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
   const logger = (level, message, extra) => log(ctx, level, message, extra)
-  for (const id of deleted) assertSessionId(id)
   // Only the selected conversation's quarantined copies belong to this explicit request.
   try {
     await deleteStoredSession({ home, sessionId, isActive: false, residualOnly: true, logger })
@@ -369,7 +370,8 @@ function failureOf(error) {
   const status = code === 'invalid-id' || code === 'invalid-body' || code === 'invalid-action'
     ? 400
     : code === 'not-found' ? 404
-      : code === 'session-active' || code === 'activity-unknown' || code === 'delete-conflict' || code === 'unload-failed' || code === 'already-quarantined' || code === 'ambiguous' || code === 'deletion-incomplete' ? 409
+      : ['session-active', 'activity-unknown', 'delete-conflict', 'writer-busy', 'release-timeout',
+        'unload-failed', 'already-quarantined', 'ambiguous', 'deletion-incomplete'].includes(code) ? 409
         : 500
   const failure = { status, code, message: String(error?.message ?? error) }
   if (code === 'already-quarantined') {

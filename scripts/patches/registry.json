@@ -760,6 +760,15 @@
       "test": "scripts/patches/tests/history-page-budget.test.mjs"
     },
     {
+      "id": "session-stop-handles",
+      "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js",
+      "scope": "engine",
+      "summary": "工作区要求停止会话时，等待 Web 控制器释放自有空闲 Agent 及写句柄",
+      "provenance": "#2198：0.4.0-rc.1 的 Web 控制器丢弃 AgentHandle，空闲会话仍占用删除所需的写锁",
+      "marker": "dsh-mobile session stop handles",
+      "test": "scripts/patches/tests/session-stop-handles.test.mjs"
+    },
+    {
       "id": "draft-persistence",
       "target": "usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js",
       "scope": "engine",

@@ -23,7 +23,14 @@ import { dirname, join } from 'node:path'
 import { createZstdDecompress } from 'node:zlib'
 
 /** Session ids are the storage unit name; anything else is a path-injection attempt. */
-export const SESSION_ID_PATTERN = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+export const SESSION_ID_PATTERN = new RegExp('^session-' + UUID + '$', 'i')
+// Only the registry's deletion receipt may also contain bare subagent UUIDs.
+const PROJECTION_ID_PATTERN = new RegExp('^(?:session-)?' + UUID + '$', 'i')
+
+export function isProjectionId(id) {
+  return typeof id === 'string' && PROJECTION_ID_PATTERN.test(id)
+}
 
 /** Structured failure carrying a stable code for the HTTP layer and tests. */
 export class SessionDeleteError extends Error {
@@ -704,7 +711,7 @@ export async function removeSessionProjectionCacheFile(home, sessionId, logger) 
 /** One directory scan even when a conversation has many subagents. */
 export async function removeSessionProjectionCacheFiles(home, ids, logger) {
   const log = typeof logger === 'function' ? logger : () => {}
-  const targets = new Set(ids.filter(id => typeof id === 'string' && SESSION_ID_PATTERN.test(id)))
+  const targets = new Set(ids.filter(isProjectionId))
   if (typeof home !== 'string' || home === '' || !targets.size) return { removed: [] }
   const cacheDir = projectionCacheSessionsDir(home)
   const removed = []

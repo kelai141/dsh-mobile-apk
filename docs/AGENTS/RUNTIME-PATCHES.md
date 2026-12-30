@@ -142,6 +142,7 @@
 | `chat-navigation-reuse` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `chat-flow-window` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js` |
 | `history-page-budget` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js` |
+| `session-stop-handles` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js` |
 | `draft-persistence` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js` |
 | `draft-persistence-lifecycle` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
 | `conversation-input-dock` | engine | `usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js` |
@@ -188,6 +189,7 @@ S1 的三张 Map 只属于一次 BFS 扫描的局部 `dshMobileScan`。`collectI
 | 轮次导航 `chat-navigation-reuse` | 轮次顺序不变时只重算受影响的预览，包括移动前后和删除的轮次 | 顺序变更走完整重建。真实预览变化仍会复制有序索引 |
 | 聊天正文 `chat-flow-window` | 内置 `ChatFlow` 只为可见轮次和最近使用的轮次挂载正文。正文追加且分组未变时复用索引 | 保留完整的会话数据、分组、渲染槽参数和导航索引。滚动接近占位区时按原顺序恢复整轮。选区、焦点、展开中的控件和分页交界可临时超出预算 |
 | 历史读取 `history-page-budget` | 只对带 turnWindow 的分页请求增加 1,024 条记录、512 KiB 的软上限，缩小首屏传输和投影 | 截至 `throughSeq` 的首屏保留上游窗口内进行中轮次的 `turn/start`，使客户端能识别并停止该轮。已结束、向前翻页或没有起始标记时沿用原分组切分。进行中的轮次和不可拆的工具、事件引用组可超限 |
+| 会话释放 `session-stop-handles` | Web 控制器按 Agent 实例保存创建、恢复、复用和分支生成的句柄。在工作区请求停止时等待空闲实例释放 | 删除和显式要求停止活动的归档都会派发该事件。运行中或由其他控制器持有的 Agent 仍由原有逻辑管理。工作区保留锁检查与超时判定 |
 | 草稿 `draft-persistence` | 只合并前台、非空、仅草稿变化的同步存储，第一笔起 200 ms 内按最新值写入 | 清空、发送、切换和页面生命周期边界主动提交。删除持久化记录时立即取消待写并释放当前写入者。普通卸载保留同一存储的重挂能力。支持 `FinalizationRegistry` 时，废弃写入者被回收后按身份清理索引，不影响同名新实例。系统强行终止进程时仍可能损失尚未提交的编辑 |
 
 七个补丁共用 0.4.0-rc.1 的真实发布夹具，草稿的存储和生命周期入口是一对。多条补丁作用于同一个文件时，`check-engine-overlay.mjs` 对每条补丁的标记取并集，精确验证器独立执行。仅保留输入区标记且缺少草稿生命周期标记的会话文件会被拒绝。回退时同步移除对应实现登记、测试、夹具记录和生成的活动清单并重建快照。无需修改用户数据格式。升级上游时先运行 `node scripts/probe-engine-anchors.mjs` 和 `node --test --test-concurrency=1 "scripts/patches/tests/*.test.mjs"`，再用实际快照核对补丁命中。
