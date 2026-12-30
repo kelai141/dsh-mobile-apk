@@ -1,6 +1,8 @@
 > **目的**：让排查 bug 的人 5 分钟内知道「这段代码什么时候跑、被谁拉起、跑完交给谁、坏了看哪里」。
 
-Permanent session deletion (#1587, #2111). `deleteStoredSession` locates the live directory, quarantined copies and interrupted deletions before renaming, unloading and removing each target. Discovery errors must survive a missing live directory. A retry includes `findGraveyardDirs()` matches. Quarantine reports `deletion-incomplete` (409 with paths) when only those matches remain.
+永久删除（#2198）先检查根会话活动，再由 `workspaceRegistry.deleteSession` 派发 `workspace/session-stop`。快照补丁 `session-stop-handles` 让 Web 控制器等待自有空闲 Agent 的 `handle.dispose()`，工作区随后申请整棵树的写锁。插件按注册表回执清理内存和磁盘投影，子会话可用裸 UUID。请求入口和隔离目录仍要求 `session-<uuid>`。
+
+Residual and legacy deletion (#1587, #2111). `deleteStoredSession` locates quarantined copies and interrupted deletions before renaming and removing each target. After registry deletion it refuses an ordinary live directory. Discovery errors must survive a missing live directory. A retry includes `findGraveyardDirs()` matches. Quarantine reports `deletion-incomplete` (409 with paths) when only those matches remain.
 
 Both `sweepGraveyards` at startup and explicit retries require a complete `session-<uuid>` followed by one or more `.deleting-<base36>` suffixes. Each remaining log must name the original session in its header. Conflicts and unreadable logs preserve the directory. Cleanup can finish after a partial removal has already removed the logs. In `.corrupt/`, only explicitly staged deletions are eligible. Recoverable copies never expire.
 
@@ -2107,6 +2109,7 @@ scripts/patches/data/conversation-partial-stop.mjs
 scripts/patches/data/chat-flow-window.mjs
 scripts/patches/data/draft-persistence.mjs
 scripts/patches/data/history-page-budget.mjs
+scripts/patches/data/session-stop-handles.mjs
 scripts/patches/data/streaming-markdown-budget.mjs
 scripts/patches/data/reasoning-envelope-1304.mjs
 scripts/patches/tests/inspector-worker-expose-internals-472.test.mjs

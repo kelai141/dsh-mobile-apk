@@ -64,6 +64,7 @@ import { streamingMarkdownBudget } from './data/streaming-markdown-budget.mjs'
 import { chatFlowWindow } from './data/chat-flow-window.mjs'
 import { chatNavigationReuse } from './data/chat-navigation-reuse.mjs'
 import { historyPageBudget } from './data/history-page-budget.mjs'
+import { sessionStopHandles } from './data/session-stop-handles.mjs'
 import { hasDraftPersistence, patchDraftPersistence, hasDraftPersistenceLifecycle, patchDraftPersistenceLifecycle } from './data/draft-persistence.mjs'
 import { incomingWorkspaceHost, incomingWorkspaceMenu } from './data/incoming-workspace-delete.mjs'
 import { sessionDeleteStaging } from './data/session-delete-staging.mjs'
@@ -279,6 +280,7 @@ const IMPLS = {
   'chat-navigation-reuse': chatNavigationReuse,
   'chat-flow-window': chatFlowWindow,
   'history-page-budget': historyPageBudget,
+  'session-stop-handles': sessionStopHandles,
   'draft-persistence': {
     file: 'usr/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-BhM5BQUM.js',
     scope: 'engine',
