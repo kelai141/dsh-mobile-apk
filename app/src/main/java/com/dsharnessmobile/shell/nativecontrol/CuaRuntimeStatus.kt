@@ -254,7 +254,7 @@ internal class CuaStarterTerminal(private val budget: CuaPrepareDeadline) {
   }
 }
 
-/** Exact owned allocation's starter lifecycle. A call reaching show() is never retried. */
+/** Exact owned allocation's starter lifecycle. An unconfirmed show blocks replay. */
 internal class CuaStarterProgress(private val automatic: Boolean) {
   private var attempts = 0
   private var inFlight: Int? = null
@@ -294,7 +294,13 @@ internal class CuaStarterProgress(private val automatic: Boolean) {
     shown = null
     entered = null
   }
-  fun finish(attempt: Int) {
+  fun finish(attempt: Int, outcome: CuaStarterOutcome? = null) {
+    if (attempt != attempts) return
+    if (outcome?.executed == "no" && (outcome.code == "cua-starter-invalid-display" ||
+        outcome.code == "cua-starter-presentation-flag-missing")) {
+      automaticClosed = true
+      if (entered == attempt && shown == null) entered = null
+    }
     if (inFlight == attempt) inFlight = null
   }
 }
