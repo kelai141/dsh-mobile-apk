@@ -5,6 +5,8 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
@@ -14,6 +16,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /** Isolated test profile with notifications already granted; never grants overlay/notification rights. */
 @RunWith(AndroidJUnit4::class)
@@ -21,6 +25,7 @@ class TaskLiveDeviceTest {
   @Test fun journalToSystemNotificationDoesNotDuplicateOrCrossRetire() {
     val c = InstrumentationRegistry.getInstrumentation().targetContext
     val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    assumeTrue("Needs the fixture's confirmed Android engine", EngineEndpoint.confirmedGeneration > 1 && !EngineService.userShutdown)
     assumeTrue(NotifyCenter.hasPermission(c) && nm.areNotificationsEnabled() && NotifyCenter.enabled(c, "todo"))
     val channel = NotifyCenter.channelFor(c, NotifyCenter.Face.TODO)
     assumeTrue(channel != null && nm.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE)
@@ -78,6 +83,65 @@ class TaskLiveDeviceTest {
       TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=s, liveId=id))
       TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=other, liveId=id))
       TaskLiveNotification.viewed(c, s)
+    }
+  }
+
+  @Test fun nativePhoneDialogDismissalRetiresOnlyTheActuallyVisibleChatWithoutResuming() {
+    val c = InstrumentationRegistry.getInstrumentation().targetContext
+    val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    assumeTrue(NotifyCenter.hasPermission(c) && nm.areNotificationsEnabled() && NotifyCenter.enabled(c, "report"))
+    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+      // Run against an isolated fixture with a real, opened workbench conversation.
+      // Do not inject a fake marker or drive the SessionMarker directly.
+      val probe = LinkedBlockingQueue<String>()
+      val deadline = SystemClock.elapsedRealtime() + 25_000L
+      var visible: String? = null
+      while (visible == null && SystemClock.elapsedRealtime() < deadline) {
+        scenario.onActivity {
+          MainActivity.webViewRef?.evaluateJavascript(
+            "typeof window.__dshVisibleReportSession === 'function' ? window.__dshVisibleReportSession() : null",
+          ) { probe.offer(it ?: "null") }
+        }
+        val raw = probe.poll(250, TimeUnit.MILLISECONDS)
+        visible = (runCatching { org.json.JSONTokener(raw ?: "null").nextValue() }.getOrNull() as? String)
+          ?.takeIf { it.isNotBlank() }
+      }
+      assumeTrue("Needs a real open conversation in the isolated workbench fixture", visible != null)
+      val a = requireNotNull(visible)
+      val b = UUID.randomUUID().toString()
+      fun post(session: String) = NotifyCenter.notifyEvent(c, NotifyEntry(kind = "report", sessionId = session,
+        liveId = UUID.randomUUID().toString(), outcome = "completed", popup = false))
+      fun posted(session: String) = nm.activeNotifications.any {
+        it.notification.extras.getString(TaskLiveNotification.FINISHED_SESSION) == session
+      }
+      fun await(expect: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + 5_000L
+        while (!expect() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
+        assertTrue(expect())
+      }
+      var panel: PhoneSettingsPanel? = null
+      var resumeCount = 0
+      try {
+        scenario.onActivity { activity ->
+          activity.lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onResume(owner: androidx.lifecycle.LifecycleOwner) { resumeCount++ }
+          })
+          activity.showPhoneSettings { p -> panel = p; p.accessibility { error("Unexpected settings launch") } }
+          assertTrue(panel?.showing == true)
+        }
+        assertEquals(NotifyCenter.Result.POSTED, post(a))
+        assertEquals(NotifyCenter.Result.POSTED, post(b))
+        await { posted(a) && posted(b) }
+        val resumesBeforeDismissal = resumeCount
+        scenario.onActivity { checkNotNull(panel).close() }
+        await { !posted(a) && posted(b) }
+        assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        assertEquals(resumesBeforeDismissal, resumeCount)
+      } finally {
+        scenario.onActivity { panel?.close() }
+        TaskLiveNotification.viewed(c, a)
+        TaskLiveNotification.viewed(c, b)
+      }
     }
   }
 }

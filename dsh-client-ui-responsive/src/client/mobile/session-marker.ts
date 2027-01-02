@@ -24,10 +24,24 @@ export interface SessionsFace {
 
 /** 发布当前会话 id 的 DOM 属性名（注入层与 e2e 断言共用）。 */
 export const SESSION_ID_ATTRIBUTE = 'data-dsh-session-id'
+export const VISIBLE_REPORT_EVENT = '[dsh-visible-session-changed]'
+
+declare global {
+  interface Window { __dshVisibleReportSession?: () => string | null }
+}
 
 export class SessionMarker {
   private unsubscribe: (() => void) | undefined
   private attached = false
+
+  // Settings keeps the underlying conversation mounted. Check its current DOM as well
+  // as the legacy form marker so opening it cannot race the MutationObserver update.
+  private readonly visibleReportSession = (): string | null => {
+    const root = document.documentElement
+    if (!this.attached || document.visibilityState !== 'visible' || root.hasAttribute('data-dsh-settings-open') ||
+        document.querySelector('[role="dialog"][aria-modal="true"][data-shortcut-modal="settings"]') !== null) return null
+    return root.getAttribute(SESSION_ID_ATTRIBUTE)
+  }
 
   constructor(private readonly sessions: SessionsFace | undefined) {}
 
@@ -35,6 +49,7 @@ export class SessionMarker {
   attach(): void {
     if (this.attached) return
     this.attached = true
+    if (typeof window !== 'undefined') window.__dshVisibleReportSession = this.visibleReportSession
     this.sync()
     try {
       this.unsubscribe = this.sessions?.list?.subscribe?.(() => { this.sync() })
@@ -52,6 +67,9 @@ export class SessionMarker {
     }
     this.unsubscribe = undefined
     this.attached = false
+    if (typeof window !== 'undefined' && window.__dshVisibleReportSession === this.visibleReportSession) {
+      delete window.__dshVisibleReportSession
+    }
     try {
       document.documentElement.removeAttribute(SESSION_ID_ATTRIBUTE)
     } catch {
@@ -73,7 +91,7 @@ export class SessionMarker {
       if (next === null) root.removeAttribute(SESSION_ID_ATTRIBUTE)
       else root.setAttribute(SESSION_ID_ATTRIBUTE, next)
       // Invalidate only; Android re-reads the current trusted top frame. Never log a session ID.
-      console.debug('[dsh-visible-session-changed]')
+      console.debug(VISIBLE_REPORT_EVENT)
     } catch {
       /* 快照不可读：保持现状（不把标记清成错误值） */
     }

@@ -13,6 +13,10 @@ import android.os.Bundle
 internal data class LiveRun(val session: String, val id: String, val start: Long, val done: Int = 0, val total: Int = 0)
 internal data class LiveFace(val run: LiveRun, val waiting: Boolean, val panel: Boolean)
 
+/** An unknown, adopted (1), stopped, or older engine cannot own an ongoing card. */
+internal fun liveTaskAllowed(ts: Long, generation: Long, shutdownAt: Long, stopped: Boolean): Boolean =
+  !stopped && generation > maxOf(1L, shutdownAt) && ts >= generation
+
 internal object TaskLiveNotification {
   private const val TAG = "dsh.live:"
   // Public AndroidX/Android wire key (the framework constant/setter entered the SDK in 36.1).
@@ -27,6 +31,7 @@ internal object TaskLiveNotification {
   private val runs = mutableMapOf<String, LiveRun>()
   private val rendered = mutableMapOf<String, LiveFace>()
   private var restored = false
+  private var shutdownAt = 0L
   @Volatile var onReportPosted: (() -> Unit)? = null
 
   private fun manager(c: Context) = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -46,10 +51,9 @@ internal object TaskLiveNotification {
   }
 
   @Synchronized fun start(c: Context, entry: NotifyEntry, ts: Long): NotifyCenter.Result {
-    restore(c)
     if (entry.sessionId.length !in 1..512 || entry.liveId.length !in 1..512) return NotifyCenter.Result.UNKNOWN_KIND
-    val generation = EngineEndpoint.confirmedGeneration
-    if (ts <= 0 || (generation > 1 && ts < generation)) return NotifyCenter.Result.RESOLVED
+    if (!belongsToLiveEngine(ts)) return NotifyCenter.Result.RESOLVED
+    restore(c)
     val old = runs[entry.sessionId]
     if (old != null && old.start > ts) return NotifyCenter.Result.DUPLICATE_SUPPRESSED
     if (old?.id != entry.liveId) runs[entry.sessionId] = LiveRun(entry.sessionId, entry.liveId, ts)
@@ -93,6 +97,16 @@ internal object TaskLiveNotification {
       .forEach { manager(c).cancel(it.tag, SLOT) }
   }
 
+  @Synchronized fun engineShutdown(c: Context) {
+    // Clearing the user flag in preparation for launch is not proof the old host is
+    // gone. An already-queued start must wait for a new, confirmed engine generation.
+    shutdownAt = maxOf(shutdownAt, System.currentTimeMillis(), EngineEndpoint.confirmedGeneration)
+    safeRefresh { stop(c) }
+  }
+
+  private fun belongsToLiveEngine(ts: Long): Boolean =
+    liveTaskAllowed(ts, EngineEndpoint.confirmedGeneration, shutdownAt, EngineService.userShutdown)
+
   @Synchronized fun refresh(c: Context, session: String) {
     safeRefresh { restore(c); if (runs.containsKey(session)) render(c, session) }
   }
@@ -109,6 +123,10 @@ internal object TaskLiveNotification {
 
   private fun render(c: Context, session: String): NotifyCenter.Result {
     val run = runs[session] ?: return NotifyCenter.Result.RESOLVED
+    if (!belongsToLiveEngine(run.start)) {
+      forget(c, session)
+      return NotifyCenter.Result.RESOLVED
+    }
     val nm = manager(c)
     if (!NotifyCenter.enabled(c, "todo") || !NotifyCenter.hasPermission(c) || !nm.areNotificationsEnabled()) {
       forget(c, session)
@@ -170,6 +188,7 @@ internal object TaskLiveNotification {
     restore(c)
     val s = i.getStringExtra(SESSION) ?: return
     val r = runs[s]?.takeIf { it.id == i.getStringExtra(RUN) } ?: return
+    if (!belongsToLiveEngine(r.start)) return
     val key = identity(s, r.id)
     when (i.action) {
       DISMISS + key -> forget(c, s)

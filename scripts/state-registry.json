@@ -11,8 +11,8 @@
       "id": "task-live-notification",
       "holder": "TaskLiveNotification：按会话和本轮实际用户消息 ID 维护有限任务；系统决定是否提升展示",
       "writePath": "plugins/dsh-android-bridge/src/shared-notifications.ts:记录真实输入、待办和结束；NotifyStore.dispatch 消费；NotifyBridge 对账待答",
-      "sourceOfTruth": "DSH 用户消息、轮次和待办事实，Android 通知权限与渠道，既有悬浮授权",
-      "syncPath": "同一 tag/id 覆盖；仅同 liveId 结束对应任务，终态走原汇报，主视图标记只撤已读会话的汇报",
+      "sourceOfTruth": "DSH 用户消息、轮次和待办事实，确认的引擎代次与显式停机，Android 通知权限与渠道，既有悬浮授权",
+      "syncPath": "同一 tag/id 覆盖；仅同 liveId 结束对应任务，停机撤进行卡且只接受新代次内开始记录；终态走原汇报，顶层页面、原生焦点、设置遮挡与主会话标记共同确认确实可见后只撤对应汇报",
       "evidence": { "kind": "grep", "file": "dsh-mobile-apk/app/src/main/java/com/dsharnessmobile/shell/TaskLiveNotification.kt", "pattern": "nm\\.notify\\(TAG \\+ session, SLOT, b\\.build\\(\\)\\)" }
     },
     {

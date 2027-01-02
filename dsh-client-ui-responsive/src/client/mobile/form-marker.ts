@@ -1,4 +1,5 @@
 import { affectsShell } from '../shell-mutations.ts'
+import { VISIBLE_REPORT_EVENT } from './session-marker.ts'
 /**
  * Mobile-form marker: the single source of truth behind every narrow-screen
  * rule this plugin injects.
@@ -194,7 +195,12 @@ export class MobileFormMarker {
       overlay?.setAttribute(SETTINGS_OVERLAY_TAG, '')
     }
     document.documentElement.toggleAttribute('data-dsh-modal-open', dialogs.length > 0 || settings !== null)
-    document.documentElement.toggleAttribute(SETTINGS_OPEN_TAG, settings !== null)
+    const root = document.documentElement
+    if (root.hasAttribute(SETTINGS_OPEN_TAG) !== (settings !== null)) {
+      root.toggleAttribute(SETTINGS_OPEN_TAG, settings !== null)
+      // No session identity in logs. Recheck the actual view after either transition.
+      console.debug(VISIBLE_REPORT_EVENT)
+    }
   }
 
   private readonly syncForm = (): void => {

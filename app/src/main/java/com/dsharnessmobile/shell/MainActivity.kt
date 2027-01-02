@@ -939,13 +939,19 @@ class MainActivity : ComponentActivity() {
   // A click/foreground transition is not proof a particular chat was displayed. Query the
   // authoritative visible-main-view marker after navigation; never clear other chats' reminders.
   private val observeLiveReport = { runOnUiThread { checkViewedReport() } }
+  private var viewedReportProbe = 0L
+  private fun canCheckViewedReport(): Boolean =
+    pageUiActive && webViewReady && hasWindowFocus() && webView.visibility == View.VISIBLE &&
+      isEngineSource(trustedTopFrameUrl) && phoneSettings?.showing != true
+
   private fun checkViewedReport() {
-    if (!pageUiActive || !webViewReady || !hasWindowFocus() || webView.visibility != View.VISIBLE ||
-      !isEngineSource(trustedTopFrameUrl) || phoneSettings != null) return
+    val probe = ++viewedReportProbe
+    if (!canCheckViewedReport()) return
     val generation = pageRecovery.generation
-    webView.evaluateJavascript("document.visibilityState === 'visible' ? document.documentElement.getAttribute('data-dsh-session-id') : null") { raw ->
-      if (!pageRecovery.accepts(generation) || !hasWindowFocus() || !pageUiActive || phoneSettings != null ||
-        webView.visibility != View.VISIBLE || !isEngineSource(trustedTopFrameUrl)) return@evaluateJavascript
+    val route = notifyIntentRevision
+    webView.evaluateJavascript("typeof window.__dshVisibleReportSession === 'function' ? window.__dshVisibleReportSession() : null") { raw ->
+      if (probe != viewedReportProbe || route != notifyIntentRevision ||
+        !pageRecovery.accepts(generation) || !canCheckViewedReport()) return@evaluateJavascript
       val id = runCatching { org.json.JSONTokener(raw ?: "null").nextValue() as? String }.getOrNull()
       if (!id.isNullOrBlank()) TaskLiveNotification.viewed(this, id)
     }
@@ -1260,21 +1266,33 @@ class MainActivity : ComponentActivity() {
     if (hasFocus) {
       ImmersiveMode.apply(this, ImmersiveMode.isEnabled(this))
       checkViewedReport()
+    } else {
+      viewedReportProbe++
     }
   }
 
   private var phoneSettings: PhoneSettingsPanel? = null
 
-  private fun showPhoneSettings(open: (PhoneSettingsPanel) -> Unit) = runOnUiThread {
+  internal fun showPhoneSettings(open: (PhoneSettingsPanel) -> Unit) = runOnUiThread {
     if (!pageUiActive || !hasWindowFocus()) return@runOnUiThread
+    viewedReportProbe++
     phoneSettings?.close()
-    phoneSettings = PhoneSettingsPanel(this).also(open)
+    val panel = PhoneSettingsPanel(this) { dismissed ->
+      // The old window's asynchronous dismiss may run after its replacement opens.
+      if (phoneSettings === dismissed) {
+        phoneSettings = null
+        checkViewedReport()
+      }
+    }
+    phoneSettings = panel
+    open(panel)
+    if (!panel.showing && phoneSettings === panel) phoneSettings = null
   }
 
   override fun onPause() {
     if (TaskLiveNotification.onReportPosted === observeLiveReport) TaskLiveNotification.onReportPosted = null
-    phoneSettings?.close()
-    phoneSettings = null
+    viewedReportProbe++
+    phoneSettings.also { phoneSettings = null }?.close()
     // 本体退到后台：悬浮入口恢复（v2 只动窗口，服务与 Agent 不受影响）。
     // 退后台不继续解码视频（省电、避免后台播放）；回前台且仍在等引擎时续播。
     splashOverlay?.pause()
