@@ -23,10 +23,6 @@ class PhoneSettingsTest {
   private val accepted = SettingsReply(true, "Status: ok")
   private val landed = SettingsReply(true, displays + resumed)
 
-  // Exercise the original cleanup path when running these assertions against the old implementation.
-  @Suppress("EXTENSION_SHADOWED_BY_MEMBER", "UNUSED_PARAMETER")
-  private fun CuaStarterProgress.finish(attempt: Int, outcome: CuaStarterOutcome) = finish(attempt)
-
   private val invalidDisplay = CuaStarterOutcome("no", "cua-starter-invalid-display")
 
   @Test fun invalidDisplayAfterOrdinaryFinishAllowsAppLaunch() {
