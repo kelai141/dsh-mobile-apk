@@ -1942,6 +1942,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       ))
       sharedEngineSpawnedAt = android.os.SystemClock.elapsedRealtime()
       engineProcess = started
+      TaskLiveNotification.observeEngineExit(context, started, notifyLaunch)
       // A managed Node server retries EADDRINUSE only once, using the OS-assigned ephemeral port.
       // Nothing sends requests until its current-generation token URL publishes the bound port.
       try { Thread.sleep(200) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }

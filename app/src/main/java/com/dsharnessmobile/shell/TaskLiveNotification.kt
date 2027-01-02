@@ -17,14 +17,40 @@ internal data class LiveRun(val session: String, val id: String, val launch: Str
 }
 internal data class LiveFace(val run: LiveRun, val waiting: Boolean, val panel: Boolean)
 
+/** A normal wait return from this exact child is positive exit evidence, even for exit code 0. */
+internal fun awaitManagedLiveExit(child: Process, launch: String): String? = try {
+  child.waitFor()
+  launch
+} catch (_: InterruptedException) {
+  Thread.currentThread().interrupt()
+  null
+} catch (_: RuntimeException) {
+  null
+}
+
 /** A concrete, confirmed managed writer owns each ongoing card. Never order launches by wall time. */
 internal class LiveTaskScope {
   private var stoppedLaunch: String? = null
+  private val confirmedExits = mutableSetOf<String>()
   fun retire(launch: EngineEndpoint.NotifyLaunch?) { if (launch != null) stoppedLaunch = launch.id }
   fun active(launch: EngineEndpoint.NotifyLaunch?, stopped: Boolean): String? =
-    launch?.takeIf { it.confirmed && !stopped && it.id != stoppedLaunch }?.id
+    launch?.takeIf { it.confirmed && !stopped && it.id != stoppedLaunch && it.id !in confirmedExits }?.id
 
   fun owns(active: String, stored: String?): Boolean = active == stored
+
+  /** Only the current child and the writer whose cards we still hold are relevant (at most two). */
+  fun recordExit(exited: String, binding: EngineEndpoint.NotifyLaunch?, displayed: String?): Boolean {
+    val current = binding?.id
+    if (exited != current && exited != displayed) return false
+    confirmedExits.retainAll(listOfNotNull(current, displayed))
+    confirmedExits.add(exited)
+    return true
+  }
+
+  fun exitedCards(binding: EngineEndpoint.NotifyLaunch?, displayed: String?): String? {
+    val current = binding?.id
+    return displayed?.takeIf { it in confirmedExits && (current == null || current == it || current in confirmedExits) }
+  }
 }
 
 internal object TaskLiveNotification {
@@ -47,6 +73,39 @@ internal object TaskLiveNotification {
   @Volatile var onReportPosted: (() -> Unit)? = null
 
   private fun manager(c: Context) = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+  // One non-polling waiter per managed child. It owns no engine restart/endpoint mutation
+  // and cannot confuse a later Process handle, transient binder loss, or an HTTP probe with exit.
+  fun observeEngineExit(c: Context, child: Process, launch: String) {
+    val app = c.applicationContext
+    safeRefresh {
+      Thread({ awaitManagedLiveExit(child, launch)?.let { engineExited(app, it) } }, "dsh-live-exit")
+        .apply { isDaemon = true }.start()
+    }
+  }
+
+  @Synchronized private fun engineExited(c: Context, launch: String) {
+    val binding = EngineEndpoint.notifyLaunch
+    if (scope.recordExit(launch, binding, restoredLaunch) || binding == null) {
+      safeRefresh { retireExitedCards(c, binding) }
+    }
+  }
+
+  private fun retireExitedCards(c: Context, binding: EngineEndpoint.NotifyLaunch?) {
+    val launch = scope.exitedCards(binding, restoredLaunch) ?: return
+    val nm = manager(c)
+    // The in-memory runs also cover notify() calls that the system has yet to publish.
+    // A successor's posts cannot interleave: all card writers and this retirement share the lock.
+    val tags = runs.values.filter { it.launch == launch }.mapTo(mutableSetOf()) { TAG + it.session }
+    for (record in nm.activeNotifications) {
+      val tag = record.tag ?: continue
+      if (tag.startsWith(TAG) && record.id == SLOT && record.notification.extras.getString(LAUNCH) == launch) tags.add(tag)
+    }
+    tags.forEach { nm.cancel(it, SLOT) }
+    runs.entries.removeAll { it.value.launch == launch }
+    rendered.entries.removeAll { it.value.run.launch == launch }
+    restoredLaunch = null
+  }
 
   // Recover only cards still posted by this app for the current writer. When the
   // launch changes an old card is retired even if its clock is ahead of this one.
@@ -102,7 +161,11 @@ internal object TaskLiveNotification {
 
   @Synchronized fun reconcile(c: Context) {
     // Resolve under the notification lock, not from a stale caller/watchdog snapshot.
-    safeRefresh { activeLaunch()?.let { restore(c, it) } }
+    safeRefresh {
+      val binding = EngineEndpoint.notifyLaunch
+      retireExitedCards(c, binding)
+      scope.active(binding, EngineService.userShutdown)?.let { restore(c, it) }
+    }
   }
 
   @Synchronized fun stop(c: Context) {

@@ -22,6 +22,57 @@ import java.util.concurrent.TimeUnit
 /** Isolated test profile with notifications already granted; never grants overlay/notification rights. */
 @RunWith(AndroidJUnit4::class)
 class TaskLiveDeviceTest {
+  @Test fun confirmedChildExitRetiresOnlyItsRunningCardAfterTransientEndpointLoss() {
+    val c = InstrumentationRegistry.getInstrumentation().targetContext
+    val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    assumeTrue("Use an isolated process with no real engine", EngineService.instance == null &&
+      EngineEndpoint.notifyLaunch == null && !EngineService.userShutdown)
+    assumeTrue(NotifyCenter.hasPermission(c) && nm.areNotificationsEnabled() &&
+      NotifyCenter.enabled(c, "todo") && NotifyCenter.enabled(c, "report"))
+    val channel = NotifyCenter.channelFor(c, NotifyCenter.Face.TODO)
+    assumeTrue(channel != null && nm.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE)
+    val launch = UUID.randomUUID().toString()
+    val session = UUID.randomUUID().toString()
+    val report = UUID.randomUUID().toString()
+    val tag = "dsh.live:" + session
+    val row = JSONObject().put("kind", "task-start").put("sessionId", session).put("liveLaunch", launch)
+      .put("liveId", "fixture").put("turn", 1).put("ts", Instant.now().toString()).toString()
+    fun enter() {
+      EngineEndpoint.beginBinding(launch)
+      EngineEndpoint.markGeneration(1000L)
+      assertTrue(EngineEndpoint.publishReportedPort(4145, 1000L, launch))
+    }
+    fun running() = nm.activeNotifications.any { it.tag == tag }
+    fun finished() = nm.activeNotifications.any {
+      it.notification.extras.getString(TaskLiveNotification.FINISHED_SESSION) == report
+    }
+    fun await(predicate: () -> Boolean) {
+      val end = SystemClock.elapsedRealtime() + 5_000
+      while (!predicate() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
+      assertTrue(predicate())
+    }
+    try {
+      enter()
+      assertEquals(NotifyCenter.Result.POSTED, NotifyStore.dispatch(c, row))
+      assertEquals(NotifyCenter.Result.POSTED, NotifyCenter.notifyEvent(c,
+        NotifyEntry(kind = "report", sessionId = report, liveId = "finished-fixture", popup = false)))
+      await { running() && finished() }
+      EngineEndpoint.invalidate()
+      TaskLiveNotification.reconcile(c)
+      assertTrue(running()) // No positive exit observation yet.
+      TaskLiveNotification.observeEngineExit(c, ProcessBuilder("/system/bin/sh", "-c", "exit 13").start(), launch)
+      await { !running() && finished() }
+      enter() // Even a stale bound read for the same launch must not replay the start.
+      assertEquals(NotifyCenter.Result.RESOLVED, NotifyStore.dispatch(c, row))
+      assertFalse(running())
+      assertTrue(finished())
+    } finally {
+      nm.cancel(tag, 1)
+      TaskLiveNotification.viewed(c, report)
+      EngineEndpoint.invalidate()
+    }
+  }
+
   @Test fun reconcileRetiresOldSystemCardEvenWhenItsClockIsAhead() {
     val c = InstrumentationRegistry.getInstrumentation().targetContext
     val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
