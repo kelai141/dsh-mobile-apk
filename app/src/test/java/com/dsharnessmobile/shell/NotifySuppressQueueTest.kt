@@ -344,4 +344,15 @@ class NotifySuppressQueueTest {
     // 会话为空时退化为事件身份（不得让不同事件互相吞掉）。
     assertEquals("report:e9", NotifyCenter.deferredKey(NotifyEntry(kind = "report", eventId = "e9")))
   }
+
+  @Test fun onlyObservedTaskReportsOfThisSessionLeaveTheDeferredQueue() {
+    val entry = NotifyEntry(kind = "report", sessionId = "A", liveId = "run")
+    fun seen(e: NotifyEntry, time: Long = 10) =
+      NotifySuppressQueue.seenTaskReport(NotifySuppressQueue.Pending("key", e, time), "A", 10)
+    assertTrue(seen(entry))
+    assertFalse(seen(entry.copy(sessionId = "B")))
+    assertFalse(seen(entry.copy(kind = "approval")))
+    assertFalse(seen(entry.copy(liveId = "")))
+    assertFalse(seen(entry, 11))
+  }
 }

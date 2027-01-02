@@ -569,4 +569,32 @@ object NotifySuppressQueue {
       NotifyProbe.log(app, TAG, "suppress deferred tick not scheduled: " + t)
     }
   }
+
+  /** A real visit can retire only a report for this linked task, not an approval or future work. */
+  internal fun seenTaskReport(p: Pending, session: String, observedAt: Long): Boolean =
+    p.entry.kind == "report" && p.entry.liveId.isNotBlank() && p.entry.sessionId == session &&
+      p.enqueuedAt <= observedAt
+
+  internal fun viewedTaskReports(context: Context, session: String, observedAt: Long, dropPosted: () -> Unit) {
+    val app = context.applicationContext
+    // Share the normal flush worker. Do not read the journal or call the notification binder on the UI thread.
+    flushExecutor.execute {
+      try {
+        synchronized(lock) {
+          load(app)
+          val gone = queue.filter { seenTaskReport(it, session, observedAt) }
+          if (gone.isNotEmpty()) {
+            if (!journalWritable) retryRecoveryBackup(app)
+            if (!journalWritable) return@execute
+            val done = (settled + gone.associate { identity(it.entry) to observedAt })
+              .entries.toList().takeLast(MAX_SETTLED).associate { it.key to it.value }
+            if (!persist(app, queue - gone.toSet(), done)) return@execute
+          }
+          dropPosted()
+        }
+      } catch (e: RuntimeException) {
+        NotifyProbe.log(app, TAG, "could not retire viewed report: " + e.javaClass.simpleName)
+      }
+    }
+  }
 }

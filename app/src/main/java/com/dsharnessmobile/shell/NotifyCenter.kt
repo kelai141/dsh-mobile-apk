@@ -925,6 +925,7 @@ object NotifyCenter {
       // ⇒ 该条永久消失（「必须划到后台才推送」的另一半成因）。改由待投队列承载，TTL 防陈旧。
       if (!NotifySuppressQueue.enqueue(app, entry, deferredKey(entry))) return Result.ERROR
       listener?.onForegroundSuppressed(face.category)
+      if (entry.liveId.isNotEmpty()) TaskLiveNotification.onReportPosted?.invoke()
       return Result.SUPPRESSED_FOREGROUND
     }
     // DEF-NOTIFY-01：消费 entry.popup（引擎可对单条事件否决弹窗）

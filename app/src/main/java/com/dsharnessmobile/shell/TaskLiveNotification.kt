@@ -179,10 +179,13 @@ internal object TaskLiveNotification {
 
   fun viewed(c: Context, session: String) {
     if (session.isBlank()) return
-    val nm = manager(c)
-    // Only completed reminders; opening either surface must never settle an active run or an approval.
-    safeRefresh {
-      nm.activeNotifications.filter { it.tag == null && it.notification.extras.getString(FINISHED_SESSION) == session }
+    val app = c.applicationContext
+    val at = System.currentTimeMillis()
+    // Settle both pending and posted reports. Merely visiting another chat must not erase any.
+    NotifySuppressQueue.viewedTaskReports(app, session, at) {
+      val nm = manager(app)
+      nm.activeNotifications.filter { it.tag == null && it.postTime <= at &&
+        it.notification.extras.getString(FINISHED_SESSION) == session }
         .forEach { nm.cancel(it.id) }
     }
   }
