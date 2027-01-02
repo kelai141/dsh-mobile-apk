@@ -251,7 +251,13 @@ internal object CuaVirtualSeed {
         advance("entered")
         if (!terminal.isOpen() || !allowed() || !VdisplayController.isCuaStarterCurrent(claim)) return@Runnable
         advance("show-call")
-        panel.show()
+        try {
+          panel.show()
+        } catch (_: android.view.WindowManager.InvalidDisplayException) {
+          terminal.rejectKnown("cua-starter-invalid-display")
+          android.util.Log.w("dsh-cua-starter", "invalid-display")
+          return@Runnable
+        }
         advance("show-return")
         val confirmed = terminal.isOpen() && allowed() && VdisplayController.isCuaStarterCurrent(claim) && panel.isShowing
         // This final atomic publication may lose to the waiter/deadline. In that case
@@ -270,16 +276,12 @@ internal object CuaVirtualSeed {
             PhoneControlCua.observationEpoch(app) == cacheConsent)
             runCatching { DeviceControlService.nativePlatformService()?.clearCache() }
         }
-      } catch (_: android.view.WindowManager.InvalidDisplayException) {
-        // Only a real platform refusal before terminal closure is a known failure.
-        android.util.Log.w("dsh-cua-starter", "invalid-display")
-        terminal.rejectKnown("cua-starter-invalid-display")
       } catch (failure: RuntimeException) {
         // Preserve uncertainty after the show entry. Log only a bounded exception class.
         android.util.Log.w("dsh-cua-starter", "show-failed ${failure.javaClass.simpleName}")
       } finally {
         if (!keepWindow) runCatching { presentation?.dismiss() }
-        VdisplayController.finishCuaStarter(claim)
+        VdisplayController.finishCuaStarter(claim, terminal.close())
         done.countDown()
       }
     }
@@ -301,7 +303,7 @@ internal object CuaVirtualSeed {
       if (done.count != 0L) android.util.Log.w("dsh-cua-starter",
         "wait-ended phase=${phase.get()} elapsedMs=${budget.elapsedMs()} executed=${outcome.executed}")
       handler.removeCallbacks(work)
-      VdisplayController.finishCuaStarter(claim)
+      VdisplayController.finishCuaStarter(claim, outcome)
     }
     return outcome
   }

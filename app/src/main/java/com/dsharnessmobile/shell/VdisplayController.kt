@@ -1461,8 +1461,8 @@ object VdisplayController {
     starterRecord(claim.token) != null
   }
 
-  internal fun finishCuaStarter(claim: StarterAttempt) = synchronized(lock) {
-    starterRecord(claim.token)?.cuaStarter?.finish(claim.attempt)
+  internal fun finishCuaStarter(claim: StarterAttempt, outcome: com.dsharnessmobile.shell.nativecontrol.CuaStarterOutcome) = synchronized(lock) {
+    starterRecord(claim.token)?.cuaStarter?.finish(claim.attempt, outcome)
   }
 
   internal fun isNativeDisplayAllocationCurrent(alias: String, displayId: Int, allocationId: Long): Boolean = synchronized(lock) {

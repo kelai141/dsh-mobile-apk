@@ -2,6 +2,9 @@ package com.dsharnessmobile.shell
 
 import android.content.pm.ApplicationInfo
 import com.dsharnessmobile.shell.SettingsVirtualLaunch.Result
+import com.dsharnessmobile.shell.nativecontrol.CuaPrepareDeadline
+import com.dsharnessmobile.shell.nativecontrol.CuaStarterOutcome
+import com.dsharnessmobile.shell.nativecontrol.CuaStarterTerminal
 import com.dsharnessmobile.shell.nativecontrol.CuaStarterProgress
 import com.dsharnessmobile.shell.nativecontrol.DisplayCapabilities
 import com.dsharnessmobile.shell.nativecontrol.NativeShizukuFacts
@@ -19,6 +22,58 @@ class PhoneSettingsTest {
   private val resumed = " topResumedActivity=ActivityRecord{f1 u0 $pkg/.Main t5}"
   private val accepted = SettingsReply(true, "Status: ok")
   private val landed = SettingsReply(true, displays + resumed)
+
+  private val invalidDisplay = CuaStarterOutcome("no", "cua-starter-invalid-display")
+
+  @Test fun invalidDisplayAfterOrdinaryFinishAllowsAppLaunch() {
+    val state = CuaStarterProgress(true)
+    val attempt = requireNotNull(state.claim())
+    assertTrue(state.enterShow(attempt))
+    state.finish(attempt)
+    state.finish(attempt, invalidDisplay)
+    assertNull(state.claim())
+    assertTrue(state.reserveAppLaunch())
+  }
+
+  @Test fun invalidDisplayAllowsManualRestoreAndLateCleanupCannotReleaseIt() {
+    val state = CuaStarterProgress(true)
+    val attempt = requireNotNull(state.claim())
+    assertTrue(state.enterShow(attempt))
+    state.finish(attempt, invalidDisplay)
+    val restored = state.claimFromSettings()
+    assertNotNull(restored)
+    assertTrue(state.enterShow(requireNotNull(restored)))
+    state.finish(attempt, invalidDisplay)
+    state.finish(restored)
+    assertFalse(state.reserveAppLaunch())
+    assertNull(state.claimFromSettings())
+  }
+
+  @Test fun missingPresentationFlagClosesAutomaticStarterBeforeShow() {
+    val state = CuaStarterProgress(true)
+    val attempt = requireNotNull(state.claim())
+    state.finish(attempt, CuaStarterOutcome("no", "cua-starter-presentation-flag-missing"))
+    assertNull(state.claim())
+    assertTrue(state.reserveAppLaunch())
+  }
+
+  @Test fun invalidDisplayAfterDeadlineLeavesShowUnconfirmed() {
+    var now = 0L
+    val deadline = CuaPrepareDeadline { now }
+    val terminal = CuaStarterTerminal(deadline)
+    val state = CuaStarterProgress(true)
+    val attempt = requireNotNull(state.claim())
+    assertTrue(state.enterShow(attempt))
+    assertTrue(terminal.enterShow())
+    now += deadline.remainingMs()
+    assertFalse(terminal.rejectKnown(invalidDisplay.code))
+    val outcome = terminal.close()
+    assertEquals("unknown", outcome.executed)
+    state.finish(attempt, outcome)
+    assertFalse(state.reserveAppLaunch())
+    assertNull(state.claimFromSettings())
+    assertNull(state.claim())
+  }
 
   @Test fun restoredStarterRequiresConfirmedDismissalAndNeverRearmsAutomaticPreparation() {
     val state = CuaStarterProgress(true)
