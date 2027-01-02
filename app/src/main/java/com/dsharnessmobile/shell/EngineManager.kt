@@ -1908,7 +1908,9 @@ class EngineManager(private val context: Context, private val pickToken: String?
         return if (EngineService.userShutdown) refuse(null, "启动已取消：用户正在关闭引擎")
           else EngineStartOutcome.DEFERRED_WATCHDOG
       }
-      EngineEndpoint.beginBinding()
+      // This is journal provenance, not an authorization or process-reaping token.
+      val notifyLaunch = java.util.UUID.randomUUID().toString()
+      EngineEndpoint.beginBinding(notifyLaunch)
       // Per-generation ownership mark: only processes carrying this exact token may be
       // reaped. It is set before spawn so a crash in between leaves no anonymous domain.
       val instanceToken = java.util.UUID.randomUUID().toString()
@@ -1932,6 +1934,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       val compileCacheDir = activeCompileCacheDir().apply { mkdirs() }.absolutePath
       val started = startWithArgs(args, bootEnv + mapOf(
         "DSH_MOBILE_MANAGED_ENGINE" to "1", "DSH_ENGINE_PORT" to bindPort.toString(),
+        "DSH_MOBILE_NOTIFY_LAUNCH" to notifyLaunch,
         // FileIncoming owns this path. Do not resolve or create it merely to start the engine.
         "DSH_MOBILE_INCOMING_WORKSPACE" to FileIncoming.tmpWorkspacePath(context).absolutePath,
         "NODE_COMPILE_CACHE" to compileCacheDir,
@@ -1939,6 +1942,7 @@ class EngineManager(private val context: Context, private val pickToken: String?
       ))
       sharedEngineSpawnedAt = android.os.SystemClock.elapsedRealtime()
       engineProcess = started
+      TaskLiveNotification.observeEngineExit(context, started, notifyLaunch)
       // A managed Node server retries EADDRINUSE only once, using the OS-assigned ephemeral port.
       // Nothing sends requests until its current-generation token URL publishes the bound port.
       try { Thread.sleep(200) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }

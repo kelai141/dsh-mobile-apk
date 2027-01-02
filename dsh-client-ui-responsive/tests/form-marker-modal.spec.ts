@@ -5,8 +5,9 @@
  * fact on the root, because the CSS rule that consumes it is an ancestor
  * match and the panel carrying data-dsh-settings-dialog is a descendant.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MobileFormMarker } from '../src/client/mobile/form-marker.ts'
+import { SessionMarker, VISIBLE_REPORT_EVENT } from '../src/client/mobile/session-marker.ts'
 import { MOBILE_SETTINGS_CSS } from '../src/client/mobile-settings.css.ts'
 import { MOBILE_FORM_CSS } from '../src/client/mobile/mobile-form.css.ts'
 
@@ -38,6 +39,34 @@ function mountDialog(withNav: boolean): HTMLElement {
 const settle = async (): Promise<void> => { await Promise.resolve() }
 
 describe('MobileFormMarker settings dialog fact', () => {
+  it('keeps the selected conversation but only acknowledges it after web Settings closes', async () => {
+    const log = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const session = new SessionMarker({ list: { getSnapshot: () => ({ byId: {
+      a: { id: 'a', retainedBy: { mainView: 1 } },
+      b: { id: 'b', retainedBy: { mainView: 0 } },
+    } }) } })
+    session.attach()
+    attach()
+    try {
+      expect(window.__dshVisibleReportSession?.()).toBe('a')
+      log.mockClear()
+      const settings = mountDialog(true)
+      settings.setAttribute('data-shortcut-modal', 'settings')
+      expect(window.__dshVisibleReportSession?.()).toBeNull() // Even before DOM observer runs.
+      await settle()
+      expect(document.documentElement.getAttribute('data-dsh-session-id')).toBe('a')
+      expect(window.__dshVisibleReportSession?.()).toBeNull()
+      settings.remove()
+      expect(window.__dshVisibleReportSession?.()).toBeNull() // Do not bypass a still-open marker.
+      await settle()
+      expect(window.__dshVisibleReportSession?.()).toBe('a')
+      expect(log.mock.calls).toEqual([[VISIBLE_REPORT_EVENT], [VISIBLE_REPORT_EVENT]])
+    } finally {
+      session.detach()
+      log.mockRestore()
+    }
+    expect(window.__dshVisibleReportSession).toBeUndefined()
+  })
   it('does not publish the settings fact for a plain modal', async () => {
     attach()
     mountDialog(false)

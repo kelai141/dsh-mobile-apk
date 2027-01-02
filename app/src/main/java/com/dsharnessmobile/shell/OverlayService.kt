@@ -291,6 +291,7 @@ class OverlayService : Service() {
   override fun onCreate() {
     super.onCreate()
     instance = this
+    TaskLiveNotification.refreshAll(this)
     wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
     // 窗口集合二选一：开关开 = v2 接管（入口/卡片/药丸/输入区），关 = 旧三窗（回滚第一手段）。
     // 两套窗口不得同时存在：同屏 overlay 窗口数直接决定残窗风险（implementation-plan §14）。
@@ -343,7 +344,7 @@ class OverlayService : Service() {
     rpcLifecycleClosed = true
     pendingTextSend?.releaseCallbacks()
     pendingTextSend = null
-    if (instance === this) instance = null
+    if (instance === this) { instance = null; TaskLiveNotification.refreshAll(this) }
     // 动效开关订阅必须在窗口拆除前注销，否则 ContentObserver 会持有已销毁的 View。
     halo.stopMotionWatch()
     panel.stopMotionWatch()
@@ -457,6 +458,14 @@ class OverlayService : Service() {
   }
 
   // ── 展开/收起（200ms 渐显；无 spring 动画——0.14.1 块I 起贴边 spring 亦已删除） ──
+
+  /** Notification tap only wakes an already enabled panel; never launch the app or request permission. */
+  internal fun openTaskPanel() {
+    if (!OverlayController.isEnabled(this)) return
+    if (hidden) recallBall()
+    val current = v2
+    if (current != null) current.showCard() else showPanel()
+  }
 
   private fun togglePanel() {
     if (expanded) hidePanel() else showPanel()

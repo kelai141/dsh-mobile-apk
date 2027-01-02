@@ -10,7 +10,9 @@ import org.json.JSONObject
 internal object EngineEndpoint {
   const val HOST = "127.0.0.1"
   const val DEFAULT_PORT = 4145
-  private data class State(val preferred: Int = DEFAULT_PORT, val binding: Boolean = false, val generation: Long = 0)
+  private data class State(val preferred: Int = DEFAULT_PORT, val binding: Boolean = false, val generation: Long = 0,
+    val notifyLaunch: String? = null)
+  internal data class NotifyLaunch(val id: String, val confirmed: Boolean)
   @Volatile private var state = State()
   @Volatile private var root: File? = null
   /** Only a confirmed current generation may be addressed; a saved preference is not a listener. */
@@ -19,6 +21,8 @@ internal object EngineEndpoint {
   val awaitingBind: Boolean get() = state.binding
   val confirmedGeneration: Long get() = state.let { if (it.binding) 0L else it.generation }
   val confirmed: Boolean get() = state.let { !it.binding && it.generation > 0 }
+  /** Identity of the managed writer, including a candidate so shutdown can retire it before bind. */
+  val notifyLaunch: NotifyLaunch? get() = state.let { s -> s.notifyLaunch?.let { NotifyLaunch(it, !s.binding && s.generation > 0) } }
   val authority: String get() = HOST + ":" + port
   val url: String get() = "http://" + authority
 
@@ -34,9 +38,11 @@ internal object EngineEndpoint {
   }
 
   /** No caller may send cookies/API requests to a candidate listener before our child reports it. */
-  @Synchronized fun beginBinding() { state = state.copy(binding = true, generation = 0) }
+  @Synchronized fun beginBinding(notifyLaunch: String? = null) {
+    state = state.copy(binding = true, generation = 0, notifyLaunch = notifyLaunch)
+  }
   /** A stopped or dead child invalidates the endpoint until the next generation publishes. */
-  @Synchronized fun invalidate() { state = state.copy(binding = true, generation = 0) }
+  @Synchronized fun invalidate() { state = state.copy(binding = true, generation = 0, notifyLaunch = null) }
   @Synchronized fun markGeneration(atMs: Long) { state = state.copy(generation = atMs) }
 
   /**
@@ -55,11 +61,11 @@ internal object EngineEndpoint {
   }
 
   /** Called only after EngineAuth has verified the current-generation, non-rotated log. */
-  @Synchronized fun publishReportedPort(port: Int, generation: Long): Boolean {
+  @Synchronized fun publishReportedPort(port: Int, generation: Long, notifyLaunch: String? = null): Boolean {
     val before = state
-    if (port !in 1024..65535 || generation <= 0 || before.generation != generation) return false
+    if (port !in 1024..65535 || generation <= 0 || before.generation != generation || before.notifyLaunch != notifyLaunch) return false
     if (!before.binding && before.preferred == port) return true
-    state = State(port, generation = generation)
+    state = before.copy(preferred = port, binding = false)
     root?.let { directory ->
       runCatching {
         val record = JSONObject().put("schema", 1).put("port", port).toString()

@@ -18,7 +18,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The WebView may request this panel, never choose or submit an action. No command arguments cross it. */
-internal class PhoneSettingsPanel(private val owner: MainActivity) {
+internal class PhoneSettingsPanel(private val owner: MainActivity, private val onDismissed: (PhoneSettingsPanel) -> Unit) {
   private val app = owner.applicationContext
   private val frame = FrameLayout(owner)
   private val dialog = AlertDialog.Builder(owner).setView(frame)
@@ -41,12 +41,15 @@ internal class PhoneSettingsPanel(private val owner: MainActivity) {
     dialog.setOnDismissListener {
       active = false
       frame.removeAllViews()
+      onDismissed(this)
     }
     dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     if (!owner.pageUiActive || !owner.hasWindowFocus()) return
     dialog.show()
     active = true
   }
+
+  val showing: Boolean get() = dialog.isShowing
 
   private fun content(view: View) {
     frame.removeAllViews()

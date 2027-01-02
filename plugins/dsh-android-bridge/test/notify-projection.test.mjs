@@ -3,7 +3,7 @@
 // 待办进度 n/N、汇报载荷、节流。撤掉修复则本文件变红（§6.5 的「门禁拒合」条件）。
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // 审计 §7.8：写侧改 100ms 批量后，「写完立刻读」必须先调同步出口 flushPendingAppends()。
@@ -545,4 +545,72 @@ test('D6 兼容分支：boundReportBody 对空值/非字符串安全', () => {
   assert.equal(boundReportBody(''), '')
   assert.equal(boundReportBody('   '), '')
   assert.equal(boundReportBody('保留\n换行'), '保留\n换行', '正文必须保留换行（报告栏按原样多行渲染）')
+})
+
+test('task live status binds to a real prompt, not a synthetic message, token or stale end', () => {
+  const start = turn => ({ type: 'turn/start', data: { turn } })
+  const input = (id, kind) => ({ type: 'user/message', data: { id, role: 'user', source: { kind }, content: [{ type: 'text', text: 'secret body' }] } })
+  const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  const { notify } = notifyChannelsFrom([ start(1), input('scheduled', 'cron'), end(1),
+    start(2), input('real', 'user'), input('another', 'user'), end(1),
+    ...Array.from({ length: 15 }, () => ({ type: 'assistant/message', data: { message: { content: [] } } })),
+    { type: 'todo/write', data: { todos: [{ content: 'one', status: 'in_progress' }] } }, end(2),
+    start(3), input('next', 'user'), end(3) ])
+  assert.deepEqual(notify.filter(e => e.kind === 'task-start').map(({ts, ...fields}) => fields),
+    [{kind:'task-start', sessionId:'s1', liveId:'real', turn:2}, {kind:'task-start', sessionId:'s1', liveId:'next', turn:3}])
+  assert.equal(notify.filter(e => e.kind === 'todo')[0].liveId, 'real')
+  assert.deepEqual(notify.filter(e => e.kind === 'report').map(e => e.liveId), [undefined, undefined, 'real', 'next'])
+})
+
+test('writers retain their own launch across a wall-clock rollback and delayed flush', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-live-launch-'))
+  const previousHome = process.env.DSH_HOME
+  const previousLaunch = process.env.DSH_MOBILE_NOTIFY_LAUNCH
+  const a = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const b = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  process.env.DSH_HOME = dir
+  t.mock.timers.enable({ apis: ['Date'], now: 10_000 })
+  function writer(launch) {
+    process.env.DSH_MOBILE_NOTIFY_LAUNCH = launch
+    let emit, close
+    apply({ logger: () => ({ warn: () => {}, debug: () => {} }), get: () => undefined, provide: () => {},
+      effect: fn => { close = fn() }, on: (event, handler) => {
+        if (event === 'session/event') emit = handler
+        return () => {}
+      } })
+    return { emit: (type, data) => emit({ id: 'same-chat' }, {type, data}), close }
+  }
+  function start(w) {
+    w.emit('turn/start', { turn: 1 })
+    w.emit('user/message', { id:'same-message', role:'user', source:{kind:'user'}, content:[] })
+  }
+  function finish(w) {
+    w.emit('todo/write', { todos: [{ content:'step', status:'in_progress' }] })
+    w.emit('turn/end', { turn:1, reason:{kind:'completed'} })
+  }
+  const first = writer(a)
+  let next
+  try {
+    start(first) // No write yet; A's first row is queued before the rollback.
+    t.mock.timers.setTime(5000)
+    next = writer(b)
+    start(next); finish(next); next.close() // Exit flushes writer B without flushing writer A.
+    next = undefined
+    t.mock.timers.setTime(12_000)
+    finish(first) // A flushes after B and process.env points to B, but still owns only A.
+    flushPendingAppends()
+    const rows = readFileSync(join(dir,'.notify.ndjson'),'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(rows.map(({kind, liveLaunch}) => [kind, liveLaunch]),
+      [['task-start',b],['todo',b],['report',b],['task-start',a],['todo',a],['report',a]])
+    assert.ok(rows.every(row => row.liveId === 'same-message'))
+    assert.ok(Date.parse(rows[0].ts) < Date.parse(rows[3].ts))
+    assert.ok(Date.parse(rows[2].ts) < Date.parse(rows[5].ts))
+  } finally {
+    next?.close(); first.close(); flushPendingAppends()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (previousLaunch === undefined) delete process.env.DSH_MOBILE_NOTIFY_LAUNCH
+    else process.env.DSH_MOBILE_NOTIFY_LAUNCH = previousLaunch
+    rmSync(dir, {recursive:true, force:true})
+  }
 })

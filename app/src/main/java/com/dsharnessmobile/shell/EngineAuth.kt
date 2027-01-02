@@ -348,6 +348,7 @@ object EngineAuth {
 
   /** Production extractor, also exercised with real temporary files by JVM tests. */
   internal fun tokenFromCurrentLog(log: File, generationStartMs: Long): String? {
+    val notifyLaunch = EngineEndpoint.notifyLaunch?.id // Bind only the launch whose active log is being read.
     if (!log.isFile || generationStartMs <= 0L) return null
     val attributes = try {
       java.nio.file.Files.readAttributes(log.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java)
@@ -371,7 +372,7 @@ object EngineAuth {
       val token = TOKEN_RE.findAll(text).lastOrNull()?.groupValues?.get(1) ?: return null
       val line = ENDPOINT_LINE_RE.findAll(text).lastOrNull()?.groupValues?.get(1)
       val bound = line?.let(EngineEndpoint::reportedPort)
-      if (bound != null) EngineEndpoint.publishReportedPort(bound, generationStartMs)
+      if (bound != null) EngineEndpoint.publishReportedPort(bound, generationStartMs, notifyLaunch)
       token
     } catch (_: Exception) {
       null

@@ -615,6 +615,9 @@ class EngineService : Service() {
           .edit().putBoolean(KEY_USER_SHUTDOWN, value).apply()
       } catch (_: Throwable) {
       }
+      // Developer shutdown does not call requestShutdown(): both paths must close the
+      // Live Update gate before the process-wide journal observer consumes late rows.
+      if (value) TaskLiveNotification.engineShutdown(context.applicationContext)
     }
 
     /** 读磁盘上的用户停机状态；系统在进程外重启时（开机/START_STICKY 新进程）用它恢复。 */
