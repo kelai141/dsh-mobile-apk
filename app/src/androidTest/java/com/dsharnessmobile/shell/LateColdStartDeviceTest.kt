@@ -115,7 +115,7 @@ class LateColdStartDeviceTest {
       onMain {
         current.engineFlow.stopMonitoring()
         RepairState.active = false
-        RepairState.retryPending = false
+        RepairState.resetProcessStateForTest() // retryPending is derived from the ticket, not a mutable flag.
         current.userClosedEngine = false
         current.engineManager.lastStartRefusalCode = null
         EngineEndpoint.adoptConfirmedPort(server.localPort)
@@ -132,7 +132,6 @@ class LateColdStartDeviceTest {
       instrumentation.waitForIdleSync()
       RepairState.resetProcessStateForTest()
       RepairState.active = false
-      RepairState.retryPending = false
       prefs.edit().clear().apply {
         original.forEach { (key, value) -> when (value) {
           is Boolean -> putBoolean(key, value)
