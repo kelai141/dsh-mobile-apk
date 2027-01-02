@@ -284,17 +284,8 @@ object NotifyStore {
    *
    * 幂等、廉价（一次 stat + 一次 prefs 读）、不抛（[drain] 自带异常边界），可安全地同步调用。
    */
-  @Volatile private var lastLiveGeneration = -1L
   fun drainTick(context: Context) {
-    val generation = EngineEndpoint.confirmedGeneration
-    if (generation > 1 && lastLiveGeneration != generation) {
-      try {
-        TaskLiveNotification.discardOld(context, generation)
-        lastLiveGeneration = generation
-      } catch (e: RuntimeException) {
-        LogCollector.log("dsh-notify", "Live Update recovery: " + e.javaClass.simpleName)
-      }
-    }
+    TaskLiveNotification.reconcile(context)
     drain(context, TRIGGER_TICK)
   }
 
@@ -399,6 +390,7 @@ object NotifyStore {
       toolCount = j.optInt("toolCount", 0),
       turn = j.optInt("turn", 0),
       liveId = j.optString("liveId", ""),
+      liveLaunch = j.optString("liveLaunch", ""),
       presentedFiles = presented,
       popup = j.optBoolean("popup", true),
       toolName = j.optString("toolName", ""),

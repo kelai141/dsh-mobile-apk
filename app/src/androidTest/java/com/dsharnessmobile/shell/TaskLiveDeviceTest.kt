@@ -22,21 +22,75 @@ import java.util.concurrent.TimeUnit
 /** Isolated test profile with notifications already granted; never grants overlay/notification rights. */
 @RunWith(AndroidJUnit4::class)
 class TaskLiveDeviceTest {
+  @Test fun reconcileRetiresOldSystemCardEvenWhenItsClockIsAhead() {
+    val c = InstrumentationRegistry.getInstrumentation().targetContext
+    val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    assumeTrue("Use an isolated fixture process without a service", EngineService.instance == null &&
+      EngineEndpoint.notifyLaunch == null && !EngineService.userShutdown)
+    assumeTrue(NotifyCenter.hasPermission(c) && nm.areNotificationsEnabled() && NotifyCenter.enabled(c, "todo"))
+    val channel = NotifyCenter.channelFor(c, NotifyCenter.Face.TODO)
+    assumeTrue(channel != null && nm.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE)
+    val a = UUID.randomUUID().toString()
+    val b = UUID.randomUUID().toString()
+    val session = UUID.randomUUID().toString()
+    val message = UUID.randomUUID().toString() // Deliberately collide across writers.
+    val tag = "dsh.live:" + session
+    fun enter(launch: String, clock: Long) {
+      EngineEndpoint.beginBinding(launch)
+      EngineEndpoint.markGeneration(clock)
+      assertTrue(EngineEndpoint.publishReportedPort(4145, clock, launch))
+    }
+    fun send(launch: String, clock: Long, kind: String = "task-start") = NotifyStore.dispatch(c,
+      JSONObject().put("kind", kind).put("liveLaunch", launch).put("liveId", message)
+        .put("sessionId", session).put("turn", 1).put("popup", false)
+        .put("ts", Instant.ofEpochMilli(clock).toString()).toString())
+    fun posted() = nm.activeNotifications.singleOrNull { it.tag == tag }
+    fun await(expected: () -> Boolean) {
+      val end = SystemClock.elapsedRealtime() + 5_000
+      while (!expected() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(50)
+      assertTrue(expected())
+    }
+    try {
+      enter(a, 10_000L)
+      assertEquals(NotifyCenter.Result.POSTED, send(a, 11_000L))
+      await { posted()?.notification?.`when` == 11_000L }
+      enter(b, 5_000L)
+      TaskLiveNotification.reconcile(c)
+      await { posted() == null } // A's clock is newer than B's; its writer is not.
+      assertEquals(NotifyCenter.Result.POSTED, send(b, 5_100L))
+      await { posted()?.notification?.`when` == 5_100L }
+      assertEquals(NotifyCenter.Result.RESOLVED, send(a, 12_000L))
+      send(a, 12_001L, "report")
+      assertEquals(5_100L, posted()?.notification?.`when`)
+      send(b, 5_200L, "report")
+      await { posted() == null }
+    } finally {
+      nm.cancel(tag, 1)
+      TaskLiveNotification.viewed(c, session)
+      EngineEndpoint.invalidate()
+    }
+  }
+
   @Test fun journalToSystemNotificationDoesNotDuplicateOrCrossRetire() {
     val c = InstrumentationRegistry.getInstrumentation().targetContext
     val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    assumeTrue("Needs the fixture's confirmed Android engine", EngineEndpoint.confirmedGeneration > 1 && !EngineService.userShutdown)
+    val owner = EngineEndpoint.notifyLaunch?.takeIf { it.confirmed }?.id
+    assumeTrue("Needs the fixture's confirmed managed Android engine", owner != null && !EngineService.userShutdown)
+    val launch = requireNotNull(owner)
     assumeTrue(NotifyCenter.hasPermission(c) && nm.areNotificationsEnabled() && NotifyCenter.enabled(c, "todo"))
     val channel = NotifyCenter.channelFor(c, NotifyCenter.Face.TODO)
     assumeTrue(channel != null && nm.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE)
     val s = UUID.randomUUID().toString()
     val other = UUID.randomUUID().toString()
     val id = UUID.randomUUID().toString()
+    val oldLaunch = UUID.randomUUID().toString()
     val event = UUID.randomUUID().toString()
-    fun send(kind: String, target: String, liveId: String, done: Int = 0) = NotifyStore.dispatch(c,
+    fun send(kind: String, target: String, liveId: String, done: Int = 0, rowLaunch: String = launch, turn: Int = 1) = NotifyStore.dispatch(c,
       JSONObject().put("kind", kind).put("sessionId", target).put("liveId", liveId)
+        .put("liveLaunch", rowLaunch)
         .put("title", "private-test-title").put("current", "private-test-step")
-        .put("ts", Instant.now().toString()).put("done", done).put("total", 3).put("turn", 1)
+        .put("ts", (if (rowLaunch == launch) Instant.ofEpochSecond(1000) else Instant.now()).toString())
+        .put("done", done).put("total", 3).put("turn", turn)
         .put("outcome", "completed").put("popup", false).toString())
     fun lookup(target: String) = nm.activeNotifications.filter { it.tag == "dsh.live:" + target }
     fun await(test: () -> Boolean) {
@@ -48,7 +102,11 @@ class TaskLiveDeviceTest {
       send("task-start", s, id); send("task-start", other, id)
       send("todo", s, id, 1); send("todo", s, id, 1)
       await { lookup(s).singleOrNull()?.notification?.extras?.getInt(Notification.EXTRA_PROGRESS) == 1 }
+      assertEquals(NotifyCenter.Result.RESOLVED, send("task-start", s, "old-start", rowLaunch = oldLaunch, turn = 2))
+      assertEquals(NotifyCenter.Result.RESOLVED, send("todo", s, id, 3, rowLaunch = oldLaunch))
+      send("report", s, id, rowLaunch = oldLaunch)
       val n = lookup(s).single().notification
+      assertEquals(1, n.extras.getInt(Notification.EXTRA_PROGRESS))
       assertTrue(n.flags and Notification.FLAG_ONGOING_EVENT != 0)
       assertFalse(n.flags and Notification.FLAG_AUTO_CANCEL != 0)
       assertFalse(n.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("private-test"))
@@ -80,8 +138,8 @@ class TaskLiveDeviceTest {
     } finally {
       if (NotifyBridge.pendingSnapshot().any { it.eventId == event })
         NotifyBridge.markSettled(c, event, "question", remote = true)
-      TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=s, liveId=id))
-      TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=other, liveId=id))
+      TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=s, liveId=id, liveLaunch=launch))
+      TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=other, liveId=id, liveLaunch=launch))
       TaskLiveNotification.viewed(c, s)
     }
   }

@@ -1701,6 +1701,7 @@ data class NotifyEntry(
   val questions: List<NotifyQuestion> = emptyList(),
   val target: String? = null,
   val liveId: String = "",
+  val liveLaunch: String = "",
 ) {
   fun displayTitle(app: android.content.Context? = null): String = title.ifBlank {
     if (kind == "report") {

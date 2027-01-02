@@ -264,6 +264,10 @@ export function installSharedNotifications(
 ): SharedNotificationBridge {
   const env = options.env ?? process.env
   const home = homeDir(env)
+  // Capture the originating managed process once. Delayed flushes keep this identity.
+  const launch = env.DSH_MOBILE_NOTIFY_LAUNCH
+  const liveLaunch = launch && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(launch)
+    ? launch : undefined
   const taskDoneFile = home + '/.task-done.ndjson'
   const notifyFile = home + '/.notify.ndjson'
   const liveFile = home + '/.live.ndjson'
@@ -301,7 +305,8 @@ export function installSharedNotifications(
     } catch { /* notification best effort */ }
   }
   const appendNotify = (entry: Record<string, unknown>): void => {
-    notifyBatch.push(JSON.stringify({ ts: new Date().toISOString(), ...entry }), entry.kind === 'report')
+    notifyBatch.push(JSON.stringify({ ts: new Date().toISOString(), ...entry,
+      liveLaunch: entry.liveId ? liveLaunch : undefined }), entry.kind === 'report')
   }
   const appendLive = (line: string, final = false): void => liveBatch.push(line, final)
   type LiveCall = { sessionId: string; callId: string; name: string; args: string; start: number }

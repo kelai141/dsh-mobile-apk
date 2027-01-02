@@ -86,7 +86,7 @@ class Issue342StartupDiagnosticTest {
     assertTrue(stop.indexOf("domain == null") in 0 until stop.indexOf("stopper.stopTracked"))
     assertTrue(stop.indexOf("!persistDomain(token, domain)") in 0 until stop.indexOf("stopper.stopTracked"))
     assertTrue(stop.indexOf("!reapGeneration(") in 0 until stop.indexOf("ReplacementStop.PORT_BUSY"))
-    assertTrue(start.contains("EngineEndpoint.beginBinding()"))
+    assertTrue(start.contains("EngineEndpoint.beginBinding(notifyLaunch)"))
     assertTrue(start.contains("\"DSH_MOBILE_MANAGED_ENGINE\" to \"1\""))
     assertTrue(start.indexOf("lastStartRefusal = null") < start.indexOf("snapshotFingerprintProblem()"))
     assertTrue(start.indexOf("lastStartRefusalCode = null") < start.indexOf("snapshotFingerprintProblem()"))
