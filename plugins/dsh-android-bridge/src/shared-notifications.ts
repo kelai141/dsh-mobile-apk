@@ -292,6 +292,9 @@ export function installSharedNotifications(
   const notifyBatch = rotatingBatch(notifyFile, NOTIFY_MAX)
   const liveBatch = rotatingBatch(liveFile, LIVE_MAX)
   const notifyState = new SessionNotifyState()
+  // turn/start can also open a cron, injected context, or goal continuation.
+  // Do not promote these to user-initiated tasks. Bind the first real user input to its turn.
+  const turns = new Map<string, { turn: number; liveId?: string }>()
   const appendTaskMarker = (sessionId: unknown, title: string | undefined, text: string): void => {
     try {
       taskMarkerBatch.push(JSON.stringify({ ts: new Date().toISOString(), sessionId: String(sessionId), title: title ?? '', text }), true)
@@ -361,7 +364,22 @@ export function installSharedNotifications(
     try {
       switch (type) {
         case 'session/title': notifyState.setTitle(sessionId, ev.data?.title); break
-        case 'turn/start': notifyState.startTurn(sessionId, ev.data?.turn, now); break
+        case 'turn/start': {
+          const turn = ev.data?.turn
+          if (sessionId && typeof turn === 'number' && Number.isSafeInteger(turn)) turns.set(sessionId, { turn })
+          notifyState.startTurn(sessionId, turn, now)
+          break
+        }
+        case 'user/message': {
+          const state = turns.get(sessionId)
+          const id = ev.data?.id
+          if (state && !state.liveId && typeof id === 'string' && id.length > 0 &&
+              (ev.data?.source as { kind?: unknown } | undefined)?.kind === 'user') {
+            state.liveId = id
+            appendNotify({ kind: 'task-start', sessionId, liveId: id, turn: state.turn })
+          }
+          break
+        }
         case 'tool/call': notifyState.countToolCall(sessionId); break
         case 'assistant/message':
           {
@@ -375,17 +393,20 @@ export function installSharedNotifications(
         case 'todo/write': {
           const progress = todoProgress(ev.data?.todos)
           if (notifyState.acceptTodo(sessionId, progress, now)) {
-            appendNotify({ kind: 'todo', done: progress.done, total: progress.total, current: progress.current, sessionId, title: notifyState.titleFor(sessionId) })
+            appendNotify({ kind: 'todo', liveId: turns.get(sessionId)?.liveId, done: progress.done, total: progress.total, current: progress.current, sessionId, title: notifyState.titleFor(sessionId) })
           }
           break
         }
         case 'turn/end': {
           const kind = turnEndKind(ev.data?.reason)
           if (kind === 'unknown') options.logger?.warn?.('turn/end reason.kind 未知（上游新增 kind？）：' + JSON.stringify(ev.data?.reason ?? null))
+          const state = turns.get(sessionId)
+          const liveId = state && state.turn === ev.data?.turn ? state.liveId : undefined
+          if (state?.turn === ev.data?.turn) turns.delete(sessionId)
           const report = notifyState.endTurn({ sessionId, turn: ev.data?.turn, reason: ev.data?.reason, now })
           if (shouldPopupReport(report.outcome)) appendTaskMarker(report.sessionId, report.title, report.summary || '任务完成')
           appendNotify({
-            kind: 'report', outcome: report.outcome, outcomeLabel: reportOutcomeLabel(report.outcome),
+            kind: 'report', liveId, outcome: report.outcome, outcomeLabel: reportOutcomeLabel(report.outcome),
             sessionId: report.sessionId, title: report.title, summary: report.summary, body: report.body,
             durationMs: report.durationMs, durationLabel: formatDuration(report.durationMs),
             toolCount: report.toolCount, turn: report.turn, presentedFiles: report.presentedFiles,

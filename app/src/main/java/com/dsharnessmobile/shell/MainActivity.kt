@@ -934,6 +934,22 @@ class MainActivity : ComponentActivity() {
    * 把 id 送进去、并在送不进去时**说话**（不静默）。
    */
   private var pendingNotifySession: String? = null
+  private var notifyIntentRevision = 0L
+
+  // A click/foreground transition is not proof a particular chat was displayed. Query the
+  // authoritative visible-main-view marker after navigation; never clear other chats' reminders.
+  private val observeLiveReport = { runOnUiThread { checkViewedReport() } }
+  private fun checkViewedReport() {
+    if (!pageUiActive || !webViewReady || !hasWindowFocus() || webView.visibility != View.VISIBLE ||
+      !isEngineSource(trustedTopFrameUrl) || phoneSettings != null) return
+    val generation = pageRecovery.generation
+    webView.evaluateJavascript("document.visibilityState === 'visible' ? document.documentElement.getAttribute('data-dsh-session-id') : null") { raw ->
+      if (!pageRecovery.accepts(generation) || !hasWindowFocus() || !pageUiActive || phoneSettings != null ||
+        webView.visibility != View.VISIBLE || !isEngineSource(trustedTopFrameUrl)) return@evaluateJavascript
+      val id = runCatching { org.json.JSONTokener(raw ?: "null").nextValue() as? String }.getOrNull()
+      if (!id.isNullOrBlank()) TaskLiveNotification.viewed(this, id)
+    }
+  }
   // 落点重试：冷启动时页面往往还没装好会话视图，__dshOpenSession 会先回 false。
   // 旧实现拿到 false 就一次性放弃并弹失败提示 ⇒ 用户点通知冷启动**经常落空**。
   private var notifyRouteAttempts = 0
@@ -947,6 +963,7 @@ class MainActivity : ComponentActivity() {
       intent?.getStringExtra(NotifyCenter.EXTRA_TARGET_SESSION),
       intent?.getStringExtra(NotifyCenter.EXTRA_TARGET_AGENT),
     ) ?: return
+    notifyIntentRevision++
     pendingNotifySession = session
     notifyRouteAttempts = 0
     deliverNotifyRoute()
@@ -1010,7 +1027,9 @@ class MainActivity : ComponentActivity() {
       jsString(session) + ") === true } catch (e) { return false } })()"
     try {
       val generation = pageRecovery.generation
+      val revision = notifyIntentRevision
       webView.evaluateJavascript(script) { raw ->
+        if (revision != notifyIntentRevision) return@evaluateJavascript
         if (!pageRecovery.accepts(generation)) { pendingNotifySession = session; return@evaluateJavascript }
         if (raw?.trim() != "true") {
           // 冷启动竞态：页面还没装好会话视图时 __dshOpenSession 会先回 false。
@@ -1052,6 +1071,7 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     pageRecovery.resume()
+    TaskLiveNotification.onReportPosted = observeLiveReport
     if (!RepairState.active && RepairState.required(this)) {
       if (RepairState.coldStartAttemptInFlight()) {
         // Resume passive observation of the one already authorized attempt. Do not spawn or reset retries.
@@ -1237,7 +1257,10 @@ class MainActivity : ComponentActivity() {
    *  ST-10：读与都用 ShellState.ImmersiveMode 单一真源，本类不再自带私有副本。 */
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
-    if (hasFocus) ImmersiveMode.apply(this, ImmersiveMode.isEnabled(this))
+    if (hasFocus) {
+      ImmersiveMode.apply(this, ImmersiveMode.isEnabled(this))
+      checkViewedReport()
+    }
   }
 
   private var phoneSettings: PhoneSettingsPanel? = null
@@ -1249,6 +1272,7 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onPause() {
+    if (TaskLiveNotification.onReportPosted === observeLiveReport) TaskLiveNotification.onReportPosted = null
     phoneSettings?.close()
     phoneSettings = null
     // 本体退到后台：悬浮入口恢复（v2 只动窗口，服务与 Agent 不受影响）。
@@ -1852,12 +1876,17 @@ class MainActivity : ComponentActivity() {
         val text = message?.message() ?: return false
         return try {
           when {
+            text == "[dsh-visible-session-changed]" && isEngineSource(trustedTopFrameUrl) && isEngineSource(message.sourceId()) -> {
+              checkViewedReport()
+              true
+            }
             text == "[dsh-overlay-state-changed]" && isEngineSource(trustedTopFrameUrl) && isEngineSource(message.sourceId()) -> {
               runOnUiThread { OverlayService.instance?.v2?.onPageStateInvalidated() }
               true
             }
             LogCollector.isPageReadyMessage(text) -> {
               overlayDocumentReady = true
+              checkViewedReport()
               OverlayService.instance?.v2?.onPageStateInvalidated()
               pageRecovery.pageReady()
               engineFlow.onPageReadyReported(text)

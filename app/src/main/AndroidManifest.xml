@@ -9,6 +9,7 @@
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <!-- 0.13.0 F2/M3.4：开机自启（恢复用户同意的状态）与前台唤醒锁（标准档位）；电池优化白名单引导。 -->
@@ -89,6 +90,7 @@
          加固口径（不得写成「receiver 数量 == 0」——本 manifest 早已有两个 exported=true 的 receiver）：
          本通道存在处理通知动作的 receiver，且 exported="false" + 动作 PendingIntent 为显式 Intent
          （component 指向本包 receiver）。外部应用无法构造有效动作。 -->
+    <receiver android:name=".TaskLiveReceiver" android:exported="false" />
     <receiver
       android:name=".NotifyActionReceiver"
       android:exported="false">

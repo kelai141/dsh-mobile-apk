@@ -284,7 +284,17 @@ object NotifyStore {
    *
    * 幂等、廉价（一次 stat + 一次 prefs 读）、不抛（[drain] 自带异常边界），可安全地同步调用。
    */
+  @Volatile private var lastLiveGeneration = -1L
   fun drainTick(context: Context) {
+    val generation = EngineEndpoint.confirmedGeneration
+    if (generation > 1 && lastLiveGeneration != generation) {
+      try {
+        TaskLiveNotification.discardOld(context, generation)
+        lastLiveGeneration = generation
+      } catch (e: RuntimeException) {
+        LogCollector.log("dsh-notify", "Live Update recovery: " + e.javaClass.simpleName)
+      }
+    }
     drain(context, TRIGGER_TICK)
   }
 
@@ -388,6 +398,7 @@ object NotifyStore {
       durationLabel = j.optString("durationLabel", ""),
       toolCount = j.optInt("toolCount", 0),
       turn = j.optInt("turn", 0),
+      liveId = j.optString("liveId", ""),
       presentedFiles = presented,
       popup = j.optBoolean("popup", true),
       toolName = j.optString("toolName", ""),
@@ -678,6 +689,18 @@ object NotifyStore {
     // 触发点 ② 是 NotifySuppressQueue 的自续 tick（30s，队列空即停），覆盖「后台不再有新事件」的场景。
     // 补投走 notifyEvent(foreground=false)，不经过本函数，故不存在递归。
     if (!foreground && NotifySuppressQueue.pendingCount() > 0) NotifySuppressQueue.flush(context)
+    // Only the journal, never a deferred report replay, changes the ongoing run.
+    if (entry.liveId.isNotBlank() && entry.sessionId.isNotBlank()) {
+      try { when (entry.kind) {
+        "task-start" -> return TaskLiveNotification.start(context, entry, ts)
+        "todo" -> return TaskLiveNotification.progress(context, entry)
+        "report" -> TaskLiveNotification.end(context, entry)
+      } } catch (failure: RuntimeException) {
+        LogCollector.log("dsh-notify", "Live Update unavailable: " + failure.javaClass.simpleName)
+        if (entry.kind == "task-start") return NotifyCenter.Result.DISABLED
+        // Progress and reports retain their normal fallback if the platform is unavailable.
+      }
+    }
     val result = NotifyCenter.notifyEvent(context, entry, foreground = foreground)
     // J-2：这条「投递结果」是本缺陷唯一的终态记账，详档 §6.2/§6.3 的分流表按它判 POSTED /
     // SUPPRESSED_FOREGROUND。必须走 [NotifyProbe] 写进 files/notify-responder.log——旧实现用

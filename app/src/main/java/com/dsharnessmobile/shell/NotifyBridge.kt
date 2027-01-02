@@ -149,6 +149,7 @@ object NotifyBridge {
   fun markSettled(context: Context, eventId: String, kind: String? = null, remote: Boolean = false): Boolean {
     val p = synchronized(pending) { pending.remove(eventId) }
     p?.state = "settled"
+    if (p != null) TaskLiveNotification.refresh(context, p.agentId)
     val k = kind ?: p?.kind
     if (k == null) {
       // S3-10：进程重启后 pending 表是空的，而旧实现回落成 "question"——于是一条**审批**的 cancel
@@ -266,6 +267,7 @@ object NotifyBridge {
           }
           else -> Unit
         }
+        if (event == "approval/request" || event == "user-questions/request") TaskLiveNotification.refresh(context, agentId)
       }
       "cancel" -> {
         // 引擎侧权威：该待答已结清（谁答的都算）——撤通知（NT-13 的核心判据）

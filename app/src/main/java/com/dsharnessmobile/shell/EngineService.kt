@@ -149,6 +149,7 @@ class EngineService : Service() {
   fun requestShutdown() {
     if (serviceDestroyed || instance !== this) return
     setUserShutdown(this, true)
+    TaskLiveNotification.stop(this)
     serviceEpoch.get()?.let { retireEpoch(it) }
     // The bounded stop can take ~12s (host grace + domain reap); never on the Service
     // main thread. This is the same path the UI uses, so there is exactly one stop queue.

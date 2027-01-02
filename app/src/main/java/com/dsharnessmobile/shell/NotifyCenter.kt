@@ -241,6 +241,7 @@ object NotifyCenter {
 
   fun setEnabled(context: Context, category: String, value: Boolean) {
     prefs(context).edit().putBoolean("cat." + category, value).apply()
+    if (category == "todo" && !value) TaskLiveNotification.stop(context)
   }
 
   fun suppressForeground(context: Context): Boolean =
@@ -965,6 +966,7 @@ object NotifyCenter {
     val notification = build(app, face, entry, fallback, form.degradeToSilent, degradedNotice)
     if (reportIdentity != null) notification.extras.putString("dsh.deferred.identity", reportIdentity)
     manager.notify(id, notification)
+    if (face == Face.REPORT && entry.liveId.isNotEmpty()) TaskLiveNotification.onReportPosted?.invoke()
     lastPostId = id
     lastPostSig = sig
     lastPostAt = now
@@ -1112,7 +1114,7 @@ object NotifyCenter {
       // 交互类（提问 / 审批）**不得**点开即撤（0.14.11）：这类通知是用户作答的唯一入口，而引擎侧的
       // 提问与审批都没有超时；点开看一眼就把入口撤掉，等于让请求永久挂起（与 P0-5「关掉提醒 = 任务
       // 永久挂起」同一形态的静默失败）。其余类别保持点开即撤——它们是公告，看完就没用了。
-      .setAutoCancel(face != Face.QUESTION && face != Face.APPROVAL)
+      .setAutoCancel(face != Face.QUESTION && face != Face.APPROVAL && !(face == Face.REPORT && entry.liveId.isNotEmpty()))
       .setOnlyAlertOnce(!face.popup || silentOverride)
       .setWhen(System.currentTimeMillis())
     when (face) {
@@ -1178,21 +1180,25 @@ object NotifyCenter {
     // issue #1407：旧实现无条件 setSubText，把这句具体说明顶掉——用户会把「一次性授权」当成
     // 长期授权。哪些分支自带 subText 由 hasSpecificSubText 一张表说清（纯函数，单测钉住）。
     if (degradedNotice != null && !hasSpecificSubText(face, entry.count)) b.setSubText(degradedNotice)
-    b.setContentIntent(contentIntent(app, entry))
+    if (face == Face.REPORT && entry.liveId.isNotEmpty()) {
+      b.extras.putString(TaskLiveNotification.FINISHED_SESSION, entry.sessionId)
+      b.setContentIntent(TaskLiveNotification.openConversation(app, entry.sessionId, entry.liveId))
+    } else b.setContentIntent(contentIntent(app, entry))
     // DEF-NOTIFY-01：降级为静默条目时补静默标志（渠道已是 dsh-silent，这是第二道保险）
     if (silentOverride) {
       b.setSilent(true)
       b.setOnlyAlertOnce(true)
     }
     // 弹窗类锁屏脱敏（NT-19 初版：锁屏只看见通用文案）；静默降级条目不需要公版
-    if (face.popup && !silentOverride) {
+    if (face.popup && (!silentOverride || entry.liveId.isNotEmpty())) {
       b.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       b.setPublicVersion(
         NotificationCompat.Builder(app, channelId)
           .setSmallIcon(android.R.drawable.stat_notify_chat)
           .setContentTitle(UserCopy.APP_NAME)
           // 锁屏公版文案同样要跟语言走（2026-10-29 真机：EN 下这条仍是中文）。
-          .setContentText(UiText.t(app, "有一项需要你的决定", "There is a decision waiting for you"))
+          .setContentText(if (face == Face.REPORT) UiText.t(app, "任务已结束", "Task ended")
+            else UiText.t(app, "有一项需要你的决定", "There is a decision waiting for you"))
           .build(),
       )
     }
@@ -1693,6 +1699,7 @@ data class NotifyEntry(
   val reason: String = "",
   val questions: List<NotifyQuestion> = emptyList(),
   val target: String? = null,
+  val liveId: String = "",
 ) {
   fun displayTitle(app: android.content.Context? = null): String = title.ifBlank {
     if (kind == "report") {

@@ -156,6 +156,7 @@ object NotifySuppressQueue {
     put("count", e.count); put("done", e.done); put("total", e.total); put("current", e.current)
     put("outcome", e.outcome); put("outcomeLabel", e.outcomeLabel); put("summary", e.summary)
     put("body", e.body); put("durationMs", e.durationMs); put("durationLabel", e.durationLabel)
+    if (e.liveId.isNotEmpty()) put("liveId", e.liveId)
     put("toolCount", e.toolCount); put("turn", e.turn); put("popup", e.popup)
     put("presentedFiles", JSONArray(e.presentedFiles)); put("toolName", e.toolName); put("reason", e.reason)
     if (e.target != null) put("target", e.target)

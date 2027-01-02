@@ -1,0 +1,83 @@
+package com.dsharnessmobile.shell
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.Instant
+import java.util.UUID
+
+/** Isolated test profile with notifications already granted; never grants overlay/notification rights. */
+@RunWith(AndroidJUnit4::class)
+class TaskLiveDeviceTest {
+  @Test fun journalToSystemNotificationDoesNotDuplicateOrCrossRetire() {
+    val c = InstrumentationRegistry.getInstrumentation().targetContext
+    val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    assumeTrue(NotifyCenter.hasPermission(c) && nm.areNotificationsEnabled() && NotifyCenter.enabled(c, "todo"))
+    val channel = NotifyCenter.channelFor(c, NotifyCenter.Face.TODO)
+    assumeTrue(channel != null && nm.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE)
+    val s = UUID.randomUUID().toString()
+    val other = UUID.randomUUID().toString()
+    val id = UUID.randomUUID().toString()
+    val event = UUID.randomUUID().toString()
+    fun send(kind: String, target: String, liveId: String, done: Int = 0) = NotifyStore.dispatch(c,
+      JSONObject().put("kind", kind).put("sessionId", target).put("liveId", liveId)
+        .put("title", "private-test-title").put("current", "private-test-step")
+        .put("ts", Instant.now().toString()).put("done", done).put("total", 3).put("turn", 1)
+        .put("outcome", "completed").put("popup", false).toString())
+    fun lookup(target: String) = nm.activeNotifications.filter { it.tag == "dsh.live:" + target }
+    fun await(test: () -> Boolean) {
+      val until = SystemClock.elapsedRealtime() + 4000L
+      while (!test() && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50)
+      assertTrue(test())
+    }
+    try {
+      send("task-start", s, id); send("task-start", other, id)
+      send("todo", s, id, 1); send("todo", s, id, 1)
+      await { lookup(s).singleOrNull()?.notification?.extras?.getInt(Notification.EXTRA_PROGRESS) == 1 }
+      val n = lookup(s).single().notification
+      assertTrue(n.flags and Notification.FLAG_ONGOING_EVENT != 0)
+      assertFalse(n.flags and Notification.FLAG_AUTO_CANCEL != 0)
+      assertFalse(n.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("private-test"))
+      assertEquals(2, n.actions.size)
+      assertEquals(n.contentIntent, n.actions[1].actionIntent)
+      assertNotEquals(n.actions[0].actionIntent, n.actions[1].actionIntent)
+      assertNotEquals(n.contentIntent, lookup(other).single().notification.contentIntent)
+      if (!OverlayController.isEnabled(c)) assertNull(n.actions[0].actionIntent)
+      if (Build.VERSION.SDK_INT >= 36 && !nm.canPostPromotedNotifications())
+        assertFalse(n.extras.getBoolean(TaskLiveNotification.REQUEST_PROMOTION))
+      // Enter through the same unanswered waterfall as the native responder. No answer is submitted.
+      NotifyBridge.start(c)
+      NotifyBridge.onFrame(JSONObject().put("type", "item").put("value", JSONObject()
+        .put("type", "waterfall").put("event", "user-questions/request").put("eventId", event)
+        .put("agentId", s).put("request", JSONObject().put("questions", org.json.JSONArray()
+          .put(JSONObject().put("question", "private-test-question"))))).toString())
+      await { lookup(s).singleOrNull()?.notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)
+        .toString() == UiText.t(c, "等待你的回应", "Waiting for you") }
+      assertTrue(NotifyBridge.pendingSnapshot().any { it.eventId == event })
+      TaskLiveNotification.viewed(c, s)
+      assertEquals(1, lookup(s).size)
+      assertTrue(NotifyBridge.markSettled(c, event, "question", remote = true))
+      await { lookup(s).singleOrNull()?.notification?.extras?.getCharSequence(Notification.EXTRA_TEXT)
+        .toString() == n.extras.getCharSequence(Notification.EXTRA_TEXT).toString() }
+      send("report", s, "stale")
+      assertEquals(1, lookup(s).size)
+      send("report", s, id)
+      await { lookup(s).isEmpty() && lookup(other).size == 1 }
+    } finally {
+      if (NotifyBridge.pendingSnapshot().any { it.eventId == event })
+        NotifyBridge.markSettled(c, event, "question", remote = true)
+      TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=s, liveId=id))
+      TaskLiveNotification.end(c, NotifyEntry(kind="report", sessionId=other, liveId=id))
+      TaskLiveNotification.viewed(c, s)
+    }
+  }
+}

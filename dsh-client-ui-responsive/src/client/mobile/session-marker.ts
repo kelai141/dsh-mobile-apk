@@ -68,8 +68,12 @@ export class SessionMarker {
       const current = snapshot?.current
         ?? Object.values(snapshot?.byId ?? {}).find(session => (session.retainedBy?.mainView ?? 0) > 0)?.id
       const root = document.documentElement
-      if (current === undefined || current === null || String(current) === '') root.removeAttribute(SESSION_ID_ATTRIBUTE)
-      else root.setAttribute(SESSION_ID_ATTRIBUTE, String(current))
+      const next = current == null || String(current) === '' ? null : String(current)
+      if (root.getAttribute(SESSION_ID_ATTRIBUTE) === next) return
+      if (next === null) root.removeAttribute(SESSION_ID_ATTRIBUTE)
+      else root.setAttribute(SESSION_ID_ATTRIBUTE, next)
+      // Invalidate only; Android re-reads the current trusted top frame. Never log a session ID.
+      console.debug('[dsh-visible-session-changed]')
     } catch {
       /* 快照不可读：保持现状（不把标记清成错误值） */
     }

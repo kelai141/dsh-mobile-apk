@@ -546,3 +546,18 @@ test('D6 兼容分支：boundReportBody 对空值/非字符串安全', () => {
   assert.equal(boundReportBody('   '), '')
   assert.equal(boundReportBody('保留\n换行'), '保留\n换行', '正文必须保留换行（报告栏按原样多行渲染）')
 })
+
+test('task live status binds to a real prompt, not a synthetic message, token or stale end', () => {
+  const start = turn => ({ type: 'turn/start', data: { turn } })
+  const input = (id, kind) => ({ type: 'user/message', data: { id, role: 'user', source: { kind }, content: [{ type: 'text', text: 'secret body' }] } })
+  const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  const { notify } = notifyChannelsFrom([ start(1), input('scheduled', 'cron'), end(1),
+    start(2), input('real', 'user'), input('another', 'user'), end(1),
+    ...Array.from({ length: 15 }, () => ({ type: 'assistant/message', data: { message: { content: [] } } })),
+    { type: 'todo/write', data: { todos: [{ content: 'one', status: 'in_progress' }] } }, end(2),
+    start(3), input('next', 'user'), end(3) ])
+  assert.deepEqual(notify.filter(e => e.kind === 'task-start').map(({ts, ...fields}) => fields),
+    [{kind:'task-start', sessionId:'s1', liveId:'real', turn:2}, {kind:'task-start', sessionId:'s1', liveId:'next', turn:3}])
+  assert.equal(notify.filter(e => e.kind === 'todo')[0].liveId, 'real')
+  assert.deepEqual(notify.filter(e => e.kind === 'report').map(e => e.liveId), [undefined, undefined, 'real', 'next'])
+})

@@ -55,7 +55,7 @@ function notificationGroups() {
       rows: [
         { key: 'cat.report', label: tr('工作汇报', 'Reports'), description: tr('任务完成或阶段结束时提醒。', 'Alerts when a task finishes or reaches a milestone.') },
         { key: 'suppressForeground', label: tr('前台暂缓工作汇报', 'Defer reports in the foreground'), description: tr('离开应用或关闭此项后补发。', 'Delivers queued reports after leaving the app or turning this setting off.') },
-        { key: 'cat.todo', label: tr('待办进度', 'Progress'), description: tr('显示任务步骤进展。', 'Shows progress through task steps.') },
+        { key: 'cat.todo', label: tr('待办进度', 'Progress'), description: tr('工作期间常驻，支持的系统可显示为实况通知。', 'Keeps an ongoing task update; supported systems may show it as a Live Update.') },
         { key: 'cat.silent', label: tr('后台动态', 'Background'), description: tr('显示引擎状态。', 'Shows engine status.') },
       ],
     },
